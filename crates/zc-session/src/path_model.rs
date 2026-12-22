@@ -558,7 +558,8 @@ impl EditablePath {
         let keep_first = usize::from(self.closed && !self.vertex_ids.is_empty());
         self.edit_every_key(|vertices| {
             vertices.reverse();
-            vertices.rotate_right(keep_first.min(vertices.len()));
+            let len = vertices.len();
+            vertices.rotate_right(keep_first.min(len));
             for v in vertices {
                 std::mem::swap(&mut v.in_h, &mut v.out_h);
             }
