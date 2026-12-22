@@ -981,7 +981,7 @@ fn load_asset_bytes<'a>(record: &'a zc_project::AssetRecord) -> Option<Cow<'a, [
     None
 }
 
-fn peek_gif_magic(record: &zc_project::AssetRecord) -> bool {
+pub(super) fn peek_gif_magic(record: &zc_project::AssetRecord) -> bool {
     if let Some(bytes) = record.bytes.as_deref() {
         return bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a");
     }

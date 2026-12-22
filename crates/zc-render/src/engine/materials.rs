@@ -48,10 +48,11 @@ impl ProjectRenderEngine {
             }
             MaterialSpec::Video(m) => {
                 let opacity = eval_f32(&m.opacity, env).clamp(0.0, 1.0);
-                let video_time = ((env.frame + env.cut[0] - f64::from(m.start_offset)
-                    + f64::from(m.media_offset))
-                    / env.fps.max(1.0))
-                .max(0.0);
+                let video_time = video_material_media_time(
+                    env,
+                    f64::from(m.start_offset),
+                    f64::from(m.media_offset),
+                );
                 let gif_enabled = env.plugins.is_enabled("gif-support");
                 let video_hint = self.current_render_dims.or_else(|| {
                     (env.sequence_resolution[0] > 0 && env.sequence_resolution[1] > 0)
@@ -90,7 +91,7 @@ impl ProjectRenderEngine {
                 let normal = m
                     .normal_map
                     .as_deref()
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 EvaluatedMaterial {
                     params: MaterialParams {
                         shading: ShadingModel::StandardPbr,
@@ -152,7 +153,7 @@ impl ProjectRenderEngine {
                 let normal = m
                     .normal_map
                     .as_deref()
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 let emissive_map = m
                     .emissive_map
                     .as_deref()
@@ -161,15 +162,15 @@ impl ProjectRenderEngine {
                 let roughness_map = m
                     .roughness_map
                     .as_deref()
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 let metalness_map = m
                     .metalness_map
                     .as_deref()
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 let alpha_map = m
                     .alpha_map
                     .as_deref()
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 let ao_map = m
                     .ao_texture
                     .as_deref()
@@ -179,14 +180,14 @@ impl ProjectRenderEngine {
                             .or_else(|| m.preserved.get("aoMap"))
                             .and_then(serde_json::Value::as_str)
                     })
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 let env_map = m
                     .preserved
                     .get("envMap")
                     .or_else(|| m.preserved.get("environmentMap"))
                     .or_else(|| m.preserved.get("env_map"))
                     .and_then(serde_json::Value::as_str)
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
 
                 let mut params = MaterialParams {
                     shading: ShadingModel::StandardPbr,
@@ -238,7 +239,7 @@ impl ProjectRenderEngine {
                 let matcap = m
                     .texture
                     .as_deref()
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 EvaluatedMaterial {
                     params: MaterialParams {
                         shading: ShadingModel::Matcap,
@@ -287,30 +288,45 @@ impl ProjectRenderEngine {
                 resolution, graph, ..
             } => {
                 let bake_res = (*resolution).clamp(32, 2048);
-                let mut h = fnv1a_hash64(b"node_material_v4");
+                let unwrapped = unwrap_node_material_graph(graph);
+                let gif_enabled = env.plugins.is_enabled("gif-support");
+                // Zoidium `node-material.js`: the bake clock counts local frames plus the
+                // clock offset preserved across cuts, in seconds.
+                let bake_time = (env.frame + env.cut[0]) / env.fps.max(1.0);
+                let animated =
+                    node_material_graph_is_animated(&unwrapped, env.project, gif_enabled);
+                let mut h = fnv1a_hash64(b"node_material_v5");
                 h = hash_u64(h, u64::from(bake_res));
                 h = hash_json_value(h, graph);
                 h = hash_node_material_referenced_assets(h, graph, env.project);
+                if animated {
+                    h = hash_u64(h, bake_time.to_bits());
+                }
                 if let Some(entry) = self.node_material_cache.get_mut(&h) {
                     self.cache_tick = self.cache_tick.wrapping_add(1);
                     entry.last_used = self.cache_tick;
                     return entry.eval.clone();
                 }
 
-                let unwrapped = unwrap_node_material_graph(graph);
                 let (sanitized_graph, direct_asset_slots, decoded_images) =
-                    prepare_node_material_graph_with_assets(&unwrapped, env.project);
+                    prepare_node_material_graph_with_assets(
+                        &unwrapped,
+                        env.project,
+                        bake_time,
+                        gif_enabled,
+                    );
 
                 let resolve_direct_tex =
                     |engine: &mut Self, slot_name: &str| -> Option<Arc<RenderTarget>> {
                         let asset_id = direct_asset_slots.get(slot_name)?;
-                        engine.ensure_image_asset_texture(env.project, asset_id, false)
+                        engine.ensure_material_image_texture(env.project, asset_id, false, env)
                     };
 
-                let eval = match zc_shader::node_graph::bake_node_material_with_images(
+                let eval = match zc_shader::node_graph::bake_node_material_with_images_at_time(
                     &sanitized_graph,
                     bake_res,
                     &decoded_images,
+                    bake_time,
                 ) {
                     Ok(baked) => {
                         let upload_baked = |engine: &mut Self,
@@ -358,6 +374,15 @@ impl ProjectRenderEngine {
                         } else {
                             MaterialBlend::Opaque
                         };
+                        // Zoidium `graph-runtime.js:fresnelSettings`: a Fresnel node wired to
+                        // the output's fresnel port drives the rim-tint uniforms and wins over
+                        // the channel controls.
+                        let (fr_enabled, fr_color, fr_power, fr_mix) =
+                            if let Some((fc, fp, fm)) = baked.fresnel_settings {
+                                (true, fc, fp.clamp(0.1, 32.0), fm.clamp(0.0, 1.0))
+                            } else {
+                                (false, [1.0, 1.0, 1.0], 4.0, 0.7)
+                            };
                         EvaluatedMaterial {
                             params: MaterialParams {
                                 shading: ShadingModel::StandardPbr,
@@ -389,6 +414,10 @@ impl ProjectRenderEngine {
                                 normal_scale: baked.normal_strength,
                                 blend,
                                 albedo_premultiplied: false,
+                                fresnel_enabled: fr_enabled,
+                                fresnel_color: fr_color,
+                                fresnel_power: fr_power,
+                                fresnel_mix_strength: fr_mix,
                                 ..Default::default()
                             },
                             albedo,
@@ -683,6 +712,26 @@ impl ProjectRenderEngine {
         }
     }
 
+    /// Resolves a project image asset texture for 3D material slots, honoring animated GIF
+    /// playback at the clip's media time when `gif-support` is enabled (Zoidium
+    /// `gif-support.js`: texture consumers are driven by `clip.properties.time`, which the
+    /// caller's `env.time` already holds in seconds).
+    pub(super) fn ensure_material_image_texture(
+        &mut self,
+        project: &Project,
+        asset_id: &str,
+        premultiply: bool,
+        env: &EvalEnv<'_>,
+    ) -> Option<Arc<RenderTarget>> {
+        if env.plugins.is_enabled("gif-support")
+            && let Some(gif_tex) =
+                self.ensure_gif_frame_texture(project, asset_id, env.time.max(0.0), premultiply)
+        {
+            return Some(gif_tex);
+        }
+        self.ensure_image_asset_texture(project, asset_id, premultiply)
+    }
+
     /// Resolves a texture reference to either a project image asset `(tex, false)` or a live
     /// timeline layer/track capture `(tex, true)` (premultiplied alpha).
     pub(super) fn resolve_material_texture(
@@ -700,7 +749,7 @@ impl ProjectRenderEngine {
                 .resolve_layer_source_texture(trimmed, stage, env)
                 .map(|t| (t, true));
         }
-        if let Some(tex) = self.ensure_image_asset_texture(env.project, trimmed, false) {
+        if let Some(tex) = self.ensure_material_image_texture(env.project, trimmed, false, env) {
             return Some((tex, false));
         }
         self.resolve_layer_source_texture(trimmed, stage, env)
@@ -980,6 +1029,161 @@ fn extract_material_layer_stage<'a>(
         .unwrap_or("effects-masks")
 }
 
+/// Reports whether a byte slice starts with a GIF87a/89a magic header.
+fn bytes_are_gif(bytes: &[u8]) -> bool {
+    bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a")
+}
+
+/// Decodes the animated GIF frame for `time_secs`, mirroring the browser/Zoidium delay rules
+/// (`< 20 ms` delays become 100 ms) and NETSCAPE2.0 loop counts used by the GPU GIF cache.
+fn decode_gif_frame_at_time(bytes: &[u8], time_secs: f64) -> Option<image::RgbaImage> {
+    let loop_count = parse_gif_loop_count(bytes);
+    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut frames: Vec<(image::RgbaImage, f64)> = Vec::new();
+    let mut acc_sec = 0.0_f64;
+    let mut total_bytes = 0_usize;
+    for frame_res in decoder.into_frames() {
+        let Ok(frame) = frame_res else { break };
+        let (num, den) = frame.delay().numer_denom_ms();
+        let ms = f64::from(num) / f64::from(den.max(1));
+        let dur = if ms < 20.0 { 0.1 } else { ms / 1000.0 };
+        acc_sec += dur;
+        let buf = frame.into_buffer();
+        total_bytes = total_bytes.saturating_add(buf.len());
+        frames.push((buf, acc_sec));
+        if frames.len() >= 512 || total_bytes >= 64 * 1024 * 1024 {
+            break;
+        }
+    }
+    if frames.is_empty() {
+        return None;
+    }
+    let total = acc_sec.max(1e-4);
+    let t_pos = time_secs.max(0.0);
+    let idx = if frames.len() <= 1 {
+        0
+    } else if let Some(max_repeats) = loop_count.filter(|&n| n > 0)
+        && t_pos >= total * f64::from(max_repeats + 1)
+    {
+        frames.len() - 1
+    } else {
+        let t_mod = t_pos % total;
+        frames
+            .iter()
+            .position(|(_, end)| t_mod < *end)
+            .unwrap_or(frames.len() - 1)
+    };
+    Some(frames.into_iter().nth(idx)?.0)
+}
+
+/// Zoidium `graph-runtime.js:isAnimated`: the material rebakes every frame when a procedural
+/// noise/fractal/voronoi node scrolls (`speedX` / `speedY` params or links into those ports)
+/// or an image node references a multi-frame-capable GIF asset.
+fn node_material_graph_is_animated(
+    graph: &serde_json::Value,
+    project: &Project,
+    gif_enabled: bool,
+) -> bool {
+    let Some(nodes) = graph.get("nodes").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    let mut speed_linked: HashSet<String> = HashSet::new();
+    for key in ["links", "edges", "connections"] {
+        if let Some(links) = graph.get(key).and_then(serde_json::Value::as_array) {
+            for l in links {
+                let Some(lo) = l.as_object() else { continue };
+                let to_port = lo
+                    .get("toPort")
+                    .or_else(|| lo.get("targetPort"))
+                    .or_else(|| lo.get("toSocket"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if to_port != "speedx" && to_port != "speedy" {
+                    continue;
+                }
+                if let Some(tid) = lo
+                    .get("to")
+                    .or_else(|| lo.get("toNode"))
+                    .or_else(|| lo.get("target"))
+                    .and_then(|v| {
+                        v.as_str()
+                            .map(str::to_owned)
+                            .or_else(|| v.as_i64().map(|x| x.to_string()))
+                    })
+                {
+                    speed_linked.insert(tid);
+                }
+            }
+        }
+    }
+    for n in nodes {
+        let Some(no) = n.as_object() else { continue };
+        let kind_low = no
+            .get("type")
+            .or_else(|| no.get("kind"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let id = no.get("id").and_then(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .or_else(|| v.as_i64().map(|x| x.to_string()))
+        });
+        if matches!(
+            kind_low.as_str(),
+            "noise" | "ridgedfractal" | "turbulence" | "marble" | "dirt" | "voronoi"
+        ) {
+            if id.as_ref().is_some_and(|i| speed_linked.contains(i)) {
+                return true;
+            }
+            let params = no.get("params").and_then(serde_json::Value::as_object);
+            if let Some(params) = params {
+                for key in ["speedX", "speedY", "speed_x", "speed_y"] {
+                    if params
+                        .get(key)
+                        .and_then(serde_json::Value::as_f64)
+                        .is_some_and(|v| v != 0.0)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        if gif_enabled
+            && matches!(
+                kind_low.as_str(),
+                "image" | "imagetexture" | "image_texture" | "texture" | "bitmap" | "assettexture"
+            )
+        {
+            let asset_id = no
+                .get("params")
+                .and_then(serde_json::Value::as_object)
+                .and_then(|m| {
+                    [
+                        "assetId", "asset_id", "asset", "image", "texture", "src", "media", "file",
+                        "url",
+                    ]
+                    .iter()
+                    .find_map(|k| {
+                        m.get(*k).and_then(|v| {
+                            v.as_str()
+                                .or_else(|| v.get("value").and_then(serde_json::Value::as_str))
+                        })
+                    })
+                });
+            if let Some(aid) = asset_id
+                && project.assets.get(aid).is_some_and(peek_gif_magic)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Unwraps `.pz`-imported `NodeMaterial` JSON wrappers (`{ properties: { graph: "<json>" } }`,
 /// `{ graph: ... }`, or stringified JSON) down to the inner `{ nodes, links }` graph object.
 pub(super) fn unwrap_node_material_graph(raw: &serde_json::Value) -> serde_json::Value {
@@ -1027,6 +1231,8 @@ pub(super) fn unwrap_node_material_graph(raw: &serde_json::Value) -> serde_json:
 pub(super) fn prepare_node_material_graph_with_assets(
     graph: &serde_json::Value,
     project: &Project,
+    time_secs: f64,
+    gif_enabled: bool,
 ) -> (
     serde_json::Value,
     HashMap<String, String>,
@@ -1258,10 +1464,20 @@ pub(super) fn prepare_node_material_graph_with_assets(
             .assets
             .get(asset_id)
             .and_then(|rec| rec.bytes.as_deref())
-            .and_then(|bytes| image::load_from_memory(bytes).ok())
+            .and_then(|bytes| {
+                if gif_enabled
+                    && bytes.len() >= 6
+                    && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a")
+                {
+                    decode_gif_frame_at_time(bytes, time_secs)
+                } else {
+                    image::load_from_memory(bytes)
+                        .ok()
+                        .map(|img| img.to_rgba8())
+                }
+            })
         {
-            let rgba = img.to_rgba8();
-            let entry = (rgba.width(), rgba.height(), rgba.into_raw());
+            let entry = (img.width(), img.height(), img.into_raw());
             if node_id != asset_id {
                 decoded_images.insert(node_id.clone(), entry.clone());
             }
@@ -1383,6 +1599,44 @@ pub(super) fn prepare_glsl_3d_material_source(frag_shader: &str) -> String {
     } else {
         format!("{prelude}{frag_shader}")
     }
+}
+
+/// Media time in seconds for a `Video` material, matching Zoidium
+/// `composite-video-materials.js:mediaTimeAfterWait`: the owning clip's `time` curve evaluated
+/// at the local frame counted from the end of the Start Offset wait. Linear clips extrapolate
+/// across frames removed by splits and trims, so the wait does not restart there; frames inside
+/// the wait clamp to the first media frame. Falls back to the plain clock when the owning clip
+/// cannot be resolved (nested compositions, detached tests).
+pub(super) fn video_material_media_time(
+    env: &EvalEnv<'_>,
+    start_offset: f64,
+    media_offset: f64,
+) -> f64 {
+    let fps = env.fps.max(1.0);
+    let wait_frame = env.frame - start_offset;
+    let media_offset_sec = media_offset / fps;
+    let clip = env.active_clip_id.and_then(|cid| {
+        env.sequence
+            .video_tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.id == cid)
+    });
+    if let Some(clip) = clip {
+        if let Some(t) = clip_time_across_cut(&clip.time_curve, wait_frame, clip.cut()) {
+            return (t + media_offset_sec).max(0.0);
+        }
+        let raw = eval_clip_time_curve_raw(&clip.time_curve, wait_frame, fps);
+        let time_env = EvalEnv {
+            frame: wait_frame,
+            time: raw,
+            active_property_id: Some(format!("prop:clip:{}:time", clip.id)),
+            ..env.clone()
+        };
+        let t = eval_clip_time_with_env(&clip.time_curve, &time_env);
+        return (t + media_offset_sec).max(0.0);
+    }
+    ((env.frame + env.cut[0] - start_offset + media_offset) / fps).max(0.0)
 }
 
 pub(super) fn apply_pbr_plus_surface_props(
@@ -1566,18 +1820,15 @@ pub(super) fn apply_pbr_plus_surface_props(
         }
     }
 
-    // Procedural Bump Noise
-    let bump_strength = eval_num(&["bumpStrength", "bump_strength", "bumpNoiseStrength"], 0.0);
-    if eval_flag(&["bumpNoise", "bump_noise", "bumpNoiseEnabled"], false)
-        || bump_strength.abs() > 1e-4
-    {
-        params.bump_noise_enabled = true;
-        params.bump_strength = if bump_strength.abs() > 1e-4 {
-            bump_strength
-        } else {
-            0.35
-        };
+    // Procedural Bump Noise (Zoidium `surface-material.js:updateBumpMap`): the Bump Noise
+    // toggle alone enables the effect; Bump Strength scales it verbatim (zero means no relief,
+    // so the shader path stays off) and Bump MIP Falloff controls distance fade-out.
+    if eval_flag(&["bumpNoise", "bump_noise", "bumpNoiseEnabled"], false) {
+        let bump_strength = eval_num(&["bumpStrength", "bump_strength", "bumpNoiseStrength"], 0.0);
+        params.bump_noise_enabled = bump_strength != 0.0;
+        params.bump_strength = bump_strength;
         params.bump_noise_scale = eval_num(&["bumpNoiseScale", "bump_noise_scale"], 4.0).max(0.05);
+        params.bump_mip_falloff = eval_flag(&["bumpMipFalloff", "bump_mip_falloff"], true);
     }
 
     // UV Projection (0 = UV, 1 = Spherical, 2 = Cylindrical, 3 = Cubic/Triplanar)

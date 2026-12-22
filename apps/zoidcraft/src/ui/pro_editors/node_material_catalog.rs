@@ -192,6 +192,26 @@ pub const MATERIAL_NODE_CATALOG: &[NodeTypeSpec] = &[
                 },
                 default_f64: 0.5,
             },
+            NodeParamSpec {
+                key: "speedX",
+                label: "Speed X",
+                kind: NodeParamKind::Float {
+                    min: -4.0,
+                    max: 4.0,
+                    step: 0.01,
+                },
+                default_f64: 0.0,
+            },
+            NodeParamSpec {
+                key: "speedY",
+                label: "Speed Y",
+                kind: NodeParamKind::Float {
+                    min: -4.0,
+                    max: 4.0,
+                    step: 0.01,
+                },
+                default_f64: 0.0,
+            },
         ],
     },
     NodeTypeSpec {
@@ -247,6 +267,26 @@ pub const MATERIAL_NODE_CATALOG: &[NodeTypeSpec] = &[
                     step: 0.02,
                 },
                 default_f64: 1.0,
+            },
+            NodeParamSpec {
+                key: "speedX",
+                label: "Speed X",
+                kind: NodeParamKind::Float {
+                    min: -4.0,
+                    max: 4.0,
+                    step: 0.01,
+                },
+                default_f64: 0.0,
+            },
+            NodeParamSpec {
+                key: "speedY",
+                label: "Speed Y",
+                kind: NodeParamKind::Float {
+                    min: -4.0,
+                    max: 4.0,
+                    step: 0.01,
+                },
+                default_f64: 0.0,
             },
         ],
     },
@@ -478,6 +518,26 @@ pub const MATERIAL_NODE_CATALOG: &[NodeTypeSpec] = &[
                 kind: NodeParamKind::Int { min: 1, max: 8 },
                 default_f64: 4.0,
             },
+            NodeParamSpec {
+                key: "speedX",
+                label: "Speed X",
+                kind: NodeParamKind::Float {
+                    min: -4.0,
+                    max: 4.0,
+                    step: 0.01,
+                },
+                default_f64: 0.0,
+            },
+            NodeParamSpec {
+                key: "speedY",
+                label: "Speed Y",
+                kind: NodeParamKind::Float {
+                    min: -4.0,
+                    max: 4.0,
+                    step: 0.01,
+                },
+                default_f64: 0.0,
+            },
         ],
     },
     NodeTypeSpec {
@@ -494,16 +554,38 @@ pub const MATERIAL_NODE_CATALOG: &[NodeTypeSpec] = &[
             label: "Factor",
             data_type: PortDataType::Float,
         }],
-        params: &[NodeParamSpec {
-            key: "scale",
-            label: "Scale",
-            kind: NodeParamKind::Float {
-                min: 0.5,
-                max: 32.0,
-                step: 0.2,
+        params: &[
+            NodeParamSpec {
+                key: "scale",
+                label: "Scale",
+                kind: NodeParamKind::Float {
+                    min: 0.5,
+                    max: 32.0,
+                    step: 0.2,
+                },
+                default_f64: 5.0,
             },
-            default_f64: 5.0,
-        }],
+            NodeParamSpec {
+                key: "speedX",
+                label: "Speed X",
+                kind: NodeParamKind::Float {
+                    min: -4.0,
+                    max: 4.0,
+                    step: 0.01,
+                },
+                default_f64: 0.0,
+            },
+            NodeParamSpec {
+                key: "speedY",
+                label: "Speed Y",
+                kind: NodeParamKind::Float {
+                    min: -4.0,
+                    max: 4.0,
+                    step: 0.01,
+                },
+                default_f64: 0.0,
+            },
+        ],
     },
     NodeTypeSpec {
         kind: "whiteNoise",

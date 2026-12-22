@@ -466,3 +466,179 @@ fn node_material_bake_tracks_fractal_lattice_and_output_rgba8_maps() {
     assert_eq!(tracker_out.peak_bytes(), combined_peak);
     assert_eq!(tracker_out.live_bytes(), 0);
 }
+
+#[test]
+fn fresnel_node_wired_to_output_port_produces_uniform_settings() {
+    // Zoidium `graph-runtime.js`: a Fresnel node wired into the output node's `fresnel`
+    // port contributes shader uniform settings (color/power/mix), not a pixel map.
+    let graph = json!({
+        "nodes": [
+            { "id": "f", "type": "fresnel", "params": { "color": [0.2, 0.5, 1.0], "power": 4.0, "mix": 0.7 } },
+            { "id": "out", "type": "pbrOutput" }
+        ],
+        "links": [
+            { "from": "f", "fromPort": "out", "to": "out", "toPort": "fresnel" }
+        ]
+    });
+    let maps = bake_node_material_maps(&graph, 32).expect("fresnel bake must succeed");
+    let (color, power, mix) = maps
+        .fresnel_settings
+        .expect("fresnel settings must be extracted for shader uniforms");
+    assert!(
+        (power - 4.0).abs() < 1e-6,
+        "power must come from the fresnel node params, got {power}"
+    );
+    assert!(
+        (mix - 0.7).abs() < 1e-6,
+        "mix must come from the fresnel node params, got {mix}"
+    );
+    assert!(
+        (color[0] - 0.2).abs() < 1e-3
+            && (color[1] - 0.5).abs() < 1e-3
+            && (color[2] - 1.0).abs() < 1e-3,
+        "fresnel color must match node params, got {color:?}"
+    );
+
+    // A graph whose fresnel node is NOT wired to the output must yield no settings.
+    let unwired = json!({
+        "nodes": [
+            { "id": "f", "type": "fresnel", "params": { "power": 4.0 } },
+            { "id": "col", "type": "color", "params": { "color": [1.0, 0.0, 0.0] } },
+            { "id": "out", "type": "pbrOutput" }
+        ],
+        "links": [
+            { "from": "col", "fromPort": "out", "to": "out", "toPort": "color" }
+        ]
+    });
+    let maps = bake_node_material_maps(&unwired, 32).expect("unwired bake must succeed");
+    assert!(
+        maps.fresnel_settings.is_none(),
+        "disconnected fresnel node must not produce uniform settings"
+    );
+}
+
+#[test]
+fn speed_offsets_make_fractal_bakes_time_dependent() {
+    // Zoidium `surface-props.js`/bake clock: speedX/speedY scroll the noise domain over time,
+    // so the same graph baked at different times must produce different pixels.
+    let graph = json!({
+        "nodes": [
+            { "id": "n", "type": "noise", "params": { "scale": 6, "octaves": 3, "seed": 9, "speedX": 0.8, "speedY": 0.5 } },
+            { "id": "out", "type": "pbrOutput" }
+        ],
+        "links": [
+            { "from": "n", "fromPort": "out", "to": "out", "toPort": "color" }
+        ]
+    });
+    let at_t0 =
+        bake_node_material_with_images_at_time(&graph, 32, &std::collections::BTreeMap::new(), 0.0)
+            .expect("bake at t=0");
+    let at_t1 =
+        bake_node_material_with_images_at_time(&graph, 32, &std::collections::BTreeMap::new(), 1.0)
+            .expect("bake at t=1");
+    let c0 = at_t0.color.as_ref().expect("color at t0");
+    let c1 = at_t1.color.as_ref().expect("color at t1");
+    assert_ne!(
+        c0.rgba8, c1.rgba8,
+        "speedX/speedY must scroll the noise domain over time"
+    );
+
+    // Without speed parameters the bake must be time-invariant (static bake caching stays valid).
+    let static_graph = json!({
+        "nodes": [
+            { "id": "n", "type": "noise", "params": { "scale": 6, "octaves": 3, "seed": 9 } },
+            { "id": "out", "type": "pbrOutput" }
+        ],
+        "links": [
+            { "from": "n", "fromPort": "out", "to": "out", "toPort": "color" }
+        ]
+    });
+    let s0 = bake_node_material_with_images_at_time(
+        &static_graph,
+        32,
+        &std::collections::BTreeMap::new(),
+        0.0,
+    )
+    .expect("static bake at t=0");
+    let s1 = bake_node_material_with_images_at_time(
+        &static_graph,
+        32,
+        &std::collections::BTreeMap::new(),
+        1.0,
+    )
+    .expect("static bake at t=1");
+    assert_eq!(
+        s0.color.as_ref().unwrap().rgba8,
+        s1.color.as_ref().unwrap().rgba8,
+        "noise without speed params must not depend on bake time"
+    );
+}
+
+#[test]
+fn bump_node_distance_is_independent_of_strength() {
+    // Zoidium `graph-catalogue.js` Bump: strength and distance are separate parameters;
+    // distance alone must modulate the output even when strength is zero in CM3 serialized
+    // projects that rely on distance only. And zero distance must flatten the output.
+    let make = |strength: f64, distance: f64| {
+        json!({
+            "nodes": [
+                { "id": "n", "type": "noise", "params": { "scale": 6, "seed": 4 } },
+                { "id": "b", "type": "bump", "params": { "strength": strength, "distance": distance } },
+                { "id": "out", "type": "pbrOutput" }
+            ],
+            "links": [
+                { "from": "n", "fromPort": "out", "to": "b", "toPort": "height" },
+                { "from": "b", "fromPort": "normal", "to": "out", "toPort": "normal" }
+            ]
+        })
+    };
+    let far = bake_node_material_maps(&make(1.0, 0.5), 32).expect("far bake");
+    let near = bake_node_material_maps(&make(1.0, 0.05), 32).expect("near bake");
+    assert_ne!(
+        far.normal.as_ref().unwrap().rgba8,
+        near.normal.as_ref().unwrap().rgba8,
+        "distance must modulate the bump normal independently of strength"
+    );
+
+    let flat = bake_node_material_maps(&make(1.0, 0.0), 32).expect("flat bake");
+    let normal = flat.normal.as_ref().expect("normal present");
+    assert!(
+        normal
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| { px[0].abs_diff(128) <= 1 && px[1].abs_diff(128) <= 1 && px[2] >= 254 }),
+        "zero distance must flatten the bump normal to the neutral tangent normal"
+    );
+}
+
+#[test]
+fn bump_node_blends_incoming_normal_input() {
+    // A normal map fed into the bump node's `normal` socket must tilt the base normal even
+    // when no height is wired, instead of being ignored.
+    let graph = json!({
+        "nodes": [
+            { "id": "nm", "type": "color", "params": { "color": [1.0, 0.5, 1.0] } },
+            { "id": "b", "type": "bump", "params": { "strength": 1.0, "distance": 0.2 } },
+            { "id": "out", "type": "pbrOutput" }
+        ],
+        "links": [
+            { "from": "nm", "fromPort": "out", "to": "b", "toPort": "normal" },
+            { "from": "b", "fromPort": "normal", "to": "out", "toPort": "normal" }
+        ]
+    });
+    // Without a height input the bump output must equal the (normalized) incoming normal,
+    // not the neutral flat normal — proving the normal socket is consumed.
+    let baked = bake_node_material_maps(&graph, 32).expect("normal-input bake");
+    let normal = baked.normal.as_ref().expect("normal wired");
+    assert!(
+        normal
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| { px[0].abs_diff(128) > 2 || px[1].abs_diff(128) > 2 }),
+        "bump node must blend the incoming normal instead of ignoring the normal socket"
+    );
+}

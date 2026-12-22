@@ -1143,6 +1143,22 @@ pub(super) fn show_material_slot_inspector(
                             theme,
                             actions,
                         );
+                        show_session_option_prop_ex(
+                            ui,
+                            session,
+                            obj_id,
+                            &k("bumpMipFalloff"),
+                            "MIP falloff",
+                            &["off", "on"],
+                            1,
+                            false,
+                            local_frame,
+                            clip_start,
+                            viewport_rect,
+                            state,
+                            theme,
+                            actions,
+                        );
                     },
                 );
                 cm3_collapsible_section(

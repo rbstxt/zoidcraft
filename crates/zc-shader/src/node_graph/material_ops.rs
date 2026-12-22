@@ -411,6 +411,10 @@ pub(super) struct FractalParams {
     pub(super) contrast: f64,
     pub(super) roughness: f64,
     pub(super) transform: u8,
+    /// Lattice-coordinate scroll offsets (`speedX * time`, `speedY * time` in Zoidium),
+    /// added to the noise cell coordinates so procedural patterns drift over time.
+    pub(super) offset_x: f64,
+    pub(super) offset_y: f64,
 }
 
 /// Periodic multi-octave fractal lattice noise matching Zoidium `graph-buffers.js:fractalBuffer`.
@@ -455,8 +459,8 @@ pub(super) fn eval_fractal_buffer(
             for x in 0..size {
                 let px = x + y * size;
                 let (u, v) = coords_at(uv, px, size, x, y);
-                let gx = u * (cells_x as f64);
-                let gy = v * (cells_y as f64);
+                let gx = u * (cells_x as f64) + fp.offset_x;
+                let gy = v * (cells_y as f64) + fp.offset_y;
                 let x0 = gx.floor() as i64;
                 let y0 = gy.floor() as i64;
                 let fx = gx - (x0 as f64);
@@ -523,6 +527,8 @@ pub(super) fn eval_voronoi_buffers(
     params: &BTreeMap<String, Value>,
     uv: Option<&MatBuf>,
     tracker: &Arc<BakeMemoryTracker>,
+    offset_x: f64,
+    offset_y: f64,
 ) -> Result<(MatBuf, MatBuf, MatBuf), String> {
     let scale = param_f64(params, &["scale"], 5.0).clamp(0.01, 64.0);
     let randomness = param_f64(params, &["randomness", "jitter"], 1.0).clamp(0.0, 1.0);
@@ -551,8 +557,8 @@ pub(super) fn eval_voronoi_buffers(
         for x in 0..size {
             let p = x + y * size;
             let (uu, vv) = coords_at(uv, p, size, x, y);
-            let u = uu * scale;
-            let v = vv * scale;
+            let u = uu * scale + offset_x;
+            let v = vv * scale + offset_y;
             let cx = u.floor() as i32;
             let cy = v.floor() as i32;
 
@@ -646,8 +652,8 @@ pub(super) fn eval_voronoi_buffers(
             color_out.data[idx + 2] = proc_hash(near_gx, near_gy, seed.wrapping_add(605)) as f32;
             color_out.data[idx + 3] = 1.0;
 
-            pos_out.data[idx] = (near_px / scale).clamp(0.0, 1.0) as f32;
-            pos_out.data[idx + 1] = (near_py / scale).clamp(0.0, 1.0) as f32;
+            pos_out.data[idx] = ((near_px - offset_x) / scale).clamp(0.0, 1.0) as f32;
+            pos_out.data[idx + 1] = ((near_py - offset_y) / scale).clamp(0.0, 1.0) as f32;
             pos_out.data[idx + 2] = 0.0;
             pos_out.data[idx + 3] = 1.0;
         }
