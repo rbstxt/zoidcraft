@@ -24,7 +24,7 @@ node --input-type=module -e '
 npm --prefix web ci --no-audit --no-fund
 node web/bundle.mjs "$staging/vendor"
 cp web/zc_web_runtime.js web/_headers "$staging/"
-cp packaging/icons/zoidcraft-256.png "$staging/icons/"
+cp packaging/icons/zoidcraft-32.png packaging/icons/zoidcraft-256.png "$staging/icons/"
 cp THIRD_PARTY_LICENSES.md "$staging/"
 # Editor fonts the wasm build fetches on demand (Source Code Pro and Geist Mono are embedded).
 mkdir -p "$staging/fonts"
