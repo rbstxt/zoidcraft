@@ -223,6 +223,7 @@ impl UiTourHarness {
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
+                multiview_mask: None,
                 occlusion_query_set: None,
             });
             let mut render_pass = render_pass.forget_lifetime();

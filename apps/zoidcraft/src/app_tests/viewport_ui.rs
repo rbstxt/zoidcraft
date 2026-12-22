@@ -1,6 +1,6 @@
 //! viewport ui tests.
 
-use super::practical_intro::build_practical_intro_session;
+use super::practical_intro::{PracticalIntroScene, build_practical_intro_session};
 use super::*;
 
 #[test]
