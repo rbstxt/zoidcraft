@@ -198,7 +198,7 @@ fn imported_effect_and_group_preset_insert_editable_and_undo_in_one_step() {
     );
     let grp_id = add_grp["effect_id"].as_str().unwrap().to_owned();
     let grp = session.document().find_effect(&grp_id).unwrap();
-    assert_eq!(grp.kind, "effectgroup");
+    assert_eq!(grp.kind, "group");
     assert_eq!(grp.name, "Tint & Blur Stack");
     assert_eq!(grp.properties["MasterMix"].default_value, json!(0.6));
 
@@ -337,7 +337,7 @@ fn project_with_imported_pack_effects_round_trips_without_pack_installed() {
     assert_eq!(meta["type"]["zoidiumShader"]["kind"], json!("slider"));
 
     // Group preset still carries its children and shader untouched.
-    assert_eq!(effects[1].kind, "effectgroup");
+    assert_eq!(effects[1].kind, "group");
     assert_eq!(
         effects[1].pack_plugin_id.as_deref(),
         Some("studio-test-pack")

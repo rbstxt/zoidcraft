@@ -2497,6 +2497,10 @@ impl ZoidCraftApp {
     }
 
     pub(crate) fn visible_missing_required_plugins(&mut self) -> Vec<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.shader_packs.pending_startup_scan.is_some() {
+            return Vec::new();
+        }
         let rev = self.session.revision();
         if self.cached_missing_plugins_revision != Some(rev) {
             self.cached_missing_plugins = collect_disabled_required_plugins(&self.session);

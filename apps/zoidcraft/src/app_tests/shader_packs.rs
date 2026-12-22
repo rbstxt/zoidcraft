@@ -1,5 +1,8 @@
 use super::*;
-use crate::ui::panels::build_effect_picker_items;
+use crate::ui::panels::{
+    build_effect_picker_items, cached_effect_picker_items, decode_pack_thumbnail_rgba,
+    resolve_effect_picker_thumbnail_budgeted,
+};
 
 const CLEAN_GAIN_GLSL: &str = r#"
 precision highp float;
@@ -253,6 +256,301 @@ fn drop_classification_recognizes_pack_zips_and_manifest_folders() {
         classify_dropped_path(&tmp.join("bundle.zip")),
         DroppedFileKind::EffectPack
     );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn broken_and_disconnected_lazy_pack_does_not_retry_until_toggled_reimported_or_removed() {
+    let tmp = unique_test_dir("pack_failed_lazy");
+    let broken_dir = tmp.join("broken-pack");
+    fs::create_dir_all(&broken_dir).unwrap();
+    let summary = zc_plugin::InstalledPackSummary {
+        descriptor: zc_plugin::PluginDescriptor {
+            id: "broken-pack".to_owned(),
+            name: "Broken Pack".to_owned(),
+            author: "Tester".to_owned(),
+            version: "1.0.0".to_owned(),
+            category: zc_plugin::PluginCategory::Adjustment,
+            kind: zc_plugin::PluginKind::ShaderPack,
+            tagline: "Broken".to_owned(),
+            description: String::new(),
+            default_enabled: true,
+            always_enabled: false,
+            visible: true,
+            warning: None,
+            accent_color: [120, 140, 160],
+            features: vec!["shader-pack".to_owned()],
+        },
+        pack_category: "BROKEN".to_owned(),
+        effect_count: 1,
+        group_count: 0,
+        skipped_count: 0,
+        source_dir: Some(broken_dir),
+    };
+
+    let mut app = make_headless_app_for_test();
+    app.shader_packs.packs_dir = tmp.clone();
+    app.session
+        .plugins
+        .register_installed_pack_summary(summary, true)
+        .expect("register summary");
+
+    let ctx = egui::Context::default();
+
+    // 1. Simulate lazy load returning Err -> recorded as failed, never respawns.
+    let (tx, rx) = mpsc::channel();
+    tx.send(Err("missing manifest.json".to_owned())).unwrap();
+    app.shader_packs
+        .pending_lazy_loads
+        .insert("broken-pack".to_owned(), rx);
+    app.workspace.panels.add_effect_open = true;
+    app.poll_shader_pack_workers(&ctx);
+
+    assert!(app.shader_packs.failed_lazy_loads.contains("broken-pack"));
+    assert!(
+        app.shader_packs.pending_lazy_loads.is_empty(),
+        "failed lazy pack must not respawn another worker thread on the next poll"
+    );
+    app.poll_shader_pack_workers(&ctx);
+    assert!(app.shader_packs.pending_lazy_loads.is_empty());
+
+    // 2. Switching the pack off and back on clears the failure latch so it retries once.
+    app.session
+        .plugins
+        .disable("broken-pack", &BTreeSet::new())
+        .expect("disable broken-pack");
+    app.poll_shader_pack_workers(&ctx);
+    assert!(!app.shader_packs.failed_lazy_loads.contains("broken-pack"));
+
+    // 3. Simulate worker disconnecting unexpectedly -> also latched without retrying.
+    app.session
+        .plugins
+        .enable("broken-pack")
+        .expect("re-enable broken-pack");
+    let (disc_tx, disc_rx) = mpsc::channel();
+    drop(disc_tx);
+    app.shader_packs
+        .pending_lazy_loads
+        .insert("broken-pack".to_owned(), disc_rx);
+    app.poll_shader_pack_workers(&ctx);
+    assert!(app.shader_packs.failed_lazy_loads.contains("broken-pack"));
+    assert!(app.shader_packs.pending_lazy_loads.is_empty());
+
+    // 4. Removing the pack clears the failure latch cleanly.
+    app.handle_remove_effect_pack("broken-pack");
+    assert!(!app.shader_packs.failed_lazy_loads.contains("broken-pack"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn pending_startup_scan_preserves_saved_enabled_packs_and_hides_missing_banner() {
+    let tmp = unique_test_dir("pack_startup_race");
+    let prefs_path = tmp.join("preferences.json");
+    let packs_dir = tmp.join("packs");
+    fs::create_dir_all(&packs_dir).unwrap();
+
+    let mut app = make_headless_app_for_test();
+    app.shader_packs.packs_dir = packs_dir.clone();
+    app.preferences_path = Some(prefs_path.clone());
+    app.shader_packs.has_saved_preferences = true;
+    app.shader_packs
+        .saved_enabled_plugins
+        .insert("my-saved-pack".to_owned());
+
+    // Simulate an in-flight startup scan that hasn't delivered yet.
+    let (_tx, rx) = mpsc::channel::<Vec<zc_plugin::InstalledPackSummary>>();
+    app.shader_packs.pending_startup_scan = Some(rx);
+    app.session
+        .project
+        .plugin_requirements
+        .insert("my-saved-pack".to_owned());
+    app.cached_missing_plugins_revision = None;
+
+    // Missing-plugin banner stays hidden while the startup scan is still pending.
+    assert!(
+        app.visible_missing_required_plugins().is_empty(),
+        "missing-plugin banner must wait until startup pack scan finishes"
+    );
+
+    // Saving preferences before startup scan finishes must preserve unknown saved pack IDs.
+    app.save_user_preferences(true);
+    let reloaded = UserPreferences::load(&prefs_path).expect("reload saved preferences");
+    assert!(
+        reloaded
+            .enabled_plugins
+            .iter()
+            .any(|id| id == "my-saved-pack"),
+        "early preference save must preserve saved enabled pack IDs before startup scan completes"
+    );
+
+    // Once the real startup scan completes against the empty packs folder, missing banner shows.
+    app.spawn_startup_shader_pack_scan();
+    let ctx = egui::Context::default();
+    for _ in 0..50 {
+        app.poll_shader_pack_workers(&ctx);
+        if app.shader_packs.pending_startup_scan.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(app.shader_packs.pending_startup_scan.is_none());
+    assert!(
+        app.visible_missing_required_plugins()
+            .contains(&"my-saved-pack".to_owned()),
+        "missing pack must surface once startup scan completes"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn thumbnail_decoding_enforces_image_limits_caches_failures_and_budgets_per_frame() {
+    // 1. Valid 2x2 PNG decodes cleanly.
+    let mut valid_png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut valid_png, 2, 2);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        writer.write_image_data(&[255u8; 2 * 2 * 4]).unwrap();
+    }
+    let decoded = decode_pack_thumbnail_rgba(&valid_png).expect("valid PNG must decode");
+    assert_eq!((decoded.0, decoded.1), (2, 2));
+
+    // 2. Oversized dimensions (5000x5000 in valid-CRC PNG IHDR) are rejected by image::Limits without OOM.
+    let mut oversized_png = valid_png.clone();
+    // IHDR chunk: length[8..12], type "IHDR"[12..16], width[16..20], height[20..24], ..., crc[29..33].
+    oversized_png[16..20].copy_from_slice(&5000u32.to_be_bytes());
+    oversized_png[20..24].copy_from_slice(&5000u32.to_be_bytes());
+    let mut crc = 0xffff_ffffu32;
+    for &byte in &oversized_png[12..29] {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    oversized_png[29..33].copy_from_slice(&(!crc).to_be_bytes());
+    assert!(
+        decode_pack_thumbnail_rgba(&oversized_png).is_none(),
+        "oversized PNG exceeding 4096x4096 must be rejected by image::Limits"
+    );
+
+    // 3. Per-frame decode budget caps at 2 images per frame, requests repaint, and caches failures.
+    let tmp = unique_test_dir("pack_thumb_budget");
+    let manifest = serde_json::to_vec(&json!({
+        "schemaVersion": 1,
+        "id": "thumb-pack",
+        "name": "Thumb Pack",
+        "author": "Tester",
+        "version": "1.0.0",
+        "effects": [
+            { "id": "fx1", "name": "FX 1", "shader": "shaders/g.glsl" },
+            { "id": "fx2", "name": "FX 2", "shader": "shaders/g.glsl" },
+            { "id": "fx3", "name": "FX 3", "shader": "shaders/g.glsl" },
+            { "id": "fx4", "name": "FX 4", "shader": "shaders/g.glsl" }
+        ]
+    }))
+    .unwrap();
+    // Make fx2 have a PNG magic header with corrupt payload so it enters the decode path and fails.
+    let corrupt_png = b"\x89PNG\r\n\x1a\nnot-a-valid-png-body";
+    let zip = zc_plugin::write_zip_entries(
+        &[
+            ("manifest.json", &manifest),
+            ("shaders/g.glsl", CLEAN_GAIN_GLSL.as_bytes()),
+            ("thumbnails/fx1.png", &valid_png),
+            ("thumbnails/fx2.png", corrupt_png),
+            ("thumbnails/fx3.png", &valid_png),
+            ("thumbnails/fx4.png", &valid_png),
+        ],
+        true,
+    );
+
+    let mut app = make_headless_app_for_test();
+    app.shader_packs.packs_dir = tmp.join("packs");
+    app.import_shader_pack_from_zip_bytes(&zip, "thumb-pack.zip");
+
+    let ctx = egui::Context::default();
+    let mut cache = HashMap::new();
+    let mut decoded_this_frame = 0usize;
+    let mut needs_repaint = false;
+
+    let t1 = resolve_effect_picker_thumbnail_budgeted(
+        &ctx,
+        &app.session,
+        &mut cache,
+        "zoidcraft:thumb-pack/fx1",
+        &mut decoded_this_frame,
+        &mut needs_repaint,
+    );
+    let t2 = resolve_effect_picker_thumbnail_budgeted(
+        &ctx,
+        &app.session,
+        &mut cache,
+        "zoidcraft:thumb-pack/fx2",
+        &mut decoded_this_frame,
+        &mut needs_repaint,
+    );
+    let t3 = resolve_effect_picker_thumbnail_budgeted(
+        &ctx,
+        &app.session,
+        &mut cache,
+        "zoidcraft:thumb-pack/fx3",
+        &mut decoded_this_frame,
+        &mut needs_repaint,
+    );
+    assert!(t1.is_some());
+    assert!(t2.is_none());
+    assert!(
+        matches!(cache.get("zoidcraft:thumb-pack/fx2"), Some(None)),
+        "failed thumbnail decode must be cached as None"
+    );
+    assert!(
+        t3.is_none(),
+        "3rd uncached thumbnail must defer to next frame"
+    );
+    assert_eq!(decoded_this_frame, 2);
+    assert!(needs_repaint);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn effect_picker_items_cache_reuses_arc_until_plugin_revision_changes() {
+    let tmp = unique_test_dir("pack_picker_cache");
+    let mut app = make_headless_app_for_test();
+    app.shader_packs.packs_dir = tmp.join("packs");
+
+    let first = cached_effect_picker_items(&app.session, &mut app.workspace.panels);
+    let second = cached_effect_picker_items(&app.session, &mut app.workspace.panels);
+    assert!(
+        Arc::ptr_eq(&first, &second),
+        "unchanged plugin revision must reuse cached picker items without reallocating"
+    );
+
+    let manifest = serde_json::to_vec(&json!({
+        "schemaVersion": 1,
+        "id": "cache-pack",
+        "name": "Cache Pack",
+        "author": "Tester",
+        "version": "1.0.0",
+        "effects": [{ "id": "gain", "name": "Gain", "shader": "shaders/g.glsl" }]
+    }))
+    .unwrap();
+    let zip = zc_plugin::write_zip_entries(
+        &[
+            ("manifest.json", &manifest),
+            ("shaders/g.glsl", CLEAN_GAIN_GLSL.as_bytes()),
+        ],
+        true,
+    );
+    app.import_shader_pack_from_zip_bytes(&zip, "cache-pack.zip");
+
+    let third = cached_effect_picker_items(&app.session, &mut app.workspace.panels);
+    assert!(!Arc::ptr_eq(&second, &third));
+    assert!(third.iter().any(|it| it.id == "zoidcraft:cache-pack/gain"));
 
     let _ = fs::remove_dir_all(&tmp);
 }

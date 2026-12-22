@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::Value;
 use thiserror::Error;
@@ -86,8 +87,9 @@ pub struct PluginRegistry {
     enabled_builtins: u64,
     optional_enabled_count: usize,
     configs: BTreeMap<String, Value>,
-    imported_packs: BTreeMap<String, InstalledShaderPack>,
+    imported_packs: BTreeMap<String, Arc<InstalledShaderPack>>,
     installed_pack_summaries: BTreeMap<String, InstalledPackSummary>,
+    revision: u64,
 }
 
 impl Default for PluginRegistry {
@@ -121,7 +123,19 @@ impl PluginRegistry {
             configs: BTreeMap::new(),
             imported_packs: BTreeMap::new(),
             installed_pack_summaries: BTreeMap::new(),
+            revision: 0,
         }
+    }
+
+    /// Monotonic revision counter bumped whenever plugins are enabled, disabled,
+    /// registered, installed, updated, or removed.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
     }
 
     fn insert_enabled(&mut self, id: String, always_enabled: bool) {
@@ -133,6 +147,7 @@ impl PluginRegistry {
             if !always_enabled {
                 self.optional_enabled_count += 1;
             }
+            self.bump_revision();
         }
     }
 
@@ -144,6 +159,7 @@ impl PluginRegistry {
             if !always_enabled {
                 self.optional_enabled_count = self.optional_enabled_count.saturating_sub(1);
             }
+            self.bump_revision();
         }
     }
 
@@ -157,6 +173,7 @@ impl PluginRegistry {
         let always_enabled = descriptor.always_enabled;
         self.order.push(id.clone());
         self.descriptors.insert(id.clone(), descriptor);
+        self.bump_revision();
         if should_enable {
             self.insert_enabled(id, always_enabled);
         }
@@ -252,6 +269,7 @@ impl PluginRegistry {
         });
         self.enabled_builtins = next_builtins;
         self.optional_enabled_count = 0;
+        self.bump_revision();
     }
 
     /// Disables every optional plugin only if none of them are referenced by `active_project_deps`.
@@ -285,6 +303,7 @@ impl PluginRegistry {
         for (id, always_enabled) in to_enable {
             self.insert_enabled(id, always_enabled);
         }
+        self.bump_revision();
     }
 
     /// Returns `true` when zero optional plugins are enabled (only `always_enabled` plugins
@@ -362,6 +381,7 @@ impl PluginRegistry {
         self.descriptors
             .insert(id.clone(), summary.descriptor.clone());
         self.installed_pack_summaries.insert(id.clone(), summary);
+        self.bump_revision();
         if is_new && enable_if_new {
             self.insert_enabled(id, false);
         }
@@ -387,7 +407,8 @@ impl PluginRegistry {
         self.descriptors.insert(id.clone(), pack.descriptor.clone());
         self.installed_pack_summaries
             .insert(id.clone(), pack.summary());
-        self.imported_packs.insert(id.clone(), pack);
+        self.imported_packs.insert(id.clone(), Arc::new(pack));
+        self.bump_revision();
         if enable_now {
             self.insert_enabled(id, false);
         }
@@ -410,6 +431,7 @@ impl PluginRegistry {
             self.order.retain(|item| item != id);
             self.configs.remove(id);
         }
+        self.bump_revision();
         Ok(true)
     }
 
@@ -422,6 +444,12 @@ impl PluginRegistry {
     /// Returns the fully loaded imported shader pack for `id`, if loaded.
     #[must_use]
     pub fn imported_pack(&self, id: &str) -> Option<&InstalledShaderPack> {
+        self.imported_packs.get(id).map(Arc::as_ref)
+    }
+
+    /// Returns the shared `Arc` handle to the loaded imported shader pack for `id`, if loaded.
+    #[must_use]
+    pub fn imported_pack_arc(&self, id: &str) -> Option<&Arc<InstalledShaderPack>> {
         self.imported_packs.get(id)
     }
 
@@ -580,6 +608,7 @@ impl PluginRegistry {
             .filter(|(id, _)| self.descriptors.contains_key(*id))
             .map(|(id, val)| (id.clone(), val.clone()))
             .collect();
+        self.bump_revision();
     }
 }
 
@@ -935,5 +964,54 @@ mod tests {
         // Vanilla CM3 mode disables all shader packs.
         reg.disable_all_optional();
         assert!(reg.enabled_shader_pack_effects().is_empty());
+    }
+
+    #[test]
+    fn cloned_registry_shares_imported_pack_arc_and_tracks_revision() {
+        let mut reg = PluginRegistry::new();
+        let rev0 = reg.revision();
+        let pack = InstalledShaderPack {
+            descriptor: PluginDescriptor {
+                id: "shared-pack".to_owned(),
+                name: "Shared Pack".to_owned(),
+                author: "Tester".to_owned(),
+                version: "1.0.0".to_owned(),
+                category: PluginCategory::Adjustment,
+                kind: PluginKind::ShaderPack,
+                tagline: "Shared".to_owned(),
+                description: String::new(),
+                default_enabled: true,
+                always_enabled: false,
+                visible: true,
+                warning: None,
+                accent_color: [100, 150, 200],
+                features: vec!["shader-pack".to_owned()],
+            },
+            pack_category: "SHARED".to_owned(),
+            effects: Vec::new(),
+            groups: Vec::new(),
+            skipped: Vec::new(),
+            source_dir: None,
+        };
+        reg.install_shader_pack(pack, true).expect("install pack");
+        let rev1 = reg.revision();
+        assert!(rev1 > rev0);
+
+        let cloned = reg.clone();
+        assert!(
+            Arc::ptr_eq(
+                reg.imported_pack_arc("shared-pack").expect("orig arc"),
+                cloned.imported_pack_arc("shared-pack").expect("cloned arc"),
+            ),
+            "cloning PluginRegistry must share imported shader packs by Arc without deep copy"
+        );
+
+        let no_deps = BTreeSet::new();
+        reg.disable("shared-pack", &no_deps).expect("disable pack");
+        let rev2 = reg.revision();
+        assert!(rev2 > rev1);
+        reg.remove_imported_shader_pack("shared-pack")
+            .expect("remove pack");
+        assert!(reg.revision() > rev2);
     }
 }

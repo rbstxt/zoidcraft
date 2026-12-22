@@ -169,33 +169,73 @@ pub(crate) fn build_effect_picker_items(session: &Session) -> Vec<FuzzyItem> {
     items
 }
 
-fn resolve_effect_picker_thumbnail(
-    ctx: &egui::Context,
+const MAX_THUMBNAILS_DECODED_PER_FRAME: usize = 2;
+const MAX_THUMBNAIL_IMAGE_DIM: u32 = 4096;
+const MAX_THUMBNAIL_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+
+pub(crate) fn cached_effect_picker_items(
     session: &Session,
-    cache: &mut std::collections::HashMap<String, Option<egui::TextureHandle>>,
-    item_id: &str,
-) -> Option<egui::TextureId> {
-    if let Some(cached) = cache.get(item_id) {
-        return cached.as_ref().map(egui::TextureHandle::id);
+    state: &mut PanelsState,
+) -> std::sync::Arc<[FuzzyItem]> {
+    let rev = session.plugins.revision();
+    if let Some((cached_rev, ref items)) = state.cached_effect_picker_items
+        && cached_rev == rev
+    {
+        return std::sync::Arc::clone(items);
     }
-    let thumb_bytes = session
+    let built: std::sync::Arc<[FuzzyItem]> =
+        std::sync::Arc::from(build_effect_picker_items(session));
+    state.cached_effect_picker_items = Some((rev, std::sync::Arc::clone(&built)));
+    built
+}
+
+fn pack_thumbnail_bytes<'a>(session: &'a Session, item_id: &str) -> Option<&'a [u8]> {
+    session
         .plugins
         .find_imported_effect(item_id)
-        .and_then(|fx| fx.thumbnail_bytes.as_ref())
+        .and_then(|fx| fx.thumbnail_bytes.as_deref())
         .or_else(|| {
             session
                 .plugins
                 .find_imported_group(item_id)
-                .and_then(|grp| grp.thumbnail_bytes.as_ref())
-        });
-    let Some(bytes) = thumb_bytes else {
+                .and_then(|grp| grp.thumbnail_bytes.as_deref())
+        })
+}
+
+pub(crate) fn decode_pack_thumbnail_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_THUMBNAIL_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_THUMBNAIL_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_THUMBNAIL_DECODE_ALLOC_BYTES);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    let resized = img.thumbnail(64, 48).to_rgba8();
+    let (w, h) = resized.dimensions();
+    Some((w, h, resized.into_raw()))
+}
+
+pub(crate) fn resolve_effect_picker_thumbnail_budgeted(
+    ctx: &egui::Context,
+    session: &Session,
+    cache: &mut std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    item_id: &str,
+    decoded_this_frame: &mut usize,
+    needs_repaint: &mut bool,
+) -> Option<egui::TextureId> {
+    if let Some(cached) = cache.get(item_id) {
+        return cached.as_ref().map(egui::TextureHandle::id);
+    }
+    let bytes = pack_thumbnail_bytes(session, item_id)?;
+    if *decoded_this_frame >= MAX_THUMBNAILS_DECODED_PER_FRAME {
+        *needs_repaint = true;
         return None;
-    };
-    let handle = image::load_from_memory(bytes).ok().map(|img| {
-        let resized = img.thumbnail(64, 48).to_rgba8();
-        let (w, h) = resized.dimensions();
-        let color_image =
-            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], resized.as_raw());
+    }
+    *decoded_this_frame += 1;
+    let handle = decode_pack_thumbnail_rgba(bytes).map(|(w, h, rgba)| {
+        let color_image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
         ctx.load_texture(
             format!("zc_pack_thumb_{item_id}"),
             color_image,
@@ -372,11 +412,14 @@ pub(super) fn show_effects_tab(
         }
         let target_group = state.add_effect_target_group.clone();
         let recent_effect_ids = state.recent_effect_ids.clone();
-        let items = build_effect_picker_items(session);
+        let items = cached_effect_picker_items(session, state);
         let loading_hint = state
             .shader_packs_loading
             .then_some("Loading effect packs...");
         let mut unused_enable_plugin = None;
+        let mut decoded_this_frame = 0usize;
+        let mut needs_thumb_repaint = false;
+        let pack_thumbnails = &mut state.pack_thumbnails;
         let picker_ev = show_panel_fuzzy_picker_with_plugins_and_thumbs(
             ui,
             panel_rect,
@@ -389,10 +432,21 @@ pub(super) fn show_effects_tab(
             |_| None,
             &mut unused_enable_plugin,
             loading_hint,
+            |item_id| pack_thumbnail_bytes(session, item_id).is_some(),
             |ctx, item_id| {
-                resolve_effect_picker_thumbnail(ctx, session, &mut state.pack_thumbnails, item_id)
+                resolve_effect_picker_thumbnail_budgeted(
+                    ctx,
+                    session,
+                    pack_thumbnails,
+                    item_id,
+                    &mut decoded_this_frame,
+                    &mut needs_thumb_repaint,
+                )
             },
         );
+        if needs_thumb_repaint {
+            ui.ctx().request_repaint();
+        }
         match picker_ev {
             FuzzyPickerEvent::Cancelled => {
                 state.add_effect_open = false;

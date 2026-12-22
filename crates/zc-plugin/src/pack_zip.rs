@@ -288,6 +288,7 @@ pub(crate) fn strip_single_wrapper_folder(
 
 /// Creates a minimal valid ZIP archive (Store or Deflate) from `(path, bytes)` entries.
 /// Used by unit and integration tests to synthesize clean-room shader packs.
+#[cfg(any(test, feature = "test-support"))]
 pub fn write_zip_entries(entries: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
     use flate2::Compression;
     use flate2::write::DeflateEncoder;
@@ -362,6 +363,7 @@ pub fn write_zip_entries(entries: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
     out
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
     for &byte in data {

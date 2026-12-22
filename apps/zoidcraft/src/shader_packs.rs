@@ -6,6 +6,7 @@
 
 use super::*;
 
+#[cfg(any(test, target_arch = "wasm32"))]
 use zc_plugin::import_pack_from_zip_bytes;
 #[cfg(not(target_arch = "wasm32"))]
 use zc_plugin::{
@@ -63,6 +64,9 @@ pub(crate) struct ShaderPackWorkerState {
     pub(crate) packs_dir: PathBuf,
     pub(crate) pending_startup_scan: Option<Receiver<Vec<InstalledPackSummary>>>,
     pub(crate) pending_lazy_loads: HashMap<String, LazyPackLoadRx>,
+    /// Pack IDs whose lazy load failed or whose worker disconnected; not retried until
+    /// re-imported, removed, or toggled off and back on.
+    pub(crate) failed_lazy_loads: BTreeSet<String>,
     pub(crate) pending_imports: Vec<Receiver<ShaderPackImportOutcome>>,
     /// Saved enabled plugin IDs from `UserPreferences` at launch, applied once background
     /// startup pack summaries arrive so user-imported packs remember their enabled state.
@@ -81,6 +85,7 @@ impl ShaderPackWorkerState {
             packs_dir,
             pending_startup_scan: None,
             pending_lazy_loads: HashMap::new(),
+            failed_lazy_loads: BTreeSet::new(),
             pending_imports: Vec::new(),
             saved_enabled_plugins,
             has_saved_preferences,
@@ -138,8 +143,13 @@ impl ZoidCraftApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn spawn_lazy_load_for_enabled_packs(&mut self) {
+        self.shader_packs
+            .failed_lazy_loads
+            .retain(|id| self.session.plugins.is_enabled(id));
         for (pack_id, dir) in self.session.plugins.packs_needing_lazy_load() {
-            if self.shader_packs.pending_lazy_loads.contains_key(&pack_id) {
+            if self.shader_packs.pending_lazy_loads.contains_key(&pack_id)
+                || self.shader_packs.failed_lazy_loads.contains(&pack_id)
+            {
                 continue;
             }
             let (tx, rx) = mpsc::channel();
@@ -205,6 +215,7 @@ impl ZoidCraftApp {
             match outcome {
                 Some(Ok(Ok(pack))) => {
                     self.shader_packs.pending_lazy_loads.remove(&pack_id);
+                    self.shader_packs.failed_lazy_loads.remove(&pack_id);
                     let pack_name = pack.descriptor.name.clone();
                     let skipped = pack.skipped.clone();
                     let keep_enabled = self.session.plugins.is_enabled(&pack_id);
@@ -225,16 +236,28 @@ impl ZoidCraftApp {
                 }
                 Some(Ok(Err(err))) => {
                     self.shader_packs.pending_lazy_loads.remove(&pack_id);
+                    self.shader_packs.failed_lazy_loads.insert(pack_id.clone());
                     self.workspace.panels.plugin_notice =
                         Some(format!("Failed to load effect pack '{pack_id}': {err}"));
                     changed = true;
                 }
                 Some(Err(TryRecvError::Disconnected)) => {
                     self.shader_packs.pending_lazy_loads.remove(&pack_id);
+                    self.shader_packs.failed_lazy_loads.insert(pack_id.clone());
+                    self.workspace.panels.plugin_notice = Some(format!(
+                        "Failed to load effect pack '{pack_id}': worker stopped unexpectedly"
+                    ));
+                    changed = true;
                 }
                 Some(Err(TryRecvError::Empty)) | None => {}
             }
         }
+
+        // Switching a previously failed pack off clears its failure latch so enabling it
+        // again retries once.
+        self.shader_packs
+            .failed_lazy_loads
+            .retain(|id| self.session.plugins.is_enabled(id));
 
         let pending_imports = std::mem::take(&mut self.shader_packs.pending_imports);
         let mut remaining_imports = Vec::new();
@@ -251,11 +274,18 @@ impl ZoidCraftApp {
         self.shader_packs.pending_imports = remaining_imports;
 
         // Trigger lazy background loading only when the user opens the Effects picker or
-        // visits the Effects/Plugins panel and an enabled pack is still unloaded.
+        // visits the Effects/Plugins panel and an enabled pack is still unloaded and unfailed.
         let wants_lazy_packs = self.workspace.panels.add_effect_open
             || self.workspace.is_tab_shown(SideTab::Effects)
             || self.workspace.is_tab_shown(SideTab::Plugins);
-        if wants_lazy_packs && !self.session.plugins.packs_needing_lazy_load().is_empty() {
+        if wants_lazy_packs
+            && self
+                .session
+                .plugins
+                .packs_needing_lazy_load()
+                .iter()
+                .any(|(id, _)| !self.shader_packs.failed_lazy_loads.contains(id))
+        {
             self.spawn_lazy_load_for_enabled_packs();
         }
 
@@ -277,6 +307,8 @@ impl ZoidCraftApp {
                 let fx_count = pack.effects.len();
                 let grp_count = pack.groups.len();
                 let skipped = pack.skipped.clone();
+                #[cfg(not(target_arch = "wasm32"))]
+                self.shader_packs.failed_lazy_loads.remove(&pack_id);
                 match self.session.plugins.install_shader_pack(pack, true) {
                     Ok(replaced) => {
                         self.workspace.panels.clear_pack_thumbnails();
@@ -350,6 +382,7 @@ impl ZoidCraftApp {
     }
 
     /// Synchronous helper for wasm32 drops/picks and deterministic tests.
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn import_shader_pack_from_zip_bytes(&mut self, bytes: &[u8], source_label: &str) {
         let result = (|| -> Result<zc_plugin::InstalledShaderPack, String> {
             #[allow(unused_mut)]
@@ -416,7 +449,10 @@ impl ZoidCraftApp {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.shader_packs.pending_lazy_loads.remove(pack_id);
+        {
+            self.shader_packs.pending_lazy_loads.remove(pack_id);
+            self.shader_packs.failed_lazy_loads.remove(pack_id);
+        }
         match self.session.plugins.remove_imported_shader_pack(pack_id) {
             Ok(true) => {
                 self.workspace.panels.clear_pack_thumbnails();

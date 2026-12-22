@@ -21,6 +21,7 @@ pub use pack::{
     load_installed_pack_from_dir, parse_shader_pack_files, persist_pack_to_dir,
     remove_installed_pack_dir, scan_installed_pack_summaries,
 };
+#[cfg(any(test, feature = "test-support"))]
 pub use pack_zip::write_zip_entries;
 pub use persistence::{PluginSettingsState, PreservedPluginData};
 pub use registry::{PluginError, PluginRegistry};

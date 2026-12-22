@@ -489,6 +489,7 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins(
         disabled_plugin_for,
         enable_plugin_out,
         None,
+        |_| false,
         |_, _| None,
     )
 }
@@ -506,6 +507,7 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins_and_thumbs(
     disabled_plugin_for: impl Fn(&str) -> Option<(&'static str, &'static str)>,
     enable_plugin_out: &mut Option<String>,
     status_hint: Option<&str>,
+    has_thumbnail: impl Fn(&str) -> bool,
     mut thumbnail_for: impl FnMut(&egui::Context, &str) -> Option<egui::TextureId>,
 ) -> FuzzyPickerEvent {
     let mut event = FuzzyPickerEvent::None;
@@ -678,8 +680,10 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins_and_thumbs(
                     }
 
                     let avail_w = ui.available_width();
-                    let thumb_tex = thumbnail_for(ui.ctx(), &item.id);
-                    let thumb_indent = if thumb_tex.is_some() { 38.0 } else { 0.0 };
+                    // Reserve thumbnail space based on whether the item *has* a thumbnail
+                    // rather than whether it is already decoded so rows never jump.
+                    let item_has_thumb = has_thumbnail(&item.id);
+                    let thumb_indent = if item_has_thumb { 38.0 } else { 0.0 };
                     let text_wrap_w = (avail_w - 16.0 - thumb_indent).max(80.0);
                     let disabled_plugin = disabled_plugin_for(&item.id);
                     let has_desc = !item.desc.is_empty();
@@ -692,7 +696,7 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins_and_thumbs(
                         )
                     });
                     let warn_bar_h = if disabled_plugin.is_some() { 24.0 } else { 0.0 };
-                    let min_row_h = if thumb_tex.is_some() { 36.0 } else { 28.0 };
+                    let min_row_h = if item_has_thumb { 36.0 } else { 28.0 };
                     let row_h = if let Some(ref g) = desc_galley {
                         (26.0 + g.size().y + 6.0 + warn_bar_h).max(42.0 + warn_bar_h)
                     } else {
@@ -704,6 +708,11 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins_and_thumbs(
                     let is_active = idx == state.active_index;
                     if key_navigated && is_active {
                         row_resp.scroll_to_me(None);
+                    }
+
+                    let row_visible = ui.is_rect_visible(row_rect);
+                    if !row_visible {
+                        continue;
                     }
 
                     if is_active {
@@ -728,7 +737,7 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins_and_thumbs(
                         Stroke::new(1.0, BORDER_ROW_SOFT),
                     );
 
-                    if let Some(tex_id) = thumb_tex {
+                    if item_has_thumb {
                         let thumb_rect = Rect::from_min_size(
                             Pos2::new(
                                 (row_rect.left() + 6.0).round(),
@@ -738,12 +747,14 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins_and_thumbs(
                         );
                         ui.painter()
                             .rect_filled(thumb_rect, CornerRadius::ZERO, BG_SUNKEN);
-                        ui.painter().image(
-                            tex_id,
-                            thumb_rect,
-                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
+                        if let Some(tex_id) = thumbnail_for(ui.ctx(), &item.id) {
+                            ui.painter().image(
+                                tex_id,
+                                thumb_rect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        }
                         paint_crisp_panel_border(ui.painter(), thumb_rect, BORDER_CONTROL);
                     }
 

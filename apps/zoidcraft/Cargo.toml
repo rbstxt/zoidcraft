@@ -54,4 +54,4 @@ web-time = { workspace = true }
 [dev-dependencies]
 pollster = { workspace = true }
 ttf-parser = { workspace = true }
-image = { workspace = true }
+zc-plugin = { workspace = true, features = ["test-support"] }

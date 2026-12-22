@@ -747,6 +747,8 @@ pub struct PanelsState {
     pub(super) cached_selected_object: Option<(u64, String, std::sync::Arc<SessionObject3D>)>,
     /// Lazily decoded thumbnail textures for imported shader pack effects/groups.
     pub(super) pack_thumbnails: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    /// Cached effect-picker items keyed by `session.plugins.revision()`.
+    pub(super) cached_effect_picker_items: Option<(u64, std::sync::Arc<[FuzzyItem]>)>,
     /// True while a background shader pack import or lazy pack load is in flight.
     pub shader_packs_loading: bool,
 }
@@ -859,6 +861,7 @@ impl Default for PanelsState {
             cached_selected_effect: None,
             cached_selected_object: None,
             pack_thumbnails: std::collections::HashMap::new(),
+            cached_effect_picker_items: None,
             shader_packs_loading: false,
         }
     }
