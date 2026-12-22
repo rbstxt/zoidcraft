@@ -71,6 +71,28 @@ pub enum MaterialBlend {
     Multiply,
 }
 
+/// Sampled texture bindings in scene-lighting group 0 of the standard mesh pipeline
+/// (2D shadows, point shadows, IES atlas, LTC1, LTC2).
+pub(crate) const SCENE3D_GROUP0_SAMPLED_TEXTURES: u32 = 5;
+/// Sampled texture bindings in material object group 1 of the standard mesh pipeline.
+pub(crate) const SCENE3D_MESH_OBJECT_SAMPLED_TEXTURES: u32 = 9;
+
+/// Validates the fragment-stage sampled-texture budget of a material pipeline.
+/// Scene-lighting group 0 counts toward the same per-stage device limit as material
+/// textures in later groups, even when most slots happen to be fallback textures.
+pub(crate) fn validate_material_sampled_texture_budget(
+    material_textures: u32,
+    device_limit: u32,
+) -> Result<(), RenderError> {
+    let total = SCENE3D_GROUP0_SAMPLED_TEXTURES + material_textures;
+    if total > device_limit {
+        return Err(RenderError::Shader(format!(
+            "3D material sampled-texture count {total} exceeds device fragment-stage limit {device_limit} ({SCENE3D_GROUP0_SAMPLED_TEXTURES} scene group-0 textures + {material_textures} material textures)"
+        )));
+    }
+    Ok(())
+}
+
 /// Dynamic 3D light types (up to [`MAX_SCENE_LIGHTS`] per scene).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LightKind {
@@ -99,6 +121,8 @@ pub const IES_ATLAS_SLOT_BYTES: usize = IES_ATLAS_WIDTH * IES_ATLAS_SLOT_HEIGHT 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IesProfile {
     pub atlas_rgba8: Vec<u8>,
+    /// SHA-256 of `atlas_rgba8`, used by the renderer cache as the exact profile content key.
+    pub content_hash: [u8; 32],
 }
 
 impl IesProfile {
@@ -116,7 +140,11 @@ impl IesProfile {
                 atlas_rgba8[i + 3] = 255;
             }
         }
-        Self { atlas_rgba8 }
+        let content_hash = zc_project::sha256_bytes(&atlas_rgba8);
+        Self {
+            atlas_rgba8,
+            content_hash,
+        }
     }
 }
 

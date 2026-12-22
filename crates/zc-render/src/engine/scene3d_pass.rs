@@ -1185,7 +1185,11 @@ impl ProjectRenderEngine {
                             let p = Vec3::from_array(position);
                             let fwd = target_light_direction(p, target_world, Vec3::NEG_Z);
                             target = (p + fwd * 50.0).to_array();
-                            light_ies_profile = Some(resolve_ies_profile(obj, &node_env));
+                            light_ies_profile = Some(resolve_ies_profile(
+                                &mut self.ies_profile_cache,
+                                obj,
+                                &node_env,
+                            ));
                             kind = RenderLightKind::Point;
                             helper_kind = RenderLightKind::Spot;
                             helper_angle = if angle_deg > 1.0 {
@@ -3568,17 +3572,16 @@ fn ies_preset_profile(name: &str) -> crate::scene3d::IesProfile {
     })
 }
 
-fn parse_ies_reference_text(
-    obj: &Object3D,
-    env: &EvalEnv<'_>,
+fn ies_reference_source_bytes<'a>(
+    env: &EvalEnv<'a>,
     reference: &str,
-) -> Option<ParsedIes> {
+) -> Option<std::borrow::Cow<'a, [u8]>> {
     let trimmed = reference.trim();
     if trimmed.is_empty() {
         return None;
     }
     if trimmed.contains("TILT=") || trimmed.contains("IESNA") {
-        return parse_ies_lm63(trimmed);
+        return Some(std::borrow::Cow::Owned(trimmed.as_bytes().to_vec()));
     }
     let asset_rec = env.project.assets.get(trimmed).or_else(|| {
         env.project.assets.values().find(|rec| {
@@ -3589,10 +3592,8 @@ fn parse_ies_reference_text(
                     .is_some_and(|u| u.eq_ignore_ascii_case(trimmed))
         })
     })?;
-    if let Some(bytes) = asset_rec.bytes.as_deref()
-        && let Ok(text) = std::str::from_utf8(bytes)
-    {
-        return parse_ies_lm63(text);
+    if let Some(bytes) = asset_rec.bytes.as_deref() {
+        return Some(std::borrow::Cow::Borrowed(bytes));
     }
     #[cfg(not(target_arch = "wasm32"))]
     if asset_rec.bytes.is_none()
@@ -3605,44 +3606,84 @@ fn parse_ies_reference_text(
             && meta.is_file()
             && meta.len() > 0
             && meta.len() <= 2 * 1024 * 1024
-            && let Ok(text) = std::fs::read_to_string(disk_path)
+            && let Ok(bytes) = std::fs::read(disk_path)
         {
-            return parse_ies_lm63(&text);
+            return Some(std::borrow::Cow::Owned(bytes));
         }
     }
-    let _ = obj;
-    let _ = env;
     None
+}
+
+fn ies_cache_key(kind: &str, source: &[u8]) -> [u8; 32] {
+    let mut bytes = Vec::with_capacity(kind.len() + 1 + source.len());
+    bytes.extend_from_slice(kind.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(source);
+    zc_project::sha256_bytes(&bytes)
+}
+
+fn cached_ies_profile(
+    cache: &mut HashMap<[u8; 32], Arc<crate::scene3d::IesProfile>>,
+    key: [u8; 32],
+    build: impl FnOnce() -> crate::scene3d::IesProfile,
+) -> Arc<crate::scene3d::IesProfile> {
+    if let Some(profile) = cache.get(&key) {
+        return profile.clone();
+    }
+    const MAX_CACHED_IES_PROFILES: usize = 32;
+    if cache.len() >= MAX_CACHED_IES_PROFILES
+        && let Some(oldest) = cache.keys().next().copied()
+    {
+        cache.remove(&oldest);
+    }
+    let profile = Arc::new(build());
+    cache.insert(key, profile.clone());
+    profile
 }
 
 /// Resolves the two-dimensional photometric profile used by an IES light.
 /// `iesData` is the authoritative stored LM-63 payload; `iesProfile` selects
-/// a preset or names the loaded file. This keeps horizontal C-planes independent
-/// instead of averaging them into a rotationally symmetric beam.
-fn resolve_ies_profile(obj: &Object3D, env: &EvalEnv<'_>) -> Arc<crate::scene3d::IesProfile> {
+/// a preset or names the loaded file. Parsing and resampling are cached by the
+/// exact source bytes (or by preset name), since one light otherwise rebuilt
+/// the whole angular atlas on every frame.
+fn resolve_ies_profile(
+    cache: &mut HashMap<[u8; 32], Arc<crate::scene3d::IesProfile>>,
+    obj: &Object3D,
+    env: &EvalEnv<'_>,
+) -> Arc<crate::scene3d::IesProfile> {
     let name = eval_obj_str(obj, &["iesProfile", "iesPreset", "profile"], env)
         .unwrap_or_else(|| "Downlight".to_owned());
-    let builtin = matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "uniform" | "downlight" | "wall wash"
-    );
-    if !builtin
-        && let Some(raw) = eval_obj_str(obj, &["iesData"], env)
-        && let Some(parsed) = parse_ies_lm63(raw.trim())
-    {
-        return Arc::new(ies_profile_from_parsed(&parsed));
+    let preset_key = name.trim().to_ascii_lowercase();
+    let builtin = matches!(preset_key.as_str(), "uniform" | "downlight" | "wall wash");
+    if !builtin && let Some(raw) = eval_obj_str(obj, &["iesData"], env) {
+        let key = ies_cache_key("lm63", raw.trim().as_bytes());
+        if let Some(profile) = cache.get(&key) {
+            return profile.clone();
+        }
+        if let Some(parsed) = parse_ies_lm63(raw.trim()) {
+            return cached_ies_profile(cache, key, || ies_profile_from_parsed(&parsed));
+        }
     }
     for keys in [
         &["iesAsset", "iesFile", "photometricProfile"][..],
         &["iesProfile", "iesPreset", "profile"][..],
     ] {
         if let Some(reference) = eval_obj_str(obj, keys, env)
-            && let Some(parsed) = parse_ies_reference_text(obj, env, &reference)
+            && let Some(source) = ies_reference_source_bytes(env, &reference)
         {
-            return Arc::new(ies_profile_from_parsed(&parsed));
+            let key = ies_cache_key("lm63", &source);
+            if let Some(profile) = cache.get(&key) {
+                return profile.clone();
+            }
+            if let Ok(text) = std::str::from_utf8(&source)
+                && let Some(parsed) = parse_ies_lm63(text)
+            {
+                return cached_ies_profile(cache, key, || ies_profile_from_parsed(&parsed));
+            }
         }
     }
-    Arc::new(ies_preset_profile(&name))
+    let key = ies_cache_key("preset", preset_key.as_bytes());
+    cached_ies_profile(cache, key, || ies_preset_profile(&name))
 }
 
 /// Divergence-free 3D curl turbulence vector field for Particular physics.

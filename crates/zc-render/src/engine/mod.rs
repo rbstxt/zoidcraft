@@ -604,6 +604,7 @@ pub struct ProjectRenderEngine {
     video_pool: crate::video::VideoDecoderPool,
     node_material_cache: HashMap<u64, CachedNodeMaterial>,
     node_material_cache_bytes: usize,
+    ies_profile_cache: HashMap<[u8; 32], Arc<crate::scene3d::IesProfile>>,
     text_char_mesh_cache: HashMap<TextCharMeshCacheKey, CachedTextCharMeshes>,
     cube_lut_cache: HashMap<u64, CachedCubeLut>,
     node_effect_cache: HashMap<u64, CachedNodeEffect>,
@@ -693,6 +694,7 @@ impl ProjectRenderEngine {
             video_pool: crate::video::VideoDecoderPool::new(),
             node_material_cache: HashMap::new(),
             node_material_cache_bytes: 0,
+            ies_profile_cache: HashMap::new(),
             text_char_mesh_cache: HashMap::new(),
             cube_lut_cache: HashMap::new(),
             node_effect_cache: HashMap::new(),
@@ -780,6 +782,7 @@ impl ProjectRenderEngine {
         self.video_pool.clear();
         self.node_material_cache.clear();
         self.node_material_cache_bytes = 0;
+        self.ies_profile_cache.clear();
         self.text_char_mesh_cache.clear();
         self.cube_lut_cache.clear();
         self.node_effect_cache.clear();

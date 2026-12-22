@@ -2462,6 +2462,145 @@ fn rectangular_lights_do_not_allocate_shadow_maps() {
 }
 
 #[test]
+fn material_texture_budget_includes_scene_group0() {
+    assert_eq!(SCENE3D_GROUP0_SAMPLED_TEXTURES, 5);
+    assert_eq!(SCENE3D_MESH_OBJECT_SAMPLED_TEXTURES, 9);
+    validate_material_sampled_texture_budget(SCENE3D_MESH_OBJECT_SAMPLED_TEXTURES, 16)
+        .expect("the standard mesh material budget fits the default WebGPU limit");
+    let err = validate_material_sampled_texture_budget(12, 16)
+        .expect_err("twelve material textures plus five scene textures exceed the limit");
+    let msg = err.to_string();
+    assert!(msg.contains("17"));
+    assert!(msg.contains("5 scene group-0 textures"));
+    assert!(msg.contains("12 material textures"));
+}
+
+#[test]
+fn batched_scenes_keep_independent_ies_atlases() {
+    let Some(ctx) = headless_ctx_or_skip() else {
+        return;
+    };
+    let mut renderer = Scene3DRenderer::new(&ctx).expect("scene3d renderer");
+    let mesh = create_unit_box_mesh(&ctx);
+    let cam = CameraParams::perspective_look_at(
+        [0.0, 0.0, 3.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        45.0,
+        1.0,
+        0.1,
+        100.0,
+    );
+    let make_light = |profile: IesProfile| SceneLight {
+        kind: LightKind::Point,
+        color: [1.0, 1.0, 1.0],
+        position: [0.0, 0.0, 2.0],
+        target: [0.0, 0.0, 0.0],
+        intensity: 3.0,
+        penumbra: -2000.0,
+        ies_profile: Some(std::sync::Arc::new(profile)),
+        cast_shadow: false,
+        ..Default::default()
+    };
+    let light_wide = make_light(IesProfile::from_sample_fn(|_, _| 1.0));
+    let light_narrow = make_light(IesProfile::from_sample_fn(|vertical, _| {
+        if vertical < 10.0 { 1.0 } else { 0.0 }
+    }));
+    let material = MaterialParams {
+        shading: ShadingModel::StandardPbr,
+        base_color: [1.0, 1.0, 1.0],
+        roughness: 1.0,
+        metalness: 0.0,
+        ..Default::default()
+    };
+    let draw = MeshDrawCall {
+        mesh: &mesh,
+        model: mat4_identity(),
+        normal_matrix: mat4_identity(),
+        material,
+        albedo_view: None,
+        normal_view: None,
+        matcap_view: None,
+        cast_shadow: false,
+        receive_shadow: false,
+    };
+    let make_targets = |label: &str| {
+        let color = RenderTarget::new(
+            &ctx,
+            48,
+            48,
+            wgpu::TextureFormat::Rgba8Unorm,
+            Some(&format!("{label} color")),
+        )
+        .expect("color target");
+        let depth = RenderTarget::new(
+            &ctx,
+            48,
+            48,
+            wgpu::TextureFormat::Depth32Float,
+            Some(&format!("{label} depth")),
+        )
+        .expect("depth target");
+        (color, depth)
+    };
+    let render_one = |renderer: &mut Scene3DRenderer,
+                      color: &RenderTarget,
+                      depth: &RenderTarget,
+                      light: &SceneLight| {
+        renderer
+            .render(
+                &ctx,
+                color,
+                depth,
+                &Scene3DPassInput {
+                    camera: cam,
+                    lights: std::slice::from_ref(light),
+                    meshes: std::slice::from_ref(&draw),
+                    particles: &[],
+                    compat_mode: CompatMode::Current,
+                    editing_camera: false,
+                    selection_aabb: None,
+                },
+            )
+            .expect("render IES scene");
+    };
+
+    let (batch_a_color, batch_a_depth) = make_targets("batched wide");
+    let (batch_b_color, batch_b_depth) = make_targets("batched narrow");
+    ctx.begin_batch();
+    render_one(&mut renderer, &batch_a_color, &batch_a_depth, &light_wide);
+    render_one(&mut renderer, &batch_b_color, &batch_b_depth, &light_narrow);
+    ctx.end_batch();
+    let batched_wide = readback_rgba8(&ctx, &batch_a_color);
+    let batched_narrow = readback_rgba8(&ctx, &batch_b_color);
+
+    let (single_a_color, single_a_depth) = make_targets("single wide");
+    let (single_b_color, single_b_depth) = make_targets("single narrow");
+    render_one(&mut renderer, &single_a_color, &single_a_depth, &light_wide);
+    render_one(
+        &mut renderer,
+        &single_b_color,
+        &single_b_depth,
+        &light_narrow,
+    );
+    let single_wide = readback_rgba8(&ctx, &single_a_color);
+    let single_narrow = readback_rgba8(&ctx, &single_b_color);
+
+    assert_eq!(
+        batched_wide, single_wide,
+        "the first scene in a batch must use its own IES atlas"
+    );
+    assert_eq!(
+        batched_narrow, single_narrow,
+        "the second scene in a batch must use its own IES atlas"
+    );
+    assert_ne!(
+        batched_wide, batched_narrow,
+        "different photometric profiles must light the two scenes differently"
+    );
+}
+
+#[test]
 fn ies_light_uniform_carries_atlas_slot_not_vertical_lut() {
     let cam = CameraParams::perspective_look_at(
         [0.0, 0.0, 5.0],
