@@ -26,7 +26,7 @@ use zc_render::shape_plus::{
     remove_shape_plus_item, reorder_shape_plus_item, shape_plus_kind_title,
 };
 use zc_scene::all_particle_sprite_names;
-use zc_session::{Command, Session, SessionClip, SessionObject3D, SessionProperty};
+use zc_session::{Command, Session, SessionClip, SessionEffect, SessionObject3D, SessionProperty};
 use zc_shader::{CompileOptions, fix_property_name, translate_glsl_es100_with_options};
 
 use super::clipboard::{read_system_clipboard, write_system_clipboard};

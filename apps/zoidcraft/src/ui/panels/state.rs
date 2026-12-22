@@ -630,6 +630,9 @@ pub struct PanelsState {
     /// Cached selected clip snapshot keyed by `(session.revision(), clip_id)` so Objects/Effects/Edit
     /// tabs avoid deep-cloning `SessionClip` twice per 60Hz frame when the document hasn't changed.
     pub(super) cached_selected_clip: Option<(u64, String, std::sync::Arc<SessionClip>)>,
+    /// Cached selected effect and object snapshots keyed by `(session.revision(), target_id)`.
+    pub(super) cached_selected_effect: Option<(u64, String, std::sync::Arc<SessionEffect>)>,
+    pub(super) cached_selected_object: Option<(u64, String, std::sync::Arc<SessionObject3D>)>,
 }
 
 impl Default for PanelsState {
@@ -722,6 +725,8 @@ impl Default for PanelsState {
             cached_compiled_exprs: BTreeMap::new(),
             cached_expr_controls: None,
             cached_selected_clip: None,
+            cached_selected_effect: None,
+            cached_selected_object: None,
         }
     }
 }

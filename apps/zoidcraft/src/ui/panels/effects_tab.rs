@@ -512,7 +512,7 @@ pub(super) fn show_effects_tab(
                                 (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command)
                             });
                             let visible_effects =
-                                visible_effect_order(clip, &group_children_per_fx);
+                                visible_effect_order(clip.as_ref(), &group_children_per_fx);
                             apply_effect_list_click(
                                 ui.ctx(),
                                 session,
@@ -751,7 +751,7 @@ pub(super) fn show_effects_tab(
                                         (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command)
                                     });
                                     let visible_effects =
-                                        visible_effect_order(clip, &group_children_per_fx);
+                                        visible_effect_order(clip.as_ref(), &group_children_per_fx);
                                     apply_effect_list_click(
                                         ui.ctx(),
                                         session,

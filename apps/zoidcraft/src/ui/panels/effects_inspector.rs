@@ -12,11 +12,12 @@ use super::effects_tab::{
 };
 use super::media_tab::clip_kind_for_asset;
 use super::property_rows::{
-    eval_prop_str, eval_prop_value, lookup_session_prop_ref, panel_property_row,
-    resolve_kf_write_frame, show_session_color_prop, show_session_color_rgba_prop,
-    show_session_curve_prop, show_session_number_prop, show_session_option_prop,
-    show_session_option_prop_ex, show_session_text_prop, show_session_vec2_prop,
-    show_session_vec3_prop, show_session_vec4_prop, show_session_vec4_prop_ex,
+    eval_prop_str, eval_prop_value, find_effect_cached, lookup_session_prop_ref,
+    panel_property_row, resolve_kf_write_frame, show_session_color_prop,
+    show_session_color_rgba_prop, show_session_curve_prop, show_session_number_prop,
+    show_session_option_prop, show_session_option_prop_ex, show_session_text_prop,
+    show_session_vec2_prop, show_session_vec3_prop, show_session_vec4_prop,
+    show_session_vec4_prop_ex,
 };
 use super::shared_widgets::{
     empty_panel_message, humanize_prop_label, property_header_with_actions,
@@ -44,7 +45,7 @@ pub(super) fn show_effect_inspector(
         empty_panel_message(ui, "select an effect", theme);
         return;
     };
-    let Some(fx) = clip.effects.iter().find(|e| e.id == fx_id).cloned() else {
+    let Some(fx) = find_effect_cached(session, state, clip, &fx_id) else {
         if let Some(child_fx) = find_effect_group_child(session, &clip.id, &fx_id) {
             show_nested_effect_group_child_inspector(
                 ui,
