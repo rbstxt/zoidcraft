@@ -77,6 +77,10 @@ impl Session {
                 crate::parse_uuid_or_new(&self.alloc_uuid_id())
             });
             instance.name = name.unwrap_or_else(|| pack_fx.name.clone());
+            instance.preserved.insert(
+                "zoidcraftPackPlugin".to_owned(),
+                Value::String(pack_fx.plugin_id.clone()),
+            );
             let mut group_children = BTreeMap::new();
             let mut extra_meta = BTreeMap::new();
             let session_fx = effect_to_session(&instance, &mut group_children, &mut extra_meta, 0);
@@ -108,6 +112,10 @@ impl Session {
                 crate::parse_uuid_or_new(&self.alloc_uuid_id())
             });
             instance.name = name.unwrap_or_else(|| pack_group.name.clone());
+            instance.preserved.insert(
+                "zoidcraftPackPlugin".to_owned(),
+                Value::String(pack_group.plugin_id.clone()),
+            );
             let mut group_children = BTreeMap::new();
             let mut extra_meta = BTreeMap::new();
             let session_fx = effect_to_session(&instance, &mut group_children, &mut extra_meta, 0);
@@ -262,6 +270,7 @@ impl Session {
                 kind: resolved_kind,
                 name: fx_name,
                 source_id: None,
+                pack_plugin_id: shader_pack_fx.map(|p| p.plugin_id.to_owned()),
                 properties,
             },
             pack_meta,

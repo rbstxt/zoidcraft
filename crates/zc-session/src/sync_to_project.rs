@@ -1070,6 +1070,12 @@ fn sync_effect_from_session(
         created
     });
     fx.name = sfx.name.clone();
+    if let Some(ref pid) = sfx.pack_plugin_id
+        && !pid.is_empty()
+    {
+        fx.preserved
+            .insert("zoidcraftPackPlugin".to_owned(), Value::String(pid.clone()));
+    }
     if let Some(en) = sfx.properties.get("enabled") {
         fx.enabled = session_property_to_track(en, Some(&fx.enabled));
     }

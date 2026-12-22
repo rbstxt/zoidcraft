@@ -260,3 +260,107 @@ fn imported_effect_and_group_preset_insert_editable_and_undo_in_one_step() {
         Some(2)
     );
 }
+
+#[test]
+fn project_with_imported_pack_effects_round_trips_without_pack_installed() {
+    let mut author_session = Session::new();
+    let prepared =
+        import_pack_from_zip_bytes(&build_clean_room_pack_zip(), validate_pack_shader_glsl)
+            .expect("pack must import");
+    author_session
+        .plugins
+        .install_shader_pack(prepared.pack, true)
+        .expect("install pack");
+
+    let clip_id = author_session.document().video_tracks[0].clips[0]
+        .id
+        .clone();
+    author_session
+        .execute(Command::AddEffect {
+            clip_id: clip_id.clone(),
+            kind: "zoidcraft:studio-test-pack/soft-tint".to_owned(),
+            name: None,
+        })
+        .expect("add standalone effect");
+    author_session
+        .execute(Command::AddEffect {
+            clip_id,
+            kind: "zoidcraft:studio-test-pack/group/tint-and-blur".to_owned(),
+            name: None,
+        })
+        .expect("add group preset");
+
+    author_session.sync_document_to_project();
+    assert!(
+        author_session
+            .project
+            .plugin_requirements
+            .contains("studio-test-pack")
+    );
+
+    // Save to `.zcraft` bytes and open on another computer (fresh PluginRegistry without the pack).
+    let zcraft_bytes =
+        zc_project::save_zcraft_to_bytes(&author_session.project, true).expect("save .zcraft");
+    let loaded_project = zc_project::load_zcraft_from_bytes(&zcraft_bytes).expect("load .zcraft");
+
+    let fresh_registry = zc_plugin::PluginRegistry::new();
+    assert!(fresh_registry.get("studio-test-pack").is_none());
+    let missing = fresh_registry.missing_required_plugins(&loaded_project.plugin_requirements);
+    assert!(
+        missing.contains(&"studio-test-pack".to_owned()),
+        "missing pack must trigger required plugin notice: {missing:?}"
+    );
+
+    let mut opened_session = Session::from_project(loaded_project.clone(), fresh_registry);
+    let effects = &opened_session.document().video_tracks[0].clips[0].effects;
+    assert_eq!(effects.len(), 2);
+
+    // Standalone effect still carries its GLSL, controls, metadata, and pack provenance untouched.
+    assert_eq!(effects[0].kind, "customshader");
+    assert_eq!(effects[0].name, "Soft Tint");
+    assert_eq!(
+        effects[0].pack_plugin_id.as_deref(),
+        Some("studio-test-pack")
+    );
+    let carried_glsl = effects[0].properties["fragShader"].value.as_str().unwrap();
+    assert!(carried_glsl.contains("TintColor"));
+    validate_pack_shader_glsl(carried_glsl)
+        .expect("carried shader must compile on another machine");
+    assert_eq!(effects[0].properties["Amount"].value, json!(0.75));
+    let meta = opened_session
+        .document()
+        .property_metadata(&effects[0].id, "Amount")
+        .expect("control metadata must survive save/load");
+    assert_eq!(meta["type"]["zoidiumShader"]["kind"], json!("slider"));
+
+    // Group preset still carries its children and shader untouched.
+    assert_eq!(effects[1].kind, "effectgroup");
+    assert_eq!(
+        effects[1].pack_plugin_id.as_deref(),
+        Some("studio-test-pack")
+    );
+    let children = opened_session
+        .document()
+        .effect_group_children
+        .get(&effects[1].id)
+        .expect("group children must survive save/load");
+    assert_eq!(children.len(), 2);
+    let child_glsl = children[0].properties["fragShader"].value.as_str().unwrap();
+    validate_pack_shader_glsl(child_glsl).expect("group child shader must compile");
+
+    // Re-syncing without the pack installed must never drop effects or plugin_requirements.
+    opened_session.sync_document_to_project();
+    assert!(
+        opened_session
+            .project
+            .plugin_requirements
+            .contains("studio-test-pack")
+    );
+    assert_eq!(
+        opened_session.project.sequence.video_tracks[0].clips[0]
+            .layer
+            .effects
+            .len(),
+        2
+    );
+}

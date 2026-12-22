@@ -2014,6 +2014,12 @@ pub(crate) fn effect_to_session(
         kind: effect_kind_to_session_id(&fx.kind),
         name: fx.name.clone(),
         source_id: None,
+        pack_plugin_id: fx
+            .preserved
+            .get("zoidcraftPackPlugin")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         properties,
     }
 }

@@ -1122,3 +1122,108 @@ fn autosave_recovery_snapshot_externalizes_large_local_assets_without_mutating_s
         Some(AUTOSAVE_EXTERNALIZE_THRESHOLD_BYTES + 1024)
     );
 }
+
+#[test]
+fn missing_imported_pack_shows_required_plugin_notice_without_mutating_project() {
+    let tmp_dir = std::env::temp_dir().join(format!("zc_pack_portable_{}", Uuid::new_v4()));
+    fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    let packs_dir = tmp_dir.join("packs");
+
+    let shader = r#"
+precision highp float;
+varying vec2 vUvScaled;
+uniform sampler2D tDiffuse;
+uniform float Mix;
+void main() {
+    vec4 bg = texture2D(tDiffuse, vUvScaled);
+    gl_FragColor = vec4(bg.rgb * Mix, bg.a);
+}
+"#;
+    let manifest = serde_json::to_vec(&json!({
+        "schemaVersion": 1,
+        "id": "portable-pack",
+        "name": "Portable Pack",
+        "author": "Tester",
+        "version": "1.0.0",
+        "effects": [{
+            "id": "dimmer",
+            "name": "Dimmer",
+            "shader": "shaders/dimmer.glsl",
+            "preset": "effects/dimmer.json"
+        }]
+    }))
+    .unwrap();
+    let preset = serde_json::to_vec(&json!({
+        "type": 1,
+        "properties": { "name": "Dimmer" },
+        "customProperties": [{
+            "type": { "custom": true, "dynamic": true, "type": 0 },
+            "properties": { "name": "Mix" },
+            "animated": false,
+            "keyframes": [{ "frame": 0, "value": 0.5, "tween": 1 }]
+        }]
+    }))
+    .unwrap();
+    let zip = zc_plugin::write_zip_entries(
+        &[
+            ("manifest.json", &manifest),
+            ("shaders/dimmer.glsl", shader.as_bytes()),
+            ("effects/dimmer.json", &preset),
+        ],
+        true,
+    );
+
+    let mut author_app = make_headless_app_for_test();
+    author_app.shader_packs.packs_dir = packs_dir.clone();
+    author_app.import_shader_pack_from_zip_bytes(&zip, "portable-pack.zip");
+    assert!(author_app.session.plugins.is_imported_pack("portable-pack"));
+
+    let clip_id = author_app.session.document().video_tracks[0].clips[0]
+        .id
+        .clone();
+    author_app
+        .session
+        .execute(Command::AddEffect {
+            clip_id,
+            kind: "zoidcraft:portable-pack/dimmer".to_owned(),
+            name: None,
+        })
+        .expect("add imported effect");
+
+    let zcraft_path = tmp_dir.join("portable.zcraft");
+    assert!(author_app.save_project_to_path(&zcraft_path, true));
+
+    // Open in a fresh app without `portable-pack` installed.
+    let mut other_app = make_headless_app_for_test();
+    other_app.shader_packs.packs_dir = tmp_dir.join("empty-packs");
+    other_app.open_project_from_path(&zcraft_path);
+
+    let missing = other_app.visible_missing_required_plugins();
+    assert!(
+        missing.contains(&"portable-pack".to_owned()),
+        "uninstalled pack must appear in required plugin notice: {missing:?}"
+    );
+    assert!(
+        other_app
+            .workspace
+            .panels
+            .plugin_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("portable-pack"))
+    );
+
+    // Project must remain untouched with its carried shader and custom property intact.
+    let effects = &other_app.session.document().video_tracks[0].clips[0].effects;
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].kind, "customshader");
+    assert_eq!(effects[0].name, "Dimmer");
+    assert_eq!(effects[0].properties["Mix"].value, json!(0.5));
+    assert!(
+        effects[0].properties["fragShader"]
+            .value
+            .as_str()
+            .is_some_and(|s| s.contains("Mix"))
+    );
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
