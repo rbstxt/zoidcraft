@@ -41,6 +41,7 @@ pub(crate) use self::shaders_plugins::PLUGIN_EFFECT_SHADERS as PLUGIN_SHADERS_TA
 mod builtin_ops;
 mod params;
 mod plugin_ops;
+mod tracery;
 
 #[cfg(test)]
 mod tests;
@@ -48,6 +49,7 @@ mod tests;
 pub use self::builtin_ops::*;
 pub use self::params::*;
 pub(crate) use self::plugin_ops::*;
+pub(crate) use self::tracery::*;
 
 /// Maximum number of custom WGSL pipelines retained simultaneously in the LRU cache.
 pub const MAX_CUSTOM_PIPELINES: usize = 64;

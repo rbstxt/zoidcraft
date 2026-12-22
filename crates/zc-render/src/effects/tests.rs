@@ -288,6 +288,72 @@ fn ascii_uniforms_use_zoidium_choice_indices_and_band_glyphs() {
 }
 
 #[test]
+fn tracery_overlay_points_use_percent_positions_labels_and_per_point_offsets() {
+    let params = EffectParams::new([1920.0, 1080.0], 0.0, 0.0)
+        .with_param("point1X", EffectParamValue::Float(25.0))
+        .with_param("point1Y", EffectParamValue::Float(50.0))
+        .with_param("point1Size", EffectParamValue::Float(120.0))
+        .with_param("point1LabelDX", EffectParamValue::Float(150.0))
+        .with_param("point1LabelDY", EffectParamValue::Float(-70.0))
+        .with_param("labelMode", EffectParamValue::Int(4))
+        .with_param("point1Label", EffectParamValue::String("Hero".to_owned()));
+    let points = collect_manual_tracery_points(&params, 1920, 1080);
+    assert_eq!(points.len(), 1);
+    let point = &points[0];
+    assert_eq!(point.cx, 480.0);
+    assert_eq!(point.cy, 540.0);
+    assert_eq!(point.bw, 180.0);
+    assert_eq!(point.bh, 120.0);
+    assert_eq!(point.lx, 630.0);
+    assert_eq!(point.ly, 470.0);
+    assert_eq!(point.label, "Hero");
+
+    assert_eq!(
+        tracery_label_text(0, 0, "", 630.0, 470.0, 180.0, 120.0, 1920.0, 1080.0),
+        "X: -330  Y: 70"
+    );
+    assert_eq!(
+        tracery_label_text(1, 0, "", 0.0, 0.0, 180.0, 120.0, 1920.0, 1080.0),
+        "180 x 120"
+    );
+    assert_eq!(
+        tracery_label_text(2, 0, "", 0.0, 0.0, 180.0, 120.0, 1920.0, 1080.0),
+        "21600 px"
+    );
+}
+
+#[test]
+fn tracery_overlay_data_packs_independent_colors_styles_and_label_glyphs() {
+    let params = EffectParams::new([1920.0, 1080.0], 0.0, 0.0)
+        .with_param("boxFillColor", EffectParamValue::Vec3([0.1, 0.2, 0.3]))
+        .with_param("gridColor", EffectParamValue::Vec3([0.4, 0.5, 0.6]))
+        .with_param("arrowColor", EffectParamValue::Vec3([0.7, 0.8, 0.9]))
+        .with_param("labelColor", EffectParamValue::Vec3([0.9, 0.8, 0.7]));
+    let points = vec![TraceryOverlayPoint {
+        cx: 100.0,
+        cy: 200.0,
+        bw: 150.0,
+        bh: 100.0,
+        lx: 250.0,
+        ly: 130.0,
+        size: 120.0,
+        label: "P1".to_owned(),
+    }];
+    let mut pixels = vec![0u16; TRACERY_DATA_WIDTH * TRACERY_DATA_HEIGHT * 4];
+    pack_tracery_overlay_data(&params, &points, &mut pixels);
+    let at = |x: usize, y: usize, c: usize| (y * TRACERY_DATA_WIDTH + x) * 4 + c;
+    assert_eq!(pixels[at(0, 1, 0)], crate::context::f32_to_f16_bits(100.0));
+    assert_eq!(pixels[at(1, 1, 0)], crate::context::f32_to_f16_bits(250.0));
+    assert_eq!(pixels[at(1, 1, 1)], crate::context::f32_to_f16_bits(130.0));
+    assert_eq!(pixels[at(8, 0, 1)], crate::context::f32_to_f16_bits(0.2));
+    assert_eq!(pixels[at(12, 0, 1)], crate::context::f32_to_f16_bits(0.5));
+    assert_eq!(pixels[at(4, 0, 2)], crate::context::f32_to_f16_bits(0.9));
+    assert_eq!(pixels[at(14, 0, 0)], crate::context::f32_to_f16_bits(0.9));
+    // 'P' occupies character texels x=3/4 and has lit bits in the first glyph row.
+    assert_ne!(pixels[at(3, 1, 0)], 0);
+}
+
+#[test]
 fn datamosh_sample_plan_matches_zoidium_spacing_and_look_rules() {
     // Frame 42 in a 30-frame segment is age 12: four samples at -3, -6, -9, -12.
     assert_eq!(datamosh_sample_plan(42.0, 30.0, 4, 0.0, 1.0, true), (4, 3));

@@ -886,13 +886,13 @@ pub(super) fn template_option_labels(effect_kind: &str, key: &str) -> &'static [
         ("numbers", "displayOptions") => {
             &["fill", "stroke", "fill over stroke", "stroke over fill"]
         }
-        ("tracery", "detectionQuality") => &["low", "medium", "high", "extreme"],
-        ("tracery", "boxShape") => &["rectangle", "square", "circle", "ellipse"],
-        ("tracery", "boxFill") => &["none", "solid", "diagonal hatch", "invert"],
-        ("tracery", "markerShape") => &["dot", "plus", "cross", "polygon"],
-        ("tracery", "gridMode") => &["cartesian", "edge"],
+        ("tracery", "detectionQuality") => zc_project::TRACERY_DETECTION_QUALITY_ITEMS.as_slice(),
+        ("tracery", "boxShape") => zc_project::TRACERY_BOX_SHAPE_ITEMS.as_slice(),
+        ("tracery", "boxFill") => zc_project::TRACERY_BOX_FILL_ITEMS.as_slice(),
+        ("tracery", "markerShape") => zc_project::TRACERY_MARKER_SHAPE_ITEMS.as_slice(),
+        ("tracery", "gridMode") => zc_project::TRACERY_GRID_MODE_ITEMS.as_slice(),
         ("tracery", "lineType") => zc_project::TRACERY_LINE_TYPE_ITEMS.as_slice(),
-        ("tracery", "labelMode") => &["coordinates", "dimensions", "area", "node id", "custom"],
+        ("tracery", "labelMode") => zc_project::TRACERY_LABEL_MODE_ITEMS.as_slice(),
         ("shutter", "mode") => &["linear", "double sided", "radial"],
         ("mask", "mode") => &["rectangle", "ellipse"],
         ("shake", "shake.mode") | ("shake", "mode") => &["rotate", "move"],

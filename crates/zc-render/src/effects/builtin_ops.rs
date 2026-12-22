@@ -184,6 +184,7 @@ pub struct EffectRegistry {
     pub(crate) custom_pipelines: HashMap<u64, CustomPipelineEntry>,
     pub(crate) custom_tick: u64,
     pub(crate) scratch_pool: EffectScratchPool,
+    pub(crate) tracery_data: Option<TraceryDataTexture>,
     /// Set by the render engine so effect uniforms join the frame's shared buffer.
     pub(crate) batch_ctx: Option<GpuContext>,
 }
@@ -327,6 +328,7 @@ impl EffectRegistry {
             custom_pipelines: HashMap::new(),
             custom_tick: 0,
             scratch_pool: EffectScratchPool::new(DEFAULT_EFFECT_SCRATCH_MAX_BYTES),
+            tracery_data: None,
             batch_ctx: None,
         }
     }
@@ -474,7 +476,9 @@ impl EffectRegistry {
                 self.run_jpeg_damage(device, encoder, params, targets, width, height)?
             }
             "datamosh" => self.run_datamosh(device, encoder, params, targets, width, height)?,
-            "tracery" => self.run_tracery(device, encoder, params, targets, width, height)?,
+            "tracery" => {
+                self.run_tracery(device, queue, encoder, params, targets, width, height)?
+            }
             "magiclooks" => {
                 if has_magic_looks_chain(params) {
                     self.apply_magic_looks_chain(

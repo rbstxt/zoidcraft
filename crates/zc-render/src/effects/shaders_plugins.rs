@@ -1467,7 +1467,7 @@ fn tr_box_and_brackets(
         border_cov = clamp(lw + 0.5 - abs(d), 0.0, 1.0);
         inside_cov = clamp(0.5 - d, 0.0, 1.0);
     } else {
-        let hs = select(half_sz, vec2<f32>(min(half_sz.x, half_sz.y)), shape == 1u);
+        let hs = select(half_sz, vec2<f32>(max(half_sz.x, half_sz.y)), shape == 1u);
         if (corner_style == 3u) {
             // Rounded rectangle SDF
             let cr = min(hs.x, hs.y) * 0.28;
@@ -1618,6 +1618,43 @@ fn tr_digit_row(d: i32, gy: i32) -> u32 {
     return b[gy];
 }
 
+
+fn tr_data(x: i32, y: i32) -> vec4<f32> {
+    return textureLoad(t_aux2, vec2<i32>(x, y), 0);
+}
+
+fn tr_box_edge(center: vec2<f32>, dims: vec2<f32>, target: vec2<f32>) -> vec2<f32> {
+    let d = target - center;
+    if (length(d) < 1e-4) {
+        return center;
+    }
+    let tx = (dims.x * 0.5) / max(abs(d.x), 1e-4);
+    let ty = (dims.y * 0.5) / max(abs(d.y), 1e-4);
+    return center + d * min(tx, ty);
+}
+
+fn tr_label_bit(point_row: i32, char_index: i32, glyph_col: i32, glyph_row: i32) -> bool {
+    let texel_x = 3 + char_index * 2 + select(0, 1, glyph_row >= 4);
+    let packed4 = tr_data(texel_x, point_row);
+    let component = glyph_row - (glyph_row / 4) * 4;
+    var packed = packed4.x;
+    if (component == 1) {
+        packed = packed4.y;
+    } else if (component == 2) {
+        packed = packed4.z;
+    } else if (component == 3) {
+        packed = packed4.w;
+    }
+    let bits = u32(round(packed));
+    return ((bits >> u32(4 - glyph_col)) & 1u) != 0u;
+}
+
+fn tr_rect_border(p: vec2<f32>, center: vec2<f32>, dims: vec2<f32>, width: f32) -> f32 {
+    let q = abs(p - center) - dims * 0.5;
+    let d = max(q.x, q.y);
+    return clamp(width + 0.5 - abs(d), 0.0, 1.0);
+}
+
 @fragment
 fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let res = max(u.resolution, vec2<f32>(1.0));
@@ -1670,281 +1707,215 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(key_m, key_m, key_m, 1.0);
     }
 
-    let px_pos = in_v.v_uv * res;
-    let master_op = clamp(u.p0.w, 0.0, 1.0);
-    let max_conn = clamp(i32(u.extra & 255u), 1, 4);
-    let corner_style = (u.extra >> 8u) & 15u;
-    let min_size = max(f32((u.extra >> 12u) & 4095u), 4.0);
-    let spline_tension = u.c0.w;
+    // Zoidium overlay coordinates are layer pixels measured from the top-left.
+    let px_pos = vec2<f32>(in_v.v_uv.x * res.x, (1.0 - in_v.v_uv.y) * res.y);
 
-    var out_c = texel;
+    let g0 = tr_data(0, 0);
+    let line_color = tr_data(1, 0);
+    let spline_ctl = tr_data(2, 0);
+    let dash_ctl = tr_data(3, 0);
+    let arrow_color = tr_data(4, 0);
+    let arrow_ctl = tr_data(5, 0);
+    let box_ctl = tr_data(6, 0);
+    let box_color = tr_data(7, 0);
+    let box_fill_color = tr_data(8, 0);
+    let marker_ctl = tr_data(9, 0);
+    let marker_color = tr_data(10, 0);
+    let grid_ctl = tr_data(11, 0);
+    let grid_misc = tr_data(12, 0);
+    let label_ctl = tr_data(13, 0);
+    let label_misc = tr_data(14, 0);
+    let point_ctl = tr_data(15, 0);
 
-    // Optional Cartesian / Edge grid
-    if ((u.flags & 2u) != 0u) {
-        let divs = max(u.p0.z, 2.0);
-        let cell_px = max(min(res.x, res.y) / divs, 8.0);
-        let g = fract(px_pos / cell_px);
-        let grid_op = clamp(u.m1.z, 0.0, 1.0);
-        let is_edge_mode = u.m1.w > 0.5;
-        let on_line = g.x < (1.0 / cell_px) || g.y < (1.0 / cell_px);
-        let edge_mask = select(1.0, smoothstep(0.05, 0.35, key_m), is_edge_mode);
-        let grid_line = select(0.0, grid_op * edge_mask, on_line);
-        if (grid_line > 0.0) {
-            out_c = source_over(out_c, u.c1.xyz, grid_line * master_op);
-        }
-    }
+    let scale = max(g0.x, 1e-4);
+    let master_op = clamp(g0.y, 0.0, 1.0);
+    let alpha_layer = point_ctl.y > 0.5;
+    var out_c = select(texel, vec4<f32>(0.0), alpha_layer);
 
-    // Edge highlight of keyed silhouette
-    let m_r = sample_aux(clamp(in_v.v_uv + vec2<f32>(inv_res.x * 2.0, 0.0), vec2<f32>(0.0), vec2<f32>(1.0))).r;
-    let m_u = sample_aux(clamp(in_v.v_uv + vec2<f32>(0.0, inv_res.y * 2.0), vec2<f32>(0.0), vec2<f32>(1.0))).r;
-    let sil_edge = clamp((abs(key_m - m_r) + abs(key_m - m_u)) * 2.0, 0.0, 1.0);
-    if (sil_edge > 1e-3 && (u.flags & 128u) != 0u) {
-        out_c = source_over(out_c, u.c1.xyz, sil_edge * 0.45 * master_op);
-    }
-
-    // Collect up to 16 feature nodes (manual points P1..P6 + 4x4 adaptive luminance/edge peak detector)
-    var nodes = array<vec4<f32>, 16>(
-        vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0),
-        vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0),
-        vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0),
-        vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0),
-    ); // xy = center px, z = box half-size px, w = active (1/0)
-    var scores = array<f32, 16>(
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-    );
-    var node_count: i32 = 0;
-
-    if ((u.flags & 512u) != 0u) {
-        nodes[node_count] = vec4<f32>(u.p3.x * res.x, (1.0 - u.p3.y) * res.y, max(u.p3.z * 0.5, min_size * 0.5), 1.0);
-        scores[node_count] = 1e6;
-        node_count = node_count + 1;
-    }
-    if ((u.flags & 1024u) != 0u && node_count < 16) {
-        nodes[node_count] = vec4<f32>(u.p3.w * res.x, (1.0 - u.p4.x) * res.y, max(u.p4.y * 0.5, min_size * 0.5), 1.0);
-        scores[node_count] = 1e6;
-        node_count = node_count + 1;
-    }
-    if ((u.flags & 2048u) != 0u && node_count < 16) {
-        nodes[node_count] = vec4<f32>(u.p4.z * res.x, (1.0 - u.p4.w) * res.y, max(u.p5.x * 0.5, min_size * 0.5), 1.0);
-        scores[node_count] = 1e6;
-        node_count = node_count + 1;
-    }
-    if ((u.flags & 4096u) != 0u && node_count < 16) {
-        nodes[node_count] = vec4<f32>(u.p7.x * res.x, (1.0 - u.p7.y) * res.y, max(u.p7.z * 0.5, min_size * 0.5), 1.0);
-        scores[node_count] = 1e6;
-        node_count = node_count + 1;
-    }
-    if ((u.flags & 8192u) != 0u && node_count < 16) {
-        nodes[node_count] = vec4<f32>(u.p7.w * res.x, (1.0 - u.m0.x) * res.y, max(u.m0.y * 0.5, min_size * 0.5), 1.0);
-        scores[node_count] = 1e6;
-        node_count = node_count + 1;
-    }
-    if ((u.flags & 16384u) != 0u && node_count < 16) {
-        nodes[node_count] = vec4<f32>(u.m0.z * res.x, (1.0 - u.m0.w) * res.y, max(u.m1.x * 0.5, min_size * 0.5), 1.0);
-        scores[node_count] = 1e6;
-        node_count = node_count + 1;
-    }
-
-    // 4x4 (16-cell) adaptive luminance/edge peak detector across the full frame
-    if ((u.flags & 128u) != 0u) {
-        for (var cy: i32 = 0; cy < 4; cy = cy + 1) {
-            for (var cx: i32 = 0; cx < 4; cx = cx + 1) {
-                var w_sum = 0.0;
-                var pos_sum = vec2<f32>(0.0);
-                var peak_val = 0.0;
-                var peak_uv = vec2<f32>((f32(cx) + 0.5) * 0.25, (f32(cy) + 0.5) * 0.25);
-                for (var sy: i32 = 0; sy < 3; sy = sy + 1) {
-                    for (var sx: i32 = 0; sx < 3; sx = sx + 1) {
-                        let suv = vec2<f32>(
-                            (f32(cx) + (f32(sx) + 0.5) / 3.0) * 0.25,
-                            (f32(cy) + (f32(sy) + 0.5) / 3.0) * 0.25,
-                        );
-                        let ft = sample_aux(suv);
-                        // Adaptive feature energy combining keyed mask + edge/luminance peaks.
-                        let feat = ft.r * (0.55 + 0.35 * ft.b + 0.20 * ft.g) + ft.b * ft.g * 0.12;
-                        w_sum = w_sum + feat;
-                        pos_sum = pos_sum + suv * feat;
-                        if (feat > peak_val) {
-                            peak_val = feat;
-                            peak_uv = suv;
-                        }
-                    }
-                }
-                if (w_sum > 0.22 && peak_val > 0.08) {
-                    let centroid_uv = mix(pos_sum / max(w_sum, EPS), peak_uv, 0.35);
-                    let centroid = centroid_uv * res;
-                    let energy01 = clamp(w_sum / 6.0, 0.0, 1.0);
-                    let half_box = max(min(res.x, res.y) * (0.04 + 0.045 * energy01), min_size * 0.5);
-                    let cand = vec4<f32>(centroid, half_box, 1.0);
-                    if (node_count < 16) {
-                        nodes[node_count] = cand;
-                        scores[node_count] = w_sum;
-                        node_count = node_count + 1;
-                    } else {
-                        var worst_idx: i32 = -1;
-                        var worst_sc = w_sum;
-                        for (var k: i32 = 0; k < 16; k = k + 1) {
-                            if (scores[k] < worst_sc) {
-                                worst_sc = scores[k];
-                                worst_idx = k;
-                            }
-                        }
-                        if (worst_idx >= 0) {
-                            nodes[worst_idx] = cand;
-                            scores[worst_idx] = w_sum;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let box_enable = (u.flags & 4u) != 0u;
-    let lines_enable = (u.flags & 8u) != 0u;
-    let arrow_enable = (u.flags & 16u) != 0u;
-    let labels_enable = (u.flags & 32u) != 0u;
-    let marker_filled = (u.flags & 64u) != 0u;
-    let dash_enable = (u.flags & 256u) != 0u;
-
-    let box_shape = u32(round(u.p2.w));
-    let line_type = u32(round(u.p5.w));
-    let marker_shape = u32(round(u.p6.x));
-    let box_fill = u32(round(u.p6.y));
-    let box_fill_op = clamp(u.m1.y, 0.0, 1.0);
-
-    // Proximity graph connections: connect each node to up to `max_conn` nearest neighbors.
-    if (lines_enable && node_count >= 2) {
-        var max_lcov = 0.0;
-        var max_acov = 0.0;
-        for (var i: i32 = 0; i < 16; i = i + 1) {
-            if (i >= node_count) {
-                break;
-            }
-            let a = nodes[i].xy;
-            var prev_best_d = -1.0;
-            for (var c_idx: i32 = 0; c_idx < 4; c_idx = c_idx + 1) {
-                if (c_idx >= max_conn) {
+    // Grid: Cartesian divisions or an edge box with inward ticks.
+    if (grid_ctl.x > 0.5) {
+        let divisions = max(grid_ctl.z, 1.0);
+        let grid_rgb = grid_misc.xyz;
+        let grid_a = clamp(grid_ctl.w, 0.0, 1.0) * master_op;
+        let lw = max(scale, 1.0);
+        var gcov = 0.0;
+        if (grid_ctl.y < 0.5) {
+            let cell = res / divisions;
+            let fx = fract(px_pos.x / max(cell.x, 1.0)) * cell.x;
+            let fy = fract(px_pos.y / max(cell.y, 1.0)) * cell.y;
+            let dx = min(fx, cell.x - fx);
+            let dy = min(fy, cell.y - fy);
+            gcov = max(clamp(lw * 0.5 + 0.5 - dx, 0.0, 1.0), clamp(lw * 0.5 + 0.5 - dy, 0.0, 1.0));
+        } else {
+            let inset = 18.0 * scale;
+            let center = res * 0.5;
+            let dims = res - vec2<f32>(inset * 2.0);
+            gcov = tr_rect_border(px_pos, center, dims, lw);
+            let tick_len = 10.0 * scale;
+            let nx = max(i32(round(divisions)), 2);
+            for (var gi: i32 = 1; gi < 32; gi = gi + 1) {
+                if (gi >= nx) {
                     break;
                 }
-                var best_j: i32 = -1;
-                var best_d = 1e12;
-                for (var j: i32 = 0; j < 16; j = j + 1) {
-                    if (j >= node_count) {
-                        break;
-                    }
-                    if (j == i) {
-                        continue;
-                    }
-                    let d = length(nodes[j].xy - a);
-                    if (d > prev_best_d + 1e-3 && d < best_d) {
-                        best_d = d;
-                        best_j = j;
-                    }
-                }
-                if (best_j < 0) {
+                let x = inset + dims.x * f32(gi) / f32(nx);
+                let top_d = tr_seg_dist(px_pos, vec2<f32>(x, inset), vec2<f32>(x, inset + tick_len)).x;
+                let bot_d = tr_seg_dist(px_pos, vec2<f32>(x, res.y - inset), vec2<f32>(x, res.y - inset - tick_len)).x;
+                gcov = max(gcov, clamp(1.0 - min(top_d, bot_d), 0.0, 1.0));
+            }
+            for (var gi: i32 = 1; gi < 32; gi = gi + 1) {
+                if (gi >= nx) {
                     break;
                 }
-                prev_best_d = best_d;
-                let b = nodes[best_j].xy;
-                let prev_idx = select(i - 1, -1, i == 0 || i - 1 == best_j);
-                let next_idx = select(best_j + 1, -1, best_j + 1 >= node_count || best_j + 1 == i);
-                let prev_pt = select(a, nodes[max(prev_idx, 0)].xy, prev_idx >= 0);
-                let next_pt = select(b, nodes[max(next_idx, 0)].xy, next_idx >= 0);
-                let has_guides = vec2<f32>(select(0.0, 1.0, prev_idx >= 0), select(0.0, 1.0, next_idx >= 0));
-
-                let cont = f32(u.mode & 255u) / 127.5 - 1.0;
-                let bias = f32((u.mode >> 8u) & 255u) / 127.5 - 1.0;
-                let corner = f32((u.mode >> 16u) & 255u) / 255.0;
-                let lcov = tr_connection_cov(
-                    px_pos, a, b,
-                    u.p2.x, line_type, spline_tension, cont, bias, corner,
-                    dash_enable, u.p5.y, u.p5.z,
-                );
-                max_lcov = max(max_lcov, lcov);
-                if (arrow_enable) {
-                    let acov = tr_arrow_cov(px_pos, a, b, u.p2.z, max(u.p2.y, 6.0));
-                    max_acov = max(max_acov, acov);
-                }
+                let y = inset + dims.y * f32(gi) / f32(nx);
+                let left_d = tr_seg_dist(px_pos, vec2<f32>(inset, y), vec2<f32>(inset + tick_len, y)).x;
+                let right_d = tr_seg_dist(px_pos, vec2<f32>(res.x - inset, y), vec2<f32>(res.x - inset - tick_len, y)).x;
+                gcov = max(gcov, clamp(1.0 - min(left_d, right_d), 0.0, 1.0));
             }
         }
-        if (max_lcov > 0.0) {
-            out_c = source_over(out_c, u.c3.xyz, max_lcov * u.c3.a * master_op);
-        }
-        if (max_acov > 0.0) {
-            out_c = source_over(out_c, u.c2.xyz, max_acov * u.c2.a * master_op);
+        if (gcov > 0.0) {
+            out_c = source_over(out_c, grid_rgb, gcov * grid_a);
         }
     }
 
-    // Draw boxes, corner brackets, markers, and callout tags with node ID glyphs per node
-    for (var i: i32 = 0; i < 16; i = i + 1) {
-        if (i >= node_count) {
+    let line_type = u32(round(g0.z));
+    let line_width = max(g0.w * scale, 0.5);
+    let dash_on = dash_ctl.x > 0.5;
+    let arrow_on = dash_ctl.w > 0.5;
+    let box_on = box_ctl.x > 0.5;
+    let box_shape = u32(round(box_ctl.y));
+    let box_fill = u32(round(box_ctl.w));
+    let marker_shape = u32(round(marker_ctl.x));
+    let marker_filled = grid_misc.w > 0.5;
+    let labels_on = label_ctl.x > 0.5;
+    let lines_on = point_ctl.z > 0.5;
+    let handles_on = label_misc.w > 0.5;
+    let point_count = min(i32(round(point_ctl.x)), 30);
+
+    for (var pi: i32 = 0; pi < 30; pi = pi + 1) {
+        if (pi >= point_count) {
             break;
         }
-        let nd = nodes[i];
-        let ctr = nd.xy;
-        let hs = vec2<f32>(nd.z, nd.z);
+        let row = pi + 1;
+        let geom = tr_data(0, row);
+        let label_anchor4 = tr_data(1, row);
+        let label_meta = tr_data(2, row);
+        let center = geom.xy;
+        let dims = max(geom.zw, vec2<f32>(1.0));
+        let label_anchor = label_anchor4.xy;
 
-        if (box_enable) {
-            let bb = tr_box_and_brackets(px_pos, ctr, hs, u.p1.x, box_shape, corner_style);
-            if (bb.y > 0.0 && box_fill > 0u) {
-                if (box_fill == 1u) {
-                    out_c = source_over(out_c, u.c1.xyz, bb.y * box_fill_op * u.c1.a * master_op);
-                } else if (box_fill == 2u) {
-                    let hatch = step(0.5, fract((px_pos.x + px_pos.y) / 8.0));
-                    out_c = source_over(out_c, u.c1.xyz, bb.y * hatch * box_fill_op * u.c1.a * master_op);
+        if (box_on) {
+            let bb = tr_box_and_brackets(
+                px_pos,
+                center,
+                dims * 0.5,
+                max(box_ctl.z * scale, 0.5),
+                box_shape,
+                0u,
+            );
+            if (bb.y > 0.0 && box_fill != 0u) {
+                if (box_fill == 3u) {
+                    let base_rgb = unpremultiply(out_c);
+                    let inv_a = clamp(bb.y * box_fill_color.a * master_op, 0.0, 1.0);
+                    let inv_rgb = base_rgb + (vec3<f32>(1.0) - base_rgb * 2.0) * inv_a;
+                    out_c = vec4<f32>(inv_rgb * out_c.a, out_c.a);
                 } else {
-                    let inv_rgb = vec3<f32>(1.0) - unpremultiply(out_c);
-                    out_c = source_over(out_c, inv_rgb, bb.y * 0.6 * master_op);
+                    var fill_cov = bb.y;
+                    if (box_fill == 2u) {
+                        let hatch_period = 10.0 * scale;
+                        fill_cov = fill_cov * step(0.5, fract((px_pos.x + px_pos.y) / max(hatch_period, 1.0)));
+                    }
+                    out_c = source_over(out_c, box_fill_color.xyz, fill_cov * box_fill_color.a * master_op);
                 }
             }
             if (bb.x > 0.0) {
-                out_c = source_over(out_c, u.c1.xyz, bb.x * u.c1.a * master_op);
+                out_c = source_over(out_c, box_color.xyz, bb.x * box_color.a * master_op);
             }
         }
 
-        // Marker at node center
-        let mcov = tr_marker_cov(px_pos, ctr, u.p1.y, marker_shape, u.p1.z, u.p1.w, marker_filled);
+        let mcov = tr_marker_cov(
+            px_pos,
+            center,
+            max(marker_ctl.y * scale, 1.0),
+            marker_shape,
+            marker_ctl.z,
+            marker_ctl.w,
+            marker_filled,
+        );
         if (mcov > 0.0) {
-            out_c = source_over(out_c, u.c2.xyz, mcov * u.c2.a * master_op);
+            out_c = source_over(out_c, marker_color.xyz, mcov * marker_color.a * master_op);
         }
 
-        // Callout leader line + tag box + 3x5 bitmap "P1".."P16" glyph
-        if (labels_enable) {
-            let tag_ctr = clamp(ctr + vec2<f32>(u.p6.z * 0.35, -u.p6.w * 0.35), vec2<f32>(20.0), res - vec2<f32>(20.0));
-            let leader = tr_seg_dist(px_pos, ctr + vec2<f32>(hs.x * 0.5, hs.y * 0.5), tag_ctr - vec2<f32>(16.0, 0.0)).x;
-            let lead_cov = clamp(1.2 - leader, 0.0, 1.0);
-            let tag_bb = tr_box_and_brackets(px_pos, tag_ctr, vec2<f32>(18.0, 8.0), 1.5, 0u, 2u);
-            if (tag_bb.y > 0.0) {
-                out_c = source_over(out_c, vec3<f32>(0.05, 0.07, 0.1), tag_bb.y * 0.78 * master_op);
-                let rel = px_pos - (tag_ctr - vec2<f32>(11.0, -5.0));
-                let gx = i32(floor(rel.x * 0.5));
-                let gy = i32(floor(-rel.y * 0.5));
-                if (gy >= 0 && gy < 5) {
-                    var lit = false;
-                    let num = i + 1;
-                    // 'P' at gx in 0..3
-                    if (gx >= 0 && gx < 3) {
-                        var p_bits = array<u32, 5>(7u, 5u, 7u, 4u, 4u);
-                        lit = ((p_bits[gy] >> u32(2 - gx)) & 1u) != 0u;
-                    } else if (num < 10 && gx >= 4 && gx < 7) {
-                        let row = tr_digit_row(num, gy);
-                        lit = ((row >> u32(6 - gx)) & 1u) != 0u;
-                    } else if (num >= 10 && gx >= 4 && gx < 7) {
-                        let row = tr_digit_row(num / 10, gy);
-                        lit = ((row >> u32(6 - gx)) & 1u) != 0u;
-                    } else if (num >= 10 && gx >= 8 && gx < 11) {
-                        let row = tr_digit_row(num % 10, gy);
-                        lit = ((row >> u32(10 - gx)) & 1u) != 0u;
-                    }
-                    if (lit) {
-                        out_c = source_over(out_c, vec3<f32>(1.0), 0.95 * master_op);
-                    }
+        // Every leader line starts exactly at the point's own box edge and ends at
+        // that point's own label anchor, even when the labels themselves are hidden.
+        if (lines_on) {
+            let edge = tr_box_edge(center, dims, label_anchor);
+            let lcov = tr_connection_cov(
+                px_pos,
+                edge,
+                label_anchor,
+                line_width,
+                line_type,
+                spline_ctl.x,
+                spline_ctl.y,
+                spline_ctl.z,
+                spline_ctl.w,
+                dash_on,
+                max(dash_ctl.y * scale, 1.0),
+                max(dash_ctl.z * scale, 1.0),
+            );
+            if (lcov > 0.0) {
+                out_c = source_over(out_c, line_color.xyz, lcov * line_color.a * master_op);
+            }
+            if (arrow_on) {
+                let acov = tr_arrow_cov(
+                    px_pos,
+                    edge,
+                    label_anchor,
+                    clamp(arrow_ctl.z, 0.0, 1.0),
+                    max(arrow_ctl.x * scale, 3.0),
+                );
+                if (acov > 0.0) {
+                    out_c = source_over(out_c, arrow_color.xyz, acov * arrow_color.a * master_op);
                 }
             }
-            let tag_line = max(lead_cov * 0.75, tag_bb.x);
-            if (tag_line > 0.0) {
-                out_c = source_over(out_c, u.c1.xyz, tag_line * master_op);
+            if (handles_on) {
+                let hs = 5.0 * scale;
+                let h0 = tr_rect_border(px_pos, edge, vec2<f32>(hs), max(scale, 1.0));
+                let h1 = tr_rect_border(px_pos, label_anchor, vec2<f32>(hs), max(scale, 1.0));
+                let hcov = max(h0, h1);
+                if (hcov > 0.0) {
+                    out_c = source_over(out_c, line_color.xyz, hcov * line_color.a * master_op);
+                }
+            }
+        }
+
+        if (labels_on) {
+            let text_len = i32(round(label_meta.x));
+            let font_px = max(label_meta.y, 4.0);
+            let label_dims = max(label_meta.zw, vec2<f32>(2.0));
+            let stroke_w = max(1.5 * scale, 0.75);
+            let label_border = tr_rect_border(px_pos, label_anchor, label_dims, stroke_w);
+            if (label_border > 0.0) {
+                out_c = source_over(out_c, label_misc.xyz, label_border * label_ctl.w * master_op);
+            }
+
+            let cell_w = font_px * 6.0 / 7.0;
+            let glyph_scale = font_px / 7.0;
+            let text_w = f32(text_len) * cell_w;
+            let text_left = label_anchor.x - text_w * 0.5;
+            let text_top = label_anchor.y - font_px * 0.5;
+            let rel_x = px_pos.x - text_left;
+            let rel_y = px_pos.y - text_top;
+            if (rel_x >= 0.0 && rel_x < text_w && rel_y >= 0.0 && rel_y < font_px) {
+                let ci = i32(floor(rel_x / max(cell_w, 1e-3)));
+                let in_cell = rel_x - f32(ci) * cell_w;
+                let glyph_col = i32(floor(in_cell / max(glyph_scale, 1e-3)));
+                let glyph_row = i32(floor(rel_y / max(glyph_scale, 1e-3)));
+                if (ci >= 0 && ci < 24 && glyph_col >= 0 && glyph_col < 5 && glyph_row >= 0 && glyph_row < 7) {
+                    if (tr_label_bit(row, ci, glyph_col, glyph_row)) {
+                        out_c = source_over(out_c, label_misc.xyz, label_ctl.w * master_op);
+                    }
+                }
             }
         }
     }

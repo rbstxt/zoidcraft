@@ -381,6 +381,7 @@ impl EffectRegistry {
     pub(crate) fn run_tracery(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         params: &EffectParams,
         targets: &EffectTargets<'_>,
@@ -437,6 +438,14 @@ impl EffectRegistry {
             self.release_temp_target(blur_tmp);
         }
 
+        let mut overlay_points = collect_manual_tracery_points(params, width, height);
+        overlay_points.truncate(TRACERY_MAX_POINTS);
+        if self.tracery_data.is_none() {
+            self.tracery_data = Some(TraceryDataTexture::new(device));
+        }
+        let data_texture = self.tracery_data.as_mut().expect("tracery data texture");
+        data_texture.write(queue, params, &overlay_points);
+
         let mut u1 = u0;
         u1.pass = 1;
         self.encode_pass(
@@ -447,7 +456,7 @@ impl EffectRegistry {
             targets.input,
             targets.output,
             Some(&mask_tex.view),
-            None,
+            Some(&data_texture.view),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
         self.release_temp_target(mask_tex);

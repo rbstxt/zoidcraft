@@ -2347,7 +2347,7 @@ pub(crate) fn invert_mat3(m: [[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
 }
 
 /// 5x7 bitmap (7 rows of 5-bit MSB-left patterns `0..31`) for ASCII `customChars`.
-fn ascii_char_bitmap_5x7(ch: char) -> [u8; 7] {
+pub(crate) fn ascii_char_bitmap_5x7(ch: char) -> [u8; 7] {
     match ch {
         ' ' => [0, 0, 0, 0, 0, 0, 0],
         '.' => [0, 0, 0, 0, 0, 12, 12],
