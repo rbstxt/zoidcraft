@@ -130,6 +130,21 @@ pub(super) fn show_object_inspector(
 
             if is_camera {
                 // Camera inspector (exact Zoidium 11_objects_camera.png flat layout)
+                show_session_option_prop(
+                    ui,
+                    session,
+                    &obj.id,
+                    "enabled",
+                    "Enabled",
+                    &["off", "on"],
+                    1,
+                    local_frame,
+                    clip_start,
+                    viewport_rect,
+                    state,
+                    theme,
+                    actions,
+                );
                 show_session_vec3_prop(
                     ui,
                     session,

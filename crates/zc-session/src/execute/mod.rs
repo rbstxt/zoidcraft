@@ -1257,6 +1257,7 @@ impl Session {
             | Command::DuplicateObject3D { .. }
             | Command::ReorderObject3D { .. }
             | Command::AddEffect { .. }
+            | Command::AddEffectToGroup { .. }
             | Command::DeleteEffect { .. }
             | Command::DuplicateEffect { .. }
             | Command::ReorderEffect { .. }

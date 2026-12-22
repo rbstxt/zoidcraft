@@ -139,6 +139,14 @@ pub enum Command {
         #[serde(default)]
         name: Option<String>,
     },
+    #[serde(rename = "effects.add_effect_to_group")]
+    AddEffectToGroup {
+        clip_id: String,
+        group_id: String,
+        kind: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
     #[serde(rename = "effects.delete_effect")]
     DeleteEffect { clip_id: String, effect_id: String },
     #[serde(rename = "effects.duplicate_effect")]
@@ -407,6 +415,7 @@ impl Command {
             Self::DuplicateObject3D { .. } => "scene.duplicate_object_3d",
             Self::ReorderObject3D { .. } => "scene.reorder_object_3d",
             Self::AddEffect { .. } => "effects.add_effect",
+            Self::AddEffectToGroup { .. } => "effects.add_effect_to_group",
             Self::DeleteEffect { .. } => "effects.delete_effect",
             Self::DuplicateEffect { .. } => "effects.duplicate_effect",
             Self::ReorderEffect { .. } => "effects.reorder_effect",
@@ -485,6 +494,7 @@ impl Command {
                 | Self::DuplicateObject3D { .. }
                 | Self::ReorderObject3D { .. }
                 | Self::AddEffect { .. }
+                | Self::AddEffectToGroup { .. }
                 | Self::DeleteEffect { .. }
                 | Self::DuplicateEffect { .. }
                 | Self::ReorderEffect { .. }
@@ -607,6 +617,7 @@ fn resolve_canonical_command_id(name: &str) -> Option<&'static str> {
         "scene.duplicate_object_3d" | "DuplicateObject3D" => Some("scene.duplicate_object_3d"),
         "scene.reorder_object_3d" | "ReorderObject3D" => Some("scene.reorder_object_3d"),
         "effects.add_effect" | "AddEffect" => Some("effects.add_effect"),
+        "effects.add_effect_to_group" | "AddEffectToGroup" => Some("effects.add_effect_to_group"),
         "effects.delete_effect" | "DeleteEffect" => Some("effects.delete_effect"),
         "effects.duplicate_effect" | "DuplicateEffect" => Some("effects.duplicate_effect"),
         "effects.reorder_effect" | "ReorderEffect" => Some("effects.reorder_effect"),
@@ -1133,6 +1144,22 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
                     "name": { "type": ["string", "null"] }
                 }),
                 &["clip_id", "kind"],
+            ),
+        ),
+        CommandMeta::new(
+            "effects.add_effect_to_group",
+            "Effects/Add Effect to Group",
+            "Add a new effect as a child of an Effect Group",
+            None,
+            true,
+            object_schema(
+                json!({
+                    "clip_id": { "type": "string" },
+                    "group_id": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "name": { "type": "string" }
+                }),
+                &["clip_id", "group_id", "kind"],
             ),
         ),
         CommandMeta::new(
@@ -1783,7 +1810,7 @@ mod tests {
     #[test]
     fn registry_contains_all_builtin_commands() {
         let reg = CommandRegistry::new_default();
-        assert_eq!(reg.len(), 76);
+        assert_eq!(reg.len(), 79);
         assert!(reg.get("project.new").is_some());
         assert!(reg.get("NewProject").is_some());
         assert!(reg.get("property.remove").is_some());

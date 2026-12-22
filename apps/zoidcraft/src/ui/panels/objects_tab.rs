@@ -463,6 +463,7 @@ pub(super) fn show_panel_fuzzy_picker(
     id: Id,
     open_seq: u64,
     items: &[FuzzyItem],
+    recent_ids: &[String],
     state: &mut FuzzyPickerState,
     theme: &Cm3Theme,
 ) -> FuzzyPickerEvent {
@@ -524,7 +525,23 @@ pub(super) fn show_panel_fuzzy_picker(
             scored.into_iter().map(|(_, it)| it).collect()
         };
 
-        if filtered.is_empty() || state.active_index >= filtered.len() {
+        let searching = !state.query.trim().is_empty();
+        let recent_items: Vec<&FuzzyItem> = if searching {
+            Vec::new()
+        } else {
+            recent_ids
+                .iter()
+                .filter_map(|recent_id| items.iter().find(|item| item.id == *recent_id))
+                .take(8)
+                .collect()
+        };
+        let display_items: Vec<(&FuzzyItem, bool)> = recent_items
+            .iter()
+            .map(|item| (*item, true))
+            .chain(filtered.iter().map(|item| (*item, false)))
+            .collect();
+
+        if display_items.is_empty() || state.active_index >= display_items.len() {
             state.active_index = 0;
         }
 
@@ -533,15 +550,17 @@ pub(super) fn show_panel_fuzzy_picker(
         ui.input(|i| {
             if i.key_pressed(Key::Escape) {
                 event = FuzzyPickerEvent::Cancelled;
-            } else if !filtered.is_empty() {
+            } else if !display_items.is_empty() {
                 if i.key_pressed(Key::ArrowDown) {
-                    state.active_index = (state.active_index + 1) % filtered.len();
+                    state.active_index = (state.active_index + 1) % display_items.len();
                     key_navigated = true;
                 } else if i.key_pressed(Key::ArrowUp) {
-                    state.active_index = (state.active_index + filtered.len() - 1) % filtered.len();
+                    state.active_index =
+                        (state.active_index + display_items.len() - 1) % display_items.len();
                     key_navigated = true;
                 } else if i.key_pressed(Key::Enter) {
-                    event = FuzzyPickerEvent::Selected(filtered[state.active_index].id.clone());
+                    event =
+                        FuzzyPickerEvent::Selected(display_items[state.active_index].0.id.clone());
                 }
             }
         });
@@ -565,12 +584,27 @@ pub(super) fn show_panel_fuzzy_picker(
                     return;
                 }
 
-                let mut last_category: Option<&str> = None;
-                let show_categories = state.query.trim().is_empty();
+                let mut last_section: Option<(bool, &str)> = None;
+                let show_categories = !searching;
 
-                for (idx, item) in filtered.iter().enumerate() {
-                    if show_categories && last_category != Some(item.category.as_str()) {
-                        last_category = Some(item.category.as_str());
+                for (idx, (item, is_recent)) in display_items.iter().enumerate() {
+                    let item = *item;
+                    let is_recent = *is_recent;
+                    let section = (is_recent, item.category.as_str());
+                    if show_categories && last_section != Some(section) {
+                        last_section = Some(section);
+                        let (title, count) = if is_recent {
+                            ("RECENT".to_owned(), recent_items.len())
+                        } else {
+                            (
+                                item.category.clone(),
+                                items
+                                    .iter()
+                                    .filter(|candidate| candidate.category == item.category)
+                                    .count(),
+                            )
+                        };
+                        let heading = format!("{title} ({count})");
                         let (cat_rect, _) = ui.allocate_exact_size(
                             Vec2::new(ui.available_width(), 24.0),
                             Sense::hover(),
@@ -582,7 +616,7 @@ pub(super) fn show_panel_fuzzy_picker(
                             .text(
                                 Pos2::new(cat_rect.left() + 5.0, cat_rect.center().y),
                                 Align2::LEFT_CENTER,
-                                &item.category,
+                                heading,
                                 theme.font(FONT_BANNER),
                                 TEXT_FAINT,
                             );
@@ -718,6 +752,7 @@ pub(super) fn show_objects_tab(
             Id::unique("add_object_picker"),
             state.picker_open_seq,
             &items,
+            &[],
             &mut state.add_object_picker,
             theme,
         ) {

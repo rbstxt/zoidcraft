@@ -7,8 +7,9 @@ use zc_shader::shader_plus::{
 
 use super::effects_tab::{
     DEFAULT_CUSTOM_SHADER_GLSL, collect_effect_group_child_rows, delete_effect_and_select_adjacent,
-    find_effect_group_child, find_effect_group_custom_properties,
-    render_effect_group_custom_properties, show_nested_effect_group_child_inspector,
+    find_effect_group_child, find_effect_group_custom_properties, is_effect_group_kind,
+    open_add_effect_picker, render_effect_group_custom_properties,
+    show_nested_effect_group_child_inspector,
 };
 use super::media_tab::clip_kind_for_asset;
 use super::property_rows::{
@@ -146,7 +147,7 @@ pub(super) fn show_effect_inspector(
             );
 
             // Effect Group dedicated inspector
-            if fx.kind == "group" {
+            if is_effect_group_kind(&fx.kind) {
                 let child_count =
                     collect_effect_group_child_rows(session, &clip.id, &fx.id, &BTreeSet::new())
                         .len();
@@ -168,6 +169,30 @@ pub(super) fn show_effect_inspector(
                         );
                     },
                 );
+                let add_child_clicked = panel_property_row(
+                    ui,
+                    "Children",
+                    true,
+                    state,
+                    theme,
+                    |_| {},
+                    |ui| {
+                        cm3_prop_button(
+                            ui,
+                            "Add effect to group",
+                            ButtonVariant::Normal,
+                            false,
+                            theme,
+                        )
+                        .on_hover_text(
+                            "Open the effect picker and add the chosen effect inside this group",
+                        )
+                        .clicked()
+                    },
+                );
+                if add_child_clicked {
+                    open_add_effect_picker(state, Some(fx.id.clone()));
+                }
                 let group_custom_props =
                     find_effect_group_custom_properties(session, &clip.id, &fx.id);
                 let rendered_cp_names: BTreeSet<String> =

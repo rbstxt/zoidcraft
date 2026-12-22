@@ -21,7 +21,171 @@ use crate::property_conv::property_track_to_session;
 use crate::sync_from_project::effect_kind_to_session_id;
 use crate::sync_objects_to_project::unique_object_3d_name;
 
+struct BuiltSessionEffect {
+    effect: SessionEffect,
+    pack_meta: Vec<(String, BTreeMap<String, Value>)>,
+    required_plugin: Option<String>,
+}
+
 impl Session {
+    fn build_session_effect(
+        &mut self,
+        kind: String,
+        name: Option<String>,
+    ) -> Result<BuiltSessionEffect, SessionError> {
+        let kind_trimmed = kind.trim();
+        let is_custom_shader = kind_trimmed.eq_ignore_ascii_case("customshader");
+        let is_effect_group = kind_trimmed.eq_ignore_ascii_case("group")
+            || kind_trimmed.eq_ignore_ascii_case("effectgroup")
+            || kind_trimmed.eq_ignore_ascii_case("effect_group");
+        let shader_pack_fx = if is_custom_shader || is_effect_group {
+            None
+        } else {
+            self.plugins.find_shader_pack_effect(kind_trimmed)
+        };
+        let template = if is_custom_shader || is_effect_group || shader_pack_fx.is_some() {
+            None
+        } else {
+            zc_project::create_effect_by_id(kind_trimmed)
+        };
+        if !is_custom_shader
+            && !is_effect_group
+            && shader_pack_fx.is_none()
+            && template.is_none()
+            && !is_valid_namespaced_plugin_effect_id(kind_trimmed)
+        {
+            return Err(SessionError::InvalidOperation(format!(
+                "unknown effect kind '{kind}'"
+            )));
+        }
+        let new_fx_id = self.alloc_uuid_id();
+        let fx_name = name.unwrap_or_else(|| {
+            if let Some(pack_fx) = shader_pack_fx {
+                pack_fx.name.to_owned()
+            } else if is_custom_shader {
+                "Custom Shader".to_owned()
+            } else if is_effect_group {
+                "Effect Group".to_owned()
+            } else {
+                zc_project::find_effect_descriptor(
+                    kind_trimmed
+                        .strip_prefix("zoidium:")
+                        .or_else(|| kind_trimmed.strip_prefix("zoidcraft:"))
+                        .and_then(|rest| rest.split_once('/').map(|(_, e)| e))
+                        .unwrap_or(kind_trimmed),
+                )
+                .map_or_else(|| kind_trimmed.to_owned(), |d| d.display_name.to_owned())
+            }
+        });
+        let mut resolved_kind = if is_custom_shader || shader_pack_fx.is_some() {
+            "customshader".to_owned()
+        } else if is_effect_group {
+            "effectgroup".to_owned()
+        } else {
+            kind_trimmed.to_owned()
+        };
+        let mut properties = BTreeMap::new();
+        let mut pack_meta: Vec<(String, BTreeMap<String, Value>)> = Vec::new();
+        properties.insert(
+            "enabled".to_string(),
+            SessionProperty::static_value(json!(1)),
+        );
+        if let Some(pack_fx) = shader_pack_fx {
+            properties.insert(
+                "fragShader".to_string(),
+                SessionProperty::static_value_with_kind(
+                    json!(pack_fx.frag_shader),
+                    SessionValueKind::Text,
+                ),
+            );
+            for param in pack_fx.params {
+                let (val_kind, shader_kind_str) = match param.kind {
+                    ShaderPackParamKind::Float => (SessionValueKind::Number, "slider"),
+                    ShaderPackParamKind::Int => (SessionValueKind::Number, "int"),
+                    ShaderPackParamKind::Bool => (SessionValueKind::Bool, "toggle"),
+                    ShaderPackParamKind::Vec2 => (SessionValueKind::Vec2, "vec2"),
+                    ShaderPackParamKind::Vec3 => (SessionValueKind::Vec3, "vec3"),
+                    ShaderPackParamKind::Vec4 => (SessionValueKind::Vec4, "vec4"),
+                    ShaderPackParamKind::Color => (SessionValueKind::Color, "color"),
+                    ShaderPackParamKind::Angle => (SessionValueKind::Number, "angle"),
+                    ShaderPackParamKind::Option => (SessionValueKind::Option, "dropdown"),
+                };
+                let mut prop =
+                    SessionProperty::static_value_with_kind(param.default.to_json(), val_kind);
+                prop.expression = param.expression.map(str::to_owned);
+                properties.insert(param.name.to_owned(), prop);
+
+                let mut z_shader = serde_json::Map::new();
+                z_shader.insert("kind".to_owned(), json!(shader_kind_str));
+                z_shader.insert("label".to_owned(), json!(param.label));
+                if let Some(min) = param.min {
+                    z_shader.insert("min".to_owned(), json!(min));
+                }
+                if let Some(max) = param.max {
+                    z_shader.insert("max".to_owned(), json!(max));
+                    if param.kind == ShaderPackParamKind::Option
+                        && max.is_finite()
+                        && (1.0..=16.0).contains(&max)
+                    {
+                        let count = max.round() as usize + 1;
+                        let opt_items: Vec<String> =
+                            (0..count).map(|i| format!("Mode {i}")).collect();
+                        z_shader.insert("items".to_owned(), json!(opt_items));
+                    }
+                }
+                let mut meta = BTreeMap::new();
+                meta.insert("label".to_owned(), json!(param.label));
+                meta.insert(
+                    "type".to_owned(),
+                    json!({
+                        "dynamic": true,
+                        "zoidiumShader": Value::Object(z_shader),
+                    }),
+                );
+                pack_meta.push((param.name.to_owned(), meta));
+            }
+        } else if is_custom_shader {
+            let default_frag = "uniform sampler2D tDiffuse;\nvarying vec2 vUv;\n\nvoid main() {\n    gl_FragColor = texture2D(tDiffuse, vUv);\n}\n";
+            properties.insert(
+                "fragShader".to_string(),
+                SessionProperty::static_value_with_kind(
+                    json!(default_frag),
+                    SessionValueKind::Text,
+                ),
+            );
+        } else if let Some(template) = template {
+            resolved_kind = effect_kind_to_session_id(&template.kind);
+            for (k, tr) in &template.params {
+                properties.insert(k.clone(), property_track_to_session(tr));
+            }
+        }
+        let required_plugin: Option<String> = if let Some(pack_fx) = shader_pack_fx {
+            Some(pack_fx.plugin_id.to_owned())
+        } else if let Some(rest) = resolved_kind
+            .strip_prefix("zoidium:")
+            .or_else(|| resolved_kind.strip_prefix("zoidcraft:"))
+        {
+            rest.split_once('/')
+                .map(|(p, _)| p.to_owned())
+                .filter(|p| !p.is_empty())
+        } else {
+            zc_project::find_effect_descriptor(&resolved_kind)
+                .and_then(|d| d.plugin_id)
+                .map(str::to_owned)
+        };
+        Ok(BuiltSessionEffect {
+            effect: SessionEffect {
+                id: new_fx_id,
+                kind: resolved_kind,
+                name: fx_name,
+                source_id: None,
+                properties,
+            },
+            pack_meta,
+            required_plugin,
+        })
+    }
+
     pub(super) fn exec_scene_or_effect(&mut self, command: Command) -> Result<Value, SessionError> {
         match command {
             // --- Scene & Effects ---
@@ -724,173 +888,97 @@ impl Session {
                         )));
                     }
                 }
-                let kind_trimmed = kind.trim();
-                let is_custom_shader = kind_trimmed.eq_ignore_ascii_case("customshader");
-                let is_effect_group = kind_trimmed.eq_ignore_ascii_case("group")
-                    || kind_trimmed.eq_ignore_ascii_case("effectgroup")
-                    || kind_trimmed.eq_ignore_ascii_case("effect_group");
-                let shader_pack_fx = if is_custom_shader || is_effect_group {
-                    None
-                } else {
-                    self.plugins.find_shader_pack_effect(kind_trimmed)
-                };
-                let template = if is_custom_shader || is_effect_group || shader_pack_fx.is_some() {
-                    None
-                } else {
-                    zc_project::create_effect_by_id(kind_trimmed)
-                };
-                if !is_custom_shader
-                    && !is_effect_group
-                    && shader_pack_fx.is_none()
-                    && template.is_none()
-                    && !is_valid_namespaced_plugin_effect_id(kind_trimmed)
-                {
-                    return Err(SessionError::InvalidOperation(format!(
-                        "unknown effect kind '{kind}'"
-                    )));
-                }
-                let new_fx_id = self.alloc_uuid_id();
-                let fx_name = name.unwrap_or_else(|| {
-                    if let Some(pack_fx) = shader_pack_fx {
-                        pack_fx.name.to_owned()
-                    } else if is_custom_shader {
-                        "Custom Shader".to_owned()
-                    } else if is_effect_group {
-                        "Effect Group".to_owned()
-                    } else {
-                        zc_project::find_effect_descriptor(
-                            kind_trimmed
-                                .strip_prefix("zoidium:")
-                                .or_else(|| kind_trimmed.strip_prefix("zoidcraft:"))
-                                .and_then(|rest| rest.split_once('/').map(|(_, e)| e))
-                                .unwrap_or(kind_trimmed),
-                        )
-                        .map_or_else(|| kind_trimmed.to_owned(), |d| d.display_name.to_owned())
-                    }
-                });
-                let mut resolved_kind = if is_custom_shader || shader_pack_fx.is_some() {
-                    "customshader".to_owned()
-                } else if is_effect_group {
-                    "effectgroup".to_owned()
-                } else {
-                    kind_trimmed.to_owned()
-                };
-                let mut properties = BTreeMap::new();
-                let mut pack_meta: Vec<(String, BTreeMap<String, Value>)> = Vec::new();
-                properties.insert(
-                    "enabled".to_string(),
-                    SessionProperty::static_value(json!(1)),
-                );
-                if let Some(pack_fx) = shader_pack_fx {
-                    properties.insert(
-                        "fragShader".to_string(),
-                        SessionProperty::static_value_with_kind(
-                            json!(pack_fx.frag_shader),
-                            SessionValueKind::Text,
-                        ),
-                    );
-                    for param in pack_fx.params {
-                        let (val_kind, shader_kind_str) = match param.kind {
-                            ShaderPackParamKind::Float => (SessionValueKind::Number, "slider"),
-                            ShaderPackParamKind::Int => (SessionValueKind::Number, "int"),
-                            ShaderPackParamKind::Bool => (SessionValueKind::Bool, "toggle"),
-                            ShaderPackParamKind::Vec2 => (SessionValueKind::Vec2, "vec2"),
-                            ShaderPackParamKind::Vec3 => (SessionValueKind::Vec3, "vec3"),
-                            ShaderPackParamKind::Vec4 => (SessionValueKind::Vec4, "vec4"),
-                            ShaderPackParamKind::Color => (SessionValueKind::Color, "color"),
-                            ShaderPackParamKind::Angle => (SessionValueKind::Number, "angle"),
-                            ShaderPackParamKind::Option => (SessionValueKind::Option, "dropdown"),
-                        };
-                        let mut prop = SessionProperty::static_value_with_kind(
-                            param.default.to_json(),
-                            val_kind,
-                        );
-                        prop.expression = param.expression.map(str::to_owned);
-                        properties.insert(param.name.to_owned(), prop);
-
-                        let mut z_shader = serde_json::Map::new();
-                        z_shader.insert("kind".to_owned(), json!(shader_kind_str));
-                        z_shader.insert("label".to_owned(), json!(param.label));
-                        if let Some(min) = param.min {
-                            z_shader.insert("min".to_owned(), json!(min));
-                        }
-                        if let Some(max) = param.max {
-                            z_shader.insert("max".to_owned(), json!(max));
-                            if param.kind == ShaderPackParamKind::Option
-                                && max.is_finite()
-                                && (1.0..=16.0).contains(&max)
-                            {
-                                let count = max.round() as usize + 1;
-                                let opt_items: Vec<String> =
-                                    (0..count).map(|i| format!("Mode {i}")).collect();
-                                z_shader.insert("items".to_owned(), json!(opt_items));
-                            }
-                        }
-                        let mut meta = BTreeMap::new();
-                        meta.insert("label".to_owned(), json!(param.label));
-                        meta.insert(
-                            "type".to_owned(),
-                            json!({
-                                "dynamic": true,
-                                "zoidiumShader": Value::Object(z_shader),
-                            }),
-                        );
-                        pack_meta.push((param.name.to_owned(), meta));
-                    }
-                } else if is_custom_shader {
-                    let default_frag = "uniform sampler2D tDiffuse;\nvarying vec2 vUv;\n\nvoid main() {\n    gl_FragColor = texture2D(tDiffuse, vUv);\n}\n";
-                    properties.insert(
-                        "fragShader".to_string(),
-                        SessionProperty::static_value_with_kind(
-                            json!(default_frag),
-                            SessionValueKind::Text,
-                        ),
-                    );
-                } else if let Some(template) = template {
-                    resolved_kind = effect_kind_to_session_id(&template.kind);
-                    for (k, tr) in &template.params {
-                        properties.insert(k.clone(), property_track_to_session(tr));
-                    }
-                }
+                let built = self.build_session_effect(kind, name)?;
+                let new_fx_id = built.effect.id.clone();
+                let resolved_kind = built.effect.kind.clone();
+                let fx_name = built.effect.name.clone();
                 {
                     let (track, clip_idx) = self
                         .document
                         .find_clip_mut(&clip_id)
                         .ok_or_else(|| SessionError::NotFound(format!("clip '{clip_id}'")))?;
                     let clip = &mut track.clips[clip_idx];
-                    clip.effects.push(SessionEffect {
-                        id: new_fx_id.clone(),
-                        kind: resolved_kind.clone(),
-                        name: fx_name.clone(),
-                        source_id: None,
-                        properties,
-                    });
+                    clip.effects.push(built.effect);
                 }
-                for (prop_name, meta) in pack_meta {
+                for (prop_name, meta) in built.pack_meta {
                     self.document
                         .set_property_metadata(new_fx_id.clone(), prop_name, meta);
                 }
                 // Auto-enable required built-in plugin atomically inside this undo snapshot
                 // (matching `clipboard.paste_pz_json`).
-                let required_plugin: Option<String> = if let Some(pack_fx) = shader_pack_fx {
-                    Some(pack_fx.plugin_id.to_owned())
-                } else if let Some(rest) = resolved_kind
-                    .strip_prefix("zoidium:")
-                    .or_else(|| resolved_kind.strip_prefix("zoidcraft:"))
-                {
-                    rest.split_once('/')
-                        .map(|(p, _)| p.to_owned())
-                        .filter(|p| !p.is_empty())
-                } else {
-                    zc_project::find_effect_descriptor(&resolved_kind)
-                        .and_then(|d| d.plugin_id)
-                        .map(str::to_owned)
-                };
-                if let Some(plugin_id) = required_plugin {
+                if let Some(plugin_id) = built.required_plugin {
                     let _ = self.enable_plugin_requirement(&plugin_id);
                 }
                 Ok(json!({
                     "clip_id": clip_id,
+                    "effect_id": new_fx_id,
+                    "kind": resolved_kind,
+                    "name": fx_name,
+                }))
+            }
+            Command::AddEffectToGroup {
+                clip_id,
+                group_id,
+                kind,
+                name,
+            } => {
+                {
+                    let (track, _) = self
+                        .document
+                        .find_clip_mut(&clip_id)
+                        .ok_or_else(|| SessionError::NotFound(format!("clip '{clip_id}'")))?;
+                    if track.locked {
+                        return Err(track_locked_error(&track.name, &track.id));
+                    }
+                    if track.kind != TrackKind::Video {
+                        return Err(SessionError::InvalidOperation(format!(
+                            "cannot add effect to audio clip '{clip_id}'"
+                        )));
+                    }
+                }
+                if !document_clip_contains_effect(&self.document, &clip_id, &group_id) {
+                    return Err(SessionError::NotFound(format!(
+                        "effect group '{group_id}' in clip '{clip_id}'"
+                    )));
+                }
+                let group = self
+                    .document
+                    .find_effect(&group_id)
+                    .ok_or_else(|| SessionError::NotFound(format!("effect '{group_id}'")))?;
+                if !matches!(
+                    group.kind.as_str(),
+                    "group" | "effectgroup" | "effect_group"
+                ) {
+                    return Err(SessionError::InvalidOperation(format!(
+                        "effect '{group_id}' is not an Effect Group"
+                    )));
+                }
+                if document_clip_effect_depth(&self.document, &clip_id, &group_id)
+                    .is_none_or(|depth| depth >= 16)
+                {
+                    return Err(SessionError::InvalidOperation(
+                        "Effect Group nesting limit reached".to_owned(),
+                    ));
+                }
+                let built = self.build_session_effect(kind, name)?;
+                let new_fx_id = built.effect.id.clone();
+                let resolved_kind = built.effect.kind.clone();
+                let fx_name = built.effect.name.clone();
+                self.document
+                    .effect_group_children
+                    .entry(group_id.clone())
+                    .or_default()
+                    .push(built.effect);
+                for (prop_name, meta) in built.pack_meta {
+                    self.document
+                        .set_property_metadata(new_fx_id.clone(), prop_name, meta);
+                }
+                if let Some(plugin_id) = built.required_plugin {
+                    let _ = self.enable_plugin_requirement(&plugin_id);
+                }
+                Ok(json!({
+                    "clip_id": clip_id,
+                    "group_id": group_id,
                     "effect_id": new_fx_id,
                     "kind": resolved_kind,
                     "name": fx_name,
@@ -1055,6 +1143,51 @@ fn session_effect_tree_contains(
             child.id == target_effect_id
                 || session_effect_tree_contains(document, &child.id, target_effect_id, depth + 1)
         })
+}
+
+fn session_effect_depth_in_tree(
+    document: &SessionDocument,
+    root_effect_id: &str,
+    target_effect_id: &str,
+    depth: usize,
+) -> Option<usize> {
+    if depth > 16 {
+        return None;
+    }
+    for child in document.effect_children(root_effect_id) {
+        if child.id == target_effect_id {
+            return Some(depth);
+        }
+        if let Some(found) =
+            session_effect_depth_in_tree(document, &child.id, target_effect_id, depth + 1)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn document_clip_effect_depth(
+    document: &SessionDocument,
+    clip_id: &str,
+    effect_id: &str,
+) -> Option<usize> {
+    for track in &document.video_tracks {
+        for clip in &track.clips {
+            if clip.id != clip_id {
+                continue;
+            }
+            for fx in &clip.effects {
+                if fx.id == effect_id {
+                    return Some(0);
+                }
+                if let Some(depth) = session_effect_depth_in_tree(document, &fx.id, effect_id, 1) {
+                    return Some(depth);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn document_clip_contains_effect(
