@@ -2460,7 +2460,7 @@ mod tests {
             assert!(text.contains("color_space=bt709"), "probe: {text}");
             assert!(text.contains("color_primaries=bt709"), "probe: {text}");
             assert!(
-                text.contains("color_transfer=iec61966-2-1"),
+                text.contains("color_transfer=bt709"),
                 "probe: {text}"
             );
             assert!(text.contains("color_range=tv"), "probe: {text}");

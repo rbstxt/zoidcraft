@@ -224,3 +224,111 @@ test("the browser bridge replaces a nearby cached frame after an exact seek", {
     assert.equal(codecs.isExactVideoFrame(hash, 0.5, 2, 2), true);
     codecs.usePreparedFrames(null);
 });
+
+function mockWebCodecs(t, { aacSupported }) {
+    const configured = [];
+    class TestVideoEncoder {
+        static async isConfigSupported() { return { supported: true }; }
+        state = "unconfigured";
+        encodeQueueSize = 0;
+        constructor(callbacks) { this.callbacks = callbacks; }
+        configure(config) { this.state = "configured"; this.config = config; }
+        encode(frame) {
+            queueMicrotask(() => this.callbacks.output(
+                new TestEncodedVideoChunk({ timestamp: frame.timestamp }),
+                {
+                decoderConfig: {
+                    codec: this.config.codec,
+                    colorSpace: { fullRange: false, matrix: "bt709", primaries: "bt709", transfer: "bt709" },
+                },
+            },
+            ));
+        }
+        async flush() {}
+        close() { this.state = "closed"; }
+    }
+    class TestAudioEncoder {
+        static async isConfigSupported(config) {
+            return { supported: config.codec !== "mp4a.40.2" || aacSupported };
+        }
+        state = "unconfigured";
+        encodeQueueSize = 0;
+        constructor(callbacks) { this.callbacks = callbacks; }
+        configure(config) { this.state = "configured"; configured.push(config); }
+        encode(data) {
+            queueMicrotask(() => this.callbacks.output(
+                new TestEncodedAudioChunk({ timestamp: data.timestamp }),
+                {},
+            ));
+        }
+        async flush() {}
+        close() { this.state = "closed"; }
+    }
+    class TestEncodedChunk {
+        constructor(init) {
+            Object.assign(this, { type: "key", duration: 0, byteLength: 4 }, init);
+        }
+        copyTo(bytes) { bytes.fill(1); }
+    }
+    class TestEncodedVideoChunk extends TestEncodedChunk {}
+    class TestEncodedAudioChunk extends TestEncodedChunk {}
+    class TestVideoFrame {
+        constructor(data, init) { Object.assign(this, init); this.data = data; }
+        close() {}
+    }
+    class TestAudioData {
+        constructor(init) { Object.assign(this, init); }
+        close() {}
+    }
+    for (const [name, value] of Object.entries({
+        VideoEncoder: TestVideoEncoder,
+        AudioEncoder: TestAudioEncoder,
+        VideoFrame: TestVideoFrame,
+        AudioData: TestAudioData,
+        EncodedVideoChunk: TestEncodedVideoChunk,
+        EncodedAudioChunk: TestEncodedAudioChunk,
+    })) {
+        globalThis[name] = value;
+        t.after(() => { delete globalThis[name]; });
+    }
+    return configured;
+}
+
+function mp4ExportOptions(overrides = {}) {
+    return {
+        filename: "out.mp4", container: "mp4", videoCodec: "vp9", audioCodec: "aac",
+        width: 2, height: 2, fps: 30, totalFrames: 1, bitrateKbps: 1000,
+        audioBitrateKbps: 192, sampleRate: 48_000, transparentAlpha: false,
+        audioSamples: new Float32Array(4800),
+        ...overrides,
+    };
+}
+
+test("MP4 export falls back from AAC to Opus when the AAC encoder is missing", async t => {
+    const configured = mockWebCodecs(t, { aacSupported: false });
+    const id = await codecs.startExport(mp4ExportOptions());
+    assert.equal(configured.length, 1);
+    assert.equal(configured[0].codec, "opus");
+    await codecs.encodeExportFrame(id, new Uint8Array(16), 0);
+    const blob = await codecs.finishExport(id, false);
+    assert.equal(blob.type, "video/mp4");
+});
+
+test("MP4 export keeps AAC when the AAC encoder is available", async t => {
+    const configured = mockWebCodecs(t, { aacSupported: true });
+    const id = await codecs.startExport(mp4ExportOptions());
+    assert.equal(configured[0].codec, "mp4a.40.2");
+    await codecs.encodeExportFrame(id, new Uint8Array(16), 0);
+    await codecs.finishExport(id, false);
+});
+
+test("MP4 export still fails when neither AAC nor Opus can encode", async t => {
+    mockWebCodecs(t, { aacSupported: false });
+    class NoAudioEncoder {
+        static async isConfigSupported() { return { supported: false }; }
+    }
+    const previous = globalThis.AudioEncoder;
+    globalThis.AudioEncoder = NoAudioEncoder;
+    t.after(() => { globalThis.AudioEncoder = previous; });
+    await assert.rejects(codecs.startExport(mp4ExportOptions()), /No AAC encoder/);
+});

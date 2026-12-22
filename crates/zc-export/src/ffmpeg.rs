@@ -847,7 +847,7 @@ pub(crate) fn build_ffmpeg_os_args(
         "-color_primaries".into(),
         "bt709".into(),
         "-color_trc".into(),
-        "iec61966-2-1".into(),
+        "bt709".into(),
     ]);
 
     if has_audio {
@@ -940,11 +940,11 @@ const fn output_pix_fmt(encoder: ResolvedVideoEncoder, transparent: bool) -> &'s
     }
 }
 
-/// Filter chain that delivers BT.709 limited-range frames with sRGB transfer to the encoder.
+/// Filter chain that delivers BT.709 limited-range frames tagged BT.709 to the encoder.
 /// RGBA input is converted here; YUV input was already converted on the GPU and only needs tags.
 fn color_filter(encoder: ResolvedVideoEncoder, input: FrameFormat, transparent: bool) -> String {
     const TAGS: &str =
-        "setparams=color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709:range=tv";
+        "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
     let pix_fmt = output_pix_fmt(encoder, transparent);
     let upload = if encoder.is_vaapi() { ",hwupload" } else { "" };
     match input {
@@ -1177,12 +1177,12 @@ mod tests {
         assert!(has_pair(&args, "-fps_mode", "cfr"));
         assert!(has_pair(&args, "-color_range", "tv"));
         assert!(has_pair(&args, "-color_primaries", "bt709"));
-        assert!(has_pair(&args, "-color_trc", "iec61966-2-1"));
+        assert!(has_pair(&args, "-color_trc", "bt709"));
         assert!(args.windows(2).any(|w| {
             w[0] == "-vf"
                 && w[1].contains("scale=in_range=full:out_color_matrix=bt709:out_range=tv")
                 && w[1].contains("format=yuv420p")
-                && w[1].contains("color_trc=iec61966-2-1")
+                && w[1].contains("color_trc=bt709")
         }));
         assert_eq!(args.last().map(String::as_str), Some("/tmp/out.mp4"));
     }
@@ -1232,7 +1232,7 @@ mod tests {
                 "codec={codec:?}"
             );
             assert!(
-                has_pair(&args, "-color_trc", "iec61966-2-1"),
+                has_pair(&args, "-color_trc", "bt709"),
                 "codec={codec:?}"
             );
             assert!(
