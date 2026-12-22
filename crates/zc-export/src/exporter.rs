@@ -3,11 +3,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, File};
 #[cfg(not(target_arch = "wasm32"))]
-use std::io::{BufWriter, ErrorKind, Read, Write};
+use std::io::{BufWriter, ErrorKind, Write};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
-#[cfg(not(target_arch = "wasm32"))]
-use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
@@ -23,123 +21,27 @@ use std::time::Duration;
 use image::codecs::png::PngEncoder;
 #[cfg(not(target_arch = "wasm32"))]
 use image::{ExtendedColorType, ImageEncoder};
+#[cfg(not(target_arch = "wasm32"))]
+use zc_render::FrameFormat;
 
 use crate::ExportError;
-#[cfg(windows)]
-use crate::ffmpeg::GuardedPipe;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ffmpeg::{
-    AvailableHwEncoders, BoundedStderrBuffer, FfmpegProgressUpdate, MAX_STDERR_BYTES,
-    PipeCancelToken, abort_and_join_worker, build_ffmpeg_os_args_with_output_and_options,
-    configure_process_group, drain_ffmpeg_progress_interruptible, ffmpeg_progress_completed_frames,
-    kill_process_tree_and_reap, probe_hardware_encoders, resolve_ffmpeg_binary,
+    AvailableHwEncoders, FfmpegProgressUpdate, build_ffmpeg_os_args,
+    drain_ffmpeg_progress_interruptible, ffmpeg_progress_completed_frames, resolve_ffmpeg_binary,
+    resolve_video_encoder, select_video_encoder,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::padding::pad_rgba_frame_into;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::settings::{AudioCodec, ExportContainer, HardwareAcceleration, VideoCodec};
+use crate::process::FfmpegProcess;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::settings::{AudioCodec, ExportContainer, HardwareAcceleration};
 use crate::settings::{
     ExportEncodeOptions, ExportProgress, ExportReport, ExportSettings, FrameProvider,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::temp_audio::{TempFileGuard, unique_sibling_temp_path, write_temp_stereo_wav_f32};
-
-/// Shared handle to a spawned FFmpeg child process that allows cooperative exit polling
-/// and cancellation killing while guaranteeing the child is always reaped (`wait()`) on
-/// drop/error/cancel/panic (zero zombies, zero leaked descriptors, zero signals after reaping).
-#[cfg(not(target_arch = "wasm32"))]
-struct ChildState {
-    child: Option<Child>,
-    exited: Option<ExitStatus>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct SharedChildGuard {
-    state: Arc<Mutex<ChildState>>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl SharedChildGuard {
-    fn new(child: Child) -> Self {
-        Self {
-            state: Arc::new(Mutex::new(ChildState {
-                child: Some(child),
-                exited: None,
-            })),
-        }
-    }
-
-    /// Terminates the entire process tree (wrapper + descendants) and reaps the child if still live.
-    /// Never signals any numeric PID/PGID after the child has been reaped (preventing PID/PGID reuse kills).
-    fn kill_and_reap(&self) {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if let Some(mut child) = guard.child.take() {
-            kill_process_tree_and_reap(&mut child);
-        }
-    }
-
-    /// Non-blocking check for whether the child has exited, caching its [`ExitStatus`] once reaped.
-    fn try_wait_cached(&self) -> Result<Option<ExitStatus>, ExportError> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if let Some(status) = guard.exited {
-            return Ok(Some(status));
-        }
-        if let Some(child) = guard.child.as_mut()
-            && let Some(status) = child.try_wait()?
-        {
-            guard.exited = Some(status);
-            let _ = guard.child.take();
-            return Ok(Some(status));
-        }
-        Ok(None)
-    }
-
-    /// Waits cooperatively for child exit while polling `cancel` every 10 ms and invoking
-    /// `on_tick` so progress streams drain live while waiting for encode/mux completion.
-    fn wait_cancellable_with<F>(
-        &self,
-        cancel: &AtomicBool,
-        mut on_tick: F,
-    ) -> Result<ExitStatus, ExportError>
-    where
-        F: FnMut(),
-    {
-        loop {
-            on_tick();
-            if cancel.load(Ordering::Acquire) {
-                self.kill_and_reap();
-                return Err(ExportError::Cancelled);
-            }
-            if let Some(status) = self.try_wait_cached()? {
-                on_tick();
-                return Ok(status);
-            }
-            {
-                let guard = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner());
-                if guard.child.is_none() {
-                    return Err(ExportError::Cancelled);
-                }
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for SharedChildGuard {
-    fn drop(&mut self) {
-        self.kill_and_reap();
-    }
-}
 
 /// Exports video (via FFmpeg) or a PNG image sequence (directly via `image`),
 /// streaming rendered RGBA8 frames from `frame_provider` with a single reusable frame buffer.
@@ -235,23 +137,45 @@ where
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-struct SpawnedAudioPipes {
-    child: Child,
-    stdout_reader: Box<dyn Read + Send>,
-    stdout_cancel: PipeCancelToken,
-    stderr_reader: Box<dyn Read + Send>,
-    stderr_cancel: PipeCancelToken,
+#[allow(clippy::too_many_arguments)]
+fn drain_export_progress<P>(
+    progress_rx: &mpsc::Receiver<FfmpegProgressUpdate>,
+    encoded_frames: &mut u32,
+    last_reported: &mut u32,
+    min_floor: u32,
+    cap: u32,
+    total_frames: u32,
+    start_frame: u32,
+    fps: f64,
+    on_progress: &mut P,
+) where
+    P: FnMut(ExportProgress),
+{
+    while let Ok(update) = progress_rx.try_recv() {
+        let encoded = ffmpeg_progress_completed_frames(&update, total_frames, fps);
+        if encoded > *encoded_frames {
+            *encoded_frames = encoded;
+        }
+    }
+    let candidate = (*encoded_frames).max(min_floor).min(cap);
+    if candidate > *last_reported {
+        *last_reported = candidate;
+        on_progress(ExportProgress {
+            completed_frames: candidate,
+            total_frames,
+            frame_index: start_frame.saturating_add(candidate.saturating_sub(1)),
+        });
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-struct SpawnedVideoPipes {
-    child: Child,
-    stdin_writer: Box<dyn Write + Send>,
-    stdin_cancel: PipeCancelToken,
-    stdout_reader: Box<dyn Read + Send>,
-    stdout_cancel: PipeCancelToken,
-    stderr_reader: Box<dyn Read + Send>,
-    stderr_cancel: PipeCancelToken,
+fn software_encoder(settings: &ExportSettings) -> crate::ffmpeg::ResolvedVideoEncoder {
+    resolve_video_encoder(
+        settings.video_codec,
+        settings.transparent_alpha,
+        HardwareAcceleration::Off,
+        &AvailableHwEncoders::default(),
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -387,275 +311,68 @@ where
 
     let temp_output_path = unique_sibling_temp_path(&settings.output_path);
     let mut temp_output_guard = TempFileGuard::new(temp_output_path);
-    let args = build_ffmpeg_os_args_with_output_and_options(
+    let args = build_ffmpeg_os_args(
         settings,
         Some(temp_audio_guard.path()),
         temp_output_guard.path(),
         &ExportEncodeOptions::default(),
-        &AvailableHwEncoders::default(),
+        software_encoder(settings),
+        FrameFormat::Rgba8,
     )?;
 
-    let bin = resolve_ffmpeg_binary(settings.ffmpeg_binary.as_deref());
-    let mut cmd = Command::new(bin.as_ref());
-    cmd.args(&args).stdin(Stdio::null());
-
-    // Mirror `export_ffmpeg`'s interruptible stdout/stderr setup so cancelling an M4A export
-    // or a descendant keeping pipes open can never detach or hang indefinitely.
-    #[cfg(unix)]
-    let pipes: SpawnedAudioPipes = {
-        use std::os::fd::OwnedFd;
-        use std::os::unix::net::UnixStream;
-
-        let (stdout_read, stdout_write) = UnixStream::pair()?;
-        let (stderr_read, stderr_write) = UnixStream::pair()?;
-        stdout_read.set_read_timeout(Some(Duration::from_millis(50)))?;
-        stderr_read.set_read_timeout(Some(Duration::from_millis(50)))?;
-        cmd.stdout(Stdio::from(OwnedFd::from(stdout_write)))
-            .stderr(Stdio::from(OwnedFd::from(stderr_write)));
-        configure_process_group(&mut cmd);
-
-        let child = cmd.spawn().map_err(|err| {
-            if err.kind() == ErrorKind::NotFound {
-                ExportError::FfmpegNotFound(bin.display().to_string())
-            } else {
-                ExportError::Io(err)
-            }
-        })?;
-        drop(cmd);
-        SpawnedAudioPipes {
-            child,
-            stdout_reader: Box::new(stdout_read),
-            stdout_cancel: PipeCancelToken::noop(),
-            stderr_reader: Box::new(stderr_read),
-            stderr_cancel: PipeCancelToken::noop(),
-        }
-    };
-
-    #[cfg(windows)]
-    let pipes: SpawnedAudioPipes = {
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        configure_process_group(&mut cmd);
-
-        let mut child = cmd.spawn().map_err(|err| {
-            if err.kind() == ErrorKind::NotFound {
-                ExportError::FfmpegNotFound(bin.display().to_string())
-            } else {
-                ExportError::Io(err)
-            }
-        })?;
-        drop(cmd);
-        let stdout = child.stdout.take().ok_or_else(|| {
-            ExportError::Io(std::io::Error::other("failed to capture ffmpeg stdout"))
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            ExportError::Io(std::io::Error::other("failed to capture ffmpeg stderr"))
-        })?;
-        let (stdout_guarded, stdout_token) = GuardedPipe::new(stdout);
-        let (stderr_guarded, stderr_token) = GuardedPipe::new(stderr);
-        SpawnedAudioPipes {
-            child,
-            stdout_reader: Box::new(stdout_guarded),
-            stdout_cancel: stdout_token,
-            stderr_reader: Box::new(stderr_guarded),
-            stderr_cancel: stderr_token,
-        }
-    };
-
-    #[cfg(not(any(unix, windows)))]
-    let pipes: SpawnedAudioPipes = {
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        configure_process_group(&mut cmd);
-
-        let mut child = cmd.spawn().map_err(|err| {
-            if err.kind() == ErrorKind::NotFound {
-                ExportError::FfmpegNotFound(bin.display().to_string())
-            } else {
-                ExportError::Io(err)
-            }
-        })?;
-        drop(cmd);
-        let stdout = child.stdout.take().ok_or_else(|| {
-            ExportError::Io(std::io::Error::other("failed to capture ffmpeg stdout"))
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            ExportError::Io(std::io::Error::other("failed to capture ffmpeg stderr"))
-        })?;
-        SpawnedAudioPipes {
-            child,
-            stdout_reader: Box::new(stdout),
-            stdout_cancel: PipeCancelToken::noop(),
-            stderr_reader: Box::new(stderr),
-            stderr_cancel: PipeCancelToken::noop(),
-        }
-    };
-
-    let SpawnedAudioPipes {
-        child,
-        stdout_reader,
-        stdout_cancel,
-        stderr_reader,
-        stderr_cancel,
-    } = pipes;
-
-    let progress_abort = Arc::new(AtomicBool::new(false));
-    let progress_abort_clone = Arc::clone(&progress_abort);
     let (progress_tx, progress_rx) = mpsc::channel::<FfmpegProgressUpdate>();
-    let (progress_done_tx, progress_done_rx) = mpsc::channel::<()>();
-    let progress_handle = std::thread::spawn(move || {
-        drain_ffmpeg_progress_interruptible(stdout_reader, &progress_abort_clone, |upd| {
-            let _ = progress_tx.send(upd);
+    let bin = resolve_ffmpeg_binary(settings.ffmpeg_binary.as_deref());
+    let mut process = FfmpegProcess::spawn(&bin, &args, false, move |stdout, abort| {
+        drain_ffmpeg_progress_interruptible(stdout, abort, |update| {
+            let _ = progress_tx.send(update);
         });
-        let _ = progress_done_tx.send(());
-    });
+    })?;
 
-    let stderr_abort = Arc::new(AtomicBool::new(false));
-    let stderr_abort_clone = Arc::clone(&stderr_abort);
-    let (stderr_tx, stderr_rx) = mpsc::channel::<String>();
-    let stderr_handle = std::thread::spawn(move || {
-        let mut ring = BoundedStderrBuffer::new(MAX_STDERR_BYTES);
-        ring.drain_reader_interruptible(stderr_reader, &stderr_abort_clone);
-        let _ = stderr_tx.send(ring.into_string_lossy());
-    });
-
-    let child_guard = SharedChildGuard::new(child);
-    let mut stderr_finished = false;
-    let mut progress_finished = false;
+    let mut encoded_frames = 0_u32;
     let mut last_reported = 0_u32;
     let cap_before_done = total_frames.saturating_sub(1);
-
-    let result: Result<(), ExportError> = (|| {
-        let status = child_guard.wait_cancellable_with(cancel, || {
-            while let Ok(upd) = progress_rx.try_recv() {
-                let completed = ffmpeg_progress_completed_frames(&upd, total_frames, settings.fps)
-                    .min(cap_before_done);
-                if completed > last_reported {
-                    last_reported = completed;
-                    on_progress(ExportProgress {
-                        completed_frames: completed,
-                        total_frames,
-                        frame_index: settings
-                            .start_frame
-                            .saturating_add(completed.saturating_sub(1)),
-                    });
-                }
-            }
-        })?;
-        let stderr_text = {
-            let deadline = std::time::Instant::now() + Duration::from_millis(500);
-            loop {
-                if cancel.load(Ordering::Acquire) {
-                    stderr_abort.store(true, Ordering::Release);
-                    stderr_cancel.cancel_io();
-                    child_guard.kill_and_reap();
-                    return Err(ExportError::Cancelled);
-                }
-                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                if remaining.is_zero() {
-                    // Child was already reaped; interrupt the stderr worker cleanly without
-                    // signaling a reaped PGID so its thread and descriptor are released and joined.
-                    stderr_abort.store(true, Ordering::Release);
-                    stderr_cancel.cancel_io();
-                    let abort_deadline = std::time::Instant::now() + Duration::from_millis(150);
-                    let mut captured = String::new();
-                    while std::time::Instant::now() < abort_deadline {
-                        match stderr_rx.recv_timeout(Duration::from_millis(10)) {
-                            Ok(text) => {
-                                stderr_finished = true;
-                                captured = text;
-                                break;
-                            }
-                            Err(RecvTimeoutError::Disconnected) => {
-                                stderr_finished = true;
-                                break;
-                            }
-                            Err(RecvTimeoutError::Timeout) => {
-                                stderr_cancel.cancel_io();
-                            }
-                        }
-                    }
-                    break captured;
-                }
-                match stderr_rx.recv_timeout(remaining.min(Duration::from_millis(10))) {
-                    Ok(text) => {
-                        stderr_finished = true;
-                        break text;
-                    }
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => {
-                        stderr_finished = true;
-                        break String::new();
-                    }
-                }
-            }
-        };
-
-        if matches!(
-            progress_done_rx.recv_timeout(Duration::from_millis(50)),
-            Ok(()) | Err(RecvTimeoutError::Disconnected)
-        ) {
-            progress_finished = true;
-        }
-        while let Ok(upd) = progress_rx.try_recv() {
-            let completed = ffmpeg_progress_completed_frames(&upd, total_frames, settings.fps)
-                .min(cap_before_done);
-            if completed > last_reported {
-                last_reported = completed;
-                on_progress(ExportProgress {
-                    completed_frames: completed,
-                    total_frames,
-                    frame_index: settings
-                        .start_frame
-                        .saturating_add(completed.saturating_sub(1)),
-                });
-            }
-        }
-
+    let (_, stderr_text) = process.finish(|| {
+        drain_export_progress(
+            &progress_rx,
+            &mut encoded_frames,
+            &mut last_reported,
+            0,
+            cap_before_done,
+            total_frames,
+            settings.start_frame,
+            settings.fps,
+            &mut on_progress,
+        );
         if cancel.load(Ordering::Acquire) {
-            return Err(ExportError::Cancelled);
+            Err(ExportError::Cancelled)
+        } else {
+            Ok(())
         }
-
-        if !status.success() {
-            return Err(ExportError::FfmpegFailed {
-                exit_code: status.code(),
-                stderr: stderr_text,
-            });
-        }
-
-        Ok(())
-    })();
-
-    // Signal worker aborts and kill the process tree ONLY if the child is still live.
-    if result.is_err() || !stderr_finished || !progress_finished {
-        progress_abort.store(true, Ordering::Release);
-        stderr_abort.store(true, Ordering::Release);
-        child_guard.kill_and_reap();
-    }
-    if progress_finished {
-        let _ = progress_handle.join();
-    } else {
-        let _ = abort_and_join_worker(
-            &progress_abort,
-            &stdout_cancel,
-            &progress_done_rx,
-            progress_handle,
-            Duration::from_millis(500),
-        );
-    }
-    if stderr_finished {
-        let _ = stderr_handle.join();
-    } else {
-        let _ = abort_and_join_worker(
-            &stderr_abort,
-            &stderr_cancel,
-            &stderr_rx,
-            stderr_handle,
-            Duration::from_millis(500),
-        );
-    }
+    })?;
+    drain_export_progress(
+        &progress_rx,
+        &mut encoded_frames,
+        &mut last_reported,
+        0,
+        cap_before_done,
+        total_frames,
+        settings.start_frame,
+        settings.fps,
+        &mut on_progress,
+    );
 
     drop(temp_audio_guard);
-    result?;
-
+    if !temp_output_guard.path().is_file() {
+        let detail = if stderr_text.trim().is_empty() {
+            "ffmpeg exited successfully without creating its output file".to_string()
+        } else {
+            format!("ffmpeg exited successfully without creating its output file: {stderr_text}")
+        };
+        return Err(ExportError::FfmpegFailed {
+            exit_code: Some(0),
+            stderr: detail,
+        });
+    }
     publish_temp_output(temp_output_guard.path(), &settings.output_path)?;
     temp_output_guard.disarm();
 
@@ -742,8 +459,14 @@ where
     let staging_dir = TempDirGuard::new(unique_sibling_temp_path(&settings.output_path));
     fs::create_dir_all(staging_dir.path())?;
 
+    if frame_provider.frame_format() != FrameFormat::Rgba8 {
+        return Err(ExportError::InvalidSettings(
+            "PNG sequence export requires RGBA8 frames".into(),
+        ));
+    }
     let expected_bytes = checked_rgba_len(settings.width, settings.height)?;
     let total_frames = settings.total_frames();
+    frame_provider.prepare_frame(settings.start_frame)?;
     let worker_count = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(2)
@@ -888,6 +611,12 @@ where
             if cancel.load(Ordering::Acquire) {
                 shutdown.abort_and_close();
                 return Err(ExportError::Cancelled);
+            }
+            if frame_index + 1 < settings.end_frame
+                && let Err(err) = frame_provider.prepare_frame(frame_index + 1)
+            {
+                shutdown.abort_and_close();
+                return Err(err);
             }
 
             let mut frame_buf = loop {
@@ -1153,13 +882,27 @@ where
         )));
     }
 
-    let raw_bytes = checked_rgba_len(settings.width, settings.height)?;
+    let input_format = frame_provider.frame_format();
+    if input_format == FrameFormat::Yuv420
+        && (settings.transparent_alpha || matches!(settings.container, ExportContainer::Gif))
+    {
+        return Err(ExportError::InvalidSettings(format!(
+            "{input_format:?} cannot carry transparent alpha or GIF palette input"
+        )));
+    }
+    let raw_bytes = input_format
+        .byte_len(settings.width, settings.height)
+        .ok_or_else(|| ExportError::InvalidSettings("frame byte size overflow".into()))?;
     let (enc_w, enc_h) = settings.padded_dimensions();
-    let needs_padding = enc_w != settings.width || enc_h != settings.height;
-    let padded_bytes = checked_rgba_len(enc_w, enc_h)?;
+    let rgba_input = input_format == FrameFormat::Rgba8;
+    let needs_padding = rgba_input && (enc_w != settings.width || enc_h != settings.height);
+    let padded_bytes = if needs_padding {
+        checked_rgba_len(enc_w, enc_h)?
+    } else {
+        raw_bytes
+    };
 
-    // Stage A: Write pre-mixed audio to an RAII-managed temp WAV file so video pipe
-    // and audio input can never deadlock on OS pipe buffers.
+    // Stage pre-mixed audio in a file so the video pipe and audio input cannot deadlock.
     let (temp_audio_guard, audio_samples_written) = match audio_stereo {
         Some(samples) if !samples.is_empty() && settings.audio_codec != AudioCodec::None => {
             let guard = write_temp_stereo_wav_f32(samples, settings.sample_rate)?;
@@ -1171,185 +914,37 @@ where
     if cancel.load(Ordering::Acquire) {
         return Err(ExportError::Cancelled);
     }
-
     if let Some(parent) = settings.output_path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
     }
 
-    // Encode to a unique sibling temporary file and publish atomically only on success,
-    // so a failed or cancelled export never deletes or corrupts an existing destination.
+    // Encode beside the destination and publish only after success, preserving any existing file.
     let temp_output_path = unique_sibling_temp_path(&settings.output_path);
-    let mut temp_output_guard = TempFileGuard::new(temp_output_path.clone());
-
-    let available_hw = if options.hardware_acceleration != HardwareAcceleration::Off
-        && !settings.transparent_alpha
-        && !matches!(settings.container, ExportContainer::Gif)
-        && matches!(settings.video_codec, VideoCodec::H264 | VideoCodec::H265)
-    {
-        probe_hardware_encoders(settings.ffmpeg_binary.as_deref())
+    let mut temp_output_guard = TempFileGuard::new(temp_output_path);
+    let encoder = if matches!(settings.container, ExportContainer::Gif) {
+        software_encoder(settings)
     } else {
-        AvailableHwEncoders::default()
+        select_video_encoder(settings, options)
     };
-
-    let args = build_ffmpeg_os_args_with_output_and_options(
+    let args = build_ffmpeg_os_args(
         settings,
         temp_audio_guard.as_ref().map(|g| g.path()),
         temp_output_guard.path(),
         options,
-        &available_hw,
+        encoder,
+        input_format,
     )?;
 
-    let bin = resolve_ffmpeg_binary(settings.ffmpeg_binary.as_deref());
-    let mut cmd = Command::new(bin.as_ref());
-    cmd.args(&args);
-
-    // On Unix, connect FFmpeg's stdin, stdout (`-progress pipe:1`), and stderr via SOCK_STREAM
-    // UnixStream pairs with bounded 50 ms timeouts and drop `cmd` immediately after spawn
-    // (closing parent copies of child fds) so all worker threads can always interrupt blocked I/O,
-    // release descriptors/buffers, and join.
-    #[cfg(unix)]
-    let pipes: SpawnedVideoPipes = {
-        use std::os::fd::OwnedFd;
-        use std::os::unix::net::UnixStream;
-
-        let (stdin_read, stdin_write) = UnixStream::pair()?;
-        let (stdout_read, stdout_write) = UnixStream::pair()?;
-        let (stderr_read, stderr_write) = UnixStream::pair()?;
-        stdin_write.set_write_timeout(Some(Duration::from_millis(50)))?;
-        stdout_read.set_read_timeout(Some(Duration::from_millis(50)))?;
-        stderr_read.set_read_timeout(Some(Duration::from_millis(50)))?;
-        cmd.stdin(Stdio::from(OwnedFd::from(stdin_read)))
-            .stdout(Stdio::from(OwnedFd::from(stdout_write)))
-            .stderr(Stdio::from(OwnedFd::from(stderr_write)));
-        configure_process_group(&mut cmd);
-
-        let child = cmd.spawn().map_err(|err| {
-            if err.kind() == ErrorKind::NotFound {
-                ExportError::FfmpegNotFound(bin.display().to_string())
-            } else {
-                ExportError::Io(err)
-            }
-        })?;
-        drop(cmd);
-        SpawnedVideoPipes {
-            child,
-            stdin_writer: Box::new(stdin_write),
-            stdin_cancel: PipeCancelToken::noop(),
-            stdout_reader: Box::new(stdout_read),
-            stdout_cancel: PipeCancelToken::noop(),
-            stderr_reader: Box::new(stderr_read),
-            stderr_cancel: PipeCancelToken::noop(),
-        }
-    };
-
-    #[cfg(windows)]
-    let pipes: SpawnedVideoPipes = {
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        configure_process_group(&mut cmd);
-
-        let mut child = cmd.spawn().map_err(|err| {
-            if err.kind() == ErrorKind::NotFound {
-                ExportError::FfmpegNotFound(bin.display().to_string())
-            } else {
-                ExportError::Io(err)
-            }
-        })?;
-        drop(cmd);
-        let stdin = child.stdin.take().ok_or_else(|| {
-            ExportError::Io(std::io::Error::other("failed to capture ffmpeg stdin"))
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            ExportError::Io(std::io::Error::other("failed to capture ffmpeg stdout"))
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            ExportError::Io(std::io::Error::other("failed to capture ffmpeg stderr"))
-        })?;
-        let (stdin_guarded, stdin_token) = GuardedPipe::new(stdin);
-        let (stdout_guarded, stdout_token) = GuardedPipe::new(stdout);
-        let (stderr_guarded, stderr_token) = GuardedPipe::new(stderr);
-        SpawnedVideoPipes {
-            child,
-            stdin_writer: Box::new(stdin_guarded),
-            stdin_cancel: stdin_token,
-            stdout_reader: Box::new(stdout_guarded),
-            stdout_cancel: stdout_token,
-            stderr_reader: Box::new(stderr_guarded),
-            stderr_cancel: stderr_token,
-        }
-    };
-
-    #[cfg(not(any(unix, windows)))]
-    let pipes: SpawnedVideoPipes = {
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        configure_process_group(&mut cmd);
-
-        let mut child = cmd.spawn().map_err(|err| {
-            if err.kind() == ErrorKind::NotFound {
-                ExportError::FfmpegNotFound(bin.display().to_string())
-            } else {
-                ExportError::Io(err)
-            }
-        })?;
-        drop(cmd);
-        let stdin = child.stdin.take().ok_or_else(|| {
-            ExportError::Io(std::io::Error::other("failed to capture ffmpeg stdin"))
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            ExportError::Io(std::io::Error::other("failed to capture ffmpeg stdout"))
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            ExportError::Io(std::io::Error::other("failed to capture ffmpeg stderr"))
-        })?;
-        SpawnedVideoPipes {
-            child,
-            stdin_writer: Box::new(stdin),
-            stdin_cancel: PipeCancelToken::noop(),
-            stdout_reader: Box::new(stdout),
-            stdout_cancel: PipeCancelToken::noop(),
-            stderr_reader: Box::new(stderr),
-            stderr_cancel: PipeCancelToken::noop(),
-        }
-    };
-
-    let SpawnedVideoPipes {
-        child,
-        stdin_writer,
-        stdin_cancel,
-        stdout_reader,
-        stdout_cancel,
-        stderr_reader,
-        stderr_cancel,
-    } = pipes;
-
     let total_frames = settings.total_frames();
-
-    // Stage B: Stream frames to FFmpeg over a dedicated interruptible stdin writer thread,
-    // parse `-progress pipe:1` on stdout, and drain stderr on a dedicated interruptible reader.
-    let progress_abort = Arc::new(AtomicBool::new(false));
-    let progress_abort_clone = Arc::clone(&progress_abort);
     let (progress_tx, progress_rx) = mpsc::channel::<FfmpegProgressUpdate>();
-    let (progress_done_tx, progress_done_rx) = mpsc::channel::<()>();
-    let progress_handle = std::thread::spawn(move || {
-        drain_ffmpeg_progress_interruptible(stdout_reader, &progress_abort_clone, |upd| {
-            let _ = progress_tx.send(upd);
+    let bin = resolve_ffmpeg_binary(settings.ffmpeg_binary.as_deref());
+    let mut process = FfmpegProcess::spawn(&bin, &args, true, move |stdout, abort| {
+        drain_ffmpeg_progress_interruptible(stdout, abort, |update| {
+            let _ = progress_tx.send(update);
         });
-        let _ = progress_done_tx.send(());
-    });
-
-    let stderr_abort = Arc::new(AtomicBool::new(false));
-    let stderr_abort_clone = Arc::clone(&stderr_abort);
-    let (stderr_tx, stderr_rx) = mpsc::channel::<String>();
-    let stderr_handle = std::thread::spawn(move || {
-        let mut ring = BoundedStderrBuffer::new(MAX_STDERR_BYTES);
-        ring.drain_reader_interruptible(stderr_reader, &stderr_abort_clone);
-        let _ = stderr_tx.send(ring.into_string_lossy());
-    });
+    })?;
 
     enum WriterOutcome {
         Ok(u32),
@@ -1361,495 +956,295 @@ where
 
     let (frame_tx, frame_rx) = mpsc::sync_channel::<Vec<u8>>(2);
     let (recycle_tx, recycle_rx) = mpsc::sync_channel::<Vec<u8>>(3);
-    let (writer_done_tx, writer_done_rx) = mpsc::channel::<WriterOutcome>();
-    let writer_abort = Arc::new(AtomicBool::new(false));
-    let writer_abort_clone = Arc::clone(&writer_abort);
-    let cancel_writer = Arc::clone(cancel);
-
-    // Pre-seed three reusable raw-frame buffers so the GPU render thread can render directly
-    // into a recycled buffer while the writer thread flattens/pads/writes in parallel.
     for _ in 0..3 {
         let _ = recycle_tx.send(vec![0_u8; raw_bytes]);
     }
 
-    let src_width = settings.width;
-    let src_height = settings.height;
     let transparent_alpha = settings.transparent_alpha;
-
-    let writer_handle = std::thread::spawn(move || {
-        let mut stdin_pipe = stdin_writer;
-        let mut padded_buf = if needs_padding {
-            vec![0_u8; padded_bytes]
-        } else {
-            Vec::new()
-        };
-        let mut broken_pipe = false;
-        let mut aborted = false;
-        let mut frames_written = 0_u32;
-        while let Ok(mut buf) = frame_rx.recv() {
-            if writer_abort_clone.load(Ordering::Acquire) || cancel_writer.load(Ordering::Acquire) {
-                aborted = true;
-                break;
-            }
-            if !transparent_alpha {
-                flatten_rgba_over_black_in_place(&mut buf);
-            }
-            let payload: &[u8] = if needs_padding {
-                if let Err(err) = pad_rgba_frame_into(
-                    &buf,
-                    (src_width, src_height),
-                    (enc_w, enc_h),
-                    transparent_alpha,
-                    &mut padded_buf,
-                ) {
-                    drop(stdin_pipe);
-                    let _ = writer_done_tx.send(WriterOutcome::Error(err));
-                    return;
-                }
-                &padded_buf
+    let src_size = (settings.width, settings.height);
+    let dst_size = (enc_w, enc_h);
+    let cancel_writer = Arc::clone(cancel);
+    let mut writer = process
+        .spawn_writer(move |mut stdin, writer_abort| {
+            let mut padded_buf = if needs_padding {
+                vec![0_u8; padded_bytes]
             } else {
-                &buf
+                Vec::new()
             };
+            let mut broken_pipe = false;
+            let mut aborted = false;
+            let mut frames_written = 0_u32;
 
-            let mut written = 0_usize;
-            while written < payload.len() {
-                if writer_abort_clone.load(Ordering::Acquire)
-                    || cancel_writer.load(Ordering::Acquire)
-                {
+            loop {
+                if writer_abort.load(Ordering::Acquire) || cancel_writer.load(Ordering::Acquire) {
                     aborted = true;
                     break;
                 }
-                match stdin_pipe.write(&payload[written..]) {
-                    Ok(0) => {
-                        broken_pipe = true;
-                        break;
+                let mut buf = match frame_rx.recv_timeout(Duration::from_millis(10)) {
+                    Ok(buf) => buf,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                let payload_result: Result<(), ExportError> = (|| {
+                    if rgba_input {
+                        if !transparent_alpha {
+                            flatten_rgba_over_black_in_place(&mut buf);
+                        }
+                        if needs_padding {
+                            pad_rgba_frame_into(
+                                &buf,
+                                src_size,
+                                dst_size,
+                                transparent_alpha,
+                                &mut padded_buf,
+                            )?;
+                        }
                     }
-                    Ok(n) => written += n,
-                    Err(err)
-                        if matches!(
-                            err.kind(),
-                            ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut
-                        ) =>
+                    Ok(())
+                })();
+                if let Err(err) = payload_result {
+                    drop(stdin);
+                    return WriterOutcome::Error(err);
+                }
+
+                let payload: &[u8] = if needs_padding { &padded_buf } else { &buf };
+                let mut written = 0_usize;
+                while written < payload.len() {
+                    if writer_abort.load(Ordering::Acquire) || cancel_writer.load(Ordering::Acquire)
                     {
-                        continue;
-                    }
-                    Err(err) if err.kind() == ErrorKind::BrokenPipe => {
-                        broken_pipe = true;
+                        aborted = true;
                         break;
                     }
-                    Err(err) => {
-                        if writer_abort_clone.load(Ordering::Acquire)
-                            || cancel_writer.load(Ordering::Acquire)
-                        {
-                            aborted = true;
+                    match stdin.write(&payload[written..]) {
+                        Ok(0) => {
+                            broken_pipe = true;
                             break;
                         }
-                        drop(stdin_pipe);
-                        let _ = writer_done_tx.send(WriterOutcome::Io(err));
-                        return;
+                        Ok(n) => written += n,
+                        Err(err)
+                            if matches!(
+                                err.kind(),
+                                ErrorKind::Interrupted
+                                    | ErrorKind::WouldBlock
+                                    | ErrorKind::TimedOut
+                            ) => {}
+                        Err(err) if err.kind() == ErrorKind::BrokenPipe => {
+                            broken_pipe = true;
+                            break;
+                        }
+                        Err(err) => {
+                            if writer_abort.load(Ordering::Acquire)
+                                || cancel_writer.load(Ordering::Acquire)
+                            {
+                                aborted = true;
+                                break;
+                            }
+                            drop(stdin);
+                            return WriterOutcome::Io(err);
+                        }
+                    }
+                }
+                if aborted || broken_pipe {
+                    break;
+                }
+                frames_written = frames_written.saturating_add(1);
+                let _ = recycle_tx.try_send(buf);
+            }
+
+            if !aborted && !broken_pipe {
+                match stdin.flush() {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == ErrorKind::BrokenPipe => broken_pipe = true,
+                    Err(err)
+                        if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                    Err(err) => {
+                        drop(stdin);
+                        return WriterOutcome::Io(err);
                     }
                 }
             }
-            if aborted || broken_pipe {
-                break;
+            drop(stdin);
+            if aborted {
+                WriterOutcome::Aborted(frames_written)
+            } else if broken_pipe {
+                WriterOutcome::BrokenPipe(frames_written)
+            } else {
+                WriterOutcome::Ok(frames_written)
             }
-            frames_written = frames_written.saturating_add(1);
-            let _ = recycle_tx.try_send(buf);
-        }
-        if !aborted
-            && !broken_pipe
-            && let Err(err) = stdin_pipe.flush()
-        {
-            if err.kind() == ErrorKind::BrokenPipe {
-                broken_pipe = true;
-            } else if !matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) {
-                drop(stdin_pipe);
-                let _ = writer_done_tx.send(WriterOutcome::Io(err));
-                return;
-            }
-        }
-        drop(stdin_pipe);
-        let outcome = if aborted {
-            WriterOutcome::Aborted(frames_written)
-        } else if broken_pipe {
-            WriterOutcome::BrokenPipe(frames_written)
-        } else {
-            WriterOutcome::Ok(frames_written)
-        };
-        let _ = writer_done_tx.send(outcome);
-    });
+        })
+        .ok_or_else(|| ExportError::Io(std::io::Error::other("ffmpeg stdin is unavailable")))?;
 
-    let child_guard = SharedChildGuard::new(child);
-
-    let mut writer_finished = false;
-    let mut progress_finished = false;
-    let mut stderr_finished = false;
+    let mut encoded_frames = 0_u32;
     let mut last_reported_frames = 0_u32;
     let cap_before_done = total_frames.saturating_sub(1);
+    let mut writer_outcome: Option<WriterOutcome> = None;
+    const CHILD_EXIT_WRITER_GRACE: Duration = Duration::from_millis(250);
 
-    let result = (|| -> Result<(), ExportError> {
-        let mut frame_tx_opt = Some(frame_tx);
-        let mut writer_outcome: Option<WriterOutcome> = None;
-        let mut child_exited_at: Option<std::time::Instant> = None;
-        let mut ffmpeg_encoded_frames = 0_u32;
-        const CHILD_EXIT_WRITER_GRACE: Duration = Duration::from_millis(250);
+    let mut drain_progress = |min_floor: u32, on_progress: &mut P| {
+        drain_export_progress(
+            &progress_rx,
+            &mut encoded_frames,
+            &mut last_reported_frames,
+            min_floor,
+            cap_before_done,
+            total_frames,
+            settings.start_frame,
+            settings.fps,
+            on_progress,
+        );
+    };
 
-        let mut drain_progress = |min_floor: u32, on_progress: &mut P| {
-            while let Ok(upd) = progress_rx.try_recv() {
-                let encoded = ffmpeg_progress_completed_frames(&upd, total_frames, settings.fps);
-                if encoded > ffmpeg_encoded_frames {
-                    ffmpeg_encoded_frames = encoded;
-                }
-            }
-            let candidate = ffmpeg_encoded_frames.max(min_floor).min(cap_before_done);
-            if candidate > last_reported_frames {
-                last_reported_frames = candidate;
-                let frame_idx = settings
-                    .start_frame
-                    .saturating_add(candidate.saturating_sub(1));
-                on_progress(ExportProgress {
-                    completed_frames: candidate,
-                    total_frames,
-                    frame_index: frame_idx,
-                });
-            }
-        };
-
-        for (offset, frame_index) in (settings.start_frame..settings.end_frame).enumerate() {
-            if cancel.load(Ordering::Acquire) {
-                writer_abort.store(true, Ordering::Release);
-                drop(frame_tx_opt.take());
-                child_guard.kill_and_reap();
-                return Err(ExportError::Cancelled);
-            }
-
-            // Acquire a recycled payload buffer BEFORE rendering so `render_frame` writes directly
-            // into it with zero extra full-frame copy.
-            let mut payload_buf = match loop {
-                if cancel.load(Ordering::Acquire) {
-                    writer_abort.store(true, Ordering::Release);
-                    drop(frame_tx_opt.take());
-                    child_guard.kill_and_reap();
-                    return Err(ExportError::Cancelled);
-                }
-                match recycle_rx.recv_timeout(Duration::from_millis(10)) {
-                    Ok(buf) => break Some(buf),
-                    Err(RecvTimeoutError::Timeout) => {
-                        if let Ok(outcome) = writer_done_rx.try_recv() {
-                            writer_finished = true;
-                            drop(frame_tx_opt.take());
-                            match outcome {
-                                WriterOutcome::Io(err) => {
-                                    child_guard.kill_and_reap();
-                                    return Err(ExportError::Io(err));
-                                }
-                                WriterOutcome::Error(err) => {
-                                    child_guard.kill_and_reap();
-                                    return Err(err);
-                                }
-                                other => {
-                                    writer_outcome = Some(other);
-                                    break None;
-                                }
-                            }
-                        }
-                        if child_guard.try_wait_cached()?.is_some() {
-                            let exited_at =
-                                *child_exited_at.get_or_insert_with(std::time::Instant::now);
-                            if exited_at.elapsed() >= CHILD_EXIT_WRITER_GRACE {
-                                writer_abort.store(true, Ordering::Release);
-                                drop(frame_tx_opt.take());
-                                break None;
-                            }
-                        }
-                    }
-                    Err(RecvTimeoutError::Disconnected) => break None,
-                }
-            } {
-                Some(buf) => buf,
-                None => {
-                    // Writer exited early or child exited while stdin remained blocked; collect status/stderr.
-                    break;
-                }
-            };
-
-            if let Err(err) = frame_provider.render_frame(frame_index, &mut payload_buf) {
-                writer_abort.store(true, Ordering::Release);
-                drop(frame_tx_opt.take());
-                child_guard.kill_and_reap();
-                return Err(err);
-            }
-
-            if payload_buf.len() != raw_bytes {
-                writer_abort.store(true, Ordering::Release);
-                drop(frame_tx_opt.take());
-                child_guard.kill_and_reap();
-                return Err(ExportError::InvalidFrameSize {
-                    frame_index,
-                    expected: raw_bytes,
-                    actual: payload_buf.len(),
-                });
-            }
-
-            if cancel.load(Ordering::Acquire) {
-                writer_abort.store(true, Ordering::Release);
-                drop(frame_tx_opt.take());
-                child_guard.kill_and_reap();
-                return Err(ExportError::Cancelled);
-            }
-
-            // Deliver frame to the writer thread without blocking indefinitely on cancel or early child exit.
-            if let Some(tx) = frame_tx_opt.as_ref() {
-                let mut pending = payload_buf;
-                let mut disconnected = false;
-                loop {
-                    if cancel.load(Ordering::Acquire) {
-                        writer_abort.store(true, Ordering::Release);
-                        drop(frame_tx_opt.take());
-                        child_guard.kill_and_reap();
-                        return Err(ExportError::Cancelled);
-                    }
-                    match tx.try_send(pending) {
-                        Ok(()) => break,
-                        Err(TrySendError::Full(returned)) => {
-                            pending = returned;
-                            if child_guard.try_wait_cached()?.is_some() {
-                                let exited_at =
-                                    *child_exited_at.get_or_insert_with(std::time::Instant::now);
-                                if exited_at.elapsed() >= CHILD_EXIT_WRITER_GRACE {
-                                    writer_abort.store(true, Ordering::Release);
-                                    disconnected = true;
-                                    break;
-                                }
-                            }
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                        Err(TrySendError::Disconnected(_)) => {
-                            disconnected = true;
-                            break;
-                        }
-                    }
-                }
-                if disconnected {
-                    drop(frame_tx_opt.take());
-                    break;
-                }
-            }
-
-            let render_floor = (offset as u32).div_ceil(2).max(1);
-            drain_progress(render_floor, &mut on_progress);
+    frame_provider.prepare_frame(settings.start_frame)?;
+    for (offset, frame_index) in (settings.start_frame..settings.end_frame).enumerate() {
+        if cancel.load(Ordering::Acquire) {
+            return Err(ExportError::Cancelled);
+        }
+        if frame_index + 1 < settings.end_frame {
+            frame_provider.prepare_frame(frame_index + 1)?;
         }
 
-        // Close the frame channel so the writer thread flushes and drops FFmpeg's stdin.
-        drop(frame_tx_opt.take());
-
-        // Wait cooperatively for the writer thread to finish flushing stdin while honoring `cancel`
-        // and bounded grace after early child exit (in case a descendant kept stdin open).
-        if writer_outcome.is_none() {
-            loop {
-                drain_progress(0, &mut on_progress);
-                if cancel.load(Ordering::Acquire) {
-                    writer_abort.store(true, Ordering::Release);
-                    child_guard.kill_and_reap();
-                    return Err(ExportError::Cancelled);
-                }
-                match writer_done_rx.recv_timeout(Duration::from_millis(10)) {
-                    Ok(WriterOutcome::Io(err)) => {
-                        writer_finished = true;
-                        child_guard.kill_and_reap();
-                        return Err(ExportError::Io(err));
-                    }
-                    Ok(WriterOutcome::Error(err)) => {
-                        writer_finished = true;
-                        child_guard.kill_and_reap();
-                        return Err(err);
-                    }
-                    Ok(other) => {
-                        writer_finished = true;
-                        writer_outcome = Some(other);
-                        break;
-                    }
-                    Err(RecvTimeoutError::Timeout) => {
-                        if child_guard.try_wait_cached()?.is_some() {
-                            let exited_at =
-                                *child_exited_at.get_or_insert_with(std::time::Instant::now);
-                            if exited_at.elapsed() >= CHILD_EXIT_WRITER_GRACE {
-                                writer_abort.store(true, Ordering::Release);
-                                stdin_cancel.cancel_io();
-                                // Give the interruptible writer a short window to release its fd/buffer.
-                                let abort_deadline =
-                                    std::time::Instant::now() + Duration::from_millis(150);
-                                while std::time::Instant::now() < abort_deadline {
-                                    match writer_done_rx.recv_timeout(Duration::from_millis(10)) {
-                                        Ok(outcome) => {
-                                            writer_finished = true;
-                                            writer_outcome = Some(outcome);
-                                            break;
-                                        }
-                                        Err(RecvTimeoutError::Disconnected) => {
-                                            writer_finished = true;
-                                            break;
-                                        }
-                                        Err(RecvTimeoutError::Timeout) => {
-                                            stdin_cancel.cancel_io();
-                                        }
-                                    }
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    Err(RecvTimeoutError::Disconnected) => {
-                        writer_finished = true;
-                        break;
-                    }
-                }
+        // Reuse a frame allocation while the encoder thread writes earlier frames.
+        let Some(mut payload_buf) = (loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(ExportError::Cancelled);
             }
-        }
-
-        let (frames_written, writer_aborted) = match writer_outcome {
-            Some(WriterOutcome::Ok(n) | WriterOutcome::BrokenPipe(n)) => (n, false),
-            Some(WriterOutcome::Aborted(n)) => (n, true),
-            _ => (0, true),
-        };
-
-        let status = child_guard.wait_cancellable_with(cancel, || {
             drain_progress(0, &mut on_progress);
-        })?;
-        let stderr_text = {
-            let deadline = std::time::Instant::now() + Duration::from_millis(500);
-            loop {
-                if cancel.load(Ordering::Acquire) {
-                    stderr_abort.store(true, Ordering::Release);
-                    stderr_cancel.cancel_io();
-                    child_guard.kill_and_reap();
-                    return Err(ExportError::Cancelled);
-                }
-                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                if remaining.is_zero() {
-                    // Child was already reaped; interrupt the stderr worker cleanly without signaling
-                    // a reaped PGID so its thread and descriptor are released and joined.
-                    stderr_abort.store(true, Ordering::Release);
-                    stderr_cancel.cancel_io();
-                    let abort_deadline = std::time::Instant::now() + Duration::from_millis(150);
-                    let mut captured = String::new();
-                    while std::time::Instant::now() < abort_deadline {
-                        match stderr_rx.recv_timeout(Duration::from_millis(10)) {
-                            Ok(text) => {
-                                stderr_finished = true;
-                                captured = text;
-                                break;
-                            }
-                            Err(RecvTimeoutError::Disconnected) => {
-                                stderr_finished = true;
-                                break;
-                            }
-                            Err(RecvTimeoutError::Timeout) => {
-                                stderr_cancel.cancel_io();
-                            }
-                        }
+            match recycle_rx.recv_timeout(Duration::from_millis(10)) {
+                Ok(buf) => break Some(buf),
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Ok(outcome) = writer.poll(Duration::ZERO) {
+                        writer_outcome = Some(outcome);
+                        break None;
                     }
-                    break captured;
-                }
-                match stderr_rx.recv_timeout(remaining.min(Duration::from_millis(10))) {
-                    Ok(text) => {
-                        stderr_finished = true;
-                        break text;
-                    }
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => {
-                        stderr_finished = true;
-                        break String::new();
+                    if process.exited_for(CHILD_EXIT_WRITER_GRACE)? {
+                        break None;
                     }
                 }
+                Err(RecvTimeoutError::Disconnected) => break None,
             }
+        }) else {
+            break;
         };
 
-        if matches!(
-            progress_done_rx.recv_timeout(Duration::from_millis(50)),
-            Ok(()) | Err(RecvTimeoutError::Disconnected)
-        ) {
-            progress_finished = true;
+        frame_provider.render_frame(frame_index, &mut payload_buf)?;
+        if payload_buf.len() != raw_bytes {
+            return Err(ExportError::InvalidFrameSize {
+                frame_index,
+                expected: raw_bytes,
+                actual: payload_buf.len(),
+            });
         }
-        drain_progress(0, &mut on_progress);
-
         if cancel.load(Ordering::Acquire) {
             return Err(ExportError::Cancelled);
         }
 
-        if !status.success() {
-            return Err(ExportError::FfmpegFailed {
-                exit_code: status.code(),
-                stderr: stderr_text,
-            });
+        let mut pending = payload_buf;
+        let delivered = loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(ExportError::Cancelled);
+            }
+            match frame_tx.try_send(pending) {
+                Ok(()) => break true,
+                Err(TrySendError::Full(returned)) => {
+                    pending = returned;
+                    drain_progress(0, &mut on_progress);
+                    if let Ok(outcome) = writer.poll(Duration::ZERO) {
+                        writer_outcome = Some(outcome);
+                        break false;
+                    }
+                    if process.exited_for(CHILD_EXIT_WRITER_GRACE)? {
+                        break false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(TrySendError::Disconnected(_)) => break false,
+            }
+        };
+        if !delivered {
+            break;
         }
 
-        if writer_aborted || frames_written != total_frames {
-            let detail = if stderr_text.trim().is_empty() {
-                format!(
-                    "ffmpeg exited after writing only {frames_written} of {total_frames} frames"
-                )
-            } else {
-                format!(
-                    "ffmpeg exited after writing only {frames_written} of {total_frames} frames: {stderr_text}"
-                )
-            };
-            return Err(ExportError::FfmpegFailed {
-                exit_code: status.code(),
-                stderr: detail,
-            });
+        let render_floor = (offset as u32).div_ceil(2).max(1);
+        drain_progress(render_floor, &mut on_progress);
+    }
+
+    // Closing stdin is what lets FFmpeg finish encoding and muxing.
+    drop(frame_tx);
+
+    if writer_outcome.is_none() {
+        loop {
+            drain_progress(0, &mut on_progress);
+            if cancel.load(Ordering::Acquire) {
+                return Err(ExportError::Cancelled);
+            }
+            match writer.poll(Duration::from_millis(10)) {
+                Ok(outcome) => {
+                    writer_outcome = Some(outcome);
+                    break;
+                }
+                Err(true) => break,
+                Err(false) => {
+                    if process.exited_for(CHILD_EXIT_WRITER_GRACE)? {
+                        break;
+                    }
+                }
+            }
         }
-
-        Ok(())
-    })();
-
-    // Signal worker aborts and kill the process tree ONLY if the child is still live (unreaped).
-    if result.is_err() || !writer_finished || !progress_finished || !stderr_finished {
-        writer_abort.store(true, Ordering::Release);
-        progress_abort.store(true, Ordering::Release);
-        stderr_abort.store(true, Ordering::Release);
-        child_guard.kill_and_reap();
     }
-    if writer_finished {
-        let _ = writer_handle.join();
+    if writer_outcome.is_none() {
+        writer_outcome = writer.interrupt();
     } else {
-        let _ = abort_and_join_worker(
-            &writer_abort,
-            &stdin_cancel,
-            &writer_done_rx,
-            writer_handle,
-            Duration::from_millis(500),
-        );
-    }
-    if progress_finished {
-        let _ = progress_handle.join();
-    } else {
-        let _ = abort_and_join_worker(
-            &progress_abort,
-            &stdout_cancel,
-            &progress_done_rx,
-            progress_handle,
-            Duration::from_millis(500),
-        );
-    }
-    if stderr_finished {
-        let _ = stderr_handle.join();
-    } else {
-        let _ = abort_and_join_worker(
-            &stderr_abort,
-            &stderr_cancel,
-            &stderr_rx,
-            stderr_handle,
-            Duration::from_millis(500),
-        );
+        // The result has already been consumed from the worker channel; this joins its thread.
+        let _ = writer.interrupt();
     }
 
-    // Explicitly keep `temp_audio_guard` alive until FFmpeg has completely exited, then drop it.
+    let (frames_written, writer_aborted) = match writer_outcome {
+        Some(WriterOutcome::Ok(n) | WriterOutcome::BrokenPipe(n)) => (n, false),
+        Some(WriterOutcome::Aborted(n)) => (n, true),
+        Some(WriterOutcome::Io(err)) => return Err(ExportError::Io(err)),
+        Some(WriterOutcome::Error(err)) => return Err(err),
+        None => (0, true),
+    };
+
+    let (_, stderr_text) = process.finish(|| {
+        drain_progress(0, &mut on_progress);
+        if cancel.load(Ordering::Acquire) {
+            Err(ExportError::Cancelled)
+        } else {
+            Ok(())
+        }
+    })?;
+    drain_progress(0, &mut on_progress);
+
+    if cancel.load(Ordering::Acquire) {
+        return Err(ExportError::Cancelled);
+    }
+    if writer_aborted || frames_written != total_frames {
+        let detail = if stderr_text.trim().is_empty() {
+            format!("ffmpeg exited after writing only {frames_written} of {total_frames} frames")
+        } else {
+            format!(
+                "ffmpeg exited after writing only {frames_written} of {total_frames} frames: {stderr_text}"
+            )
+        };
+        return Err(ExportError::FfmpegFailed {
+            exit_code: None,
+            stderr: detail,
+        });
+    }
+
     drop(temp_audio_guard);
-
-    result?;
-
-    // Publish the finished temporary file to `settings.output_path` atomically.
+    if !temp_output_guard.path().is_file() {
+        let detail = if stderr_text.trim().is_empty() {
+            "ffmpeg exited successfully without creating its output file".to_string()
+        } else {
+            format!("ffmpeg exited successfully without creating its output file: {stderr_text}")
+        };
+        return Err(ExportError::FfmpegFailed {
+            exit_code: Some(0),
+            stderr: detail,
+        });
+    }
     publish_temp_output(temp_output_guard.path(), &settings.output_path)?;
     temp_output_guard.disarm();
 
@@ -1948,8 +1343,9 @@ fn checked_rgba_len(width: u32, height: u32) -> Result<usize, ExportError> {
 mod tests {
     use std::f64::consts::TAU;
     use std::path::PathBuf;
+    use std::process::Command;
     use std::sync::atomic::AtomicU64;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     use super::*;
     use crate::ffmpeg::probe_ffmpeg;
@@ -2057,6 +1453,7 @@ mod tests {
             let cancel_mid = Arc::new(AtomicBool::new(false));
             let cancel_trigger = Arc::clone(&cancel_mid);
             let audio = vec![[0.1_f32, -0.1_f32]; 48_000];
+            let cancel_started = Instant::now();
             let err = export_video(
                 &settings,
                 Some(&audio),
@@ -2071,7 +1468,12 @@ mod tests {
             )
             .expect_err("mid-stream cancel must fail with Cancelled");
 
+            let cancel_elapsed = cancel_started.elapsed();
             assert!(matches!(err, ExportError::Cancelled));
+            assert!(
+                cancel_elapsed < Duration::from_secs(3),
+                "mid-export cancellation took too long: {cancel_elapsed:?}"
+            );
             assert!(
                 !out_file.exists(),
                 "partial MP4 output must be deleted on cancel"
@@ -2092,10 +1494,10 @@ mod tests {
         let width = 160;
         let height = 90;
         let fps = 30.0;
-        let frames = 15_u32;
+        let frames = 30_u32;
         let sample_rate = 48_000_u32;
 
-        // 0.5 seconds of 440 Hz stereo sine wave
+        // 1 second of 440 Hz stereo sine wave
         let total_samples = ((f64::from(frames) / fps) * f64::from(sample_rate)).floor() as usize;
         let audio: Vec<[f32; 2]> = (0..total_samples)
             .map(|i| {
@@ -2152,8 +1554,9 @@ mod tests {
             .args([
                 "-v",
                 "error",
+                "-count_packets",
                 "-show_entries",
-                "stream=codec_type,codec_name,width,height",
+                "stream=codec_type,codec_name,width,height,nb_read_packets",
                 "-of",
                 "default=noprint_wrappers=1",
             ])
@@ -2172,6 +1575,10 @@ mod tests {
             );
             assert!(text.contains("width=160"), "unexpected width: {text}");
             assert!(text.contains("height=90"), "unexpected height: {text}");
+            assert!(
+                text.contains("nb_read_packets=30"),
+                "H.264 export must contain exactly 30 video packets: {text}"
+            );
         }
     }
 
@@ -2459,10 +1866,7 @@ mod tests {
             let text = String::from_utf8_lossy(&probe_out.stdout);
             assert!(text.contains("color_space=bt709"), "probe: {text}");
             assert!(text.contains("color_primaries=bt709"), "probe: {text}");
-            assert!(
-                text.contains("color_transfer=iec61966-2-1"),
-                "probe: {text}"
-            );
+            assert!(text.contains("color_transfer=bt709"), "probe: {text}");
             assert!(text.contains("color_range=tv"), "probe: {text}");
             assert!(text.contains("r_frame_rate=30000/1001"), "probe: {text}");
         }

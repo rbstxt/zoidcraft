@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use zc_render::FrameFormat;
+
 use crate::ExportError;
 use crate::datamosh::DatamoshMode;
 use crate::padding::even_padded_dimensions;
@@ -98,7 +100,11 @@ pub enum HardwareAcceleration {
     VideoToolbox,
     /// Prefer NVIDIA NVENC (`h264_nvenc` / `hevc_nvenc`), falling back to software.
     Nvenc,
-    /// Prefer Linux VA-API (`h264_vaapi`), falling back to software.
+    /// Prefer Intel Quick Sync Video (`h264_qsv` / `hevc_qsv`), falling back to software.
+    Qsv,
+    /// Prefer AMD AMF (`h264_amf` / `hevc_amf`), falling back to software.
+    Amf,
+    /// Prefer Linux VA-API (`h264_vaapi` / `hevc_vaapi`), falling back to software.
     Vaapi,
 }
 
@@ -226,6 +232,27 @@ impl ExportSettings {
             even_padded_dimensions(self.width, self.height)
         } else {
             (self.width, self.height)
+        }
+    }
+
+    /// Preferred zero-copy input format for desktop GPU exports.
+    ///
+    /// Opaque 8-bit H.264/H.265 video is converted to BT.709 `YUV420` on the GPU.
+    /// Alpha, image sequences, GIFs, and the other codecs stay `RGBA8` either because
+    /// they carry alpha or because their encoder/filter chain expects RGB input.
+    #[must_use]
+    pub const fn preferred_frame_format(&self) -> FrameFormat {
+        if self.container.is_audio_only()
+            || matches!(
+                self.container,
+                ExportContainer::PngSequence | ExportContainer::Gif
+            )
+            || self.transparent_alpha
+            || !matches!(self.video_codec, VideoCodec::H264 | VideoCodec::H265)
+        {
+            FrameFormat::Rgba8
+        } else {
+            FrameFormat::Yuv420
         }
     }
 
@@ -405,9 +432,26 @@ pub struct ExportReport {
     pub output_path: PathBuf,
 }
 
-/// Supplies tightly packed top-down RGBA8 frames into a caller-reused buffer.
+/// Supplies tightly packed top-down frames into a caller-reused buffer.
+///
+/// CPU providers render synchronously in [`FrameProvider::render_frame`]. GPU providers may
+/// implement [`FrameProvider::prepare_frame`] to queue rendering and readback one or more frames
+/// ahead; the exporter prepares the next frame before receiving the current one so the GPU, the
+/// copy engine, and the encoder overlap.
 pub trait FrameProvider {
-    /// Renders `frame_index` into `rgba_out` (already sized to `width * height * 4`).
+    /// Byte layout produced by [`FrameProvider::render_frame`].
+    fn frame_format(&self) -> FrameFormat {
+        FrameFormat::Rgba8
+    }
+
+    /// Queues work for `frame_index` without blocking on its completion.
+    fn prepare_frame(&mut self, frame_index: u32) -> Result<(), ExportError> {
+        let _ = frame_index;
+        Ok(())
+    }
+
+    /// Renders or receives `frame_index` into `rgba_out` in the layout reported by
+    /// [`FrameProvider::frame_format`].
     fn render_frame(&mut self, frame_index: u32, rgba_out: &mut Vec<u8>)
     -> Result<(), ExportError>;
 }
@@ -422,5 +466,60 @@ where
         rgba_out: &mut Vec<u8>,
     ) -> Result<(), ExportError> {
         self(frame_index, rgba_out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(
+        container: ExportContainer,
+        codec: VideoCodec,
+        transparent: bool,
+    ) -> ExportSettings {
+        ExportSettings {
+            width: 320,
+            height: 180,
+            fps: 30.0,
+            start_frame: 0,
+            end_frame: 1,
+            container,
+            video_codec: codec,
+            audio_codec: AudioCodec::None,
+            quality: QualityMode::Crf(18),
+            audio_bitrate_kbps: 0,
+            sample_rate: 48_000,
+            transparent_alpha: transparent,
+            output_path: PathBuf::new(),
+            ffmpeg_binary: None,
+        }
+    }
+
+    #[test]
+    fn preferred_frame_format_uses_yuv_only_for_opaque_h264_h265_video() {
+        for codec in [VideoCodec::H264, VideoCodec::H265] {
+            assert_eq!(
+                settings(ExportContainer::Mp4, codec, false).preferred_frame_format(),
+                FrameFormat::Yuv420
+            );
+        }
+        assert_eq!(
+            settings(ExportContainer::Webm, VideoCodec::Vp9, true).preferred_frame_format(),
+            FrameFormat::Rgba8
+        );
+        assert_eq!(
+            settings(ExportContainer::Webm, VideoCodec::Vp9, false).preferred_frame_format(),
+            FrameFormat::Rgba8
+        );
+        assert_eq!(
+            settings(ExportContainer::Gif, VideoCodec::H264, false).preferred_frame_format(),
+            FrameFormat::Rgba8
+        );
+        assert_eq!(
+            settings(ExportContainer::PngSequence, VideoCodec::H264, false)
+                .preferred_frame_format(),
+            FrameFormat::Rgba8
+        );
     }
 }

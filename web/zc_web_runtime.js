@@ -1140,7 +1140,15 @@ async function configureMovie(state) {
             bitrate: state.audioBitrateKbps * 1000,
         };
         if (!(await AudioEncoder.isConfigSupported(audioConfig)).supported) {
-            throw new Error(`No ${state.audioCodec.toUpperCase()} encoder is available at ${state.sampleRate} Hz`);
+            // Firefox has no AAC encoder; Opus in MP4 is the standardized fallback.
+            const canFallBackToOpus = state.audioCodec === "aac" && !webm;
+            const opusConfig = canFallBackToOpus ? { ...audioConfig, codec: audioEncoders.opus } : null;
+            if (opusConfig && (await AudioEncoder.isConfigSupported(opusConfig)).supported) {
+                audioConfig = opusConfig;
+                state.audioCodec = "opus";
+            } else {
+                throw new Error(`No ${state.audioCodec.toUpperCase()} encoder is available at ${state.sampleRate} Hz`);
+            }
         }
     }
 

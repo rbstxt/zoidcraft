@@ -3,20 +3,16 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
-use std::path::Path;
-#[cfg(not(target_arch = "wasm32"))]
-use std::process::{Child, Command, Stdio};
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc;
 use std::time::Duration;
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Instant;
+
+use zc_render::FrameFormat;
 
 use crate::ExportError;
 use crate::datamosh::DatamoshMode;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::process::run_captured;
 use crate::settings::{
     AudioCodec, EncoderSpeedPreset, ExportContainer, ExportEncodeOptions, ExportSettings,
     HardwareAcceleration, QualityMode, VideoCodec,
@@ -25,218 +21,11 @@ use crate::settings::{
 /// Maximum bytes retained from FFmpeg `stderr` (64 KiB ring buffer, zero unbounded growth).
 pub const MAX_STDERR_BYTES: usize = 64 * 1024;
 
+/// Largest raw GIF animation (about 1 GiB) that FFmpeg may buffer to compute one shared palette.
+const GIF_GLOBAL_PALETTE_MAX_BYTES: u64 = 1 << 30;
+
 /// Maximum time allowed for `ffmpeg -version` probing before terminating and reaping the child.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// Configures `cmd` so its spawned child leads its own process group on Unix, allowing
-/// safe, complete process-tree termination on cancel or timeout.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn configure_process_group(cmd: &mut Command) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = cmd;
-    }
-}
-
-/// Terminates every process in the Unix process group (or Windows process tree) rooted at `pid`.
-///
-/// SAFETY INVARIANT: This MUST ONLY be called while the parent still holds an open, unreaped
-/// `Child` handle to `pid` (never after reaping), preventing PID/PGID-reuse kills on any OS.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn kill_process_tree_by_pid(pid: u32) {
-    #[cfg(unix)]
-    {
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-    }
-}
-
-/// Terminates the entire process tree rooted at `child` (wrapper + descendants) and reaps `child`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn kill_process_tree_and_reap(child: &mut Child) {
-    kill_process_tree_by_pid(child.id());
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Safe, handle-reuse-free I/O cancellation token for a worker thread's OS pipe/socket.
-///
-/// On Windows, Rust's `ChildStdin`/`ChildStdout`/`ChildStderr` use overlapped `WriteFileEx` /
-/// `ReadFileEx`, which require `CancelIoEx(pipe_handle, NULL)` on the pipe handle rather than
-/// `CancelSynchronousIo`. `live` is locked around both `CancelIoEx` and `GuardedPipe`'s drop
-/// transition before closing the OS handle, making handle-reuse races impossible.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone)]
-pub(crate) struct PipeCancelToken {
-    #[cfg(windows)]
-    raw_handle: usize,
-    #[cfg(windows)]
-    live: Arc<std::sync::Mutex<bool>>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl PipeCancelToken {
-    #[cfg(not(windows))]
-    pub(crate) fn noop() -> Self {
-        Self {}
-    }
-
-    #[cfg(windows)]
-    #[allow(unsafe_code)]
-    pub(crate) fn cancel_io(&self) {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn CancelIoEx(
-                h_file: *mut core::ffi::c_void,
-                lp_overlapped: *mut core::ffi::c_void,
-            ) -> i32;
-        }
-        let guard = self
-            .live
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if *guard {
-            // SAFETY: While `*guard == true`, `GuardedPipe`'s `_live_guard` has not dropped yet,
-            // so the underlying OS pipe handle is guaranteed open and cannot be closed or recycled
-            // until `guard` is released. Passing `null_mut()` cancels all pending overlapped and
-            // synchronous I/O on `h_file`.
-            let _ = unsafe {
-                CancelIoEx(
-                    self.raw_handle as *mut core::ffi::c_void,
-                    core::ptr::null_mut(),
-                )
-            };
-        }
-    }
-
-    #[cfg(not(windows))]
-    pub(crate) fn cancel_io(&self) {}
-}
-
-#[cfg(windows)]
-struct PipeLiveGuard {
-    live: Arc<std::sync::Mutex<bool>>,
-}
-
-#[cfg(windows)]
-impl Drop for PipeLiveGuard {
-    fn drop(&mut self) {
-        let mut guard = self
-            .live
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        *guard = false;
-    }
-}
-
-/// Pipe wrapper that guarantees `_live_guard` clears the shared liveness flag BEFORE `inner`
-/// drops and closes the underlying Windows OS handle (Rust drops struct fields in declaration order).
-#[cfg(windows)]
-pub(crate) struct GuardedPipe<P> {
-    _live_guard: PipeLiveGuard,
-    inner: P,
-}
-
-#[cfg(windows)]
-impl<P: std::os::windows::io::AsRawHandle> GuardedPipe<P> {
-    pub(crate) fn new(inner: P) -> (Self, PipeCancelToken) {
-        let raw_handle = inner.as_raw_handle() as usize;
-        let live = Arc::new(std::sync::Mutex::new(true));
-        let token = PipeCancelToken {
-            raw_handle,
-            live: Arc::clone(&live),
-        };
-        (
-            Self {
-                _live_guard: PipeLiveGuard { live },
-                inner,
-            },
-            token,
-        )
-    }
-}
-
-#[cfg(windows)]
-impl<P: Read> Read for GuardedPipe<P> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.inner.read(buf)
-    }
-}
-
-#[cfg(windows)]
-impl<P: std::io::Write> std::io::Write for GuardedPipe<P> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.inner.write(buf)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-/// Cooperatively aborts a worker thread and waits up to `timeout` for its completion channel,
-/// retrying Windows `CancelIoEx` on the worker's pipe handle every 10 ms so the worker always
-/// releases its descriptor/buffers and joins cleanly without signaling any reaped child PID.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn abort_and_join_worker<T, R>(
-    abort: &AtomicBool,
-    cancel_token: &PipeCancelToken,
-    rx: &mpsc::Receiver<R>,
-    handle: std::thread::JoinHandle<T>,
-    timeout: Duration,
-) -> Option<R> {
-    abort.store(true, Ordering::Release);
-    cancel_token.cancel_io();
-    let deadline = Instant::now() + timeout;
-    let mut received: Option<R> = None;
-    let mut finished = false;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        match rx.recv_timeout(remaining.min(Duration::from_millis(10))) {
-            Ok(val) => {
-                received = Some(val);
-                finished = true;
-                break;
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                finished = true;
-                break;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                cancel_token.cancel_io();
-            }
-        }
-    }
-    if finished {
-        let _ = handle.join();
-    }
-    received
-}
 
 /// Resolves the FFmpeg executable path (`binary` if supplied, otherwise auto-detected via
 /// `ZOIDCRAFT_FFMPEG`, bundled app directories, `PATH`, and standard OS install paths).
@@ -246,16 +35,6 @@ pub fn resolve_ffmpeg_binary(binary: Option<&Path>) -> std::borrow::Cow<'_, Path
         Some(p) => std::borrow::Cow::Borrowed(p),
         None => std::borrow::Cow::Owned(zc_render::video::resolve_ffmpeg_binary_path()),
     }
-}
-
-/// Hardware video encoders reported as available by `ffmpeg -hide_banner -encoders`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct AvailableHwEncoders {
-    pub h264_videotoolbox: bool,
-    pub hevc_videotoolbox: bool,
-    pub h264_nvenc: bool,
-    pub hevc_nvenc: bool,
-    pub h264_vaapi: bool,
 }
 
 /// Concrete FFmpeg video encoder selected after hardware acceleration resolution.
@@ -270,8 +49,29 @@ pub enum ResolvedVideoEncoder {
     HevcVideoToolbox,
     H264Nvenc,
     HevcNvenc,
+    H264Qsv,
+    HevcQsv,
+    H264Amf,
+    HevcAmf,
     H264Vaapi,
+    HevcVaapi,
 }
+
+/// Hardware encoders per backend (H.264, then HEVC), in the order [`HardwareAcceleration::Auto`]
+/// tries them. VA-API is last because it also reaches GPUs that have a dedicated backend.
+const HARDWARE_ENCODERS: [(HardwareAcceleration, [ResolvedVideoEncoder; 2]); 5] = {
+    use HardwareAcceleration as Hw;
+    use ResolvedVideoEncoder as E;
+    [
+        (Hw::VideoToolbox, [E::H264VideoToolbox, E::HevcVideoToolbox]),
+        (Hw::Nvenc, [E::H264Nvenc, E::HevcNvenc]),
+        (Hw::Qsv, [E::H264Qsv, E::HevcQsv]),
+        (Hw::Amf, [E::H264Amf, E::HevcAmf]),
+        (Hw::Vaapi, [E::H264Vaapi, E::HevcVaapi]),
+    ]
+};
+
+const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
 
 impl ResolvedVideoEncoder {
     /// Returns the FFmpeg `-c:v` encoder name.
@@ -287,46 +87,102 @@ impl ResolvedVideoEncoder {
             Self::HevcVideoToolbox => "hevc_videotoolbox",
             Self::H264Nvenc => "h264_nvenc",
             Self::HevcNvenc => "hevc_nvenc",
+            Self::H264Qsv => "h264_qsv",
+            Self::HevcQsv => "hevc_qsv",
+            Self::H264Amf => "h264_amf",
+            Self::HevcAmf => "hevc_amf",
             Self::H264Vaapi => "h264_vaapi",
+            Self::HevcVaapi => "hevc_vaapi",
         }
     }
 
     /// Returns `true` when this encoder uses a hardware acceleration backend.
     #[must_use]
-    pub const fn is_hardware(self) -> bool {
+    pub fn is_hardware(self) -> bool {
+        HARDWARE_ENCODERS
+            .iter()
+            .any(|(_, encoders)| encoders.contains(&self))
+    }
+
+    const fn is_vaapi(self) -> bool {
+        matches!(self, Self::H264Vaapi | Self::HevcVaapi)
+    }
+
+    const fn is_hevc(self) -> bool {
         matches!(
             self,
-            Self::H264VideoToolbox
+            Self::Libx265
                 | Self::HevcVideoToolbox
-                | Self::H264Nvenc
                 | Self::HevcNvenc
-                | Self::H264Vaapi
+                | Self::HevcQsv
+                | Self::HevcAmf
+                | Self::HevcVaapi
         )
+    }
+
+    /// Software encoder for `codec`.
+    const fn software(codec: VideoCodec) -> Self {
+        match codec {
+            VideoCodec::H264 => Self::Libx264,
+            VideoCodec::H265 => Self::Libx265,
+            VideoCodec::Vp9 => Self::LibvpxVp9,
+            VideoCodec::Vp8 => Self::Libvpx,
+            VideoCodec::Av1 => Self::Libsvtav1,
+        }
     }
 }
 
-/// Parses the stdout of `ffmpeg -hide_banner -encoders` to detect supported hardware encoders.
+/// Set of usable hardware video encoders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AvailableHwEncoders(u32);
+
+impl AvailableHwEncoders {
+    fn insert(&mut self, encoder: ResolvedVideoEncoder) {
+        self.0 |= 1 << encoder as u32;
+    }
+
+    /// Whether `encoder` can be used.
+    #[must_use]
+    pub const fn contains(self, encoder: ResolvedVideoEncoder) -> bool {
+        self.0 & (1 << encoder as u32) != 0
+    }
+
+    /// Opaque bitset representation, for caching the probe result across module boundaries.
+    #[must_use]
+    pub const fn to_bits(self) -> u32 {
+        self.0
+    }
+
+    /// Restores an encoder set previously returned by [`AvailableHwEncoders::to_bits`].
+    #[must_use]
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    /// Whether `backend` offers at least one usable encoder.
+    #[must_use]
+    pub fn supports(self, backend: HardwareAcceleration) -> bool {
+        HARDWARE_ENCODERS
+            .iter()
+            .filter(|(hw, _)| *hw == backend)
+            .any(|(_, encoders)| encoders.iter().any(|&e| self.contains(e)))
+    }
+}
+
+/// Parses the stdout of `ffmpeg -hide_banner -encoders` to list compiled-in hardware encoders.
 #[must_use]
 pub fn parse_ffmpeg_encoders_output(stdout: &str) -> AvailableHwEncoders {
     let mut avail = AvailableHwEncoders::default();
     for line in stdout.lines() {
         let mut parts = line.split_whitespace();
-        let Some(flags) = parts.next() else {
-            continue;
-        };
-        if !flags.starts_with('V') {
-            continue;
-        }
-        let Some(name) = parts.next() else {
-            continue;
-        };
-        match name {
-            "h264_videotoolbox" => avail.h264_videotoolbox = true,
-            "hevc_videotoolbox" => avail.hevc_videotoolbox = true,
-            "h264_nvenc" => avail.h264_nvenc = true,
-            "hevc_nvenc" => avail.hevc_nvenc = true,
-            "h264_vaapi" => avail.h264_vaapi = true,
-            _ => {}
+        if let (Some(flags), Some(name)) = (parts.next(), parts.next())
+            && flags.starts_with('V')
+            && let Some(&encoder) = HARDWARE_ENCODERS
+                .iter()
+                .flat_map(|(_, encoders)| encoders)
+                .find(|encoder| encoder.ffmpeg_name() == name)
+        {
+            avail.insert(encoder);
         }
     }
     avail
@@ -336,81 +192,153 @@ pub fn parse_ffmpeg_encoders_output(stdout: &str) -> AvailableHwEncoders {
 /// gracefully falling back to software encoders (`libx264` / `libx265` / etc.) when hardware
 /// encoding is disabled, unavailable, or incompatible (such as transparent alpha exports).
 #[must_use]
-pub const fn resolve_video_encoder(
+pub fn resolve_video_encoder(
     codec: VideoCodec,
     transparent_alpha: bool,
     hw_accel: HardwareAcceleration,
     available: &AvailableHwEncoders,
 ) -> ResolvedVideoEncoder {
-    let software = match codec {
-        VideoCodec::H264 => ResolvedVideoEncoder::Libx264,
-        VideoCodec::H265 => ResolvedVideoEncoder::Libx265,
-        VideoCodec::Vp9 => ResolvedVideoEncoder::LibvpxVp9,
-        VideoCodec::Vp8 => ResolvedVideoEncoder::Libvpx,
-        VideoCodec::Av1 => ResolvedVideoEncoder::Libsvtav1,
+    let index = match codec {
+        VideoCodec::H264 => 0,
+        VideoCodec::H265 => 1,
+        VideoCodec::Vp9 | VideoCodec::Vp8 | VideoCodec::Av1 => {
+            return ResolvedVideoEncoder::software(codec);
+        }
     };
-    if transparent_alpha || matches!(hw_accel, HardwareAcceleration::Off) {
-        return software;
+    HARDWARE_ENCODERS
+        .iter()
+        .filter(|(hw, _)| {
+            !transparent_alpha && (hw_accel == HardwareAcceleration::Auto || *hw == hw_accel)
+        })
+        .map(|(_, encoders)| encoders[index])
+        .find(|&encoder| available.contains(encoder))
+        .unwrap_or(ResolvedVideoEncoder::software(codec))
+}
+
+/// Encodes one black frame with the exact encoder options of an export. FFmpeg builds list
+/// encoders whose GPU or driver is missing, so only a real encode proves that one works.
+#[cfg(not(target_arch = "wasm32"))]
+fn hardware_encoder_works(
+    encoder: ResolvedVideoEncoder,
+    settings: &ExportSettings,
+    options: &ExportEncodeOptions,
+) -> bool {
+    let (width, height) = settings.padded_dimensions();
+    let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error"]
+        .map(Into::into)
+        .into();
+    if encoder.is_vaapi() {
+        args.extend(["-vaapi_device".into(), VAAPI_DEVICE.into()]);
     }
-    match codec {
-        VideoCodec::H264 => match hw_accel {
-            HardwareAcceleration::VideoToolbox if available.h264_videotoolbox => {
-                ResolvedVideoEncoder::H264VideoToolbox
-            }
-            HardwareAcceleration::Nvenc if available.h264_nvenc => ResolvedVideoEncoder::H264Nvenc,
-            HardwareAcceleration::Vaapi if available.h264_vaapi => ResolvedVideoEncoder::H264Vaapi,
-            HardwareAcceleration::Auto => {
-                if available.h264_videotoolbox {
-                    ResolvedVideoEncoder::H264VideoToolbox
-                } else if available.h264_nvenc {
-                    ResolvedVideoEncoder::H264Nvenc
-                } else if available.h264_vaapi {
-                    ResolvedVideoEncoder::H264Vaapi
-                } else {
-                    ResolvedVideoEncoder::Libx264
-                }
-            }
-            _ => ResolvedVideoEncoder::Libx264,
-        },
-        VideoCodec::H265 => match hw_accel {
-            HardwareAcceleration::VideoToolbox if available.hevc_videotoolbox => {
-                ResolvedVideoEncoder::HevcVideoToolbox
-            }
-            HardwareAcceleration::Nvenc if available.hevc_nvenc => ResolvedVideoEncoder::HevcNvenc,
-            HardwareAcceleration::Auto => {
-                if available.hevc_videotoolbox {
-                    ResolvedVideoEncoder::HevcVideoToolbox
-                } else if available.hevc_nvenc {
-                    ResolvedVideoEncoder::HevcNvenc
-                } else {
-                    ResolvedVideoEncoder::Libx265
-                }
-            }
-            _ => ResolvedVideoEncoder::Libx265,
-        },
-        VideoCodec::Vp9 | VideoCodec::Vp8 | VideoCodec::Av1 => software,
+    args.extend([
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        format!(
+            "color=c=black:s={width}x{height}:r={}",
+            format_fps(settings.fps)
+        )
+        .into(),
+        "-frames:v".into(),
+        "1".into(),
+        "-vf".into(),
+        color_filter(encoder, FrameFormat::Yuv420, false).into(),
+    ]);
+    push_encoder_args(&mut args, encoder, settings, options);
+    args.extend(["-f".into(), "null".into(), "-".into()]);
+    let binary = resolve_ffmpeg_binary(settings.ffmpeg_binary.as_deref());
+    match run_captured(&binary, &args, PROBE_TIMEOUT) {
+        Ok(_) => true,
+        Err(err) => {
+            tracing::info!("{} is not usable: {err}", encoder.ffmpeg_name());
+            false
+        }
     }
 }
 
-/// Probes `ffmpeg -hide_banner -encoders` with a bounded timeout and platform device checks to
-/// report usable hardware video encoders. Returns an empty set if FFmpeg cannot be probed.
+/// Picks the encoder for an export, falling back to software when the hardware encoder rejects
+/// this size, frame rate or quality.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn select_video_encoder(
+    settings: &ExportSettings,
+    options: &ExportEncodeOptions,
+) -> ResolvedVideoEncoder {
+    let software = ResolvedVideoEncoder::software(settings.video_codec);
+    if options.hardware_acceleration == HardwareAcceleration::Off
+        || settings.transparent_alpha
+        || !matches!(settings.video_codec, VideoCodec::H264 | VideoCodec::H265)
+    {
+        return software;
+    }
+    let encoder = resolve_video_encoder(
+        settings.video_codec,
+        false,
+        options.hardware_acceleration,
+        &probe_hardware_encoders(settings.ffmpeg_binary.as_deref()),
+    );
+    if encoder == software || hardware_encoder_works(encoder, settings, options) {
+        encoder
+    } else {
+        software
+    }
+}
+
+/// Detects the hardware encoders that work on this computer by encoding a small test frame with
+/// each one. The result is kept for the lifetime of the process, per FFmpeg executable.
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn probe_hardware_encoders(binary: Option<&Path>) -> AvailableHwEncoders {
-    let Ok(stdout) =
-        run_ffmpeg_probe_command(binary, &["-hide_banner", "-encoders"], PROBE_TIMEOUT)
-    else {
+    use std::sync::Mutex;
+
+    static DETECTED: Mutex<Vec<(PathBuf, AvailableHwEncoders)>> = Mutex::new(Vec::new());
+
+    let binary = resolve_ffmpeg_binary(binary).into_owned();
+    // Held while probing, so a second caller waits for the result instead of probing again.
+    let mut detected = DETECTED.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some((_, found)) = detected.iter().find(|(path, _)| *path == binary) {
+        return *found;
+    }
+    let Ok(listing) = run_captured(&binary, &["-hide_banner", "-encoders"], PROBE_TIMEOUT) else {
         return AvailableHwEncoders::default();
     };
-    let mut avail = parse_ffmpeg_encoders_output(&stdout);
-    if !cfg!(target_os = "macos") {
-        avail.h264_videotoolbox = false;
-        avail.hevc_videotoolbox = false;
-    }
-    if !cfg!(target_os = "linux") || !Path::new("/dev/dri/renderD128").exists() {
-        avail.h264_vaapi = false;
-    }
-    avail
+    let listed = parse_ffmpeg_encoders_output(&listing);
+    let settings = ExportSettings {
+        width: 640,
+        height: 360,
+        fps: 30.0,
+        start_frame: 0,
+        end_frame: 1,
+        container: ExportContainer::Mp4,
+        video_codec: VideoCodec::H264,
+        audio_codec: AudioCodec::None,
+        quality: QualityMode::BitrateKbps(2_000),
+        audio_bitrate_kbps: 0,
+        sample_rate: 48_000,
+        transparent_alpha: false,
+        output_path: PathBuf::new(),
+        ffmpeg_binary: Some(binary.clone()),
+    };
+    let options = ExportEncodeOptions::default();
+    let mut found = AvailableHwEncoders::default();
+    std::thread::scope(|scope| {
+        let tests: Vec<_> = HARDWARE_ENCODERS
+            .iter()
+            .flat_map(|(_, encoders)| encoders)
+            .filter(|&&encoder| listed.contains(encoder))
+            .map(|&encoder| {
+                let (settings, options) = (&settings, &options);
+                let test = scope.spawn(move || hardware_encoder_works(encoder, settings, options));
+                (encoder, test)
+            })
+            .collect();
+        for (encoder, test) in tests {
+            if test.join().unwrap_or(false) {
+                found.insert(encoder);
+            }
+        }
+    });
+    detected.push((binary, found));
+    found
 }
 
 /// Reports no CLI hardware encoders on `wasm32`.
@@ -657,7 +585,7 @@ pub(crate) fn probe_ffmpeg_with_timeout(
     binary: Option<&Path>,
     timeout: Duration,
 ) -> Result<String, ExportError> {
-    let stdout = run_ffmpeg_probe_command(binary, &["-version"], timeout)?;
+    let stdout = run_captured(&resolve_ffmpeg_binary(binary), &["-version"], timeout)?;
     let first_line = stdout
         .lines()
         .next()
@@ -665,242 +593,6 @@ pub(crate) fn probe_ffmpeg_with_timeout(
         .trim()
         .to_string();
     Ok(first_line)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn run_ffmpeg_probe_command(
-    binary: Option<&Path>,
-    probe_args: &[&str],
-    timeout: Duration,
-) -> Result<String, ExportError> {
-    let bin = resolve_ffmpeg_binary(binary);
-    let mut cmd = Command::new(bin.as_ref());
-    cmd.args(probe_args).stdin(Stdio::null());
-
-    #[cfg(unix)]
-    let (mut child, stdout_reader, stdout_cancel, stderr_reader, stderr_cancel): (
-        Child,
-        Box<dyn Read + Send>,
-        PipeCancelToken,
-        Box<dyn Read + Send>,
-        PipeCancelToken,
-    ) = {
-        use std::os::fd::OwnedFd;
-        use std::os::unix::net::UnixStream;
-
-        let (out_read, out_write) = UnixStream::pair()?;
-        let (err_read, err_write) = UnixStream::pair()?;
-        out_read.set_read_timeout(Some(Duration::from_millis(50)))?;
-        err_read.set_read_timeout(Some(Duration::from_millis(50)))?;
-        cmd.stdout(Stdio::from(OwnedFd::from(out_write)))
-            .stderr(Stdio::from(OwnedFd::from(err_write)));
-        configure_process_group(&mut cmd);
-
-        let child = cmd.spawn().map_err(|err| {
-            if err.kind() == ErrorKind::NotFound {
-                ExportError::FfmpegNotFound(bin.display().to_string())
-            } else {
-                ExportError::Io(err)
-            }
-        })?;
-        drop(cmd);
-        (
-            child,
-            Box::new(out_read),
-            PipeCancelToken::noop(),
-            Box::new(err_read),
-            PipeCancelToken::noop(),
-        )
-    };
-
-    #[cfg(windows)]
-    let (mut child, stdout_reader, stdout_cancel, stderr_reader, stderr_cancel): (
-        Child,
-        Box<dyn Read + Send>,
-        PipeCancelToken,
-        Box<dyn Read + Send>,
-        PipeCancelToken,
-    ) =
-        {
-            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-            configure_process_group(&mut cmd);
-
-            let mut child = cmd.spawn().map_err(|err| {
-                if err.kind() == ErrorKind::NotFound {
-                    ExportError::FfmpegNotFound(bin.display().to_string())
-                } else {
-                    ExportError::Io(err)
-                }
-            })?;
-            drop(cmd);
-            let out = child.stdout.take().ok_or_else(|| {
-                ExportError::Io(std::io::Error::other("failed to capture stdout"))
-            })?;
-            let err = child.stderr.take().ok_or_else(|| {
-                ExportError::Io(std::io::Error::other("failed to capture stderr"))
-            })?;
-            let (out_guarded, out_token) = GuardedPipe::new(out);
-            let (err_guarded, err_token) = GuardedPipe::new(err);
-            (
-                child,
-                Box::new(out_guarded),
-                out_token,
-                Box::new(err_guarded),
-                err_token,
-            )
-        };
-
-    #[cfg(not(any(unix, windows)))]
-    let (mut child, stdout_reader, stdout_cancel, stderr_reader, stderr_cancel): (
-        Child,
-        Box<dyn Read + Send>,
-        PipeCancelToken,
-        Box<dyn Read + Send>,
-        PipeCancelToken,
-    ) =
-        {
-            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-            configure_process_group(&mut cmd);
-
-            let mut child = cmd.spawn().map_err(|err| {
-                if err.kind() == ErrorKind::NotFound {
-                    ExportError::FfmpegNotFound(bin.display().to_string())
-                } else {
-                    ExportError::Io(err)
-                }
-            })?;
-            drop(cmd);
-            let out = child.stdout.take().ok_or_else(|| {
-                ExportError::Io(std::io::Error::other("failed to capture stdout"))
-            })?;
-            let err = child.stderr.take().ok_or_else(|| {
-                ExportError::Io(std::io::Error::other("failed to capture stderr"))
-            })?;
-            (
-                child,
-                Box::new(out),
-                PipeCancelToken::noop(),
-                Box::new(err),
-                PipeCancelToken::noop(),
-            )
-        };
-
-    let io_abort = Arc::new(AtomicBool::new(false));
-    let out_abort = Arc::clone(&io_abort);
-    let err_abort = Arc::clone(&io_abort);
-
-    let (out_tx, out_rx) = mpsc::channel::<String>();
-    let out_handle = std::thread::spawn(move || {
-        let mut ring = BoundedStderrBuffer::new(MAX_STDERR_BYTES);
-        ring.drain_reader_interruptible(stdout_reader, &out_abort);
-        let _ = out_tx.send(ring.into_string_lossy());
-    });
-
-    let (err_tx, err_rx) = mpsc::channel::<String>();
-    let err_handle = std::thread::spawn(move || {
-        let mut ring = BoundedStderrBuffer::new(MAX_STDERR_BYTES);
-        ring.drain_reader_interruptible(stderr_reader, &err_abort);
-        let _ = err_tx.send(ring.into_string_lossy());
-    });
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    kill_process_tree_and_reap(&mut child);
-                    let _ = abort_and_join_worker(
-                        &io_abort,
-                        &stdout_cancel,
-                        &out_rx,
-                        out_handle,
-                        Duration::from_millis(250),
-                    );
-                    let _ = abort_and_join_worker(
-                        &io_abort,
-                        &stderr_cancel,
-                        &err_rx,
-                        err_handle,
-                        Duration::from_millis(250),
-                    );
-                    return Err(ExportError::FfmpegFailed {
-                        exit_code: None,
-                        stderr: format!(
-                            "ffmpeg {} probe timed out after {:.1}s",
-                            probe_args.join(" "),
-                            timeout.as_secs_f64()
-                        ),
-                    });
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(err) => {
-                kill_process_tree_and_reap(&mut child);
-                let _ = abort_and_join_worker(
-                    &io_abort,
-                    &stdout_cancel,
-                    &out_rx,
-                    out_handle,
-                    Duration::from_millis(250),
-                );
-                let _ = abort_and_join_worker(
-                    &io_abort,
-                    &stderr_cancel,
-                    &err_rx,
-                    err_handle,
-                    Duration::from_millis(250),
-                );
-                return Err(ExportError::Io(err));
-            }
-        }
-    };
-
-    // Wait up to a bounded grace window for normal EOF, then interrupt and join both workers
-    // cleanly without signaling any reaped numeric PID/PGID.
-    let pipe_grace = deadline
-        .saturating_duration_since(Instant::now())
-        .min(Duration::from_millis(500));
-    let stdout = match out_rx.recv_timeout(pipe_grace) {
-        Ok(text) => {
-            let _ = out_handle.join();
-            text
-        }
-        Err(_) => abort_and_join_worker(
-            &io_abort,
-            &stdout_cancel,
-            &out_rx,
-            out_handle,
-            Duration::from_millis(250),
-        )
-        .unwrap_or_default(),
-    };
-    let err_grace = deadline
-        .saturating_duration_since(Instant::now())
-        .min(Duration::from_millis(200));
-    let stderr = match err_rx.recv_timeout(err_grace) {
-        Ok(text) => {
-            let _ = err_handle.join();
-            text
-        }
-        Err(_) => abort_and_join_worker(
-            &io_abort,
-            &stderr_cancel,
-            &err_rx,
-            err_handle,
-            Duration::from_millis(250),
-        )
-        .unwrap_or_default(),
-    };
-
-    if !status.success() {
-        return Err(ExportError::FfmpegFailed {
-            exit_code: status.code(),
-            stderr: stderr.trim().to_string(),
-        });
-    }
-
-    Ok(stdout)
 }
 
 /// Standard NTSC rational frame rates (`N * 1000 / 1001`).
@@ -1008,12 +700,19 @@ pub fn build_ffmpeg_args_with_hw(
     options: &ExportEncodeOptions,
     available_hw: &AvailableHwEncoders,
 ) -> Result<Vec<String>, ExportError> {
-    build_ffmpeg_os_args_with_output_and_options(
+    let encoder = resolve_video_encoder(
+        settings.video_codec,
+        settings.transparent_alpha,
+        options.hardware_acceleration,
+        available_hw,
+    );
+    build_ffmpeg_os_args(
         settings,
         temp_audio_wav,
         &settings.output_path,
         options,
-        available_hw,
+        encoder,
+        FrameFormat::Rgba8,
     )
     .map(|args| {
         args.into_iter()
@@ -1023,13 +722,14 @@ pub fn build_ffmpeg_args_with_hw(
 }
 
 /// Builds deterministic FFmpeg CLI arguments as raw [`OsString`] values targeting an explicit
-/// `output_path` (preserving non-UTF-8 Unix paths losslessly).
-pub(crate) fn build_ffmpeg_os_args_with_output_and_options(
+/// `output_path` (preserving non-UTF-8 Unix paths losslessly), for raw `input` frames on stdin.
+pub(crate) fn build_ffmpeg_os_args(
     settings: &ExportSettings,
     temp_audio_wav: Option<&Path>,
     output_path: &Path,
     options: &ExportEncodeOptions,
-    available_hw: &AvailableHwEncoders,
+    encoder: ResolvedVideoEncoder,
+    input: FrameFormat,
 ) -> Result<Vec<OsString>, ExportError> {
     settings.validate()?;
     if matches!(
@@ -1050,20 +750,8 @@ pub(crate) fn build_ffmpeg_os_args_with_output_and_options(
 
     let (enc_w, enc_h) = settings.padded_dimensions();
     let fps_str = format_fps(settings.fps);
-    let gop = (settings.fps * 2.0).round().max(1.0) as u32;
     let is_gif = matches!(settings.container, ExportContainer::Gif);
     let has_audio = !is_gif && temp_audio_wav.is_some() && settings.audio_codec != AudioCodec::None;
-    let encoder = if is_gif {
-        ResolvedVideoEncoder::Libx264
-    } else {
-        resolve_video_encoder(
-            settings.video_codec,
-            settings.transparent_alpha,
-            options.hardware_acceleration,
-            available_hw,
-        )
-    };
-
     let mut args: Vec<OsString> = vec![
         "-y".into(),
         "-hide_banner".into(),
@@ -1074,15 +762,18 @@ pub(crate) fn build_ffmpeg_os_args_with_output_and_options(
         "pipe:1".into(),
     ];
 
-    if !is_gif && encoder == ResolvedVideoEncoder::H264Vaapi {
-        args.extend(["-vaapi_device".into(), "/dev/dri/renderD128".into()]);
+    if !is_gif && encoder.is_vaapi() {
+        args.extend(["-vaapi_device".into(), VAAPI_DEVICE.into()]);
     }
 
     args.extend([
         "-f".into(),
         "rawvideo".into(),
         "-pix_fmt".into(),
-        "rgba".into(),
+        match input {
+            FrameFormat::Rgba8 => "rgba".into(),
+            FrameFormat::Yuv420 => "yuv420p".into(),
+        },
         "-s".into(),
         format!("{enc_w}x{enc_h}").into(),
         "-r".into(),
@@ -1104,8 +795,17 @@ pub(crate) fn build_ffmpeg_os_args_with_output_and_options(
         } else {
             "off"
         };
+        // One palette for the whole animation makes the smallest file, but FFmpeg has to hold every
+        // frame in memory to compute it. Long or large animations get a palette per frame.
+        let raw_bytes =
+            u64::from(enc_w) * u64::from(enc_h) * 4 * u64::from(settings.total_frames());
+        let (stats, reuse) = if raw_bytes <= GIF_GLOBAL_PALETTE_MAX_BYTES {
+            ("", "")
+        } else {
+            (":stats_mode=single", "=new=1")
+        };
         let vf = format!(
-            "split[s0][s1];[s0]palettegen=reserve_transparent={reserve}[p];[s1][p]paletteuse"
+            "split[s0][s1];[s0]palettegen=reserve_transparent={reserve}{stats}[p];[s1][p]paletteuse{reuse}"
         );
         args.extend([
             "-vf".into(),
@@ -1122,191 +822,14 @@ pub(crate) fn build_ffmpeg_os_args_with_output_and_options(
         return Ok(args);
     }
 
-    // Explicit BT.709 matrix + limited TV range conversion from full-range sRGB RGBA input,
-    // plus matching container/bitstream color metadata (`iec61966-2-1` sRGB transfer, BT.709
-    // primaries & matrix, limited range) and strict constant frame rate (`-fps_mode cfr`).
-    let target_pix_fmt = if settings.transparent_alpha
-        && matches!(settings.video_codec, VideoCodec::Vp9 | VideoCodec::Vp8)
-    {
-        "yuva420p"
-    } else {
-        "yuv420p"
-    };
-    let color_vf = if encoder == ResolvedVideoEncoder::H264Vaapi {
-        "scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=nv12,setparams=color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709:range=tv,hwupload".to_owned()
-    } else {
-        format!(
-            "scale=in_range=full:out_color_matrix=bt709:out_range=tv,format={target_pix_fmt},setparams=color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709:range=tv"
-        )
-    };
+    let target_pix_fmt = output_pix_fmt(encoder, settings.transparent_alpha);
     args.extend([
         "-vf".into(),
-        color_vf.into(),
+        color_filter(encoder, input, settings.transparent_alpha).into(),
         "-fps_mode".into(),
         "cfr".into(),
     ]);
-
-    match encoder {
-        ResolvedVideoEncoder::Libx264 => {
-            let preset = match options.speed_preset {
-                EncoderSpeedPreset::Fast => "veryfast",
-                EncoderSpeedPreset::Balanced => "medium",
-                EncoderSpeedPreset::Slow => "slow",
-            };
-            args.extend([
-                "-c:v".into(),
-                "libx264".into(),
-                "-preset".into(),
-                preset.into(),
-            ]);
-            push_quality_args(&mut args, settings.quality, 51, false);
-            args.extend(["-g".into(), gop.to_string().into()]);
-        }
-        ResolvedVideoEncoder::Libx265 => {
-            let preset = match options.speed_preset {
-                EncoderSpeedPreset::Fast => "fast",
-                EncoderSpeedPreset::Balanced => "medium",
-                EncoderSpeedPreset::Slow => "slow",
-            };
-            args.extend([
-                "-c:v".into(),
-                "libx265".into(),
-                "-preset".into(),
-                preset.into(),
-                "-tag:v".into(),
-                "hvc1".into(),
-            ]);
-            push_quality_args(&mut args, settings.quality, 51, false);
-            args.extend(["-g".into(), gop.to_string().into()]);
-        }
-        ResolvedVideoEncoder::LibvpxVp9 => {
-            let cpu_used = match options.speed_preset {
-                EncoderSpeedPreset::Fast => "4",
-                EncoderSpeedPreset::Balanced => "2",
-                EncoderSpeedPreset::Slow => "1",
-            };
-            args.extend(["-c:v".into(), "libvpx-vp9".into()]);
-            push_quality_args(&mut args, settings.quality, 63, true);
-            args.extend([
-                "-deadline".into(),
-                "good".into(),
-                "-cpu-used".into(),
-                cpu_used.into(),
-                "-row-mt".into(),
-                "1".into(),
-                "-g".into(),
-                gop.to_string().into(),
-            ]);
-        }
-        ResolvedVideoEncoder::Libvpx => {
-            let cpu_used = match options.speed_preset {
-                EncoderSpeedPreset::Fast => "4",
-                EncoderSpeedPreset::Balanced => "2",
-                EncoderSpeedPreset::Slow => "1",
-            };
-            args.extend(["-c:v".into(), "libvpx".into()]);
-            match settings.quality {
-                QualityMode::Crf(crf) => {
-                    args.extend([
-                        "-crf".into(),
-                        crf.clamp(4, 63).to_string().into(),
-                        "-b:v".into(),
-                        "10000k".into(),
-                    ]);
-                }
-                QualityMode::BitrateKbps(kbps) => {
-                    args.extend(["-b:v".into(), format!("{kbps}k").into()]);
-                }
-            }
-            args.extend([
-                "-deadline".into(),
-                "good".into(),
-                "-cpu-used".into(),
-                cpu_used.into(),
-                "-g".into(),
-                gop.to_string().into(),
-            ]);
-        }
-        ResolvedVideoEncoder::Libsvtav1 => {
-            let preset = match options.speed_preset {
-                EncoderSpeedPreset::Fast => "8",
-                EncoderSpeedPreset::Balanced => "6",
-                EncoderSpeedPreset::Slow => "4",
-            };
-            args.extend([
-                "-c:v".into(),
-                "libsvtav1".into(),
-                "-preset".into(),
-                preset.into(),
-            ]);
-            push_quality_args(&mut args, settings.quality, 63, false);
-            args.extend(["-g".into(), gop.to_string().into()]);
-        }
-        ResolvedVideoEncoder::H264VideoToolbox => {
-            args.extend(["-c:v".into(), "h264_videotoolbox".into()]);
-            push_videotoolbox_quality_args(&mut args, settings.quality);
-            args.extend(["-g".into(), gop.to_string().into()]);
-        }
-        ResolvedVideoEncoder::HevcVideoToolbox => {
-            args.extend([
-                "-c:v".into(),
-                "hevc_videotoolbox".into(),
-                "-tag:v".into(),
-                "hvc1".into(),
-            ]);
-            push_videotoolbox_quality_args(&mut args, settings.quality);
-            args.extend(["-g".into(), gop.to_string().into()]);
-        }
-        ResolvedVideoEncoder::H264Nvenc => {
-            let preset = match options.speed_preset {
-                EncoderSpeedPreset::Fast => "p2",
-                EncoderSpeedPreset::Balanced => "p4",
-                EncoderSpeedPreset::Slow => "p6",
-            };
-            args.extend([
-                "-c:v".into(),
-                "h264_nvenc".into(),
-                "-preset".into(),
-                preset.into(),
-            ]);
-            push_nvenc_quality_args(&mut args, settings.quality);
-            args.extend(["-g".into(), gop.to_string().into()]);
-        }
-        ResolvedVideoEncoder::HevcNvenc => {
-            let preset = match options.speed_preset {
-                EncoderSpeedPreset::Fast => "p2",
-                EncoderSpeedPreset::Balanced => "p4",
-                EncoderSpeedPreset::Slow => "p6",
-            };
-            args.extend([
-                "-c:v".into(),
-                "hevc_nvenc".into(),
-                "-preset".into(),
-                preset.into(),
-                "-tag:v".into(),
-                "hvc1".into(),
-            ]);
-            push_nvenc_quality_args(&mut args, settings.quality);
-            args.extend(["-g".into(), gop.to_string().into()]);
-        }
-        ResolvedVideoEncoder::H264Vaapi => {
-            args.extend(["-c:v".into(), "h264_vaapi".into()]);
-            match settings.quality {
-                QualityMode::Crf(crf) => {
-                    args.extend([
-                        "-rc_mode".into(),
-                        "CQP".into(),
-                        "-qp".into(),
-                        crf.min(51).to_string().into(),
-                    ]);
-                }
-                QualityMode::BitrateKbps(kbps) => {
-                    args.extend(["-b:v".into(), format!("{kbps}k").into()]);
-                }
-            }
-            args.extend(["-g".into(), gop.to_string().into()]);
-        }
-    }
+    push_encoder_args(&mut args, encoder, settings, options);
 
     if options.datamosh_mode == DatamoshMode::AtClipCuts
         && let Some(kf_times) = format_forced_keyframes_arg(&options.cut_times_ms)
@@ -1314,7 +837,7 @@ pub(crate) fn build_ffmpeg_os_args_with_output_and_options(
         args.extend(["-force_key_frames".into(), kf_times.into()]);
     }
 
-    if encoder != ResolvedVideoEncoder::H264Vaapi {
+    if !encoder.is_vaapi() {
         args.extend(["-pix_fmt".into(), target_pix_fmt.into()]);
     }
     args.extend([
@@ -1325,7 +848,7 @@ pub(crate) fn build_ffmpeg_os_args_with_output_and_options(
         "-color_primaries".into(),
         "bt709".into(),
         "-color_trc".into(),
-        "iec61966-2-1".into(),
+        "bt709".into(),
     ]);
 
     if has_audio {
@@ -1407,53 +930,106 @@ pub(crate) fn build_ffmpeg_os_args_with_output_and_options(
     Ok(args)
 }
 
-fn push_quality_args(args: &mut Vec<OsString>, quality: QualityMode, max_crf: u8, vp9_cq: bool) {
-    match quality {
-        QualityMode::Crf(crf) => {
-            args.push("-crf".into());
-            args.push(crf.min(max_crf).to_string().into());
-            if vp9_cq {
-                args.push("-b:v".into());
-                args.push("0".into());
-            }
-        }
-        QualityMode::BitrateKbps(kbps) => {
-            args.push("-b:v".into());
-            args.push(format!("{kbps}k").into());
-        }
+const fn output_pix_fmt(encoder: ResolvedVideoEncoder, transparent: bool) -> &'static str {
+    match encoder {
+        ResolvedVideoEncoder::LibvpxVp9 | ResolvedVideoEncoder::Libvpx if transparent => "yuva420p",
+        ResolvedVideoEncoder::H264Vaapi
+        | ResolvedVideoEncoder::HevcVaapi
+        | ResolvedVideoEncoder::H264Qsv
+        | ResolvedVideoEncoder::HevcQsv => "nv12",
+        _ => "yuv420p",
     }
 }
 
-fn push_videotoolbox_quality_args(args: &mut Vec<OsString>, quality: QualityMode) {
-    match quality {
-        QualityMode::Crf(crf) => {
-            let q = ((f64::from(51_u8.saturating_sub(crf.min(51))) / 51.0) * 99.0 + 1.0)
-                .round()
-                .clamp(1.0, 100.0) as u8;
-            args.extend(["-q:v".into(), q.to_string().into()]);
-        }
-        QualityMode::BitrateKbps(kbps) => {
-            args.extend(["-b:v".into(), format!("{kbps}k").into()]);
-        }
+/// Filter chain that delivers BT.709 limited-range frames tagged BT.709 to the encoder.
+/// RGBA input is converted here; YUV input was already converted on the GPU and only needs tags.
+fn color_filter(encoder: ResolvedVideoEncoder, input: FrameFormat, transparent: bool) -> String {
+    const TAGS: &str = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
+    let pix_fmt = output_pix_fmt(encoder, transparent);
+    let upload = if encoder.is_vaapi() { ",hwupload" } else { "" };
+    match input {
+        FrameFormat::Rgba8 => format!(
+            "scale=in_range=full:out_color_matrix=bt709:out_range=tv,format={pix_fmt},{TAGS}{upload}"
+        ),
+        FrameFormat::Yuv420 => format!("{TAGS},format={pix_fmt}{upload}"),
     }
 }
 
-fn push_nvenc_quality_args(args: &mut Vec<OsString>, quality: QualityMode) {
-    match quality {
-        QualityMode::Crf(crf) => {
-            args.extend([
-                "-rc".into(),
-                "vbr".into(),
-                "-cq".into(),
-                crf.min(51).to_string().into(),
-                "-b:v".into(),
-                "0".into(),
-            ]);
+/// Appends `-c:v` with the rate control, speed and keyframe options of `encoder`.
+fn push_encoder_args(
+    args: &mut Vec<OsString>,
+    encoder: ResolvedVideoEncoder,
+    settings: &ExportSettings,
+    options: &ExportEncodeOptions,
+) {
+    use ResolvedVideoEncoder as E;
+
+    let mut push = |pairs: &[(&str, &str)]| {
+        for (flag, value) in pairs {
+            args.extend([flag.into(), value.into()]);
         }
-        QualityMode::BitrateKbps(kbps) => {
-            args.extend(["-b:v".into(), format!("{kbps}k").into()]);
-        }
+    };
+    let speed = |fast, balanced, slow| match options.speed_preset {
+        EncoderSpeedPreset::Fast => fast,
+        EncoderSpeedPreset::Balanced => balanced,
+        EncoderSpeedPreset::Slow => slow,
+    };
+    // `None` selects the constant-quality branch of each encoder.
+    let (crf, bitrate) = match settings.quality {
+        QualityMode::Crf(crf) => (crf, None),
+        QualityMode::BitrateKbps(kbps) => (0, Some(format!("{kbps}k"))),
+    };
+    let bitrate = bitrate.as_deref();
+    let quality = crf.min(51).to_string();
+
+    push(&[("-c:v", encoder.ffmpeg_name())]);
+    match encoder {
+        E::Libx264 => push(&[("-preset", speed("veryfast", "medium", "slow"))]),
+        E::Libx265 => push(&[
+            ("-preset", speed("fast", "medium", "slow")),
+            ("-x265-params", "log-level=error"),
+        ]),
+        E::LibvpxVp9 => push(&[
+            ("-deadline", "good"),
+            ("-cpu-used", speed("4", "2", "1")),
+            ("-row-mt", "1"),
+        ]),
+        E::Libvpx => push(&[("-deadline", "good"), ("-cpu-used", speed("4", "2", "1"))]),
+        E::Libsvtav1 => push(&[("-preset", speed("8", "6", "4"))]),
+        E::H264Nvenc | E::HevcNvenc => push(&[("-preset", speed("p2", "p4", "p6"))]),
+        E::H264Qsv | E::HevcQsv => push(&[("-preset", speed("veryfast", "medium", "slower"))]),
+        E::H264Amf | E::HevcAmf => push(&[("-quality", speed("speed", "balanced", "quality"))]),
+        E::H264VideoToolbox | E::HevcVideoToolbox | E::H264Vaapi | E::HevcVaapi => {}
     }
+    match (encoder, bitrate) {
+        (_, Some(bitrate)) => push(&[("-b:v", bitrate)]),
+        (E::Libx264 | E::Libx265, None) => push(&[("-crf", &quality)]),
+        (E::Libsvtav1, None) => push(&[("-crf", &crf.min(63).to_string())]),
+        (E::LibvpxVp9, None) => push(&[("-crf", &crf.min(63).to_string()), ("-b:v", "0")]),
+        (E::Libvpx, None) => {
+            push(&[("-crf", &crf.clamp(4, 63).to_string()), ("-b:v", "10000k")]);
+        }
+        (E::H264VideoToolbox | E::HevcVideoToolbox, None) => {
+            let q = (f64::from(51 - crf.min(51)) / 51.0 * 99.0 + 1.0).round();
+            push(&[("-q:v", &q.to_string())]);
+        }
+        (E::H264Nvenc | E::HevcNvenc, None) => {
+            push(&[("-rc", "vbr"), ("-cq", &quality), ("-b:v", "0")]);
+        }
+        (E::H264Qsv | E::HevcQsv, None) => {
+            push(&[("-global_quality", &crf.clamp(1, 51).to_string())]);
+        }
+        (E::H264Amf | E::HevcAmf, None) => {
+            push(&[("-rc", "cqp"), ("-qp_i", &quality), ("-qp_p", &quality)]);
+        }
+        (E::H264Vaapi | E::HevcVaapi, None) => push(&[("-rc_mode", "CQP"), ("-qp", &quality)]),
+    }
+    if encoder.is_hevc() {
+        // Without this tag, QuickTime and Safari refuse HEVC in MP4.
+        push(&[("-tag:v", "hvc1")]);
+    }
+    let gop = (settings.fps * 2.0).round().max(1.0);
+    push(&[("-g", &gop.to_string())]);
 }
 
 /// Bounded FIFO ring buffer storing the tail of FFmpeg `stderr` without unbounded memory growth.
@@ -1601,12 +1177,12 @@ mod tests {
         assert!(has_pair(&args, "-fps_mode", "cfr"));
         assert!(has_pair(&args, "-color_range", "tv"));
         assert!(has_pair(&args, "-color_primaries", "bt709"));
-        assert!(has_pair(&args, "-color_trc", "iec61966-2-1"));
+        assert!(has_pair(&args, "-color_trc", "bt709"));
         assert!(args.windows(2).any(|w| {
             w[0] == "-vf"
                 && w[1].contains("scale=in_range=full:out_color_matrix=bt709:out_range=tv")
                 && w[1].contains("format=yuv420p")
-                && w[1].contains("color_trc=iec61966-2-1")
+                && w[1].contains("color_trc=bt709")
         }));
         assert_eq!(args.last().map(String::as_str), Some("/tmp/out.mp4"));
     }
@@ -1655,10 +1231,7 @@ mod tests {
                 has_pair(&args, "-color_primaries", "bt709"),
                 "codec={codec:?}"
             );
-            assert!(
-                has_pair(&args, "-color_trc", "iec61966-2-1"),
-                "codec={codec:?}"
-            );
+            assert!(has_pair(&args, "-color_trc", "bt709"), "codec={codec:?}");
             assert!(
                 args.windows(2).any(|w| {
                     w[0] == "-vf"
@@ -1787,14 +1360,16 @@ Encoders:
  V....D h264_nvenc           NVIDIA NVENC H.264 encoder (codec h264)
  V....D hevc_nvenc           NVIDIA NVENC H.265 encoder (codec hevc)
  V..... h264_vaapi           H.264/AVC (VAAPI) (codec h264)
+ V....D h264_amf             AMD AMF H.264 Encoder (codec h264)
+ V..... hevc_qsv             HEVC (Intel Quick Sync Video acceleration) (codec hevc)
  A..... aac                  AAC (Advanced Audio Coding)
 ";
         let all_hw = parse_ffmpeg_encoders_output(sample_encoders);
-        assert!(all_hw.h264_videotoolbox);
-        assert!(all_hw.hevc_videotoolbox);
-        assert!(all_hw.h264_nvenc);
-        assert!(all_hw.hevc_nvenc);
-        assert!(all_hw.h264_vaapi);
+        assert!(all_hw.contains(ResolvedVideoEncoder::H264VideoToolbox));
+        assert!(all_hw.contains(ResolvedVideoEncoder::HevcVideoToolbox));
+        assert!(all_hw.contains(ResolvedVideoEncoder::H264Nvenc));
+        assert!(all_hw.contains(ResolvedVideoEncoder::HevcNvenc));
+        assert!(all_hw.contains(ResolvedVideoEncoder::H264Vaapi));
 
         let none_hw = AvailableHwEncoders::default();
         let h264 = base_settings();
@@ -1847,6 +1422,21 @@ Encoders:
                 && w[1].ends_with(",hwupload"))
         );
         assert!(!has_pair(&vaapi_h264, "-pix_fmt", "yuv420p"));
+
+        let amf =
+            ExportEncodeOptions::default().with_hardware_acceleration(HardwareAcceleration::Amf);
+        let amf_h264 = build_ffmpeg_args_with_hw(&h264, None, &amf, &all_hw).expect("amf args");
+        assert!(has_pair(&amf_h264, "-c:v", "h264_amf"));
+        assert!(has_pair(&amf_h264, "-qp_i", "18"));
+        let qsv =
+            ExportEncodeOptions::default().with_hardware_acceleration(HardwareAcceleration::Qsv);
+        let qsv_h265 = build_ffmpeg_args_with_hw(&h265, None, &qsv, &all_hw).expect("qsv args");
+        assert!(has_pair(&qsv_h265, "-c:v", "hevc_qsv"));
+        assert!(has_pair(&qsv_h265, "-pix_fmt", "nv12"));
+        // The backend exists, but not for this codec.
+        assert!(all_hw.supports(HardwareAcceleration::Qsv));
+        let qsv_h264 = build_ffmpeg_args_with_hw(&h264, None, &qsv, &all_hw).expect("qsv args");
+        assert!(has_pair(&qsv_h264, "-c:v", "libx264"));
 
         // Graceful software fallback when hardware encoders are unavailable.
         let fallback_h264 =

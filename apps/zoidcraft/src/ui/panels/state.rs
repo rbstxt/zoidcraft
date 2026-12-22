@@ -94,7 +94,7 @@ pub enum ExportMode {
     Frame,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ExportContainer {
     #[default]
     Mp4,
@@ -247,6 +247,9 @@ pub struct ExportSettings {
     pub fps: f64,
     pub start_frame: f64,
     pub end_frame: f64,
+    /// `true` once the user edits the frame range by hand; an untouched range follows
+    /// the sequence length through timeline edits and undo.
+    pub range_custom: bool,
     pub transparent_alpha: bool,
     pub datamosh_mode: usize,
 }
@@ -269,9 +272,56 @@ impl Default for ExportSettings {
             fps: 30.0,
             start_frame: 0.0,
             end_frame: 300.0,
+            range_custom: false,
             transparent_alpha: false,
             datamosh_mode: 0,
         }
+    }
+}
+
+/// Per-container memory of codec and quality choices, so switching containers
+/// (MP4 -> PNG Sequence -> MP4) restores what the user picked for each format.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExportFormatMemory {
+    pub video_codec: ExportVideoCodec,
+    pub rate_control: ExportRateControl,
+    pub crf: u32,
+    pub bitrate_mbps: f64,
+    pub cm3_preset: ExportCm3Preset,
+    pub audio_codec: ExportAudioCodec,
+    pub audio_bitrate_kbps: u32,
+    pub sample_rate_hz: u32,
+    pub transparent_alpha: bool,
+    pub datamosh_mode: usize,
+}
+
+impl ExportFormatMemory {
+    pub fn capture(settings: &ExportSettings) -> Self {
+        Self {
+            video_codec: settings.video_codec,
+            rate_control: settings.rate_control,
+            crf: settings.crf,
+            bitrate_mbps: settings.bitrate_mbps,
+            cm3_preset: settings.cm3_preset,
+            audio_codec: settings.audio_codec,
+            audio_bitrate_kbps: settings.audio_bitrate_kbps,
+            sample_rate_hz: settings.sample_rate_hz,
+            transparent_alpha: settings.transparent_alpha,
+            datamosh_mode: settings.datamosh_mode,
+        }
+    }
+
+    pub fn restore(self, settings: &mut ExportSettings) {
+        settings.video_codec = self.video_codec;
+        settings.rate_control = self.rate_control;
+        settings.crf = self.crf;
+        settings.bitrate_mbps = self.bitrate_mbps;
+        settings.cm3_preset = self.cm3_preset;
+        settings.audio_codec = self.audio_codec;
+        settings.audio_bitrate_kbps = self.audio_bitrate_kbps;
+        settings.sample_rate_hz = self.sample_rate_hz;
+        settings.transparent_alpha = self.transparent_alpha;
+        settings.datamosh_mode = self.datamosh_mode;
     }
 }
 
@@ -320,6 +370,9 @@ pub struct ExportStatus {
     pub eta_secs: Option<f64>,
     /// Output file or folder from the most recently completed export.
     pub last_completed_output: Option<PathBuf>,
+    /// Label of the most recently finished job, so a stale 100% readout is
+    /// clearly attributed to that job rather than the current settings.
+    pub last_job_label: Option<String>,
 }
 
 impl Default for ExportStatus {
@@ -334,6 +387,7 @@ impl Default for ExportStatus {
             live_fps: None,
             eta_secs: None,
             last_completed_output: None,
+            last_job_label: None,
         }
     }
 }
@@ -582,6 +636,8 @@ pub struct PanelsState {
     pub(crate) recent_effect_ids: Vec<String>,
     pub collapsed_objects: BTreeSet<String>,
     pub export_settings: ExportSettings,
+    /// Remembered codec/quality choices per export container.
+    pub export_format_memory: std::collections::HashMap<ExportContainer, ExportFormatMemory>,
     pub export_status: ExportStatus,
     pub export_queue: Vec<ExportQueueJob>,
     pub export_queue_running: bool,
@@ -701,6 +757,7 @@ impl Default for PanelsState {
             recent_effect_ids: Vec::new(),
             collapsed_objects: BTreeSet::new(),
             export_settings: ExportSettings::default(),
+            export_format_memory: std::collections::HashMap::new(),
             export_status: ExportStatus::default(),
             export_queue: Vec::new(),
             export_queue_running: false,

@@ -918,6 +918,7 @@ impl Session {
                 if *comp_id == self.document.active_composition_id
         );
         let records_undo = command.is_undoable() && !noop_comp_switch;
+        let was_dirty = self.is_dirty();
         if records_undo {
             let before = if self.history.is_in_transaction() {
                 None
@@ -949,6 +950,7 @@ impl Session {
             };
             if let Some(before_snapshot) = before {
                 self.history.push(label, before_snapshot);
+                self.keep_clean_after_view_change(label, was_dirty);
                 self.gc_asset_blobs();
             } else {
                 self.history.record_transaction_edit();
@@ -964,6 +966,13 @@ impl Session {
             Ok(result)
         } else {
             self.execute_inner(command)
+        }
+    }
+
+    /// Opening another composition is an undo step, but nothing that needs saving.
+    pub(crate) fn keep_clean_after_view_change(&mut self, label: &str, was_dirty: bool) {
+        if label == commands::SWITCH_COMPOSITION && !was_dirty {
+            self.history.mark_saved();
         }
     }
 

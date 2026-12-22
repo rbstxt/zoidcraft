@@ -79,6 +79,7 @@ use crate::effects::{
     EffectTargets, MAX_CUSTOM_PIPELINES, PLUGIN_EFFECT_SHADERS, STANDARD_EFFECT_SHADERS,
     fnv1a_hash64, lookup_effect_shader,
 };
+use crate::readback::FrameReadback;
 use crate::scene3d::{
     CameraParams, CompatMode as RenderCompatMode, CullSide, CustomMaterial3DDrawCall,
     DofPassParams, GlslCustomMaterial3DDrawCall, GpuMesh, LightKind as RenderLightKind, LineVertex,
@@ -845,6 +846,23 @@ impl ProjectRenderEngine {
         self.effects.trim_scratch_stale(4);
         let stored = self.output_target.insert(final_target);
         Ok(&stored.view)
+    }
+
+    /// Renders `project` at `frame` and queues it on `readback` without waiting for the GPU.
+    pub fn render_frame_to_readback(
+        &mut self,
+        project: &Project,
+        plugins: &PluginRegistry,
+        frame: f64,
+        readback: &mut FrameReadback,
+    ) -> Result<(), RenderError> {
+        let (width, height) = readback.source_size();
+        self.render_frame_to_texture(project, plugins, frame, width, height)?;
+        let target = self
+            .output_target
+            .as_ref()
+            .ok_or_else(|| RenderError::Effect("output target missing after render".into()))?;
+        readback.submit(target)
     }
 
     /// Renders `project` at `frame` and reads back tightly packed RGBA8 pixels
