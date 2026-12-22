@@ -1762,13 +1762,19 @@ pub(crate) fn paint_track_header(
     )
     .intersect(clip_rect);
     let name_painter = ui.painter().with_clip_rect(name_clip);
-    name_painter.text(
-        pos2(row_rect.left() + 5.0, cy),
-        Align2::LEFT_CENTER,
+    let name_max_w = (name_clip.width() - 5.0).max(0.0);
+    if let Some(galley) = layout_ellipsized_clip_label(
+        ui.painter(),
         &track.name,
         FontId::monospace(name_font_px),
         COLOR_TRACK_HEADER_TEXT,
-    );
+        name_max_w,
+    ) {
+        let text_pos = Align2::LEFT_CENTER
+            .anchor_size(pos2(row_rect.left() + 5.0, cy), galley.size())
+            .min;
+        name_painter.galley(text_pos, galley, COLOR_TRACK_HEADER_TEXT);
+    }
 }
 
 #[derive(Clone, Copy)]

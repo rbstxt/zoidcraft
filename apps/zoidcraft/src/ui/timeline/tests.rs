@@ -1570,6 +1570,36 @@ pub(crate) fn video_pane_prioritizes_three_video_tracks_over_single_empty_audio_
 }
 
 #[test]
+pub(crate) fn video_audio_split_exactly_fits_tracks_when_the_timeline_is_tall() {
+    let split = compute_video_audio_split_y_for_activity(
+        900.0,
+        3,
+        2,
+        DEFAULT_VIDEO_TRACK_HEIGHT,
+        DEFAULT_AUDIO_TRACK_HEIGHT,
+        true,
+    );
+    assert!(
+        (split - (TRACK_PANE_BAR_HEIGHT + 3.0 * DEFAULT_VIDEO_TRACK_HEIGHT)).abs() < 1.0,
+        "tall 3V/2A timeline must keep the video divider directly below V3, got {split}"
+    );
+
+    let split_empty_audio = compute_video_audio_split_y_for_activity(
+        900.0,
+        3,
+        1,
+        DEFAULT_VIDEO_TRACK_HEIGHT,
+        DEFAULT_AUDIO_TRACK_HEIGHT,
+        false,
+    );
+    assert!(
+        (split_empty_audio - (TRACK_PANE_BAR_HEIGHT + 3.0 * DEFAULT_VIDEO_TRACK_HEIGHT)).abs()
+            < 1.0,
+        "tall 3V/empty-A1 timeline must not leave a hole above V1, got {split_empty_audio}"
+    );
+}
+
+#[test]
 pub(crate) fn clip_label_elision_appends_ellipsis_cleanly_when_narrower_than_full_label() {
     let ctx = egui::Context::default();
     let raw = egui::RawInput {

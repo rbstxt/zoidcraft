@@ -3,8 +3,8 @@
 use crate::ui::gestures::{ScrollDevice, unoccluded_hover_pos};
 use crate::ui::theme::{Cm3Icon, paint_cm3_icon};
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontId, PointerButton, Pos2, Rect, ScrollArea,
-    Sense, Shape, Stroke, StrokeKind, Ui, Window, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontId, Order, PointerButton, Pos2, Rect,
+    ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Window, pos2, vec2,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -63,6 +63,7 @@ pub fn show_graph_editor_window(
 
     let mut window = Window::new(title)
         .id(win_id)
+        .order(Order::Foreground)
         .title_bar(false)
         .movable(!state.maximized)
         .default_pos(pos2(spawn_x, spawn_y))
