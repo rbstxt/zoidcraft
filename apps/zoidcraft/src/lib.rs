@@ -557,7 +557,8 @@ impl eframe::App for ZoidCraftApp {
         // 5. Render pixel-exact Workspace shell inside CentralPanel (eframe 0.37 API).
         let mut ui_actions = Vec::new();
         let mut open_graph_target: Option<(String, String)> = None;
-        let mut edit_text_clip: Option<(String, bool)> = None;
+        let mut vp_edit_text_clip: Option<String> = None;
+        let mut tl_edit_text_clip: Option<(String, bool)> = None;
         let mut canvas_rect_this_frame: Option<Rect> = None;
         let mut viewport_rect_this_frame: Option<Rect> = None;
         let mut viewport_force_refresh = false;
@@ -594,7 +595,7 @@ impl eframe::App for ZoidCraftApp {
                             viewport_force_refresh = true;
                         }
                         if let Some(cid) = vp_action.edit_text_clip_id {
-                            edit_text_clip = Some((cid, true));
+                            vp_edit_text_clip = Some(cid);
                         }
                     },
                     |tl_ui, _tl_rect, focused, session| {
@@ -604,11 +605,9 @@ impl eframe::App for ZoidCraftApp {
                             open_graph_target = tl_action.open_graph_editor_for;
                         }
                         if let Some(cid) = tl_action.edit_text_clip_id {
-                            edit_text_clip = Some((cid, true));
-                        } else if let Some(cid) = tl_action.selected_text_clip_id
-                            && edit_text_clip.is_none()
-                        {
-                            edit_text_clip = Some((cid, false));
+                            tl_edit_text_clip = Some((cid, true));
+                        } else if let Some(cid) = tl_action.selected_text_clip_id {
+                            tl_edit_text_clip = Some((cid, false));
                         }
                     },
                 );
@@ -658,6 +657,9 @@ impl eframe::App for ZoidCraftApp {
             self.workspace.panels.floating_windows.clear_focus();
         }
 
+        let edit_text_clip = vp_edit_text_clip
+            .map(|cid| (cid, true))
+            .or(tl_edit_text_clip);
         if let Some((cid, focus_text)) = edit_text_clip {
             if focus_text || self.workspace.is_tab_shown(SideTab::Media) {
                 self.workspace.open_tab(SideTab::Edit);
