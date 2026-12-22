@@ -467,12 +467,11 @@ impl FormWorkspace {
         #[cfg(target_arch = "wasm32")]
         let parallel = false;
         #[cfg(not(target_arch = "wasm32"))]
-        let parallel = {
-            let workers = std::thread::available_parallelism()
-                .map_or(1, |n| n.get())
-                .min(8);
-            len >= 2048 && workers > 1
-        };
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8);
+        #[cfg(not(target_arch = "wasm32"))]
+        let parallel = len >= 2048 && workers > 1;
         #[cfg(not(target_arch = "wasm32"))]
         {
             if parallel {
