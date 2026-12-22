@@ -483,6 +483,8 @@ pub struct AppSettings {
     pub check_updates_on_startup: bool,
     /// Optional release version (e.g. `"0.2.7"`) skipped by the user for update banners.
     pub skipped_update_version: Option<String>,
+    /// Last ZoidCraft version launched by this user (drives the post-update What's New notice).
+    pub last_seen_version: Option<String>,
     /// Automatic restore-point interval in minutes (`0` disables automatic backups).
     pub automatic_backup_interval_minutes: u32,
     /// Minutes of unsaved work before the Save reminder dot turns accent (`0` disables the accent reminder).
@@ -502,6 +504,7 @@ impl Default for AppSettings {
             ffmpeg_setup_dismissed: false,
             check_updates_on_startup: true,
             skipped_update_version: None,
+            last_seen_version: None,
             automatic_backup_interval_minutes: 5,
             save_reminder_minutes: 10,
         }
@@ -567,6 +570,7 @@ pub enum PanelAction {
     OpenUpdateDetails,
     #[cfg(not(target_arch = "wasm32"))]
     ClearSkippedUpdate,
+    OpenWhatsNew,
     #[cfg(not(target_arch = "wasm32"))]
     SaveRecoverySnapshotNow,
     #[cfg(not(target_arch = "wasm32"))]
