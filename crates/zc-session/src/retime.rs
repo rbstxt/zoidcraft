@@ -169,7 +169,7 @@ fn scale_json_duration_entry(val: &mut Value, ratio: f64) {
             }
         }
         Value::Object(map) => {
-            if let Some(v) = map.get_mut("value").and_then(Value::as_f64) {
+            if let Some(v) = map.get("value").and_then(Value::as_f64) {
                 map.insert("value".to_owned(), json!(v * ratio));
             }
             if let Some(kfs) = map.get_mut("keyframes").and_then(Value::as_array_mut) {

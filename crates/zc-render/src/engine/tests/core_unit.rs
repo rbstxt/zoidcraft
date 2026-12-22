@@ -887,15 +887,9 @@ fn expression_frame_and_clip_time_continue_across_a_cut() {
     let controls = RefCell::new(BTreeMap::new());
     let props = BTreeMap::new();
     let stack = RefCell::new(HashSet::new());
+    let plugins = PluginRegistry::new();
     let mut env = test_eval_env(
-        &project,
-        &PluginRegistry::new(),
-        &controls,
-        &props,
-        &stack,
-        0.0,
-        0.0,
-        30.0,
+        &project, &plugins, &controls, &props, &stack, 0.0, 0.0, 30.0,
     );
     env.cut = [30.0, 15.0];
 
