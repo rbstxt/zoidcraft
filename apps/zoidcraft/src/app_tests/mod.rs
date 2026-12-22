@@ -4,6 +4,7 @@ use super::*;
 
 mod audio;
 mod preferences;
+mod preview;
 mod project_export;
 mod viewport_ui;
 
@@ -66,21 +67,21 @@ fn make_headless_app_for_test() -> ZoidCraftApp {
         failed_restore_point_backup: None,
         startup_recovery_banner: None,
         clipboard_bridge_seeded: false,
-        cached_project_hash_rev: None,
-        cached_project_hash: 0,
-        cached_scene_hash: None,
         last_audio_peaks_sync_rev: None,
         last_audio_peaks_asset_count: 0,
         cached_missing_plugins_revision: None,
         cached_missing_plugins: Vec::new(),
         dismissed_missing_plugins: BTreeSet::new(),
         pending_eyedropper: None,
+        pending_color_sample: None,
+        pending_frame_export: None,
         eyedropper_swallow_pointer: false,
         pending_unsaved_dialog: None,
         allow_close_now: false,
         last_canvas_rect: None,
         last_viewport_rect: None,
         force_single_render: true,
+        last_input_at: 0.0,
         last_tick: Instant::now(),
         last_title: String::new(),
         status_toast: None,

@@ -2763,6 +2763,14 @@ impl SessionDocument {
             "motionBlur.shutter".to_string(),
             property_track_to_session(&seq.motion_blur.shutter),
         );
+        sequence_properties.insert(
+            "motionBlur.trackFrame".to_string(),
+            property_track_to_session(&seq.motion_blur.track_frame),
+        );
+        sequence_properties.insert(
+            "motionBlur.sensitivity".to_string(),
+            property_track_to_session(&seq.motion_blur.sensitivity),
+        );
         let mut sequence_control_order = Vec::with_capacity(seq.controls.len());
         for ctl in &seq.controls {
             let base_key = if ctl.name.starts_with("ctl_") {
@@ -2791,6 +2799,12 @@ impl SessionDocument {
             sequence_control_order.push((key, ctl.id.clone()));
         }
 
+        let content_end = video_tracks
+            .iter()
+            .chain(&audio_tracks)
+            .flat_map(|track| track.clips.iter())
+            .map(|clip| clip.start + clip.length)
+            .fold(0.0_f64, f64::max);
         Self {
             project_name: project_name.to_owned(),
             resolution: seq.resolution,
@@ -2804,6 +2818,7 @@ impl SessionDocument {
             effect_group_children,
             property_metadata,
             track_matte,
+            content_end,
         }
     }
 }

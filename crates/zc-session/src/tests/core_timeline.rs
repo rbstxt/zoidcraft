@@ -673,7 +673,7 @@ fn round2_typed_properties_cloned_clip_payloads_asset_versions_and_clip_links() 
             name: "BeforeBlobReplace".to_string(),
         })
         .expect("edit 1");
-    session.project.assets.get_mut(&k_present).unwrap().bytes = Some(vec![9u8, 9, 9]);
+    session.project.assets.get_mut(&k_present).unwrap().bytes = Some(vec![9u8, 9, 9].into());
     session
         .execute(Command::SetProjectName {
             name: "AfterBlobReplace".to_string(),
@@ -1354,7 +1354,7 @@ fn asset_blob_gc_evicts_unreferenced_digests() {
     session.history.set_limits(2, DEFAULT_MAX_BYTES);
 
     for i in 0..5_u8 {
-        session.project.assets.get_mut(&k).unwrap().bytes = Some(vec![i; 4096]);
+        session.project.assets.get_mut(&k).unwrap().bytes = Some(vec![i; 4096].into());
         session
             .execute(Command::SetProjectName {
                 name: format!("Edit {i}"),
@@ -1877,4 +1877,210 @@ fn set_fps_preserves_clip_and_keyframe_times_in_seconds() {
             .iter()
             .any(|key| key.frame == 30.0)
     );
+}
+
+#[test]
+fn set_fps_rescales_sequence_and_composition_clocks_together() {
+    let mut project = zc_project::Project::new_cm3_default();
+    project.sequence.length_frames = 120.0;
+    project.sequence.markers.push(zc_project::Marker {
+        frame: 15.0,
+        label: "main marker".to_owned(),
+    });
+
+    let layer_id = project.sequence.video_tracks[0].clips[0].layer.id;
+    project.sequence.precomp_offsets.insert(layer_id, 8.0);
+    {
+        let clip = &mut project.sequence.video_tracks[0].clips[0];
+        clip.start = 10.0;
+        clip.length = 30.0;
+        clip.time_curve = zc_project::PropertyTrack::linear_time_curve(30.0, 30);
+        zc_project::set_clip_cut(&mut clip.preserved, [4.0, 6.0]);
+        clip.layer.opacity.animated = true;
+        clip.layer.opacity.keyframes = vec![
+            zc_project::PropertyKeyframe::linear(5.0, zc_project::PropertyValue::Number(0.2)),
+            zc_project::PropertyKeyframe::linear(15.0, zc_project::PropertyValue::Number(0.8)),
+        ];
+        let mut echo = zc_project::EffectInstance {
+            id: zc_project::Uuid::new_v4(),
+            name: "Echo".to_owned(),
+            kind: zc_project::EffectKind::Standard("echo".to_owned()),
+            enabled: zc_project::PropertyTrack::option(1),
+            params: BTreeMap::new(),
+            preserved: BTreeMap::new(),
+        };
+        echo.params
+            .insert("delay".to_owned(), zc_project::PropertyTrack::number(3.0));
+        clip.layer.effects.push(echo);
+    }
+
+    let comp_id = zc_project::Uuid::new_v4();
+    let mut comp = zc_project::Sequence {
+        id: comp_id,
+        name: "Nested".to_owned(),
+        resolution: [1920, 1080],
+        fps: 24,
+        length_frames: 45.0,
+        ..zc_project::Sequence::default()
+    };
+    comp.markers.push(zc_project::Marker {
+        frame: 9.0,
+        label: "comp marker".to_owned(),
+    });
+    let comp_layer =
+        zc_project::Layer::new("Comp layer", zc_project::LayerKind::Generator, [1920, 1080]);
+    comp.video_tracks.push(zc_project::VideoTrack {
+        id: zc_project::Uuid::new_v4(),
+        name: "V1".to_owned(),
+        enabled: true,
+        solo: false,
+        locked: false,
+        is_3d: false,
+        clips: vec![zc_project::VideoClip {
+            id: zc_project::Uuid::new_v4(),
+            name: "Comp clip".to_owned(),
+            start: 3.0,
+            length: 12.0,
+            link: None,
+            media: None,
+            time_curve: zc_project::PropertyTrack::linear_time_curve(12.0, 24),
+            layer: comp_layer,
+            preserved: BTreeMap::new(),
+        }],
+        preserved: BTreeMap::new(),
+    });
+    project.compositions.insert(comp_id, comp);
+
+    let mut session = Session::from_project(project, zc_plugin::PluginRegistry::new());
+    session
+        .execute(Command::SetFps { fps: 60.0 })
+        .expect("double fps");
+
+    assert_eq!(session.project.sequence.fps, 60);
+    assert_eq!(session.project.sequence.exact_fps, None);
+    assert_eq!(session.project.sequence.length_frames, 240.0);
+    assert_eq!(session.project.sequence.markers[0].frame, 30.0);
+    assert_eq!(session.project.sequence.precomp_offsets[&layer_id], 16.0);
+    let clip = &session.project.sequence.video_tracks[0].clips[0];
+    assert_eq!((clip.start, clip.length), (20.0, 60.0));
+    assert_eq!(clip.cut(), [8.0, 12.0]);
+    assert_eq!(
+        clip.layer
+            .opacity
+            .keyframes
+            .iter()
+            .map(|k| k.frame)
+            .collect::<Vec<_>>(),
+        vec![10.0, 30.0]
+    );
+    assert_eq!(
+        clip.layer.effects[0].params["delay"].value.as_f64(),
+        Some(6.0)
+    );
+
+    let comp = &session.project.compositions[&comp_id];
+    assert_eq!(comp.fps, 60);
+    assert_eq!(comp.length_frames, 112.5);
+    assert_eq!(comp.markers[0].frame, 22.5);
+    let comp_clip = &comp.video_tracks[0].clips[0];
+    assert_eq!((comp_clip.start, comp_clip.length), (7.5, 30.0));
+
+    session.execute(Command::Undo).expect("undo fps rescale");
+    assert_eq!(session.project.sequence.fps, 30);
+    assert_eq!(session.project.sequence.markers[0].frame, 15.0);
+    assert_eq!(session.project.compositions[&comp_id].markers[0].frame, 9.0);
+}
+
+#[test]
+fn sequence_resolution_and_motion_blur_propagate_when_edited() {
+    let mut project = zc_project::Project::new_cm3_default();
+    let comp_id = zc_project::Uuid::new_v4();
+    project.compositions.insert(
+        comp_id,
+        zc_project::Sequence {
+            id: comp_id,
+            name: "Nested".to_owned(),
+            resolution: [640, 360],
+            fps: 24,
+            length_frames: 60.0,
+            motion_blur: zc_project::MotionBlurSettings {
+                samples: zc_project::PropertyTrack::number(4.0),
+                sensitivity: zc_project::PropertyTrack::number(80.0),
+                shutter: zc_project::PropertyTrack::number(0.25),
+                ..zc_project::MotionBlurSettings::default()
+            },
+            ..zc_project::Sequence::default()
+        },
+    );
+    let mut session = Session::from_project(project, zc_plugin::PluginRegistry::new());
+
+    session
+        .execute(Command::SetResolution {
+            width: 1280,
+            height: 720,
+        })
+        .expect("set shared resolution");
+    session
+        .execute(Command::SetPropertyValue {
+            target_id: "sequence".to_owned(),
+            property: "motionBlur.samples".to_owned(),
+            value: serde_json::json!(24.0),
+        })
+        .expect("set shared motion blur samples");
+    session
+        .execute(Command::SetPropertyValue {
+            target_id: "sequence".to_owned(),
+            property: "motionBlur.sensitivity".to_owned(),
+            value: serde_json::json!(150.0),
+        })
+        .expect("set shared motion blur sensitivity");
+
+    for seq in [
+        &session.project.sequence,
+        &session.project.compositions[&comp_id],
+    ] {
+        assert_eq!(seq.resolution, [1280, 720]);
+        assert_eq!(seq.motion_blur.samples.value.as_f64(), Some(24.0));
+        assert_eq!(seq.motion_blur.sensitivity.value.as_f64(), Some(150.0));
+    }
+
+    // Only the edited settings propagate. The composition keeps its own rate and shutter.
+    let comp = &session.project.compositions[&comp_id];
+    assert_eq!(comp.fps, 24);
+    assert_eq!(comp.motion_blur.shutter.value.as_f64(), Some(0.25));
+}
+
+#[test]
+fn unrelated_syncs_preserve_composition_sequence_settings() {
+    let mut project = zc_project::Project::new_cm3_default();
+    let comp_id = zc_project::Uuid::new_v4();
+    project.compositions.insert(
+        comp_id,
+        zc_project::Sequence {
+            id: comp_id,
+            name: "Nested".to_owned(),
+            resolution: [640, 360],
+            fps: 24,
+            length_frames: 60.0,
+            motion_blur: zc_project::MotionBlurSettings {
+                samples: zc_project::PropertyTrack::number(4.0),
+                sensitivity: zc_project::PropertyTrack::number(80.0),
+                ..zc_project::MotionBlurSettings::default()
+            },
+            ..zc_project::Sequence::default()
+        },
+    );
+    let mut session = Session::from_project(project, zc_plugin::PluginRegistry::new());
+
+    session
+        .execute(Command::SetProjectName {
+            name: "Unrelated edit".to_owned(),
+        })
+        .expect("edit an unrelated project field");
+    let saved = session.to_project();
+    let comp = &saved.compositions[&comp_id];
+    assert_eq!(comp.resolution, [640, 360]);
+    assert_eq!(comp.fps, 24);
+    assert_eq!(comp.motion_blur.samples.value.as_f64(), Some(4.0));
+    assert_eq!(comp.motion_blur.sensitivity.value.as_f64(), Some(80.0));
 }

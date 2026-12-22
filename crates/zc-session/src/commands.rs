@@ -6,6 +6,9 @@ use zc_project::Uuid;
 
 use crate::{SessionClip, TrackKind};
 
+/// ID of [`Command::SetActiveComposition`], the one undo step that changes only the view.
+pub(crate) const SWITCH_COMPOSITION: &str = "comp.set_active";
+
 /// Serializable clipboard snapshot of a timeline clip (plus lossless project layer,
 /// `LayerMask` list, and `Precomp+` frame offset) for [`Command::PasteClips`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -452,7 +455,7 @@ impl Command {
             Self::DuplicateComposition { .. } => "comp.duplicate",
             Self::DeleteComposition { .. } => "comp.delete",
             Self::PrecomposeClips { .. } => "comp.precompose_clips",
-            Self::SetActiveComposition { .. } => "comp.set_active",
+            Self::SetActiveComposition { .. } => SWITCH_COMPOSITION,
             Self::SetPrecompClipTarget { .. } => "comp.set_clip_target",
             Self::UpdateLayerPreserved { .. } => "layer.update_preserved",
             Self::SetPresetShapeKind { .. } => "layer.set_preset_shape_kind",

@@ -1165,6 +1165,9 @@ pub(crate) fn build_object_uniforms(
     if m.reflection_enabled {
         bitflags |= 1 << 19;
     }
+    if m.bump_mip_falloff {
+        bitflags |= 1 << 20;
+    }
 
     let emissive_intensity = if m.emissive_intensity.is_finite() {
         m.emissive_intensity.max(0.0)

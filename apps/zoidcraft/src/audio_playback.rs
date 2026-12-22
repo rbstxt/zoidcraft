@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Longest time one pass may advance silent playback by, so that waking from sleep does not skip.
+const MAX_TICK_SECONDS: f64 = 1.0;
+
 /// Maximum live audio playback mix window duration in seconds (60s = 2.88M stereo frames at 48 kHz,
 /// well inside `zc-audio`'s 32 Mi sample cap even for multi-hour timelines).
 #[cfg(not(target_arch = "wasm32"))]
@@ -50,7 +53,7 @@ impl AudioOutputFailureLatch {
 pub(crate) type AudioMixHashCacheKey = (u64, usize, u64, u64, bool, Option<Uuid>);
 
 pub(crate) struct AudioMixRawAsset {
-    pub(crate) bytes: Option<Vec<u8>>,
+    pub(crate) bytes: Option<Arc<[u8]>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) disk_path: Option<PathBuf>,
     pub(crate) ext: Option<String>,
@@ -252,7 +255,7 @@ pub(crate) fn live_audio_should_prefetch(
     mix_hash: u64,
     cur_f: f64,
     speed: f64,
-    total_frames: u32,
+    [range_start, range_end]: [u32; 2],
 ) -> bool {
     if audio_mix_hash != mix_hash || audio_window_end <= audio_window_start {
         return false;
@@ -261,10 +264,10 @@ pub(crate) fn live_audio_should_prefetch(
     if span <= 1.0 {
         return false;
     }
-    if speed > 0.0 && audio_window_end < total_frames {
+    if speed > 0.0 && audio_window_end < range_end {
         let progress = (cur_f - f64::from(audio_window_start)) / span;
         progress >= 0.75
-    } else if speed < 0.0 && audio_window_start > 0 {
+    } else if speed < 0.0 && audio_window_start > range_start {
         let progress = (f64::from(audio_window_end) - cur_f) / span;
         progress >= 0.75
     } else {
@@ -301,11 +304,11 @@ pub(crate) fn collect_audio_mix_inputs(
                     .extension()
                     .and_then(|e| e.to_str())
                     .map(str::to_owned);
-                if let Some(bytes) = rec.bytes.as_deref() {
+                if let Some(bytes) = &rec.bytes {
                     raw_assets.insert(
                         clip.asset_id.clone(),
                         AudioMixRawAsset {
-                            bytes: Some(bytes.to_vec()),
+                            bytes: Some(Arc::clone(bytes)),
                             #[cfg(not(target_arch = "wasm32"))]
                             disk_path: None,
                             ext,
@@ -362,7 +365,7 @@ pub(crate) fn execute_audio_mix_work(
                         continue;
                     };
                     match fs::read(&path) {
-                        Ok(bytes) if !bytes.is_empty() => bytes,
+                        Ok(bytes) if !bytes.is_empty() => bytes.into(),
                         Ok(_) => {
                             silent_assets.insert(asset_id);
                             continue;
@@ -423,26 +426,26 @@ pub(crate) fn execute_audio_mix_work(
 }
 
 /// Computes a bounded `[start_frame, end_frame)` live audio mix window covering `current_frame`
-/// without exceeding `window_frames`, supporting both forward and reverse playback on long timelines.
+/// inside the played range without exceeding `window_frames`, supporting both forward and reverse playback on long timelines.
 pub(crate) fn compute_live_audio_window(
     current_frame: f64,
     speed: f64,
-    total_frames: u32,
+    [range_start, range_end]: [u32; 2],
     window_frames: u32,
 ) -> (u32, u32) {
-    let total = total_frames.max(1);
+    let range_end = range_end.max(range_start + 1);
     let span = window_frames.max(1);
-    if total <= span {
-        return (0, total);
+    if range_end - range_start <= span {
+        return (range_start, range_end);
     }
-    let cur = (current_frame.floor().max(0.0) as u32).min(total.saturating_sub(1));
+    let cur = (current_frame.floor().max(0.0) as u32).clamp(range_start, range_end - 1);
     if speed < 0.0 {
-        let end = cur.saturating_add(1).min(total);
-        let start = end.saturating_sub(span);
+        let end = cur + 1;
+        let start = end.saturating_sub(span).max(range_start);
         (start, end.max(start + 1))
     } else {
         let start = cur;
-        let end = start.saturating_add(span).min(total);
+        let end = start.saturating_add(span).min(range_end);
         (start, end.max(start + 1))
     }
 }
@@ -757,7 +760,7 @@ pub(crate) fn sample_live_audio_meter(
 
 /// Clamps a playback advance from `prev_frame` to `target_frame` so that when frame-dropping
 /// is disabled (`drop_frames == false`) at normal or slow speeds (`|speed| <= 1.0`), playback
-/// never skips over an uncached integer frame bucket in [`PreviewFrameCache`].
+/// never skips over an uncached integer frame bucket in the preview cache.
 ///
 /// Returns `(clamped_frame, was_clamped)`. When every traversed integer bucket is already
 /// cached (e.g., on cached loop replay) or when fast-shuttling (`|speed| > 1.0`), returns
@@ -1054,7 +1057,7 @@ impl ZoidCraftApp {
         let dt = now
             .saturating_duration_since(self.last_tick)
             .as_secs_f64()
-            .clamp(0.0, 0.1);
+            .min(MAX_TICK_SECONDS);
         self.last_tick = now;
 
         let fps = self.session.document().fps.max(1.0);
@@ -1110,7 +1113,7 @@ impl ZoidCraftApp {
                 }
             } else {
                 let cur_f = self.session.playback.current_frame.max(0.0);
-                let total_u32 = seq_len.ceil().max(1.0) as u32;
+                let work_u32 = work_area.map(|frame| frame.ceil() as u32);
                 let window_frames = (LIVE_AUDIO_WINDOW_SECS * fps).round().max(1.0) as u32;
 
                 let needs_rebuild = live_audio_needs_rebuild(
@@ -1131,7 +1134,7 @@ impl ZoidCraftApp {
                         mix_hash,
                         cur_f,
                         speed,
-                        total_u32,
+                        work_u32,
                     );
 
                 if needs_rebuild || should_prefetch {
@@ -1145,13 +1148,13 @@ impl ZoidCraftApp {
                     );
                     if !pending_covers_cur {
                         let (win_start, win_end) =
-                            compute_live_audio_window(cur_f, speed, total_u32, window_frames);
+                            compute_live_audio_window(cur_f, speed, work_u32, window_frames);
                         self.spawn_live_audio_mix_job(
                             mix_hash,
                             win_start,
                             win_end,
                             fps,
-                            work_area.map(|frame| frame.ceil() as u32),
+                            work_u32,
                             loop_enabled,
                         );
                     }
@@ -1590,7 +1593,7 @@ mod cache_step_tests {
                 filename: "tone.wav".to_owned(),
                 url: None,
                 external: false,
-                bytes: Some(wav_bytes),
+                bytes: Some(wav_bytes.into()),
                 missing: false,
                 sha256: String::new(),
                 size: 0,

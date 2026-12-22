@@ -18,11 +18,14 @@ mod media_import;
 #[cfg(not(target_arch = "wasm32"))]
 mod media_sequence;
 mod preferences;
+mod preview_cache;
+mod preview_worker;
 mod project_io;
 mod theme_files;
 mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 mod update_check;
+mod viewport_presenter;
 mod viewport_renderer;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -43,10 +46,8 @@ use preferences::{
 use project_io::*;
 #[cfg(not(target_arch = "wasm32"))]
 use update_check::*;
+use viewport_presenter::*;
 use viewport_renderer::*;
-
-#[cfg(test)]
-use std::borrow::Cow;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -108,9 +109,11 @@ use zc_project::{export_pz, import_pz, load_zcraft, save_zcraft, write_atomic};
 
 use zc_render::scene3d::mat4_perspective_rh;
 
+#[cfg(test)]
+use zc_render::RenderError;
 #[cfg(any(test, target_arch = "wasm32"))]
 use zc_render::encode_png;
-use zc_render::{CameraParams, ProjectRenderEngine, RenderError, RenderOverrides, RenderTarget};
+use zc_render::{CameraParams, ProjectRenderEngine, RenderOverrides, RenderTarget};
 
 #[cfg(not(target_arch = "wasm32"))]
 use zc_render::{readback_rgba8, unpremultiply_rgba8};
@@ -244,11 +247,6 @@ struct ZoidCraftApp {
     /// Whether `egui-winit`'s in-memory clipboard stub has been seeded with `CLIPBOARD_SENTINEL`.
     #[cfg(not(target_arch = "wasm32"))]
     clipboard_bridge_seeded: bool,
-    /// Cached `(session.revision(), project_render_hash)` avoiding per-frame `serde_json` hashing.
-    cached_project_hash_rev: Option<u64>,
-    cached_project_hash: u64,
-    /// Cached `(SceneHashCacheKey, scene_hash)` avoiding per-frame full `SessionDocument` walks.
-    cached_scene_hash: Option<(SceneHashCacheKey, u64)>,
     /// Revision & peak-asset-count guard preventing per-frame `ac.id.to_string()` scans in `sync_timeline_audio_peaks`.
     last_audio_peaks_sync_rev: Option<u64>,
     last_audio_peaks_asset_count: usize,
@@ -259,12 +257,20 @@ struct ZoidCraftApp {
     /// Disabled required plugin IDs dismissed by the user for the current project session.
     dismissed_missing_plugins: BTreeSet<String>,
     pending_eyedropper: Option<(String, String)>,
+    /// Property waiting for the color the eyedropper picked.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_color_sample: Option<PendingColorSample>,
+    /// Still image being rendered and written in the background.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_frame_export: Option<Receiver<Result<PathBuf, String>>>,
     eyedropper_swallow_pointer: bool,
     pending_unsaved_dialog: Option<PendingUnsavedAction>,
     allow_close_now: bool,
     last_canvas_rect: Option<Rect>,
     last_viewport_rect: Option<Rect>,
     force_single_render: bool,
+    /// Time of the last input event, in egui's clock.
+    last_input_at: f64,
     last_tick: Instant,
     last_title: String,
     status_toast: Option<(String, Instant)>,
@@ -370,6 +376,11 @@ impl eframe::App for ZoidCraftApp {
         self.tick_playback_and_meter(&ctx);
         let was_playing = self.session.playback.is_playing();
         self.poll_export_worker(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.poll_frame_export(&ctx);
+            self.poll_viewport_color();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.maybe_periodic_autosave(&ctx);
 
@@ -537,26 +548,8 @@ impl eframe::App for ZoidCraftApp {
             self.session.playback.editing_camera = false;
         }
 
-        // 4. Dirty-tracked zero-copy GPU viewport render & preview cache telemetry sync.
-        let pre_ui_rendered_key = self.update_viewport_gpu();
-        let pre_ui_rev = self.session.revision();
-        let pre_ui_frame_bits = self.session.playback.current_frame.to_bits();
-        let pre_ui_active_comp = self.session.document().active_composition_id;
-        let pre_ui_active_camera_hash =
-            hash_optional_str(self.viewport.active_camera_id.as_deref());
-        let pre_ui_editing_camera = self.session.playback.editing_camera;
-        let pre_ui_is_playing = self.session.playback.is_playing();
-        let pre_ui_camera_bits = if pre_ui_editing_camera {
-            pack_camera_bits(&self.viewport.camera)
-        } else {
-            [0; 9]
-        };
-        let pre_ui_preview_quality = self.workspace.player_plus.preview_quality;
-        let pre_ui_exact_effects = self.workspace.player_plus.exact_effects;
-        let pre_ui_sharp_upscale = self.workspace.player_plus.sharp_upscale;
-        let pre_ui_selection_hash = compute_editing_selection_hash(&self.session);
-        let pre_ui_selected_scene3d = selected_single_scene3d_clip_uuid(&self.session);
-
+        // 4. Viewport picture, preview worker & cache telemetry sync.
+        self.update_viewport_gpu(&ctx);
         let (viewport_tex, cached_used_bytes) = if let Some(r) = self.renderer.as_mut() {
             let spans = r.preview_cache_spans();
             if self.timeline.cached_frame_spans.as_slice() != spans {
@@ -783,9 +776,6 @@ impl eframe::App for ZoidCraftApp {
                 }
                 UiAction::SingleFrameRender => {
                     self.force_single_render = true;
-                    if let Some(r) = self.renderer.as_mut() {
-                        r.last_render_key = None;
-                    }
                 }
                 UiAction::CreateFullLayerShapeOrMask => {
                     let mut action = ui::viewport::ViewportAction::default();
@@ -798,9 +788,6 @@ impl eframe::App for ZoidCraftApp {
                     ) {
                         self.workspace.viewport_draw_tool = self.viewport.active_draw_tool;
                         self.force_single_render = true;
-                        if let Some(r) = self.renderer.as_mut() {
-                            r.last_render_key = None;
-                        }
                     }
                 }
                 UiAction::StatusMessage(msg) => self.show_toast(msg),
@@ -876,41 +863,7 @@ impl eframe::App for ZoidCraftApp {
         {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
-        let last_rendered_key = self.renderer.as_ref().and_then(|r| r.last_render_key);
-        let player_plus_paused = self.session.plugins.is_enabled("player-plus")
-            && self.workspace.player_plus.drawing_paused;
-        let single_requested =
-            self.force_single_render || self.workspace.player_plus.single_render_requested;
-        let viewport_inputs_unchanged = pre_ui_rendered_key.is_some()
-            && last_rendered_key == pre_ui_rendered_key
-            && self.cached_project_hash_rev == Some(pre_ui_rev)
-            && self.session.revision() == pre_ui_rev
-            && self.session.playback.current_frame.to_bits() == pre_ui_frame_bits
-            && self.session.document().active_composition_id == pre_ui_active_comp
-            && hash_optional_str(self.viewport.active_camera_id.as_deref())
-                == pre_ui_active_camera_hash
-            && self.session.playback.editing_camera == pre_ui_editing_camera
-            && self.session.playback.is_playing() == pre_ui_is_playing
-            && (!pre_ui_editing_camera
-                || pack_camera_bits(&self.viewport.camera) == pre_ui_camera_bits)
-            && self.workspace.player_plus.preview_quality == pre_ui_preview_quality
-            && self.workspace.player_plus.exact_effects == pre_ui_exact_effects
-            && self.workspace.player_plus.sharp_upscale == pre_ui_sharp_upscale
-            && compute_editing_selection_hash(&self.session) == pre_ui_selection_hash
-            && selected_single_scene3d_clip_uuid(&self.session) == pre_ui_selected_scene3d;
-        let needs_viewport_repaint = if single_requested {
-            true
-        } else if self.renderer.is_some() && !player_plus_paused {
-            if viewport_inputs_unchanged {
-                false
-            } else {
-                let (_, _, _, _, post_ui_key) = self.current_viewport_render_key();
-                last_rendered_key != Some(post_ui_key)
-            }
-        } else {
-            false
-        };
-        if needs_viewport_repaint {
+        if self.viewport_needs_update() {
             ctx.request_repaint();
         }
 
@@ -1102,13 +1055,10 @@ impl ZoidCraftApp {
         audio_clock.set_loop(session.playback.looping);
 
         let renderer = match cc.wgpu_render_state.clone() {
-            Some(render_state) => match ViewportGpuPresenter::from_eframe(render_state) {
-                Ok(engine) => Some(engine),
-                Err(err) => {
-                    tracing::error!("failed to initialize shared wgpu renderer: {err}");
-                    None
-                }
-            },
+            Some(render_state) => Some(ViewportGpuPresenter::from_eframe(
+                render_state,
+                &cc.egui_ctx,
+            )),
             None => {
                 tracing::warn!("eframe started without wgpu_render_state; viewport GPU disabled");
                 None
@@ -1204,21 +1154,23 @@ impl ZoidCraftApp {
             startup_recovery_banner,
             #[cfg(not(target_arch = "wasm32"))]
             clipboard_bridge_seeded: false,
-            cached_project_hash_rev: None,
-            cached_project_hash: 0,
-            cached_scene_hash: None,
             last_audio_peaks_sync_rev: None,
             last_audio_peaks_asset_count: 0,
             cached_missing_plugins_revision: None,
             cached_missing_plugins: Vec::new(),
             dismissed_missing_plugins: BTreeSet::new(),
             pending_eyedropper: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_color_sample: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_frame_export: None,
             eyedropper_swallow_pointer: false,
             pending_unsaved_dialog: None,
             allow_close_now: false,
             last_canvas_rect: None,
             last_viewport_rect: None,
             force_single_render: true,
+            last_input_at: 0.0,
             last_tick: Instant::now(),
             last_title: String::new(),
             status_toast: None,

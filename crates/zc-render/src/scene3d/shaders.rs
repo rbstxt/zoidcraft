@@ -543,8 +543,11 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
         let freq = b_scale * 0.125;
         let p_noise = fin.local_pos * freq;
         let fw1 = local_fw * freq;
-        let aa1 = 1.0 - smoothstep(0.35, 1.25, fw1);
-        let aa2 = 1.0 - smoothstep(0.35, 1.25, fw1 * 2.03);
+        // Material+ Bump MIP Falloff (flag bit 20, default on): fade noise octaves out with
+        // pixel footprint. With falloff off the full-frequency noise persists into the distance.
+        let mip_falloff = (u_obj.flags.x & 1048576u) != 0u;
+        let aa1 = select(1.0, 1.0 - smoothstep(0.35, 1.25, fw1), mip_falloff);
+        let aa2 = select(1.0, 1.0 - smoothstep(0.35, 1.25, fw1 * 2.03), mip_falloff);
         let nd1 = noise3d_deriv(p_noise);
         let nd2 = noise3d_deriv(p_noise * 2.03 + vec3<f32>(17.3, 9.2, 5.7));
         let grad_local = nd1.yzw * (0.35 * aa1) + nd2.yzw * (0.175 * aa2);

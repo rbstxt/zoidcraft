@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use crate::commands::{Command, CommandMeta};
+use crate::commands::{Command, CommandMeta, SWITCH_COMPOSITION};
 use crate::document::{
     SessionClip, SessionDocument, SessionError, SessionProperty, SessionTrack, SessionValueKind,
     TrackKind, is_valid_namespaced_plugin_effect_id, track_locked_error,
 };
 use crate::history::HistoryError;
+use crate::retime::rescale_sequence_timing;
 use crate::selection::PlaybackState;
 use crate::sync_from_project::{default_clip_properties, parse_uuid_or_new};
 use crate::{Session, seed_id_allocator};
@@ -260,47 +261,47 @@ impl Session {
                         "fps {fps} out of supported range (0, 240]"
                     )));
                 }
-                let new_fps = fps.round().clamp(1.0, 240.0);
-                let old_fps = self
-                    .active_sequence()
-                    .exact_fps
-                    .filter(|rate| rate.is_finite() && *rate > 0.0)
-                    .unwrap_or(self.document.fps);
-                let scale = new_fps / old_fps;
-                if (scale - 1.0).abs() > 1e-12 {
-                    self.document.sequence_length *= scale;
-                    for property in self.document.sequence_properties.values_mut() {
-                        property.scale_keyframes(scale);
-                    }
-                    for track in self
-                        .document
-                        .video_tracks
-                        .iter_mut()
-                        .chain(&mut self.document.audio_tracks)
-                    {
-                        for clip in &mut track.clips {
-                            clip.start *= scale;
-                            clip.length *= scale;
-                            clip.cut = clip.cut.map(|frames| frames * scale);
-                            clip.media_length = clip.media_length.map(|frames| frames * scale);
-                            clip.scale_all_keyframes(scale);
-                            clip.sync_time_property();
-                            self.pending_retimes.insert(clip.id.clone(), (scale, 0.0));
-                        }
-                    }
-                    for key in &mut self.selection.keyframes {
-                        key.frame *= scale;
-                    }
-                    let length = self.document.sequence_length;
+                let next_fps_f64 = fps.round().clamp(1.0, 240.0);
+                let next_fps_u32 = next_fps_f64 as u32;
+                self.sync_document_to_project();
+                let sequence_rate = |seq: &zc_project::Sequence| {
+                    seq.exact_fps
+                        .filter(|f| f.is_finite() && *f > 0.0)
+                        .unwrap_or_else(|| f64::from(seq.fps.max(1)))
+                };
+                let ratio = next_fps_f64 / sequence_rate(self.active_sequence());
+                let main_ratio = next_fps_f64 / sequence_rate(&self.project.sequence);
+                rescale_sequence_timing(&mut self.project.sequence, next_fps_u32, None, main_ratio);
+                for comp in self.project.compositions.values_mut() {
+                    let comp_ratio = next_fps_f64 / sequence_rate(comp);
+                    rescale_sequence_timing(comp, next_fps_u32, None, comp_ratio);
+                }
+                let active_id = self.document.active_composition_id;
+                let active_seq = match active_id {
+                    Some(cid) => self
+                        .project
+                        .compositions
+                        .get(&cid)
+                        .unwrap_or(&self.project.sequence),
+                    None => &self.project.sequence,
+                };
+                self.document = SessionDocument::from_sequence(
+                    &self.project.name,
+                    &self.project.assets,
+                    &self.project.media,
+                    active_seq,
+                    active_id,
+                );
+                if (ratio - 1.0).abs() >= 1e-12 {
+                    let max_frame = (self.document.sequence_length - 1.0).max(0.0);
                     self.playback.current_frame =
-                        (self.playback.current_frame * scale).clamp(0.0, (length - 1.0).max(0.0));
-                    for marker in &mut self.active_sequence_mut().markers {
-                        marker.frame *= scale;
+                        (self.playback.current_frame * ratio).clamp(0.0, max_frame);
+                    for kf in &mut self.selection.keyframes {
+                        kf.frame *= ratio;
                     }
                 }
-                self.document.fps = new_fps;
-                self.active_sequence_mut().exact_fps = None;
                 self.playback.bump_epoch();
+                self.doc_already_synced_with_project = true;
                 Ok(json!({ "fps": self.document.fps }))
             }
             Command::SetSequenceLength { frames } => {
@@ -330,10 +331,12 @@ impl Session {
                         "can_redo": self.history.can_redo(),
                     }));
                 }
+                let was_dirty = self.is_dirty();
                 let current = self.capture_history_snapshot();
                 match self.history.undo(current) {
                     Some((label, prev)) => {
-                        let restore_comp = label == "comp.set_active";
+                        let restore_comp = label == SWITCH_COMPOSITION;
+                        self.keep_clean_after_view_change(&label, was_dirty);
                         self.restore_snapshot(prev, restore_comp);
                         self.gc_asset_blobs();
                         Ok(json!({
@@ -366,10 +369,12 @@ impl Session {
                         "can_redo": false,
                     }));
                 }
+                let was_dirty = self.is_dirty();
                 let current = self.capture_history_snapshot();
                 match self.history.redo(current) {
                     Some((label, next)) => {
-                        let restore_comp = label == "comp.set_active";
+                        let restore_comp = label == SWITCH_COMPOSITION;
+                        self.keep_clean_after_view_change(&label, was_dirty);
                         self.restore_snapshot(next, restore_comp);
                         self.gc_asset_blobs();
                         Ok(json!({
