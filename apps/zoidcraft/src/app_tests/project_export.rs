@@ -19,6 +19,7 @@ fn disconnected_export_worker_reports_error_and_unblocks_session() {
         started_at: Instant::now(),
         queue_job_id: None,
         label: "test export".to_owned(),
+        bitrate_context: None,
     };
     let mut status = ExportStatus {
         exporting: true,
@@ -134,6 +135,7 @@ fn active_export_bounded_cancel_never_hangs_on_stalled_worker() {
         started_at: Instant::now(),
         queue_job_id: None,
         label: "test export".to_owned(),
+        bitrate_context: None,
     };
     let started = Instant::now();
     let joined = job.cancel_and_join_bounded(Duration::from_millis(25));
@@ -1226,4 +1228,147 @@ void main() {
     );
 
     let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn export_bitrate_report_computes_total_average_and_requested_comparison() {
+    // 10 seconds (300 frames @ 30 fps) with 5,250,000 bytes => 4.2 Mbps total.
+    let report = compute_export_bitrate_report(
+        Some(5_250_000),
+        300,
+        Some(ExportBitrateContext {
+            fps: 30.0,
+            requested_video_kbps: Some(12_000),
+        }),
+    )
+    .expect("valid video export produces bitrate report");
+    assert!((report.measured_total_bps - 4_200_000.0).abs() < 1.0);
+    assert_eq!(report.requested_video_bps, Some(12_000_000.0));
+    assert_eq!(
+        report.summary_text(),
+        "Avg bitrate: 4.2 Mbps total (requested 12 Mbps)"
+    );
+    assert!(report.is_notably_below_requested());
+
+    // CRF video export (no requested bitrate) still reports total average bitrate in kbps when < 1 Mbps.
+    let crf_report = compute_export_bitrate_report(
+        Some(80_000),
+        30,
+        Some(ExportBitrateContext {
+            fps: 30.0,
+            requested_video_kbps: None,
+        }),
+    )
+    .expect("crf video export produces bitrate report");
+    assert_eq!(crf_report.summary_text(), "Avg bitrate: 640 kbps total");
+    assert!(!crf_report.is_notably_below_requested());
+
+    // Zero bytes, zero frames, or missing bitrate context return None.
+    assert!(
+        compute_export_bitrate_report(
+            Some(0),
+            300,
+            Some(ExportBitrateContext {
+                fps: 30.0,
+                requested_video_kbps: Some(12_000),
+            })
+        )
+        .is_none()
+    );
+    assert!(
+        compute_export_bitrate_report(
+            Some(1_000_000),
+            0,
+            Some(ExportBitrateContext {
+                fps: 30.0,
+                requested_video_kbps: Some(12_000),
+            })
+        )
+        .is_none()
+    );
+    assert!(compute_export_bitrate_report(Some(1_000_000), 300, None).is_none());
+}
+
+#[test]
+fn poll_export_worker_shows_total_and_requested_bitrate_for_video_exports() {
+    let mut app = make_headless_app_for_test();
+    let ctx = egui::Context::default();
+
+    // 1. Video export with requested bitrate: finished message includes measured total and requested bitrate.
+    let (tx, rx) = mpsc::channel::<ExportWorkerEvent>();
+    tx.send(ExportWorkerEvent::Finished(Ok(ExportFinishedReport {
+        report: ExportReport {
+            frames_exported: 60,
+            output_width: 1920,
+            output_height: 1080,
+            audio_samples_written: 96_000,
+            output_path: PathBuf::from("render.mp4"),
+        },
+        // 2 seconds @ 30 fps, 2,500,000 bytes => 10 Mbps total.
+        output_bytes: Some(2_500_000),
+    })))
+    .expect("send finished event");
+    app.active_export = Some(ActiveExportJob {
+        cancel: Arc::new(AtomicBool::new(false)),
+        rx,
+        handle: None,
+        started_at: Instant::now(),
+        queue_job_id: None,
+        label: "Demo (MP4)".to_owned(),
+        bitrate_context: Some(ExportBitrateContext {
+            fps: 30.0,
+            requested_video_kbps: Some(12_000),
+        }),
+    });
+
+    app.poll_export_worker(&ctx);
+    let msg = &app.workspace.panels.export_status.status_message;
+    assert!(
+        msg.contains("10 Mbps total") && msg.contains("requested 12 Mbps"),
+        "expected measured total and requested bitrate in completion message, got: {msg}"
+    );
+    assert!(
+        app.workspace
+            .panels
+            .export_status
+            .last_bitrate_report
+            .is_some()
+    );
+
+    // 2. Audio-only export clears bitrate report and omits bitrate text.
+    let (tx2, rx2) = mpsc::channel::<ExportWorkerEvent>();
+    tx2.send(ExportWorkerEvent::Finished(Ok(ExportFinishedReport {
+        report: ExportReport {
+            frames_exported: 0,
+            output_width: 0,
+            output_height: 0,
+            audio_samples_written: 48_000,
+            output_path: PathBuf::from("mix.wav"),
+        },
+        output_bytes: None,
+    })))
+    .expect("send audio finished event");
+    app.active_export = Some(ActiveExportJob {
+        cancel: Arc::new(AtomicBool::new(false)),
+        rx: rx2,
+        handle: None,
+        started_at: Instant::now(),
+        queue_job_id: None,
+        label: "Demo (WAV)".to_owned(),
+        bitrate_context: None,
+    });
+
+    app.poll_export_worker(&ctx);
+    let msg2 = &app.workspace.panels.export_status.status_message;
+    assert!(
+        msg2.contains("Audio export complete") && !msg2.contains("bitrate"),
+        "audio-only completion should not show video bitrate: {msg2}"
+    );
+    assert!(
+        app.workspace
+            .panels
+            .export_status
+            .last_bitrate_report
+            .is_none()
+    );
 }

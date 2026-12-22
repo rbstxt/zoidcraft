@@ -498,7 +498,7 @@ async fn render_web_export_frame(
 async fn run_export(
     job: BrowserExport,
     gpu: Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)>,
-) -> Result<ExportReport, String> {
+) -> Result<ExportFinishedReport, String> {
     // Give the editor a chance to paint the progress state before mixing.
     call_async(FILES, "yieldToBrowser", &[]).await?;
     check_cancel(&job.cancel)?;
@@ -579,7 +579,10 @@ async fn run_export(
         );
         check_cancel(&cancel)?;
         download(filename, &wav, "audio/wav")?;
-        return Ok(report);
+        return Ok(ExportFinishedReport {
+            report,
+            output_bytes: None,
+        });
     }
 
     let mut engine = match gpu {
@@ -671,7 +674,10 @@ async fn run_export(
             total_frames: 1,
             frame_index: 0,
         }));
-        return Ok(report);
+        return Ok(ExportFinishedReport {
+            report,
+            output_bytes: None,
+        });
     }
 
     let export_id = start_export(settings, filename, audio.as_deref()).await?;
@@ -751,12 +757,20 @@ async fn run_export(
         // Let the encoder flush before checking for cancellation and handing off the download.
         let output = call_async(CODECS, "finishExport", &[export_id.clone(), false.into()]).await?;
         check_cancel(&cancel)?;
+        let output_bytes = Reflect::get(&output, &"size".into())
+            .ok()
+            .and_then(|v| v.as_f64())
+            .filter(|&n| n.is_finite() && n > 0.0)
+            .map(|n| n as u64);
         call(
             FILES,
             "downloadBlob",
             &[filename.into(), output, JsValue::UNDEFINED],
         )?;
-        Ok(report)
+        Ok(ExportFinishedReport {
+            report,
+            output_bytes,
+        })
     }
     .await;
     if result.is_err() {

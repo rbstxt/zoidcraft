@@ -91,9 +91,10 @@ pub(crate) use export_tab::{
     sanitize_export_settings, supports_transparent_alpha,
 };
 pub use state::{
-    AppSettings, ExportAudioCodec, ExportCm3Preset, ExportContainer, ExportJobStatus, ExportMode,
-    ExportQueueJob, ExportRateControl, ExportSettings, ExportStatus, ExportVideoCodec, PanelAction,
-    PanelsState, ProjectAction, RecoverySnapshotInfo, SideTab, WorkspaceRequest,
+    AppSettings, ExportAudioCodec, ExportBitrateReport, ExportCm3Preset, ExportContainer,
+    ExportJobStatus, ExportMode, ExportQueueJob, ExportRateControl, ExportSettings, ExportStatus,
+    ExportVideoCodec, PanelAction, PanelsState, ProjectAction, RecoverySnapshotInfo, SideTab,
+    WorkspaceRequest,
 };
 
 use self::edit_tab::show_edit_tab;

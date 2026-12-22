@@ -127,9 +127,10 @@ use ui::graph_editor::{GraphDragState, GraphEditorState, show_graph_editor_windo
 use ui::layout::{Cm3Workspace, PanelFocus, UiAction};
 
 use ui::panels::{
-    ExportAudioCodec, ExportCm3Preset, ExportContainer as UiExportContainer, ExportJobStatus,
-    ExportMode, ExportQueueJob, ExportRateControl, ExportSettings as UiExportSettings,
-    ExportStatus, ExportVideoCodec, PanelsState, ProjectAction, RecoverySnapshotInfo, SideTab,
+    ExportAudioCodec, ExportBitrateReport, ExportCm3Preset, ExportContainer as UiExportContainer,
+    ExportJobStatus, ExportMode, ExportQueueJob, ExportRateControl,
+    ExportSettings as UiExportSettings, ExportStatus, ExportVideoCodec, PanelsState, ProjectAction,
+    RecoverySnapshotInfo, SideTab,
 };
 
 use ui::pro_editors::show_pro_editor_windows;

@@ -92,6 +92,19 @@ pub(crate) fn ensure_hw_encoders_probed(
 // Background Export Worker (Zero-Leak Cooperative Cancel + Join on Drop)
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone)]
+pub(crate) struct ExportFinishedReport {
+    pub(crate) report: ExportReport,
+    /// Final output file size in bytes when measurable (video container files).
+    pub(crate) output_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ExportBitrateContext {
+    pub(crate) fps: f64,
+    pub(crate) requested_video_kbps: Option<u32>,
+}
+
 pub(crate) enum ExportWorkerEvent {
     Progress(ExportProgress),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -100,7 +113,7 @@ pub(crate) enum ExportWorkerEvent {
         height: u32,
         rgba: Vec<u8>,
     },
-    Finished(Result<ExportReport, String>),
+    Finished(Result<ExportFinishedReport, String>),
 }
 
 pub(crate) const EXPORT_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
@@ -113,6 +126,7 @@ pub(crate) struct ActiveExportJob {
     pub(crate) started_at: Instant,
     pub(crate) queue_job_id: Option<u64>,
     pub(crate) label: String,
+    pub(crate) bitrate_context: Option<ExportBitrateContext>,
 }
 
 impl ActiveExportJob {
@@ -541,11 +555,65 @@ pub(crate) fn open_output_folder_in_os(path: &Path) -> Result<(), String> {
     res.map(|_| ()).map_err(|e| e.to_string())
 }
 
+pub(crate) fn compute_export_bitrate_report(
+    output_bytes: Option<u64>,
+    frames_exported: u32,
+    bitrate_context: Option<ExportBitrateContext>,
+) -> Option<ExportBitrateReport> {
+    let bytes = output_bytes.filter(|&b| b > 0)?;
+    let ctx = bitrate_context?;
+    if frames_exported == 0 || !ctx.fps.is_finite() || ctx.fps <= 0.0 {
+        return None;
+    }
+    let duration_secs = f64::from(frames_exported) / ctx.fps;
+    if !duration_secs.is_finite() || duration_secs <= 0.0 {
+        return None;
+    }
+    let measured_total_bps = (bytes as f64) * 8.0 / duration_secs;
+    if !measured_total_bps.is_finite() || measured_total_bps <= 0.0 {
+        return None;
+    }
+    let requested_video_bps = ctx
+        .requested_video_kbps
+        .filter(|&kbps| kbps > 0)
+        .map(|kbps| f64::from(kbps) * 1000.0);
+    Some(ExportBitrateReport {
+        measured_total_bps,
+        requested_video_bps,
+    })
+}
+
+pub(crate) fn format_export_complete_message(
+    report: &ExportReport,
+    bitrate: Option<ExportBitrateReport>,
+) -> String {
+    if report.frames_exported == 0 && report.audio_samples_written > 0 {
+        format!(
+            "Audio export complete: {} samples -> {}",
+            report.audio_samples_written,
+            report.output_path.display()
+        )
+    } else if let Some(br) = bitrate {
+        format!(
+            "Export complete: {} frames -> {} · {}",
+            report.frames_exported,
+            report.output_path.display(),
+            br.summary_text()
+        )
+    } else {
+        format!(
+            "Export complete: {} frames -> {}",
+            report.frames_exported,
+            report.output_path.display()
+        )
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn poll_export_job(
     job: &ActiveExportJob,
     status: &mut ExportStatus,
-) -> Option<Result<ExportReport, String>> {
+) -> Option<Result<ExportFinishedReport, String>> {
     poll_export_job_with_preview(job, status, None)
 }
 
@@ -553,8 +621,8 @@ pub(crate) fn poll_export_job_with_preview(
     job: &ActiveExportJob,
     status: &mut ExportStatus,
     mut preview_out: Option<&mut Option<(u32, u32, Vec<u8>)>>,
-) -> Option<Result<ExportReport, String>> {
-    let mut finished_result: Option<Result<ExportReport, String>> = None;
+) -> Option<Result<ExportFinishedReport, String>> {
+    let mut finished_result: Option<Result<ExportFinishedReport, String>> = None;
     let mut disconnected = false;
     loop {
         match job.rx.try_recv() {
@@ -678,8 +746,10 @@ impl ZoidCraftApp {
         if let Some(res) = finished_result {
             self.workspace.panels.export_preview_rgba = None;
             let mut finished_label = None;
+            let mut finished_bitrate_context = None;
             let finished_queue_id = if let Some(job) = self.active_export.take() {
                 finished_label = Some(job.label.clone());
+                finished_bitrate_context = job.bitrate_context;
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     let mut job = job;
@@ -699,11 +769,18 @@ impl ZoidCraftApp {
             self.workspace.panels.export_status.eta_secs = None;
             let mut was_cancelled = false;
             match res {
-                Ok(report) => {
+                Ok(finished) => {
+                    let report = finished.report;
+                    let bitrate_report = compute_export_bitrate_report(
+                        finished.output_bytes,
+                        report.frames_exported,
+                        finished_bitrate_context,
+                    );
                     self.workspace.panels.export_status.progress = 1.0;
                     self.workspace.panels.export_status.last_job_label = finished_label;
                     self.workspace.panels.export_status.last_completed_output =
                         Some(report.output_path.clone());
+                    self.workspace.panels.export_status.last_bitrate_report = bitrate_report;
                     if let Some(qid) = finished_queue_id
                         && let Some(qjob) = self
                             .workspace
@@ -714,24 +791,13 @@ impl ZoidCraftApp {
                     {
                         qjob.status = ExportJobStatus::Completed;
                     }
-                    let msg = if report.frames_exported == 0 && report.audio_samples_written > 0 {
-                        format!(
-                            "Audio export complete: {} samples -> {}",
-                            report.audio_samples_written,
-                            report.output_path.display()
-                        )
-                    } else {
-                        format!(
-                            "Export complete: {} frames -> {}",
-                            report.frames_exported,
-                            report.output_path.display()
-                        )
-                    };
+                    let msg = format_export_complete_message(&report, bitrate_report);
                     self.workspace.panels.export_status.status_message = msg.clone();
                     self.show_toast(msg);
                 }
                 Err(err) => {
                     self.workspace.panels.export_status.progress = 0.0;
+                    self.workspace.panels.export_status.last_bitrate_report = None;
                     was_cancelled = err.to_ascii_lowercase().contains("cancel");
                     if let Some(qid) = finished_queue_id
                         && let Some(qjob) = self
@@ -1237,6 +1303,20 @@ impl ZoidCraftApp {
             end_seq_frame,
         );
 
+        let is_video_export = matches!(
+            core_settings.container,
+            CoreExportContainer::Mp4 | CoreExportContainer::Webm | CoreExportContainer::Mkv
+        );
+        #[cfg(target_arch = "wasm32")]
+        let is_video_export = is_video_export && single_frame.is_none();
+        let bitrate_context = is_video_export.then_some(ExportBitrateContext {
+            fps: core_settings.fps,
+            requested_video_kbps: match core_settings.quality {
+                QualityMode::BitrateKbps(kbps) if kbps > 0 => Some(kbps),
+                _ => None,
+            },
+        });
+
         let label = format_export_job_label(&export_project.name, ui_cfg);
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_worker = Arc::clone(&cancel);
@@ -1322,6 +1402,10 @@ impl ZoidCraftApp {
                             let _ = tx.send(ExportWorkerEvent::Progress(progress));
                         },
                     )
+                    .map(|report| ExportFinishedReport {
+                        report,
+                        output_bytes: None,
+                    })
                     .map_err(|err| err.to_string());
                     let _ = tx.send(ExportWorkerEvent::Finished(result));
                     return;
@@ -1392,7 +1476,15 @@ impl ZoidCraftApp {
                                 &cut_times_ms,
                             )?;
                         }
-                        Ok(report)
+                        let output_bytes = if is_video_export {
+                            fs::metadata(&report.output_path).ok().map(|m| m.len())
+                        } else {
+                            None
+                        };
+                        Ok(ExportFinishedReport {
+                            report,
+                            output_bytes,
+                        })
                     })
                     .map_err(|err| err.to_string());
 
@@ -1406,6 +1498,7 @@ impl ZoidCraftApp {
         self.workspace.panels.export_status.progress = 0.0;
         self.workspace.panels.export_status.live_fps = None;
         self.workspace.panels.export_status.eta_secs = None;
+        self.workspace.panels.export_status.last_bitrate_report = None;
         self.workspace.panels.export_status.status_message = "Starting export worker...".into();
         self.active_export = Some(ActiveExportJob {
             cancel,
@@ -1415,6 +1508,7 @@ impl ZoidCraftApp {
             started_at: Instant::now(),
             queue_job_id,
             label,
+            bitrate_context,
         });
         Ok(())
     }
@@ -1451,6 +1545,7 @@ impl ZoidCraftApp {
         self.workspace.panels.export_status.progress = 0.0;
         self.workspace.panels.export_status.live_fps = None;
         self.workspace.panels.export_status.eta_secs = None;
+        self.workspace.panels.export_status.last_bitrate_report = None;
         self.workspace.panels.export_status.status_message = "Ready".to_owned();
     }
 
