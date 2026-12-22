@@ -821,7 +821,7 @@ fn video_import_creates_new_track_above_at_playhead_when_v1_overlaps() {
     fs::write(&tmp_png, &png_bytes).expect("write tiny png");
 
     let msg = app
-        .import_media_from_path(&tmp_png)
+        .import_media_from_path_with_placement(&tmp_png, true)
         .expect("import image at overlapping playhead");
     let _ = fs::remove_file(&tmp_png);
     assert!(msg.contains("Imported"), "unexpected toast: {msg}");
@@ -915,7 +915,7 @@ fn video_import_renders_visible_animated_frames_on_gpu() {
     let mut app = make_headless_app_for_test();
     app.session.playback.current_frame = 0.0;
     let msg = app
-        .import_media_from_path(&tmp_mp4)
+        .import_media_from_path_with_placement(&tmp_mp4, true)
         .expect("import mp4 video");
     assert!(
         msg.contains("320x180"),

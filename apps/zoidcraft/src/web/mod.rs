@@ -450,7 +450,7 @@ impl ZoidCraftApp {
             let record = embedded_asset(&filename, bytes, kind, digest);
             self.assign_media_to_property(target_id, property, record, &ext);
         } else {
-            match self.import_media_bytes(filename, ext, kind, bytes, None) {
+            match self.import_media_bytes_with_placement(filename, ext, kind, bytes, None, true) {
                 Ok(message) | Err(message) => self.show_toast(message),
             }
         }

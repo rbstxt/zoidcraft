@@ -78,7 +78,8 @@ impl ImageSequenceImportState {
         self.paths
             .iter()
             .enumerate()
-            .filter_map(|(idx, path)| (!used.contains(&idx)).then(|| path.clone()))
+            .filter(|(idx, _)| !used.contains(idx))
+            .map(|(_, path)| path.clone())
             .collect()
     }
 }
@@ -293,10 +294,9 @@ impl ZoidCraftApp {
                             output.bytes,
                             None,
                             item.place_at_playhead,
-                        ) {
-                            if first_error.is_none() {
-                                first_error = Some(err);
-                            }
+                        ) && first_error.is_none()
+                        {
+                            first_error = Some(err);
                         }
                     }
                     if let Some(err) = first_error {

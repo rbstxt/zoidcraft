@@ -672,11 +672,6 @@ impl ZoidCraftApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn spawn_video_import(&mut self, path: PathBuf) -> String {
-        self.spawn_video_import_with_placement(path, true)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn spawn_video_import_with_placement(
         &mut self,
         path: PathBuf,
@@ -951,11 +946,6 @@ impl ZoidCraftApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn import_media_from_path(&mut self, path: &Path) -> Result<String, String> {
-        self.import_media_from_path_with_placement(path, true)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn import_media_from_path_with_placement(
         &mut self,
         path: &Path,
@@ -979,17 +969,6 @@ impl ZoidCraftApp {
             Some(canonical_local_url(path)),
             place_at_playhead,
         )
-    }
-
-    pub(crate) fn import_media_bytes(
-        &mut self,
-        filename: String,
-        ext: String,
-        kind: AssetKind,
-        bytes: Vec<u8>,
-        url: Option<String>,
-    ) -> Result<String, String> {
-        self.import_media_bytes_with_placement(filename, ext, kind, bytes, url, true)
     }
 
     pub(crate) fn import_media_bytes_with_placement(
