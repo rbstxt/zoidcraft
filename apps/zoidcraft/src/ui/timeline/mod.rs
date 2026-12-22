@@ -837,7 +837,11 @@ pub(crate) fn handle_wheel_and_middle_pan(
     }
 
     if dy.abs() > 0.01 {
-        if ruler_rect.contains(pos) {
+        let wheel_over_time = g.device == ScrollDevice::MouseWheel
+            && [video_lanes_rect, audio_lanes_rect, kf_lanes_rect]
+                .iter()
+                .any(|rect| rect.contains(pos));
+        if ruler_rect.contains(pos) || wheel_over_time {
             if g.device == ScrollDevice::MouseWheel || dx.abs() < 0.01 {
                 let factor = (f64::from(dy) * 0.0022).clamp(-0.30, 0.30).exp();
                 state.zoom_by(factor, anchor_x);

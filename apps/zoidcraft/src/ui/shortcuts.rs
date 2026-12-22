@@ -300,6 +300,9 @@ pub fn dispatch_shortcuts_with_clipboard(
                 egui::Event::Copy => {
                     p.ev_copy = true;
                 }
+                egui::Event::Cut => {
+                    p.ev_cut = true;
+                }
                 egui::Event::Paste(text) => {
                     if p.paste_text.is_none() {
                         p.paste_text = Some(text.clone());
@@ -349,6 +352,12 @@ pub fn dispatch_shortcuts_with_clipboard(
                         }
                         Key::C => {
                             p.c.get_or_insert(m);
+                        }
+                        Key::X => {
+                            p.x.get_or_insert(m);
+                        }
+                        Key::F9 => {
+                            p.f9.get_or_insert(m);
                         }
                         Key::T => {
                             p.t.get_or_insert(m);
@@ -426,6 +435,7 @@ pub fn dispatch_shortcuts_with_clipboard(
     });
 
     let graph_focused = graph_editor.open && graph_editor.window_focused;
+    let timeline_focused = !graph_focused && focused_panel == PanelFocus::Timeline;
 
     // --- Escape: cancel active drag / rename or close Graph Editor ---
     // Only claim Escape when something was actually cancelled or closed AND no foreground
@@ -551,7 +561,11 @@ pub fn dispatch_shortcuts_with_clipboard(
     }
     let copy_triggered = pressed.ev_copy || pressed.c.is_some_and(cmd_only);
     if !graph_focused && copy_triggered {
-        smart_copy_selection(ctx, session, timeline, active_tab, clipboard, &mut outcome);
+        if !timeline_focused
+            || !timeline_keys::copy_keyframes(ctx, session, clipboard, &mut outcome)
+        {
+            smart_copy_selection(ctx, session, timeline, active_tab, clipboard, &mut outcome);
+        }
         return outcome;
     }
     let paste_triggered = pressed.paste_text.is_some() || pressed.v.is_some_and(cmd_only);
@@ -560,6 +574,7 @@ pub fn dispatch_shortcuts_with_clipboard(
             session,
             timeline,
             active_tab,
+            timeline_focused,
             pressed.paste_text.as_deref(),
             clipboard,
             &mut outcome,
@@ -579,10 +594,27 @@ pub fn dispatch_shortcuts_with_clipboard(
         return outcome;
     }
 
-    if !graph_focused
-        && focused_panel == PanelFocus::Timeline
-        && timeline_keys::dispatch(ctx, session, timeline, &mut outcome)
-    {
+    if timeline_focused {
+        if (pressed.ev_cut || pressed.x.is_some_and(cmd_only))
+            && timeline_keys::copy_keyframes(ctx, session, clipboard, &mut outcome)
+        {
+            delete_selected(session, Key::X, false, &mut outcome);
+            return outcome;
+        }
+        if timeline_keys::dispatch(ctx, session, timeline, &mut outcome) {
+            return outcome;
+        }
+    }
+    if graph_focused && pressed.f9.is_some_and(no_mods) {
+        let keys = graph_editor
+            .selected_keys
+            .iter()
+            .map(|key| {
+                zc_session::KeyframeRef::new(&key.target_id, &key.property, None, key.local_frame())
+            })
+            .collect();
+        timeline_keys::ease_keys(session, keys, &mut outcome);
+        outcome.mark_handled(Key::F9);
         return outcome;
     }
 
@@ -1455,6 +1487,7 @@ fn smart_paste_clipboard(
     session: &mut Session,
     timeline: &TimelineViewState,
     active_tab: SideTab,
+    timeline_focused: bool,
     event_paste_text: Option<&str>,
     clipboard: &mut ClipboardAccess<'_>,
     outcome: &mut ShortcutOutcome,
@@ -1468,6 +1501,13 @@ fn smart_paste_clipboard(
                 .filter(|s| !s.trim().is_empty() && *s != CLIPBOARD_SENTINEL)
                 .map(str::to_owned)
         });
+
+    if timeline_focused
+        && let Some(text) = clipboard_text.as_deref()
+        && timeline_keys::paste_keyframes(session, timeline, text, outcome)
+    {
+        return;
+    }
 
     let target_clip_id = session.selection.clip_ids.first().cloned();
     let target_object_id = session.selection.object_3d_ids.first().cloned();
@@ -1584,6 +1624,9 @@ fn exec(session: &mut Session, cmd: Command, key: Key, outcome: &mut ShortcutOut
 #[derive(Debug, Default)]
 struct PressedSnapshot {
     ev_copy: bool,
+    ev_cut: bool,
+    x: Option<Modifiers>,
+    f9: Option<Modifiers>,
     paste_text: Option<String>,
     space: Option<Modifiers>,
     num0: Option<Modifiers>,
@@ -1654,7 +1697,7 @@ pub(crate) fn next_shuttle_reverse_speed(current: f64) -> f64 {
 }
 
 pub(crate) fn shortcut_input_blocked(ctx: &Context) -> bool {
-    let id = egui::Id::new("editor_ime_composition");
+    let id = egui::Id::NULL.with("editor_ime_composition");
     let mut composing = ctx.data_mut(|data| data.get_temp::<bool>(id).unwrap_or(false));
     let mut saw_ime = false;
     ctx.input(|input| {

@@ -359,7 +359,7 @@ impl eframe::App for ZoidCraftApp {
         if !eyedropper_cancelled && self.pending_unsaved_dialog.is_none() {
             if let Some(focused_win_id) = self.workspace.panels.floating_windows.focused_id.clone()
             {
-                if !ctx.egui_wants_keyboard_input() {
+                if !ui::shortcuts::shortcut_input_blocked(&ctx) {
                     let in_shader_editor = focused_win_id == "shader_editor";
                     // The Theme Editor has its own undo history for theme edits.
                     let in_theme_editor = focused_win_id == ui::panels::THEME_EDITOR_WINDOW_ID;

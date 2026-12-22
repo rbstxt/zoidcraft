@@ -397,7 +397,7 @@ pub(crate) fn paint_and_interact_timecode(
         session.playback.cycle_time_format();
     }
 
-    let painter = ui.painter();
+    let painter = ui.painter().clone();
     painter.rect_filled(rect, CornerRadius::ZERO, COLOR_TIMECODE_BG);
 
     let text = session.playback.format_timecode(fps);
@@ -453,7 +453,7 @@ pub(crate) fn paint_and_interact_timecode(
             Color32::from_rgb(0x20, 0x20, 0x20)
         };
         painter.rect_filled(z_rect, CornerRadius::ZERO, z_bg);
-        paint_crisp_border_1px(painter, z_rect, Color32::from_rgb(0x1b, 0x1b, 0x1b));
+        paint_crisp_border_1px(&painter, z_rect, Color32::from_rgb(0x1b, 0x1b, 0x1b));
         painter.text(
             z_rect.center(),
             Align2::CENTER_CENTER,
@@ -485,8 +485,8 @@ pub(crate) fn paint_and_interact_timecode(
         Color32::from_rgb(0x1b, 0x1b, 0x1b)
     };
     painter.rect_filled(snap_rect, CornerRadius::ZERO, snap_bg);
-    paint_crisp_border_1px(painter, snap_rect, snap_border);
-    paint_snap_magnet_icon(painter, snap_rect, state.snap_enabled, snap_resp.hovered());
+    paint_crisp_border_1px(&painter, snap_rect, snap_border);
+    paint_snap_magnet_icon(&painter, snap_rect, state.snap_enabled, snap_resp.hovered());
 
     // Sunken #202020 / 1px #1b1b1b time format toggle box.
     let fmt = session.playback.time_format % 3;
@@ -507,7 +507,7 @@ pub(crate) fn paint_and_interact_timecode(
         Color32::from_rgb(0x1b, 0x1b, 0x1b)
     };
     painter.rect_filled(toggle_rect, CornerRadius::ZERO, toggle_bg);
-    paint_crisp_border_1px(painter, toggle_rect, toggle_border);
+    paint_crisp_border_1px(&painter, toggle_rect, toggle_border);
     let toggle_fg = if toggle_resp.hovered() {
         Color32::from_rgb(0xea, 0xea, 0xea)
     } else if is_active {

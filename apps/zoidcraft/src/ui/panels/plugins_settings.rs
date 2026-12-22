@@ -2958,7 +2958,13 @@ pub(super) fn show_about_tab(ui: &mut Ui, session: &Session, theme: &Cm3Theme) {
                         ("Alt+Drag", "Scale selected keyframes"),
                         ("Enter", "Rename selected clip"),
                         ("Click current time", "Enter a frame number or timecode"),
-                        ("Alt+Wheel over headers", "Resize track rows"),
+                        ("Ctrl+Wheel over headers", "Resize track rows"),
+                        (
+                            "Cmd/Ctrl+C / X / V",
+                            "Copy, cut, or paste selected keyframes at playhead",
+                        ),
+                        ("Cmd/Ctrl+A", "Select all timeline clips or keyframes"),
+                        ("Shift+Delete", "Ripple delete selected clips"),
                     ];
                     for (key, desc) in shortcuts.into_iter().chain(timeline_shortcuts) {
                         ui.horizontal_top(|ui| {
