@@ -2441,12 +2441,14 @@ impl PolyPool {
     }
 }
 
+type CapEdgeRecord = ((usize, usize), usize, (usize, usize));
+
 struct CapScratch {
     tessellator: FillTessellator,
     cap_geo: VertexBuffers<[f32; 2], u32>,
     points: Vec<Vec2>,
     buckets: FxHashMap<(i64, i64), Vec<usize>>,
-    edges: Vec<((usize, usize), usize, (usize, usize))>,
+    edges: Vec<CapEdgeRecord>,
     segments_2d: Vec<(Vec2, Vec2)>,
     endpoint_grid: FxHashMap<(i64, i64), Vec<usize>>,
     used: Vec<bool>,
@@ -2466,222 +2468,6 @@ impl CapScratch {
             used: Vec::new(),
             loops: Vec::new(),
         }
-    }
-}
-
-struct BoxCellClipper {
-    cur_verts: Vec<Vec3>,
-    cur_spans: Vec<(usize, usize)>,
-    next_verts: Vec<Vec3>,
-    next_spans: Vec<(usize, usize)>,
-    dists: Vec<f32>,
-    out_poly: Vec<Vec3>,
-    cut_pts: Vec<Vec3>,
-    cut_2d: Vec<(Vec2, Vec3)>,
-}
-
-impl BoxCellClipper {
-    fn new() -> Self {
-        Self {
-            cur_verts: Vec::with_capacity(64),
-            cur_spans: Vec::with_capacity(16),
-            next_verts: Vec::with_capacity(64),
-            next_spans: Vec::with_capacity(16),
-            dists: Vec::with_capacity(16),
-            out_poly: Vec::with_capacity(16),
-            cut_pts: Vec::with_capacity(16),
-            cut_2d: Vec::with_capacity(16),
-        }
-    }
-
-    fn seed_aabb(&mut self, min: Vec3, max: Vec3) {
-        self.cur_verts.clear();
-        self.cur_spans.clear();
-        let c = [
-            Vec3::new(min.x, min.y, min.z),
-            Vec3::new(max.x, min.y, min.z),
-            Vec3::new(max.x, max.y, min.z),
-            Vec3::new(min.x, max.y, min.z),
-            Vec3::new(min.x, min.y, max.z),
-            Vec3::new(max.x, min.y, max.z),
-            Vec3::new(max.x, max.y, max.z),
-            Vec3::new(min.x, max.y, max.z),
-        ];
-        let faces = [
-            [0, 3, 2, 1],
-            [4, 5, 6, 7],
-            [0, 1, 5, 4],
-            [2, 3, 7, 6],
-            [0, 4, 7, 3],
-            [1, 2, 6, 5],
-        ];
-        for f in faces {
-            let start = self.cur_verts.len();
-            for idx in f {
-                self.cur_verts.push(c[idx]);
-            }
-            self.cur_spans.push((start, start + 4));
-        }
-    }
-
-    /// Clips the convex cell polyhedron against `(p - origin).dot(inward_n) >= -eps` and adds
-    /// the convex planar cap face so interior Voronoi cells remain closed 3D convex polyhedra.
-    /// Returns `true` if any face was clipped or dropped.
-    fn clip_plane(&mut self, origin: Vec3, inward_n: Vec3, plane_eps: f32) -> bool {
-        let eps = plane_eps.max(1e-6);
-        let dedup_eps2 = (eps * eps).max(1e-12);
-        let on_plane_eps = eps * 4.0;
-        self.next_verts.clear();
-        self.next_spans.clear();
-        self.cut_pts.clear();
-        let mut any_changed = false;
-
-        for &(start, end) in &self.cur_spans {
-            let poly = &self.cur_verts[start..end];
-            let n = poly.len();
-            if n < 3 {
-                continue;
-            }
-            self.dists.clear();
-            let mut all_in = true;
-            let mut all_out = true;
-            for &p in poly {
-                let d = (p - origin).dot(inward_n);
-                if d < -eps {
-                    all_in = false;
-                } else {
-                    all_out = false;
-                }
-                self.dists.push(d);
-            }
-            if all_out {
-                any_changed = true;
-                continue;
-            }
-            if all_in {
-                let dst_start = self.next_verts.len();
-                self.next_verts.extend_from_slice(poly);
-                self.next_spans.push((dst_start, self.next_verts.len()));
-                for (&p, &d) in poly.iter().zip(&self.dists) {
-                    if d.abs() <= on_plane_eps {
-                        self.cut_pts.push(p);
-                    }
-                }
-                continue;
-            }
-            any_changed = true;
-            self.out_poly.clear();
-            for i in 0..n {
-                let j = (i + 1) % n;
-                let pi = poly[i];
-                let pj = poly[j];
-                let di = self.dists[i];
-                let dj = self.dists[j];
-                let in_i = di >= -eps;
-                let in_j = dj >= -eps;
-                if in_i
-                    && self
-                        .out_poly
-                        .last()
-                        .is_none_or(|prev| prev.distance_squared(pi) > dedup_eps2)
-                {
-                    self.out_poly.push(pi);
-                }
-                if in_i != in_j {
-                    let denom = di - dj;
-                    let t = if denom.abs() > 1e-12 {
-                        (di / denom).clamp(0.0, 1.0)
-                    } else {
-                        0.5
-                    };
-                    let hit = pi.lerp(pj, t);
-                    if self
-                        .out_poly
-                        .last()
-                        .is_none_or(|prev| prev.distance_squared(hit) > dedup_eps2)
-                    {
-                        self.out_poly.push(hit);
-                    }
-                    self.cut_pts.push(hit);
-                }
-            }
-            while self.out_poly.len() >= 2
-                && self.out_poly[0]
-                    .distance_squared(*self.out_poly.last().unwrap_or(&self.out_poly[0]))
-                    <= dedup_eps2
-            {
-                self.out_poly.pop();
-            }
-            if self.out_poly.len() >= 3 {
-                for &p in &self.out_poly {
-                    if (p - origin).dot(inward_n).abs() <= on_plane_eps {
-                        self.cut_pts.push(p);
-                    }
-                }
-                let dst_start = self.next_verts.len();
-                self.next_verts.extend_from_slice(&self.out_poly);
-                self.next_spans.push((dst_start, self.next_verts.len()));
-            }
-        }
-
-        if any_changed && self.cut_pts.len() >= 3 {
-            let cap_n = -inward_n;
-            let ref_axis = if cap_n.x.abs() < 0.9 {
-                Vec3::X
-            } else {
-                Vec3::Y
-            };
-            let tu = cap_n.cross(ref_axis).normalize_or_zero();
-            let tv = cap_n.cross(tu).normalize_or_zero();
-            let weld2 = (eps * 4.0) * (eps * 4.0);
-            self.cut_2d.clear();
-            for &p in &self.cut_pts {
-                let d = p - origin;
-                let p2 = Vec2::new(d.dot(tu), d.dot(tv));
-                if !self
-                    .cut_2d
-                    .iter()
-                    .any(|(q, _)| q.distance_squared(p2) <= weld2)
-                {
-                    self.cut_2d.push((p2, p));
-                }
-            }
-            if self.cut_2d.len() >= 3 {
-                let inv_n = 1.0 / self.cut_2d.len() as f32;
-                let mut cx = 0.0_f32;
-                let mut cy = 0.0_f32;
-                for &(p2, _) in &self.cut_2d {
-                    cx += p2.x;
-                    cy += p2.y;
-                }
-                cx *= inv_n;
-                cy *= inv_n;
-                self.cut_2d.sort_unstable_by(|(a, _), (b, _)| {
-                    (a.y - cy)
-                        .atan2(a.x - cx)
-                        .total_cmp(&(b.y - cy).atan2(b.x - cx))
-                });
-                let dst_start = self.next_verts.len();
-                for &(_, p3) in &self.cut_2d {
-                    self.next_verts.push(p3);
-                }
-                self.next_spans.push((dst_start, self.next_verts.len()));
-            }
-        }
-
-        std::mem::swap(&mut self.cur_verts, &mut self.next_verts);
-        std::mem::swap(&mut self.cur_spans, &mut self.next_spans);
-        any_changed
-    }
-
-    fn bounds(&self) -> (Vec3, Vec3) {
-        let mut min = Vec3::splat(f32::INFINITY);
-        let mut max = Vec3::splat(f32::NEG_INFINITY);
-        for &p in &self.cur_verts {
-            min = min.min(p);
-            max = max.max(p);
-        }
-        (min, max)
     }
 }
 
@@ -3150,13 +2936,7 @@ pub fn build_voronoi_fracture_stage(
             .powi(2),
     ];
 
-    struct SourceTri {
-        verts: [ClipVert; 3],
-        min: Vec3,
-        max: Vec3,
-    }
-
-    let mut source_tris: Vec<SourceTri> = Vec::with_capacity(mesh.indices.len() / 3);
+    let mut source_tris: Vec<[ClipVert; 3]> = Vec::with_capacity(mesh.indices.len() / 3);
     let mut source_min = Vec3::splat(f32::INFINITY);
     let mut source_max = Vec3::splat(f32::NEG_INFINITY);
     for tri in mesh.indices.as_chunks::<3>().0 {
@@ -3165,15 +2945,9 @@ pub fn build_voronoi_fracture_stage(
             let v0 = ClipVert::from_vertex(mesh.vertices[i0]);
             let v1 = ClipVert::from_vertex(mesh.vertices[i1]);
             let v2 = ClipVert::from_vertex(mesh.vertices[i2]);
-            let tmin = v0.pos.min(v1.pos).min(v2.pos);
-            let tmax = v0.pos.max(v1.pos).max(v2.pos);
-            source_min = source_min.min(tmin);
-            source_max = source_max.max(tmax);
-            source_tris.push(SourceTri {
-                verts: [v0, v1, v2],
-                min: tmin,
-                max: tmax,
-            });
+            source_min = source_min.min(v0.pos).min(v1.pos).min(v2.pos);
+            source_max = source_max.max(v0.pos).max(v1.pos).max(v2.pos);
+            source_tris.push([v0, v1, v2]);
         }
     }
 
@@ -3181,9 +2955,6 @@ pub fn build_voronoi_fracture_stage(
     let max_extent = extent_v.x.max(extent_v.y).max(extent_v.z).max(1e-4);
     let plane_eps = (max_extent * 1e-6).clamp(1e-6, 1e-4);
     let weld_eps = (max_extent * 1e-5).clamp(1e-6, 5e-3);
-    let box_pad = plane_eps * 20.0;
-    let padded_min = source_min - Vec3::splat(box_pad);
-    let padded_max = source_max + Vec3::splat(box_pad);
 
     let max_metric_sqrt = metric[0].max(metric[1]).max(metric[2]).sqrt();
     let compute_break_threshold = |c_min: Vec3, c_max: Vec3, site: Vec3| -> f64 {
@@ -3202,7 +2973,6 @@ pub fn build_voronoi_fracture_stage(
     let mut piece_centroids: Vec<Vec3> = Vec::with_capacity(cells);
 
     let mut cap_scratch = CapScratch::new();
-    let mut box_clipper = BoxCellClipper::new();
     let mut dists_scratch: Vec<f32> = Vec::with_capacity(16);
     let mut out_scratch: Vec<ClipVert> = Vec::with_capacity(16);
     let mut cut_segs: Vec<(Vec3, Vec3)> = Vec::new();
@@ -3211,7 +2981,6 @@ pub fn build_voronoi_fracture_stage(
     let mut next_pool =
         PolyPool::with_capacity(source_tris.len().min(1024) * 4, source_tris.len().min(1024));
     let mut neighbors: Vec<(usize, f64)> = Vec::with_capacity(sites.len());
-    let mut active_planes: Vec<(Vec3, Vec3, f64)> = Vec::with_capacity(32);
 
     for (ci, &site_c) in sites.iter().enumerate() {
         if out_indices.len() / 3 >= MAX_VORONOI_OUTPUT_TRIS || source_tris.is_empty() {
@@ -3232,18 +3001,14 @@ pub fn build_voronoi_fracture_stage(
         }
         neighbors.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
 
-        // Pre-clip the 6-face padded mesh bounding box to obtain a tight conservative cell AABB
-        // and the exact sorted subset of active bisector planes before touching source triangles.
-        box_clipper.seed_aabb(padded_min, padded_max);
-        let mut box_min = padded_min;
-        let mut box_max = padded_max;
-        let mut box_break = compute_break_threshold(box_min, box_max, site_c);
-        active_planes.clear();
-        let mut box_rejected_empty = false;
-        let mut box_valid = true;
+        cur_pool.clear();
+        let mut seeded_from_source = false;
+        let mut cell_min = source_min;
+        let mut cell_max = source_max;
+        let mut break_threshold = compute_break_threshold(cell_min, cell_max, site_c);
 
         for &(cj, dist_m_sq) in &neighbors {
-            if dist_m_sq > box_break {
+            if (seeded_from_source && cur_pool.is_empty()) || dist_m_sq > break_threshold {
                 break;
             }
             let site_j = sites[cj];
@@ -3264,124 +3029,6 @@ pub fn build_voronoi_fracture_stage(
             );
             let mid = (site_c + site_j) * 0.5;
 
-            let worst = Vec3::new(
-                if inward_n.x >= 0.0 {
-                    box_min.x
-                } else {
-                    box_max.x
-                },
-                if inward_n.y >= 0.0 {
-                    box_min.y
-                } else {
-                    box_max.y
-                },
-                if inward_n.z >= 0.0 {
-                    box_min.z
-                } else {
-                    box_max.z
-                },
-            );
-            if (worst - mid).dot(inward_n) > plane_eps * 10.0 {
-                continue;
-            }
-            let best = Vec3::new(
-                if inward_n.x >= 0.0 {
-                    box_max.x
-                } else {
-                    box_min.x
-                },
-                if inward_n.y >= 0.0 {
-                    box_max.y
-                } else {
-                    box_min.y
-                },
-                if inward_n.z >= 0.0 {
-                    box_max.z
-                } else {
-                    box_min.z
-                },
-            );
-            if (best - mid).dot(inward_n) < -plane_eps * 10.0 {
-                box_rejected_empty = true;
-                break;
-            }
-
-            active_planes.push((mid, inward_n, dist_m_sq));
-            if box_clipper.clip_plane(mid, inward_n, plane_eps) {
-                if box_clipper.cur_spans.is_empty() {
-                    box_valid = false;
-                    break;
-                }
-                let (nmin, nmax) = box_clipper.bounds();
-                box_min = nmin;
-                box_max = nmax;
-                box_break = compute_break_threshold(box_min, box_max, site_c);
-            }
-        }
-
-        if box_rejected_empty {
-            piece_centroids.push(site_c);
-            continue;
-        }
-
-        cur_pool.clear();
-        let mut cell_min = Vec3::splat(f32::INFINITY);
-        let mut cell_max = Vec3::splat(f32::NEG_INFINITY);
-        if box_valid {
-            let cull_min = box_min - Vec3::splat(plane_eps * 4.0);
-            let cull_max = box_max + Vec3::splat(plane_eps * 4.0);
-            for tri in &source_tris {
-                if tri.max.x >= cull_min.x
-                    && tri.min.x <= cull_max.x
-                    && tri.max.y >= cull_min.y
-                    && tri.min.y <= cull_max.y
-                    && tri.max.z >= cull_min.z
-                    && tri.min.z <= cull_max.z
-                {
-                    cur_pool.push_tri(tri.verts);
-                    cell_min = cell_min.min(tri.min);
-                    cell_max = cell_max.max(tri.max);
-                }
-            }
-        } else {
-            // Conservative fallback if box pre-clip hit a degenerate sliver.
-            active_planes.clear();
-            for &(cj, dist_m_sq) in &neighbors {
-                let site_j = sites[cj];
-                let diff_m = [
-                    f64::from(site_c.x - site_j.x) * metric[0],
-                    f64::from(site_c.y - site_j.y) * metric[1],
-                    f64::from(site_c.z - site_j.z) * metric[2],
-                ];
-                let len =
-                    (diff_m[0] * diff_m[0] + diff_m[1] * diff_m[1] + diff_m[2] * diff_m[2]).sqrt();
-                if len <= 1e-12 {
-                    continue;
-                }
-                let inward_n = Vec3::new(
-                    (diff_m[0] / len) as f32,
-                    (diff_m[1] / len) as f32,
-                    (diff_m[2] / len) as f32,
-                );
-                active_planes.push(((site_c + site_j) * 0.5, inward_n, dist_m_sq));
-            }
-            for tri in &source_tris {
-                cur_pool.push_tri(tri.verts);
-            }
-            cell_min = source_min;
-            cell_max = source_max;
-        }
-
-        if cur_pool.is_empty() {
-            piece_centroids.push(site_c);
-            continue;
-        }
-        let mut break_threshold = compute_break_threshold(cell_min, cell_max, site_c);
-
-        for &(mid, inward_n, dist_m_sq) in &active_planes {
-            if cur_pool.is_empty() || dist_m_sq > break_threshold {
-                break;
-            }
             let worst = Vec3::new(
                 if inward_n.x >= 0.0 {
                     cell_min.x
@@ -3421,32 +3068,60 @@ pub fn build_voronoi_fracture_stage(
             );
             if (best - mid).dot(inward_n) < -plane_eps * 10.0 {
                 cur_pool.clear();
+                seeded_from_source = true;
                 break;
             }
 
             cut_segs.clear();
             next_pool.clear();
             let mut any_changed = false;
-            for &(start, end) in &cur_pool.spans {
-                let poly = &cur_pool.verts[start..end];
-                match clip_polygon_halfspace(
-                    poly,
-                    mid,
-                    inward_n,
-                    plane_eps,
-                    &mut dists_scratch,
-                    &mut out_scratch,
-                    &mut cut_segs,
-                ) {
-                    ClipOutcome::AllIn => {
-                        next_pool.push_slice(poly);
+            if !seeded_from_source {
+                // Clip directly from `source_tris` on the first active plane, skipping an extra copy.
+                seeded_from_source = true;
+                for tri in &source_tris {
+                    match clip_polygon_halfspace(
+                        tri,
+                        mid,
+                        inward_n,
+                        plane_eps,
+                        &mut dists_scratch,
+                        &mut out_scratch,
+                        &mut cut_segs,
+                    ) {
+                        ClipOutcome::AllIn => {
+                            next_pool.push_tri(*tri);
+                        }
+                        ClipOutcome::AllOut => {
+                            any_changed = true;
+                        }
+                        ClipOutcome::Clipped => {
+                            any_changed = true;
+                            next_pool.push_slice(&out_scratch);
+                        }
                     }
-                    ClipOutcome::AllOut => {
-                        any_changed = true;
-                    }
-                    ClipOutcome::Clipped => {
-                        any_changed = true;
-                        next_pool.push_slice(&out_scratch);
+                }
+            } else {
+                for &(start, end) in &cur_pool.spans {
+                    let poly = &cur_pool.verts[start..end];
+                    match clip_polygon_halfspace(
+                        poly,
+                        mid,
+                        inward_n,
+                        plane_eps,
+                        &mut dists_scratch,
+                        &mut out_scratch,
+                        &mut cut_segs,
+                    ) {
+                        ClipOutcome::AllIn => {
+                            next_pool.push_slice(poly);
+                        }
+                        ClipOutcome::AllOut => {
+                            any_changed = true;
+                        }
+                        ClipOutcome::Clipped => {
+                            any_changed = true;
+                            next_pool.push_slice(&out_scratch);
+                        }
                     }
                 }
             }
@@ -3475,6 +3150,12 @@ pub fn build_voronoi_fracture_stage(
                 cell_min = next_min;
                 cell_max = next_max;
                 break_threshold = compute_break_threshold(cell_min, cell_max, site_c);
+            }
+        }
+
+        if !seeded_from_source {
+            for tri in &source_tris {
+                cur_pool.push_tri(*tri);
             }
         }
 

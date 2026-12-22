@@ -24,15 +24,13 @@ fn font_fingerprint(bytes: &[u8]) -> (u64, usize) {
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
     #[inline]
     fn mix_slice(mut h: u64, slice: &[u8]) -> u64 {
-        let mut chunks = slice.chunks_exact(8);
-        for chunk in &mut chunks {
-            let word = u64::from_le_bytes([
-                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-            ]);
+        let (chunks, rem) = slice.as_chunks::<8>();
+        for &chunk in chunks {
+            let word = u64::from_le_bytes(chunk);
             h ^= word;
             h = h.wrapping_mul(FNV_PRIME);
         }
-        for &b in chunks.remainder() {
+        for &b in rem {
             h ^= u64::from(b);
             h = h.wrapping_mul(FNV_PRIME);
         }

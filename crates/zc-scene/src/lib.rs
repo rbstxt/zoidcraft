@@ -45,13 +45,10 @@ pub(crate) mod fxhash {
     impl Hasher for FxHasher {
         #[inline]
         fn write(&mut self, bytes: &[u8]) {
-            let mut chunks = bytes.chunks_exact(8);
-            for chunk in &mut chunks {
-                self.mix(u64::from_ne_bytes([
-                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-                ]));
+            let (chunks, rem) = bytes.as_chunks::<8>();
+            for &chunk in chunks {
+                self.mix(u64::from_ne_bytes(chunk));
             }
-            let rem = chunks.remainder();
             if !rem.is_empty() {
                 let mut tail = [0_u8; 8];
                 tail[..rem.len()].copy_from_slice(rem);

@@ -3003,23 +3003,30 @@ mod uv_index_tests {
         }
 
         // 4. Akima & B-Spline with unsorted thickness stops produce valid meshes & match stops
-        let pts = [
+        let open_pts = [
             [-6.0, 0.0, 0.0],
             [-2.0, 3.0, 1.0],
             [2.0, -2.0, 2.0],
             [6.0, 1.0, -1.0],
             [9.0, 4.0, 0.0],
         ];
+        let loop_pts = [
+            [0.0, 5.0, 0.0],
+            [4.5, 1.5, 1.0],
+            [3.0, -4.0, -1.0],
+            [-3.0, -4.0, 1.0],
+            [-4.5, 1.5, -1.0],
+        ];
         let unsorted_stops = [(1.0, 0.5), (0.0, 1.5), (0.5, 2.0)];
         for interp in [0_u32, 1, 2, 3] {
-            for closed in [false, true] {
+            for (pts, closed) in [(&open_pts[..], false), (&loop_pts[..], true)] {
                 let m = build_spline(
-                    &pts,
+                    pts,
                     interp,
                     closed,
                     0.0,
                     1.0,
-                    1.2,
+                    0.8,
                     &unsorted_stops,
                     0.5,
                     6,

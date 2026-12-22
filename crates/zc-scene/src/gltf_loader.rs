@@ -794,7 +794,7 @@ impl<'a> GltfDocument<'a> {
         let mut out = Vec::with_capacity(s.count);
         if s.stride == 12 {
             let slice = &s.bytes[s.base..s.base + s.count * 12];
-            for (i, chunk) in slice.chunks_exact(12).enumerate() {
+            for (i, chunk) in slice.as_chunks::<12>().0.iter().enumerate() {
                 let x = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                 let y = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
                 let z = f32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
@@ -825,7 +825,7 @@ impl<'a> GltfDocument<'a> {
         match s.component_type {
             COMP_FLOAT if s.stride == 8 => {
                 let slice = &s.bytes[s.base..s.base + s.count * 8];
-                for (i, chunk) in slice.chunks_exact(8).enumerate() {
+                for (i, chunk) in slice.as_chunks::<8>().0.iter().enumerate() {
                     let u = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                     let v = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
                     if !u.is_finite() || !v.is_finite() {
@@ -994,8 +994,10 @@ impl<'a> GltfDocument<'a> {
                 let slice = &s.bytes[s.base..s.base + s.count * 2];
                 out.extend(
                     slice
-                        .chunks_exact(2)
-                        .map(|c| u32::from(u16::from_le_bytes([c[0], c[1]]))),
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&c| u32::from(u16::from_le_bytes(c))),
                 );
             }
             COMP_UNSIGNED_SHORT => {
@@ -1007,8 +1009,10 @@ impl<'a> GltfDocument<'a> {
                 let slice = &s.bytes[s.base..s.base + s.count * 4];
                 out.extend(
                     slice
-                        .chunks_exact(4)
-                        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|&c| u32::from_le_bytes(c)),
                 );
             }
             COMP_UNSIGNED_INT => {
@@ -1519,10 +1523,12 @@ impl<'a> GltfDocument<'a> {
                         if let Some(mesh_idx) = node.get("mesh").and_then(JsonValue::as_usize) {
                             let reused = mesh_ref_counts.get(&mesh_idx).copied().unwrap_or(0) > 1;
                             if reused {
-                                if !mesh_cache.contains_key(&mesh_idx) {
+                                if let std::collections::hash_map::Entry::Vacant(e) =
+                                    mesh_cache.entry(mesh_idx)
+                                {
                                     let built =
                                         self.build_mesh(mesh_idx, total_vertices, total_indices)?;
-                                    mesh_cache.insert(mesh_idx, built);
+                                    e.insert(built);
                                 }
                                 if let Some(cached) = mesh_cache.get(&mesh_idx)
                                     && !cached.vertices.is_empty()
