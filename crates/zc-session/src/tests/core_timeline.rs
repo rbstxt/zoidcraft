@@ -1845,3 +1845,36 @@ fn a_clip_trimmed_by_its_neighbour_moves_its_mask_keys_with_it() {
     let masks = &session.active_sequence().layer_masks[&layer_id];
     assert_eq!(masks[0].path.keyframes[0].frame, 30.0);
 }
+
+#[test]
+fn set_fps_preserves_clip_and_keyframe_times_in_seconds() {
+    let (mut session, _, clip_id) = session_with_clip("scene", 10.0, 60.0);
+    let old_fps = session.document().fps;
+    session
+        .execute(Command::SetKeyframe {
+            target_id: clip_id.clone(),
+            property: "opacity".to_owned(),
+            frame: 15.0,
+            value: json!(0.5),
+            tween: None,
+        })
+        .expect("set opacity key");
+    session
+        .execute(Command::SetFps { fps: old_fps * 2.0 })
+        .expect("double frame rate");
+    let clip = session
+        .document()
+        .video_tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .find(|clip| clip.id == clip_id)
+        .expect("clip after frame-rate change");
+
+    assert_eq!((clip.start, clip.length), (20.0, 120.0));
+    assert!(
+        clip.properties["opacity"]
+            .keyframes
+            .iter()
+            .any(|key| key.frame == 30.0)
+    );
+}

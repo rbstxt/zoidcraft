@@ -260,7 +260,44 @@ impl Session {
                         "fps {fps} out of supported range (0, 240]"
                     )));
                 }
-                self.document.fps = fps.round().clamp(1.0, 240.0);
+                let new_fps = fps.round().clamp(1.0, 240.0);
+                let old_fps = self
+                    .active_sequence()
+                    .exact_fps
+                    .filter(|rate| rate.is_finite() && *rate > 0.0)
+                    .unwrap_or(self.document.fps);
+                let scale = new_fps / old_fps;
+                if (scale - 1.0).abs() > 1e-12 {
+                    self.document.sequence_length *= scale;
+                    for property in self.document.sequence_properties.values_mut() {
+                        property.scale_keyframes(scale);
+                    }
+                    for track in self
+                        .document
+                        .video_tracks
+                        .iter_mut()
+                        .chain(&mut self.document.audio_tracks)
+                    {
+                        for clip in &mut track.clips {
+                            clip.start *= scale;
+                            clip.length *= scale;
+                            clip.cut = clip.cut.map(|frames| frames * scale);
+                            clip.media_length = clip.media_length.map(|frames| frames * scale);
+                            clip.scale_all_keyframes(scale);
+                            self.pending_retimes.insert(clip.id.clone(), (scale, 0.0));
+                        }
+                    }
+                    for key in &mut self.selection.keyframes {
+                        key.frame *= scale;
+                    }
+                    let length = self.document.sequence_length;
+                    self.playback.current_frame =
+                        (self.playback.current_frame * scale).clamp(0.0, (length - 1.0).max(0.0));
+                    for marker in &mut self.active_sequence_mut().markers {
+                        marker.frame *= scale;
+                    }
+                }
+                self.document.fps = new_fps;
                 self.active_sequence_mut().exact_fps = None;
                 self.playback.bump_epoch();
                 Ok(json!({ "fps": self.document.fps }))
