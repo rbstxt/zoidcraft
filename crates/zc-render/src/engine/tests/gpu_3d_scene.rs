@@ -485,10 +485,12 @@ fn gpu_split_letters_draw_where_the_whole_text_did() {
     };
     let whole = render(vec![cam.clone(), text]);
     let split = render(std::iter::once(cam).chain(letters).collect());
-    let lit = |px: &[u8]| px.chunks_exact(4).filter(|p| p[0] > 40).count();
+    let lit = |px: &[u8]| px.as_chunks::<4>().0.iter().filter(|p| p[0] > 40).count();
     let moved = whole
-        .chunks_exact(4)
-        .zip(split.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(split.as_chunks::<4>().0)
         .filter(|(a, b)| (a[0] > 40) != (b[0] > 40))
         .count();
     assert!(lit(&whole) > 100, "expected visible text pixels");

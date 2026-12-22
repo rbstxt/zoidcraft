@@ -10,8 +10,7 @@ use zc_project::Uuid;
 use crate::{
     ClipSnapshot, Session, SessionClip, SessionDocument, SessionError, SessionKeyframe,
     SessionObject3D, SessionProperty, SessionTrack, SessionValueKind, TrackKind,
-    eval_session_property_at, parse_uuid_or_new, prop_f64_static, prop_str_static,
-    regenerate_cloned_layer_ids,
+    eval_session_property_at, parse_uuid_or_new, prop_str_static, regenerate_cloned_layer_ids,
 };
 
 use crate::pz_clipboard::{find_object3d_in_clip, find_video_clip_ref};
