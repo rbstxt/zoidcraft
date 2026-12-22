@@ -1,5 +1,14 @@
 use super::*;
 
+/// Evaluated Text+ Character Material group and the letters it holds.
+struct CharacterMaterial {
+    letters: Vec<usize>,
+    material: EvaluatedMaterial,
+    slots: HashMap<u32, EvaluatedMaterial>,
+    /// The bevel takes the front face's material.
+    bevel_front: bool,
+}
+
 impl ProjectRenderEngine {
     // -----------------------------------------------------------------------
     // 3D Scene Evaluation & Rendering
@@ -1494,12 +1503,7 @@ impl ProjectRenderEngine {
                                         .collect();
 
                                 // Pre-evaluate Character Material overrides from `zoidium:text-plus/character-material` groups.
-                                let mut tp_char_mats: Vec<(
-                                    Vec<usize>,
-                                    EvaluatedMaterial,
-                                    HashMap<u32, EvaluatedMaterial>,
-                                    bool,
-                                )> = Vec::new();
+                                let mut tp_char_mats: Vec<CharacterMaterial> = Vec::new();
                                 for &(g_idx, g_kind) in &text_plus_groups {
                                     if g_kind == TextPlus3DGroupKind::CharacterMaterial {
                                         let g_obj = eval_graph.nodes[g_idx].obj;
@@ -1531,7 +1535,12 @@ impl ProjectRenderEngine {
                                             self.evaluate_object_slot_materials(g_obj, &g_env);
                                         let bevel_front =
                                             eval_obj_i32(g_obj, &["bevelMaterial"], 0, &g_env) != 1;
-                                        tp_char_mats.push((sel, gm, gsm, bevel_front));
+                                        tp_char_mats.push(CharacterMaterial {
+                                            letters: sel,
+                                            material: gm,
+                                            slots: gsm,
+                                            bevel_front,
+                                        });
                                     }
                                 }
 
@@ -1592,8 +1601,9 @@ impl ProjectRenderEngine {
                                     // Resolve per-character material override (`character-material` group).
                                     let mut ch_mat = mat_eval.clone();
                                     let mut ch_slot_mats = slot_mats.clone();
-                                    for (sel, gm, gsm, _) in &tp_char_mats {
-                                        if sel.contains(&ch.index) {
+                                    for group in &tp_char_mats {
+                                        if group.letters.contains(&ch.index) {
+                                            let gm = &group.material;
                                             if gm.albedo.is_some()
                                                 || gm.matcap.is_some()
                                                 || gm.custom_shader_key.is_some()
@@ -1602,7 +1612,7 @@ impl ProjectRenderEngine {
                                             {
                                                 ch_mat = gm.clone();
                                             }
-                                            for (slot_k, slot_m) in gsm {
+                                            for (slot_k, slot_m) in &group.slots {
                                                 ch_slot_mats.insert(*slot_k, slot_m.clone());
                                             }
                                         }
@@ -1623,8 +1633,8 @@ impl ProjectRenderEngine {
                                         && tp_char_mats
                                             .iter()
                                             .rev()
-                                            .find(|m| m.0.contains(&ch.index))
-                                            .is_some_and(|m| m.3);
+                                            .find(|m| m.letters.contains(&ch.index))
+                                            .is_some_and(|m| m.bevel_front);
                                     let glyph = || {
                                         let mut mesh = ch.mesh.clone();
                                         if bevel_front {
