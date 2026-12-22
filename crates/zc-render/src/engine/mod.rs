@@ -347,7 +347,9 @@ struct CachedGifAnimation {
 
 struct CachedApngTiming {
     content_hash: u64,
-    timing: crate::apng::ApngTiming,
+    /// `None` is a negative probe result for a static or malformed PNG. Caching it avoids
+    /// rereading and reparsing ordinary still-image assets on every rendered frame.
+    timing: Option<Arc<crate::apng::ApngTiming>>,
     last_used: u64,
 }
 

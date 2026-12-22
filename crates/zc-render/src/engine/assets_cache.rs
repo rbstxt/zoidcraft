@@ -404,7 +404,8 @@ impl ProjectRenderEngine {
         if needs_parse {
             let bytes_cow = load_asset_bytes(record)?;
             let timing =
-                crate::apng::parse_apng_timing(bytes_cow.as_ref(), crate::apng::MAX_APNG_FRAMES)?;
+                crate::apng::parse_apng_timing(bytes_cow.as_ref(), crate::apng::MAX_APNG_FRAMES)
+                    .map(Arc::new);
             while self.apng_timing_cache.len() >= MAX_CACHED_GIFS {
                 let Some(oldest) = self
                     .apng_timing_cache
@@ -436,7 +437,10 @@ impl ProjectRenderEngine {
         let entry = self.apng_timing_cache.get_mut(asset_id)?;
         self.cache_tick = self.cache_tick.wrapping_add(1);
         entry.last_used = self.cache_tick;
-        Some(crate::apng::apng_frame_index_at(&entry.timing, time_secs))
+        Some(crate::apng::apng_frame_index_at(
+            entry.timing.as_ref()?,
+            time_secs,
+        ))
     }
 
     fn insert_apng_composition(
@@ -484,7 +488,7 @@ impl ProjectRenderEngine {
         frame_idx: usize,
     ) -> Option<(u32, u32, Vec<u8>)> {
         let record = project.assets.get(asset_id)?;
-        let timing = self.apng_timing_cache.get(asset_id)?.timing.clone();
+        let timing = self.apng_timing_cache.get(asset_id)?.timing.clone()?;
         let bytes_cow = load_asset_bytes(record)?;
         let prior_state = self.apng_composition_cache.remove(asset_id).map(|entry| {
             self.apng_composition_cache_bytes = self
@@ -521,7 +525,8 @@ impl ProjectRenderEngine {
         let frame_idx = self.apng_frame_index_at(asset_id, time_secs)?;
         let (width, height) = {
             let entry = self.apng_timing_cache.get(asset_id)?;
-            (entry.timing.width, entry.timing.height)
+            let timing = entry.timing.as_ref()?;
+            (timing.width, timing.height)
         };
 
         let key = TextureCacheKey {
