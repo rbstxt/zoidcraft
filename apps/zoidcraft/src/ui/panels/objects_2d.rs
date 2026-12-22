@@ -1566,6 +1566,7 @@ fn show_shape_plus_objects_tab(
                                     local_frame,
                                     clip_start,
                                     easing_plus_enabled,
+                                    state.prop_columns,
                                     viewport_rect,
                                     theme,
                                     &mut shape_tx_tracker,
@@ -2965,6 +2966,8 @@ fn show_sp_number_row(
     let expr_key = (sel_id.to_owned(), key.to_owned());
     let expr_open = expr_open_set.contains(&expr_key);
 
+    let mut sw_ev = super::super::controls::StopwatchEvent::default();
+    let mut fx_clicked = false;
     cm3_property_row(
         ui,
         label,
@@ -2972,14 +2975,7 @@ fn show_sp_number_row(
         0,
         theme,
         |ui| {
-            let sw = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
-            if sw.toggled {
-                sp_prop_toggle_animated(prop_val, local_frame, json!(stored), 1);
-                dirty = true;
-            }
-            if sw.alt_expression && !expr_open_set.remove(&expr_key) {
-                expr_open_set.insert(expr_key.clone());
-            }
+            sw_ev = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
         },
         |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -3001,14 +2997,19 @@ fn show_sp_number_row(
                     sp_prop_set_value(prop_val, local_frame, json!(next_stored), 1);
                     dirty = true;
                 }
-                if show_sp_fx_button(ui, has_expr, expr_open, theme)
-                    && !expr_open_set.remove(&expr_key)
-                {
-                    expr_open_set.insert(expr_key.clone());
+                if show_sp_fx_button(ui, has_expr, expr_open, theme) {
+                    fx_clicked = true;
                 }
             });
         },
     );
+    if sw_ev.toggled {
+        sp_prop_toggle_animated(prop_val, local_frame, json!(stored), 1);
+        dirty = true;
+    }
+    if (sw_ev.alt_expression || fx_clicked) && !expr_open_set.remove(&expr_key) {
+        expr_open_set.insert(expr_key.clone());
+    }
 
     let cur_stored = sp_eval_f64(Some(prop_val), local_frame, stored);
     if show_sp_kf_and_expr_subrows(
@@ -3059,6 +3060,8 @@ fn show_sp_vec2_row(
     let expr_open = expr_open_set.contains(&expr_key);
     let speed = if key == "scale" { 0.02 } else { 1.0 };
 
+    let mut sw_ev = super::super::controls::StopwatchEvent::default();
+    let mut fx_clicked = false;
     cm3_property_row(
         ui,
         label,
@@ -3066,14 +3069,7 @@ fn show_sp_vec2_row(
         0,
         theme,
         |ui| {
-            let sw = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
-            if sw.toggled {
-                sp_prop_toggle_animated(prop_val, local_frame, json!([cur[0], cur[1]]), 1);
-                dirty = true;
-            }
-            if sw.alt_expression && !expr_open_set.remove(&expr_key) {
-                expr_open_set.insert(expr_key.clone());
-            }
+            sw_ev = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
         },
         |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -3086,14 +3082,19 @@ fn show_sp_vec2_row(
                     sp_prop_set_value(prop_val, local_frame, json!([x, y]), 1);
                     dirty = true;
                 }
-                if show_sp_fx_button(ui, has_expr, expr_open, theme)
-                    && !expr_open_set.remove(&expr_key)
-                {
-                    expr_open_set.insert(expr_key.clone());
+                if show_sp_fx_button(ui, has_expr, expr_open, theme) {
+                    fx_clicked = true;
                 }
             });
         },
     );
+    if sw_ev.toggled {
+        sp_prop_toggle_animated(prop_val, local_frame, json!([cur[0], cur[1]]), 1);
+        dirty = true;
+    }
+    if (sw_ev.alt_expression || fx_clicked) && !expr_open_set.remove(&expr_key) {
+        expr_open_set.insert(expr_key.clone());
+    }
 
     let cur_now = sp_eval_vec2(Some(prop_val), local_frame, [x, y]);
     if show_sp_kf_and_expr_subrows(
@@ -3142,6 +3143,8 @@ fn show_sp_rgb_row(
     let expr_key = (sel_id.to_owned(), key.to_owned());
     let expr_open = expr_open_set.contains(&expr_key);
 
+    let mut sw_ev = super::super::controls::StopwatchEvent::default();
+    let mut fx_clicked = false;
     cm3_property_row(
         ui,
         label,
@@ -3149,14 +3152,7 @@ fn show_sp_rgb_row(
         0,
         theme,
         |ui| {
-            let sw = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
-            if sw.toggled {
-                sp_prop_toggle_animated(prop_val, local_frame, json!([cur[0], cur[1], cur[2]]), 1);
-                dirty = true;
-            }
-            if sw.alt_expression && !expr_open_set.remove(&expr_key) {
-                expr_open_set.insert(expr_key.clone());
-            }
+            sw_ev = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
         },
         |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -3171,14 +3167,19 @@ fn show_sp_rgb_row(
                     );
                     dirty = true;
                 }
-                if show_sp_fx_button(ui, has_expr, expr_open, theme)
-                    && !expr_open_set.remove(&expr_key)
-                {
-                    expr_open_set.insert(expr_key.clone());
+                if show_sp_fx_button(ui, has_expr, expr_open, theme) {
+                    fx_clicked = true;
                 }
             });
         },
     );
+    if sw_ev.toggled {
+        sp_prop_toggle_animated(prop_val, local_frame, json!([cur[0], cur[1], cur[2]]), 1);
+        dirty = true;
+    }
+    if (sw_ev.alt_expression || fx_clicked) && !expr_open_set.remove(&expr_key) {
+        expr_open_set.insert(expr_key.clone());
+    }
 
     let cur_now = sp_eval_rgb(Some(prop_val), local_frame, cur);
     if show_sp_kf_and_expr_subrows(
@@ -3227,6 +3228,8 @@ fn show_sp_path_row(
     let expr_open = expr_open_set.contains(&expr_key);
     let kf_count = sp_prop_keyframe_frames(prop_val).len();
 
+    let mut sw_ev = super::super::controls::StopwatchEvent::default();
+    let mut fx_clicked = false;
     cm3_property_row(
         ui,
         "Path",
@@ -3234,14 +3237,7 @@ fn show_sp_path_row(
         0,
         theme,
         |ui| {
-            let sw = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
-            if sw.toggled {
-                sp_prop_toggle_animated(prop_val, local_frame, current_val.clone(), 1);
-                dirty = true;
-            }
-            if sw.alt_expression && !expr_open_set.remove(&expr_key) {
-                expr_open_set.insert(expr_key.clone());
-            }
+            sw_ev = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
         },
         |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -3264,14 +3260,19 @@ fn show_sp_path_row(
                         .color(theme.value()),
                 );
                 ui.checkbox(closed, "Closed");
-                if show_sp_fx_button(ui, has_expr, expr_open, theme)
-                    && !expr_open_set.remove(&expr_key)
-                {
-                    expr_open_set.insert(expr_key.clone());
+                if show_sp_fx_button(ui, has_expr, expr_open, theme) {
+                    fx_clicked = true;
                 }
             });
         },
     );
+    if sw_ev.toggled {
+        sp_prop_toggle_animated(prop_val, local_frame, current_val.clone(), 1);
+        dirty = true;
+    }
+    if (sw_ev.alt_expression || fx_clicked) && !expr_open_set.remove(&expr_key) {
+        expr_open_set.insert(expr_key.clone());
+    }
 
     if show_sp_kf_and_expr_subrows(
         ui,
@@ -3318,6 +3319,8 @@ fn show_sp_gradient_stops_editor(
     let expr_key = (sel_id.to_owned(), key.to_owned());
     let expr_open = expr_open_set.contains(&expr_key);
 
+    let mut sw_ev = super::super::controls::StopwatchEvent::default();
+    let mut fx_clicked = false;
     cm3_property_row(
         ui,
         label,
@@ -3325,22 +3328,21 @@ fn show_sp_gradient_stops_editor(
         0,
         theme,
         |ui| {
-            let sw = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
-            if sw.toggled {
-                sp_prop_toggle_animated(prop_val, local_frame, sp_stops_to_json(&stops), 0);
-                dirty = true;
-            }
-            if sw.alt_expression && !expr_open_set.remove(&expr_key) {
-                expr_open_set.insert(expr_key.clone());
-            }
+            sw_ev = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
         },
         |ui| {
-            if show_sp_fx_button(ui, has_expr, expr_open, theme) && !expr_open_set.remove(&expr_key)
-            {
-                expr_open_set.insert(expr_key.clone());
+            if show_sp_fx_button(ui, has_expr, expr_open, theme) {
+                fx_clicked = true;
             }
         },
     );
+    if sw_ev.toggled {
+        sp_prop_toggle_animated(prop_val, local_frame, sp_stops_to_json(&stops), 0);
+        dirty = true;
+    }
+    if (sw_ev.alt_expression || fx_clicked) && !expr_open_set.remove(&expr_key) {
+        expr_open_set.insert(expr_key.clone());
+    }
 
     // Live gradient preview bar + stop position markers
     let bar_w = (ui.available_width() - 4.0).max(24.0);
@@ -3575,6 +3577,7 @@ fn show_sp_stroke_dashes_section(
     local_frame: f64,
     clip_start: f64,
     easing_plus_enabled: bool,
+    col_state: PropertyColumnState,
     viewport_rect: Rect,
     theme: &Cm3Theme,
     tx_tracker: &mut WidgetTxTracker,
@@ -3683,6 +3686,7 @@ fn show_sp_stroke_dashes_section(
         local_frame,
         clip_start,
         easing_plus_enabled,
+        col_state,
         viewport_rect,
         theme,
         tx_tracker,
@@ -5421,6 +5425,7 @@ fn show_tp2d_number_row(
         local_frame,
         clip_start,
         easing_plus_enabled,
+        PropertyColumnState::default(),
         viewport_rect,
         theme,
         tx_tracker,

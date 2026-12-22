@@ -2406,6 +2406,10 @@ pub(super) fn show_session_text_prop_ex(
     let mut commit = false;
     let mut cancel = false;
 
+    let should_focus_text =
+        prop_key == "text" && state.pending_focus_text_clip_id.as_deref() == Some(target_id);
+    let mut focused_text_now = false;
+
     panel_property_row(
         ui,
         label,
@@ -2458,8 +2462,7 @@ pub(super) fn show_session_text_prop_ex(
                 })
                 .inner;
 
-            if prop_key == "text" && state.pending_focus_text_clip_id.as_deref() == Some(target_id)
-            {
+            if should_focus_text {
                 resp.request_focus();
                 let mut te_state =
                     egui::text_edit::TextEditState::load(ui.ctx(), edit_id).unwrap_or_default();
@@ -2473,7 +2476,7 @@ pub(super) fn show_session_text_prop_ex(
                 te_state.store(ui.ctx(), edit_id);
                 edit_st.editing = true;
                 edit_st.initial = current.clone();
-                state.pending_focus_text_clip_id = None;
+                focused_text_now = true;
             }
             if resp.gained_focus() {
                 gained_focus = true;
@@ -2498,6 +2501,10 @@ pub(super) fn show_session_text_prop_ex(
             }
         },
     );
+
+    if focused_text_now {
+        state.pending_focus_text_clip_id = None;
+    }
 
     if gained_focus && !cancel {
         close_existing_tx_before_start(session, state);

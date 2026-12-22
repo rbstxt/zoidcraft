@@ -1257,17 +1257,18 @@ pub(crate) fn paint_and_interact_tracks(
 
             if clip_double_clicked
                 && kind == TrackKind::Video
-                && let Some(full_clip) = session
+                && let Some(text_kind) = session
                     .document()
                     .video_tracks
                     .iter()
                     .find(|t| t.id == track.id)
                     .and_then(|t| t.clips.iter().find(|c| c.id == clip.id))
-                && matches!(full_clip.kind.as_str(), "text" | "text_2d")
+                    .filter(|c| matches!(c.kind.as_str(), "text" | "text_2d"))
+                    .map(|c| c.kind.clone())
             {
                 let _ = session
                     .selection
-                    .select_clip(&clip.id, Some(&full_clip.kind), false);
+                    .select_clip(&clip.id, Some(&text_kind), false);
                 state.clip_selection_anchor = Some(clip.id.clone());
                 action.edit_text_clip_id = Some(clip.id.clone());
                 return;

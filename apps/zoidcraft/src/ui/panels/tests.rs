@@ -2756,7 +2756,9 @@ fn shape_plus_inspector_wraps_header_and_fits_panel_at_800_and_1280() {
 #[test]
 fn object_picker_marks_particles_plugin_and_fits_panel() {
     let mut session = Session::new();
-    let _ = session.plugins.disable("particles-plus");
+    let _ = session
+        .plugins
+        .disable("particles-plus", &std::collections::BTreeSet::new());
     let mut state = PanelsState::default();
     state.add_object_open = true;
 

@@ -648,7 +648,7 @@ pub struct PanelsState {
     pub(super) inspector_tx_has_edits: bool,
     pub(super) inspector_tx_owner_seen: bool,
     pub(super) active_kf_prop: Option<ActiveKeyframeProp>,
-    pub(super) pending_focus_text_clip_id: Option<String>,
+    pub pending_focus_text_clip_id: Option<String>,
     pub(super) picker_open_seq: u64,
     pub(super) font_picker_search: String,
     pub(super) shader_editor_just_opened: bool,
