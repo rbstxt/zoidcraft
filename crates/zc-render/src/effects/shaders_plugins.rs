@@ -1544,9 +1544,9 @@ fn tr_connection_cov(
     } else {
         // Spline: Kochanek-Bartels through duplicated endpoints.
         let chord = b - a;
-        let common = (1.0 - tension) * (1.0 - continuity) * 0.5;
-        let m1 = chord * (common * (1.0 - bias));
-        let m2 = chord * (common * (1.0 + bias));
+        let gain = (1.0 - tension) * (1.0 - continuity) * 0.5;
+        let m1 = chord * (gain * (1.0 - bias));
+        let m2 = chord * (gain * (1.0 + bias));
         pts[0] = a;
         for (var i: i32 = 1; i <= 28; i = i + 1) {
             let t = f32(i) / 28.0;

@@ -153,6 +153,15 @@ impl ViewportGpuPresenter {
         self.shown.as_ref().map(|shown| shown.frame)
     }
 
+    /// Whether the viewport shows exactly the picture last asked for.
+    #[cfg(test)]
+    pub(crate) fn is_up_to_date(&self) -> bool {
+        self.target.is_some_and(|target| {
+            let wanted = self.key(target.focus.frame, target.size);
+            self.shown.as_ref().is_some_and(|shown| shown.key == wanted)
+        })
+    }
+
     pub(crate) fn preview_cache_used_bytes(&self) -> u64 {
         self.cache.used_bytes() as u64
     }

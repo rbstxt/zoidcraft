@@ -18,6 +18,7 @@ const TOUR_WIDTH: u32 = 1280;
 const TOUR_HEIGHT: u32 = 748;
 const WIDE_WIDTH: u32 = 1920;
 const WIDE_HEIGHT: u32 = 1080;
+const PREVIEW_WAIT: Duration = Duration::from_secs(60);
 const LIGHT_THEME_ID: &str = "user:ui-tour-light";
 
 fn tour_output_dir() -> PathBuf {
@@ -124,10 +125,10 @@ impl UiTourHarness {
         let ctx = egui::Context::default();
         install_cm3_fonts(&ctx);
         let mut app = make_headless_app_for_test();
-        app.renderer = Some(
-            ViewportGpuPresenter::from_eframe(render_state.clone())
-                .map_err(|err| format!("failed to initialize viewport presenter: {err}"))?,
-        );
+        app.renderer = Some(ViewportGpuPresenter::from_eframe(
+            render_state.clone(),
+            &ctx,
+        ));
         Ok(Self {
             app,
             ctx,
@@ -246,10 +247,31 @@ impl UiTourHarness {
         Ok(())
     }
 
+    /// The viewport picture is rendered on another thread; keeps the UI running until it is shown.
+    fn wait_for_preview(&mut self, name: &str) -> Result<(), String> {
+        let deadline = Instant::now() + PREVIEW_WAIT;
+        while self.app.viewport_needs_update()
+            || !self
+                .app
+                .renderer
+                .as_ref()
+                .is_some_and(ViewportGpuPresenter::is_up_to_date)
+        {
+            if Instant::now() > deadline {
+                return Err(format!("the viewport did not finish rendering for {name}"));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            self.render_frame(Vec::new())?;
+        }
+        // One more pass, so that the interface has drawn the picture it was just given.
+        self.render_frame(Vec::new())
+    }
+
     fn capture(&mut self, name: &str, settle_frames: usize) -> Result<(), String> {
         for _ in 0..settle_frames.max(1) {
             self.render_frame(Vec::new())?;
         }
+        self.wait_for_preview(name)?;
         let mut pixels = Vec::new();
         readback_rgba8_with_staging(&self.gpu, &self.target, &mut self.staging, &mut pixels)
             .map_err(|err| format!("failed to read back {name}: {err}"))?;
@@ -423,8 +445,6 @@ fn install_tour_project(app: &mut ZoidCraftApp) -> TourIds {
     app.last_audio_fps = fps;
     app.last_audio_seq_len = seq_len;
     app.last_audio_frame = app.session.playback.current_frame;
-    app.cached_project_hash_rev = None;
-    app.cached_scene_hash = None;
     app.force_single_render = true;
     sync_export_settings_from_session(&app.session, &mut app.workspace.panels.export_settings);
     TourIds {
