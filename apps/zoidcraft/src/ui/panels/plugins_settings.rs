@@ -831,59 +831,30 @@ pub(super) fn show_plugins_tab(
                     bottom: 6,
                 })
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        #[cfg(not(target_arch = "wasm32"))]
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+                        if cm3_prop_button(
+                            ui,
+                            "Import Effect Pack...",
+                            ButtonVariant::Primary,
+                            false,
+                            theme,
+                        )
+                        .on_hover_text(
+                            "Import a shader effect pack .zip archive (or drag and drop it onto the editor)",
+                        )
+                        .clicked()
                         {
-                            let import_w = ((ui.available_width() - 6.0) * 0.62).max(110.0);
-                            let folder_w = (ui.available_width() - import_w - 6.0).max(60.0);
-                            ui.allocate_ui(Vec2::new(import_w, 24.0), |ui| {
-                                if cm3_prop_button(
-                                    ui,
-                                    "Import Effect Pack...",
-                                    ButtonVariant::Primary,
-                                    true,
-                                    theme,
-                                )
-                                .on_hover_text(
-                                    "Import a shader effect pack .zip archive (or drag and drop a pack folder or .zip)",
-                                )
-                                .clicked()
-                                {
-                                    actions.push(PanelAction::ImportEffectPackZip);
-                                }
-                            });
-                            ui.allocate_ui(Vec2::new(folder_w, 24.0), |ui| {
-                                if cm3_prop_button(
-                                    ui,
-                                    "Folder...",
-                                    ButtonVariant::Normal,
-                                    true,
-                                    theme,
-                                )
-                                .on_hover_text(
-                                    "Import an unzipped shader effect pack folder containing manifest.json",
-                                )
-                                .clicked()
-                                {
-                                    actions.push(PanelAction::ImportEffectPackFolder);
-                                }
-                            });
+                            actions.push(PanelAction::ImportEffectPackZip);
                         }
-                        #[cfg(target_arch = "wasm32")]
-                        {
-                            if cm3_prop_button(
-                                ui,
-                                "Import Effect Pack...",
-                                ButtonVariant::Primary,
-                                true,
-                                theme,
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if cm3_prop_button(ui, "Folder...", ButtonVariant::Normal, false, theme)
+                            .on_hover_text(
+                                "Import an unzipped shader effect pack folder containing manifest.json",
                             )
-                            .on_hover_text("Import a shader effect pack .zip archive")
                             .clicked()
-                            {
-                                actions.push(PanelAction::ImportEffectPackZip);
-                            }
+                        {
+                            actions.push(PanelAction::ImportEffectPackFolder);
                         }
                     });
                 });
@@ -1335,8 +1306,8 @@ pub(super) fn show_plugins_tab(
                                 })
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
                                         if cm3_prop_button(
                                             ui,
                                             "Re-import...",
@@ -3056,8 +3027,8 @@ pub(super) fn show_settings_tab(
                     )
                     .wrap(),
                 );
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(6.0);
                     if cm3_prop_button(
                         ui,
                         "Import Effect Pack...",
