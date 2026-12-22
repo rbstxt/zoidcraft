@@ -208,6 +208,10 @@ fn gpu_tracery_detection_is_deterministic_across_frame_order_and_repeat_render()
     tracery_params.insert("blurStrength".into(), PropertyTrack::number(0.0));
     tracery_params.insert("keyColor".into(), PropertyTrack::color([1.0, 1.0, 1.0]));
     tracery_params.insert("boxColor".into(), PropertyTrack::color([1.0, 0.0, 0.0]));
+    tracery_params.insert(
+        "point1Enable".into(),
+        PropertyTrack::constant(PropertyValue::Bool(false)),
+    );
 
     let mut project = Project::new_cm3_default();
     project.sequence.fps = 30;
