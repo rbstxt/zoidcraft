@@ -2150,23 +2150,27 @@ fn gpu_sphere_shadow_bias_prevents_self_shadowing_acne_at_zero_light_bias() {
         .expect("render unshadowed sphere");
     let px_ref = readback_rgba8(&ctx, &color);
 
-    renderer
-        .render(
-            &ctx,
-            &color,
-            &depth,
-            &Scene3DPassInput {
-                camera: cam,
-                lights: &light,
-                meshes: &draw_recv,
-                particles: &[],
-                compat_mode: CompatMode::Current,
-                editing_camera: false,
-                selection_aabb: None,
-            },
-        )
-        .expect("render self-shadowed sphere");
-    let px_sh = readback_rgba8(&ctx, &color);
+    // The shadow map kept from the first frame, and the first frame of a new renderer.
+    let mut fresh_renderer = Scene3DRenderer::new(&ctx).expect("scene3d renderer");
+    let [px_kept, px_first] = [&mut renderer, &mut fresh_renderer].map(|renderer| {
+        renderer
+            .render(
+                &ctx,
+                &color,
+                &depth,
+                &Scene3DPassInput {
+                    camera: cam,
+                    lights: &light,
+                    meshes: &draw_recv,
+                    particles: &[],
+                    compat_mode: CompatMode::Current,
+                    editing_camera: false,
+                    selection_aabb: None,
+                },
+            )
+            .expect("render self-shadowed sphere");
+        readback_rgba8(&ctx, &color)
+    });
 
     // On the lit front cap of a convex sphere, self-shadowing must NOT darken pixels into acne!
     let mut max_drop = 0i32;
@@ -2176,8 +2180,8 @@ fn gpu_sphere_shadow_bias_prevents_self_shadowing_acne_at_zero_light_bias() {
             let idx = (y * 64 + x) * 4;
             if px_ref[idx] > 100 {
                 bright_count += 1;
-                let drop = i32::from(px_ref[idx]) - i32::from(px_sh[idx]);
-                max_drop = max_drop.max(drop);
+                let darkest = px_kept[idx].min(px_first[idx]);
+                max_drop = max_drop.max(i32::from(px_ref[idx]) - i32::from(darkest));
             }
         }
     }
