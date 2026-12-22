@@ -1183,7 +1183,8 @@ impl Session {
         })
     }
 
-    /// Copies one path: a mask with its settings, or a Shape+ path with its group transforms applied.
+    /// Copies one path. A private matrix records where its vertices were in the composition,
+    /// while the path itself stays in its own editable coordinates.
     pub fn copy_path_json(
         &self,
         clip_id: Uuid,
@@ -1191,6 +1192,10 @@ impl Session {
     ) -> Result<String, SessionError> {
         let missing = || SessionError::NotFound("path".to_owned());
         let clip = self.project_clip(clip_id).ok_or_else(missing)?;
+        let to_comp = self
+            .path_to_composition(clip_id, target)
+            .ok_or_else(missing)?;
+        let matrix = json!(to_comp);
         if let PathTarget::LayerMask { mask_id } = target {
             let mask = self
                 .active_sequence()
@@ -1198,23 +1203,23 @@ impl Session {
                 .get(&clip.layer.id)
                 .and_then(|masks| masks.iter().find(|m| m.id == *mask_id))
                 .ok_or_else(missing)?;
-            return Ok(zc_project::serialize_pz_masks_json(std::slice::from_ref(
-                mask,
-            )));
+            let text = zc_project::serialize_pz_masks_json(std::slice::from_ref(mask));
+            let mut json: Value = serde_json::from_str(&text)
+                .map_err(|e| SessionError::InvalidOperation(e.to_string()))?;
+            json["zoidcraftPathToComp"] = matrix;
+            return Ok(json.to_string());
         }
-        let doc_clip = self.document_clip(clip_id).ok_or_else(missing)?;
-        let frame = self.playback.current_frame - doc_clip.start;
-        let mut path = self.editable_path(clip_id, target).ok_or_else(missing)?;
-        let to_layer = mat_inv(layer_matrix(doc_clip, frame))
-            .and_then(|inv| Some(mat_mul(inv, self.path_to_composition(clip_id, target)?)))
-            .ok_or_else(|| refuse("The layer is scaled to zero"))?;
-        path.transform(to_layer)?;
+        let path = self.editable_path(clip_id, target).ok_or_else(missing)?;
         let mut item = json!({
             "id": "s1", "kind": "path", "properties": { "name": path.name, "enabled": 1 }
         });
         path.write_shape_item(&mut item);
         Ok(json!({
-            "schemaVersion": 1, "renderVersion": 1, "nextId": 2, "contents": [item]
+            "schemaVersion": 1,
+            "renderVersion": 1,
+            "nextId": 2,
+            "contents": [item],
+            "zoidcraftPathToComp": matrix,
         })
         .to_string())
     }
@@ -1236,33 +1241,32 @@ impl Session {
         let mask_to_layer = self.mask_to_layer();
         self.as_one_step("Paste Path", |s| {
             let mut added = Vec::with_capacity(copied.len());
+            let frame = s
+                .document_clip(clip_id)
+                .map(|clip| s.playback.current_frame - clip.start)
+                .unwrap_or(0.0);
+            let dest_layer = s
+                .document_clip(clip_id)
+                .map(|clip| layer_matrix(clip, frame))
+                .unwrap_or(MAT_IDENTITY);
+            let dest_reference = if onto_shape {
+                dest_layer
+            } else {
+                mat_mul(dest_layer, mask_to_layer)
+            };
+            let from_dest = mat_inv(dest_reference)
+                .ok_or_else(|| refuse("The target layer is scaled to zero"))?;
             for source in copied {
-                added.push(match source {
-                    CopiedPath::Mask(mut mask) if !onto_shape => {
-                        mask.locked = false;
-                        let out = s.execute(Command::AddLayerMask {
-                            clip_id,
-                            mask: *mask,
-                        })?;
-                        PathTarget::LayerMask {
-                            mask_id: out["mask_id"].as_str().unwrap_or_default().to_owned(),
-                        }
-                    }
-                    CopiedPath::Mask(mask) => {
-                        let mut path = EditablePath::from_mask(&mask);
-                        path.locked = false;
-                        path.transform(mask_to_layer)?;
-                        s.add_path(clip_id, &path, true)?
-                    }
-                    CopiedPath::Shape(mut path) => {
-                        if !onto_shape {
-                            // The mirror-and-shift between both spaces is its own inverse in y.
-                            let inverse = mat_inv(mask_to_layer).unwrap_or(MAT_IDENTITY);
-                            path.transform(inverse)?;
-                        }
-                        s.add_path(clip_id, &path, true)?
-                    }
-                });
+                let (mut path, source_to_comp) = match source {
+                    CopiedPath::Mask(mask, matrix) => (
+                        EditablePath::from_mask(&mask),
+                        matrix.unwrap_or(mask_to_layer),
+                    ),
+                    CopiedPath::Shape(path, matrix) => (path, matrix.unwrap_or(MAT_IDENTITY)),
+                };
+                path.locked = false;
+                path.transform(mat_mul(from_dest, source_to_comp))?;
+                added.push(s.add_path(clip_id, &path, true)?);
             }
             Ok(Some(added))
         })
@@ -1270,13 +1274,26 @@ impl Session {
 }
 
 enum CopiedPath {
-    Mask(Box<LayerMask>),
-    Shape(EditablePath),
+    Mask(Box<LayerMask>, Option<Mat2D>),
+    Shape(EditablePath, Option<Mat2D>),
+}
+
+fn copied_matrix(json: &Value) -> Option<Mat2D> {
+    let arr = json.get("zoidcraftPathToComp")?.as_array()?;
+    if arr.len() != 6 {
+        return None;
+    }
+    let mut out = MAT_IDENTITY;
+    for (i, v) in arr.iter().enumerate() {
+        out[i] = v.as_f64().filter(|n| n.is_finite())?;
+    }
+    Some(out)
 }
 
 fn parse_copied_paths(text: &str) -> Option<Vec<CopiedPath>> {
     use zc_project::{PzClipboardHint, PzClipboardPayload};
     let json: Value = serde_json::from_str(text.trim()).ok()?;
+    let matrix = copied_matrix(&json);
     let is_path = |v: &Value| {
         v.get("kind").and_then(Value::as_str) == Some("path")
             && v.get("properties").and_then(|p| p.get("path")).is_some()
@@ -1285,7 +1302,7 @@ fn parse_copied_paths(text: &str) -> Option<Vec<CopiedPath>> {
         return (!items.is_empty() && items.iter().all(is_path)).then(|| {
             items
                 .iter()
-                .map(|i| CopiedPath::Shape(EditablePath::from_shape_item(i)))
+                .map(|i| CopiedPath::Shape(EditablePath::from_shape_item(i), matrix))
                 .collect()
         });
     }
@@ -1304,7 +1321,7 @@ fn parse_copied_paths(text: &str) -> Option<Vec<CopiedPath>> {
         PzClipboardPayload::LayerMasks(masks) => Some(
             masks
                 .into_iter()
-                .map(|m| CopiedPath::Mask(Box::new(m)))
+                .map(|m| CopiedPath::Mask(Box::new(m), matrix))
                 .collect(),
         ),
         _ => None,
