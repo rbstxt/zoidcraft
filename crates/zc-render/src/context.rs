@@ -5,6 +5,8 @@ use thiserror::Error;
 #[cfg(not(target_arch = "wasm32"))]
 use tracing::{debug, warn};
 
+use crate::commands::CommandBatch;
+
 /// Default pooled GPU render-target memory budget (256 MiB per Spec 04 §5.1).
 pub const DEFAULT_TARGET_POOL_MAX_BYTES: usize = 256 * 1024 * 1024;
 
@@ -137,6 +139,7 @@ pub(crate) fn pop_validation_error(scope: wgpu::ErrorScopeGuard) -> Option<wgpu:
 pub struct GpuContext {
     pub device: Arc<wgpu::Device>,
     pub queue: Arc<wgpu::Queue>,
+    pub(crate) batch: Arc<CommandBatch>,
 }
 
 impl GpuContext {
@@ -206,16 +209,17 @@ impl GpuContext {
             .await
             .map_err(|e| RenderError::RequestDevice(e.to_string()))?;
 
-        Ok(Self {
-            device: Arc::new(device),
-            queue: Arc::new(queue),
-        })
+        Ok(Self::from_shared(Arc::new(device), Arc::new(queue)))
     }
 
     /// Wraps an externally managed `wgpu::Device` and `wgpu::Queue` for
     /// zero-copy rendering inside a desktop UI host.
     pub fn from_shared(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>) -> Self {
-        Self { device, queue }
+        Self {
+            device,
+            queue,
+            batch: Arc::default(),
+        }
     }
 
     /// Returns a reference to the underlying `wgpu::Device`.
@@ -894,11 +898,7 @@ impl Rgba8Readback {
     }
 
     fn submit_copy(&self, ctx: &GpuContext, target: &RenderTarget, staging: &wgpu::Buffer) {
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-render rgba8 readback encoder"),
-            });
+        let mut encoder = ctx.encoder();
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &target.texture,
@@ -920,7 +920,8 @@ impl Rgba8Readback {
                 depth_or_array_layers: 1,
             },
         );
-        ctx.queue.submit(std::iter::once(encoder.finish()));
+        drop(encoder);
+        ctx.submit_batch();
     }
 
     fn copy_mapped(&self, staging: &wgpu::Buffer, out: &mut Vec<u8>) -> Result<(), RenderError> {

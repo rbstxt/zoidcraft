@@ -1,5 +1,6 @@
 //! 3D editing camera resolution, object transforms, and 3D helper wireframes.
 
+use super::expresstext_fields::paint_expresstext_fields;
 use super::*;
 
 /// Returns `true` if a 3D object kind represents any scene camera (standard or Camera+).
@@ -919,6 +920,14 @@ pub(crate) fn paint_3d_helper_wireframes(
     let visible_canvas = canvas_rect.intersect(panel_rect);
     let painter = ui.painter().with_clip_rect(visible_canvas);
     let mut obj_index: Option<HashMap<&str, usize>> = None;
+    paint_expresstext_fields(
+        &painter,
+        &cam,
+        canvas_rect,
+        &session.selection.object_3d_ids,
+        &clip.objects_3d,
+        local_frame,
+    );
 
     for obj in &clip.objects_3d {
         let is_light = contains_ascii_case_insensitive(&obj.kind, b"light");

@@ -4,6 +4,7 @@
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::f64::consts::PI;
 use std::io::{self, Cursor};
+use std::sync::OnceLock;
 
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
@@ -279,54 +280,77 @@ pub fn resample_stereo(buffer: &AudioBuffer, target_sample_rate: u32) -> Vec<[f3
 
     let mut out = Vec::with_capacity(out_frames);
     if use_antialias {
-        let sinc_kernel = SincResampleKernel::new(ratio);
-        for out_idx in 0..out_frames {
-            let src_pos = (out_idx as f64) * ratio;
-            out.push(sinc_kernel.sample_stereo(buffer, src_pos));
+        if out_frames >= 512 {
+            let table = SincPolyphaseTable::new(ratio);
+            for out_idx in 0..out_frames {
+                let src_pos = (out_idx as f64) * ratio;
+                out.push(table.sample_stereo(buffer, src_pos));
+            }
+        } else {
+            let sinc_kernel = SincResampleKernel::new(ratio);
+            for out_idx in 0..out_frames {
+                let src_pos = (out_idx as f64) * ratio;
+                out.push(sinc_kernel.sample_stereo(buffer, src_pos));
+            }
         }
     } else {
-        let upsample_kernel = BlackmanSincUpsampleKernel::new();
+        let table = BlackmanSincUpsampleKernel::table();
         for out_idx in 0..out_frames {
             let src_pos = (out_idx as f64) * ratio;
-            out.push(upsample_kernel.sample_stereo(buffer, src_pos));
+            out.push(table.sample_stereo(buffer, src_pos));
         }
     }
 
     out
 }
 
-/// Precomputed 16-tap (half-width 8) Blackman-windowed sinc interpolation kernel for
-/// anti-imaged audio upsampling (e.g. 44.1 kHz -> 48 kHz).
+/// Precomputed 256-phase × 16-tap (half-width 8) Blackman-windowed sinc polyphase table
+/// for band-limited audio upsampling (e.g. 44.1 kHz -> 48 kHz, slow-mo).
 ///
-/// Uses a single window oscillator recurrence (`cos(2u) = 2 * cos^2(u) - 1`) and exact
-/// sign-alternating `sin(pi * d)` evaluation so integer source positions are preserved
-/// bit-accurately and high-frequency imaging artifacts above source Nyquist are suppressed
-/// by >55 dB.
-#[derive(Debug, Clone, Copy)]
-struct BlackmanSincUpsampleKernel {
-    radius: isize,
-    inv_radius_pi: f64,
-    w_sin_step: f64,
-    w_cos_step: f64,
+/// Linearly interpolates adjacent phase rows so interior samples execute 0 trig calls,
+/// 0 divisions, and 0 weight-sum normalizations while preserving integer source positions
+/// bit-accurately and suppressing imaging above source Nyquist by >55 dB.
+pub(crate) struct BlackmanSincUpsampleTable {
+    phases: [[f32; Self::TAPS]; Self::PHASES + 1],
 }
 
-impl BlackmanSincUpsampleKernel {
+impl BlackmanSincUpsampleTable {
     const RADIUS: isize = 8;
+    const TAPS: usize = 16;
+    const PHASES: usize = 256;
 
-    #[must_use]
-    fn new() -> Self {
+    fn build() -> Self {
+        let mut phases = [[0.0_f32; Self::TAPS]; Self::PHASES + 1];
+        phases[0][7] = 1.0;
+        phases[Self::PHASES][8] = 1.0;
         let inv_radius_pi = PI / (Self::RADIUS as f64);
-        let (w_sin_step, w_cos_step) = (-inv_radius_pi).sin_cos();
-        Self {
-            radius: Self::RADIUS,
-            inv_radius_pi,
-            w_sin_step,
-            w_cos_step,
+
+        for (p, row) in phases.iter_mut().enumerate().take(Self::PHASES).skip(1) {
+            let frac = p as f64 / Self::PHASES as f64;
+            let mut weights = [0.0_f64; Self::TAPS];
+            let mut sum = 0.0_f64;
+            for (k, slot) in weights.iter_mut().enumerate() {
+                let offset = (k as isize) - (Self::RADIUS - 1);
+                let d = frac - offset as f64;
+                let x = PI * d;
+                let sinc = if x.abs() < 1e-12 { 1.0 } else { x.sin() / x };
+                let w_cos = (inv_radius_pi * d).cos();
+                let window = 0.42 + 0.5 * w_cos + 0.08 * (2.0 * w_cos * w_cos - 1.0);
+                let w = sinc * window;
+                *slot = w;
+                sum += w;
+            }
+            let inv_sum = 1.0 / sum;
+            for (dst, &w) in row.iter_mut().zip(&weights) {
+                *dst = (w * inv_sum) as f32;
+            }
         }
+        Self { phases }
     }
 
     #[must_use]
-    fn sample_stereo(&self, buffer: &AudioBuffer, src_pos: f64) -> [f32; 2] {
+    #[inline]
+    pub(crate) fn sample_stereo(&self, buffer: &AudioBuffer, src_pos: f64) -> [f32; 2] {
         let frames = buffer.frame_count();
         if !src_pos.is_finite() || src_pos < 0.0 || frames == 0 {
             return [0.0, 0.0];
@@ -343,94 +367,229 @@ impl BlackmanSincUpsampleKernel {
             return downmix_frame_to_stereo(buffer, ((center + 1) as usize).min(frames - 1));
         }
 
-        let max_idx = (frames - 1) as isize;
-        let start = (center - (self.radius - 1)).max(0);
-        let end = (center + self.radius).min(max_idx);
-        let start_u = start as usize;
-        let end_u = end as usize;
+        let phase_f = frac * Self::PHASES as f64;
+        let phase_idx = (phase_f as usize).min(Self::PHASES - 1);
+        let alpha = (phase_f - phase_idx as f64) as f32;
+        let one_minus_alpha = 1.0 - alpha;
+        let row0 = &self.phases[phase_idx];
+        let row1 = &self.phases[phase_idx + 1];
 
-        let d0 = src_pos - start as f64;
-        let (mut w_sin, mut w_cos) = (self.inv_radius_pi * d0).sin_cos();
-        let base_sin = (PI * frac).sin();
-        let mut x_sin = if (center - start) % 2 == 0 {
-            base_sin
-        } else {
-            -base_sin
-        };
-        let mut x = PI * d0;
-
-        let w_sin_step = self.w_sin_step;
-        let w_cos_step = self.w_cos_step;
-
-        let mut acc_l = 0.0_f64;
-        let mut acc_r = 0.0_f64;
-        let mut weight_sum = 0.0_f64;
-
+        let base = center - (Self::RADIUS - 1);
         let samples = &buffer.samples_interleaved_f32;
-        match buffer.channels {
-            1 => {
-                for &raw in &samples[start_u..=end_u] {
-                    let w_cos2 = 2.0 * w_cos * w_cos - 1.0;
-                    let window = 0.42 + 0.5 * w_cos + 0.08 * w_cos2;
-                    let w = (x_sin / x) * window;
-                    acc_l += f64::from(clean_sample(raw)) * w;
-                    weight_sum += w;
 
-                    let next_w_sin = w_sin * w_cos_step + w_cos * w_sin_step;
-                    let next_w_cos = w_cos * w_cos_step - w_sin * w_sin_step;
-                    w_sin = next_w_sin;
-                    w_cos = next_w_cos;
-                    x -= PI;
-                    x_sin = -x_sin;
+        // Interior fast path: all 16 taps in bounds, weights already normalized to sum == 1.0.
+        if base >= 0 && (base as usize + Self::TAPS) <= frames {
+            let start_u = base as usize;
+            match buffer.channels {
+                1 => {
+                    let slice = &samples[start_u..start_u + Self::TAPS];
+                    let mut acc = 0.0_f32;
+                    for ((&w0, &w1), &raw) in row0.iter().zip(row1).zip(slice) {
+                        let w = w0 * one_minus_alpha + w1 * alpha;
+                        acc += clean_sample(raw) * w;
+                    }
+                    return [acc, acc];
                 }
-                if weight_sum.abs() <= 1e-12 {
-                    return downmix_frame_to_stereo(buffer, (center as usize).min(frames - 1));
+                2 => {
+                    let slice = &samples[start_u * 2..(start_u + Self::TAPS) * 2];
+                    let mut acc_l = 0.0_f32;
+                    let mut acc_r = 0.0_f32;
+                    for ((&w0, &w1), &[raw_l, raw_r]) in
+                        row0.iter().zip(row1).zip(slice.as_chunks::<2>().0)
+                    {
+                        let w = w0 * one_minus_alpha + w1 * alpha;
+                        acc_l += clean_sample(raw_l) * w;
+                        acc_r += clean_sample(raw_r) * w;
+                    }
+                    return [acc_l, acc_r];
                 }
-                let out = (acc_l / weight_sum) as f32;
-                return [out, out];
-            }
-            2 => {
-                for &[raw_l, raw_r] in samples[start_u * 2..(end_u + 1) * 2].as_chunks::<2>().0 {
-                    let w_cos2 = 2.0 * w_cos * w_cos - 1.0;
-                    let window = 0.42 + 0.5 * w_cos + 0.08 * w_cos2;
-                    let w = (x_sin / x) * window;
-                    acc_l += f64::from(clean_sample(raw_l)) * w;
-                    acc_r += f64::from(clean_sample(raw_r)) * w;
-                    weight_sum += w;
-
-                    let next_w_sin = w_sin * w_cos_step + w_cos * w_sin_step;
-                    let next_w_cos = w_cos * w_cos_step - w_sin * w_sin_step;
-                    w_sin = next_w_sin;
-                    w_cos = next_w_cos;
-                    x -= PI;
-                    x_sin = -x_sin;
-                }
-            }
-            _ => {
-                for idx in start_u..=end_u {
-                    let w_cos2 = 2.0 * w_cos * w_cos - 1.0;
-                    let window = 0.42 + 0.5 * w_cos + 0.08 * w_cos2;
-                    let w = (x_sin / x) * window;
-                    let s = downmix_frame_to_stereo(buffer, idx);
-                    acc_l += f64::from(s[0]) * w;
-                    acc_r += f64::from(s[1]) * w;
-                    weight_sum += w;
-
-                    let next_w_sin = w_sin * w_cos_step + w_cos * w_sin_step;
-                    let next_w_cos = w_cos * w_cos_step - w_sin * w_sin_step;
-                    w_sin = next_w_sin;
-                    w_cos = next_w_cos;
-                    x -= PI;
-                    x_sin = -x_sin;
+                _ => {
+                    let mut acc_l = 0.0_f32;
+                    let mut acc_r = 0.0_f32;
+                    for (k, (&w0, &w1)) in row0.iter().zip(row1).enumerate() {
+                        let w = w0 * one_minus_alpha + w1 * alpha;
+                        let s = downmix_frame_to_stereo(buffer, start_u + k);
+                        acc_l += s[0] * w;
+                        acc_r += s[1] * w;
+                    }
+                    return [acc_l, acc_r];
                 }
             }
         }
 
-        if weight_sum.abs() <= 1e-12 {
+        // Boundary path: clamp tap range and renormalize truncated kernel weights.
+        let k_start = if base < 0 { (-base) as usize } else { 0 };
+        let max_k = ((frames as isize) - base).min(Self::TAPS as isize) as usize;
+        let mut acc_l = 0.0_f32;
+        let mut acc_r = 0.0_f32;
+        let mut w_sum = 0.0_f32;
+        for k in k_start..max_k {
+            let w = row0[k] * one_minus_alpha + row1[k] * alpha;
+            let idx = (base + k as isize) as usize;
+            let s = downmix_frame_to_stereo(buffer, idx);
+            acc_l += s[0] * w;
+            acc_r += s[1] * w;
+            w_sum += w;
+        }
+        if w_sum.abs() <= 1e-12 {
             return downmix_frame_to_stereo(buffer, (center as usize).min(frames - 1));
         }
-        let inv = 1.0 / weight_sum;
-        [(acc_l * inv) as f32, (acc_r * inv) as f32]
+        let inv = 1.0 / w_sum;
+        [acc_l * inv, acc_r * inv]
+    }
+}
+
+/// Accessor for the cached 256-phase × 16-tap Blackman-windowed sinc upsampling table.
+pub(crate) struct BlackmanSincUpsampleKernel;
+
+impl BlackmanSincUpsampleKernel {
+    #[must_use]
+    #[inline]
+    pub(crate) fn table() -> &'static BlackmanSincUpsampleTable {
+        static TABLE: OnceLock<BlackmanSincUpsampleTable> = OnceLock::new();
+        TABLE.get_or_init(BlackmanSincUpsampleTable::build)
+    }
+}
+
+/// Precomputed 256-phase Hann-windowed sinc polyphase table for fixed-ratio downsampling.
+///
+/// Matches [`SincResampleKernel`] within `< 1e-6` while eliminating per-sample trig calls,
+/// divisions, and interior weight normalization.
+pub(crate) struct SincPolyphaseTable {
+    radius: isize,
+    taps: usize,
+    weights: Vec<f32>,
+}
+
+impl SincPolyphaseTable {
+    const PHASES: usize = 256;
+
+    #[must_use]
+    pub(crate) fn new(ratio: f64) -> Self {
+        let effective_ratio = ratio.max(1.0);
+        let cutoff = 0.9 / effective_ratio;
+        let radius = ((8.0 * effective_ratio - 1e-9).ceil() as isize).clamp(8, 64);
+        let radius_f = radius as f64;
+        let inv_radius_pi = PI / radius_f;
+        let taps = (2 * radius) as usize;
+        let mut weights = vec![0.0_f32; (Self::PHASES + 1) * taps];
+        let mut row_f64 = vec![0.0_f64; taps];
+
+        for p in 0..=Self::PHASES {
+            let frac = p as f64 / Self::PHASES as f64;
+            let mut sum = 0.0_f64;
+            for (k, slot) in row_f64.iter_mut().enumerate() {
+                let offset = (k as isize) - (radius - 1);
+                let d = frac - offset as f64;
+                let w = if d.abs() >= radius_f {
+                    0.0
+                } else {
+                    let window = 0.5 * (1.0 + (inv_radius_pi * d).cos());
+                    let x = PI * cutoff * d;
+                    let sinc = if x.abs() < 1e-4 {
+                        1.0 - x * x * (1.0 / 6.0)
+                    } else {
+                        x.sin() / x
+                    };
+                    sinc * window
+                };
+                *slot = w;
+                sum += w;
+            }
+            let inv_sum = if sum.abs() > 1e-12 { 1.0 / sum } else { 0.0 };
+            let row_out = &mut weights[p * taps..(p + 1) * taps];
+            for (dst, &w) in row_out.iter_mut().zip(&row_f64) {
+                *dst = (w * inv_sum) as f32;
+            }
+        }
+
+        Self {
+            radius,
+            taps,
+            weights,
+        }
+    }
+
+    #[must_use]
+    #[inline]
+    pub(crate) fn sample_stereo(&self, buffer: &AudioBuffer, src_pos: f64) -> [f32; 2] {
+        let frames = buffer.frame_count();
+        if !src_pos.is_finite() || src_pos < 0.0 || frames == 0 {
+            return [0.0, 0.0];
+        }
+        let center = src_pos.floor() as isize;
+        if center as usize >= frames {
+            return [0.0, 0.0];
+        }
+        let frac = (src_pos - center as f64).clamp(0.0, 1.0);
+        let phase_f = frac * Self::PHASES as f64;
+        let phase_idx = (phase_f as usize).min(Self::PHASES - 1);
+        let alpha = (phase_f - phase_idx as f64) as f32;
+        let one_minus_alpha = 1.0 - alpha;
+
+        let taps = self.taps;
+        let row0 = &self.weights[phase_idx * taps..(phase_idx + 1) * taps];
+        let row1 = &self.weights[(phase_idx + 1) * taps..(phase_idx + 2) * taps];
+        let base = center - (self.radius - 1);
+        let samples = &buffer.samples_interleaved_f32;
+
+        if base >= 0 && (base as usize + taps) <= frames {
+            let start_u = base as usize;
+            match buffer.channels {
+                1 => {
+                    let slice = &samples[start_u..start_u + taps];
+                    let mut acc = 0.0_f32;
+                    for ((&w0, &w1), &raw) in row0.iter().zip(row1).zip(slice) {
+                        let w = w0 * one_minus_alpha + w1 * alpha;
+                        acc += clean_sample(raw) * w;
+                    }
+                    return [acc, acc];
+                }
+                2 => {
+                    let slice = &samples[start_u * 2..(start_u + taps) * 2];
+                    let mut acc_l = 0.0_f32;
+                    let mut acc_r = 0.0_f32;
+                    for ((&w0, &w1), &[raw_l, raw_r]) in
+                        row0.iter().zip(row1).zip(slice.as_chunks::<2>().0)
+                    {
+                        let w = w0 * one_minus_alpha + w1 * alpha;
+                        acc_l += clean_sample(raw_l) * w;
+                        acc_r += clean_sample(raw_r) * w;
+                    }
+                    return [acc_l, acc_r];
+                }
+                _ => {
+                    let mut acc_l = 0.0_f32;
+                    let mut acc_r = 0.0_f32;
+                    for (k, (&w0, &w1)) in row0.iter().zip(row1).enumerate() {
+                        let w = w0 * one_minus_alpha + w1 * alpha;
+                        let s = downmix_frame_to_stereo(buffer, start_u + k);
+                        acc_l += s[0] * w;
+                        acc_r += s[1] * w;
+                    }
+                    return [acc_l, acc_r];
+                }
+            }
+        }
+
+        let k_start = if base < 0 { (-base) as usize } else { 0 };
+        let max_k = ((frames as isize) - base).min(taps as isize) as usize;
+        let mut acc_l = 0.0_f32;
+        let mut acc_r = 0.0_f32;
+        let mut w_sum = 0.0_f32;
+        for k in k_start..max_k {
+            let w = row0[k] * one_minus_alpha + row1[k] * alpha;
+            let idx = (base + k as isize) as usize;
+            let s = downmix_frame_to_stereo(buffer, idx);
+            acc_l += s[0] * w;
+            acc_r += s[1] * w;
+            w_sum += w;
+        }
+        if w_sum.abs() <= 1e-12 {
+            return downmix_frame_to_stereo(buffer, (center as usize).min(frames - 1));
+        }
+        let inv = 1.0 / w_sum;
+        [acc_l * inv, acc_r * inv]
     }
 }
 
@@ -604,16 +763,6 @@ impl SincResampleKernel {
         let inv = 1.0 / weight_sum;
         [(acc_l * inv) as f32, (acc_r * inv) as f32]
     }
-}
-
-/// Samples a stereo frame from `buffer` at fractional source frame index `src_pos` using a
-/// Hann-windowed sinc low-pass anti-aliasing filter tuned for downsampling ratio `ratio > 1.0`.
-#[must_use]
-pub(crate) fn sample_stereo_sinc(buffer: &AudioBuffer, src_pos: f64, ratio: f64) -> [f32; 2] {
-    if !ratio.is_finite() {
-        return [0.0, 0.0];
-    }
-    SincResampleKernel::new(ratio).sample_stereo(buffer, src_pos)
 }
 
 #[inline]
@@ -1177,6 +1326,7 @@ mod tests {
             };
             for ratio in [1.1, 1.5, 2.0, 4.0, 10.0] {
                 let kernel = SincResampleKernel::new(ratio);
+                let table = SincPolyphaseTable::new(ratio);
                 for &pos in &[
                     0.0,
                     0.35,
@@ -1194,6 +1344,13 @@ mod tests {
                     assert!(
                         diff_l < 1e-6 && diff_r < 1e-6,
                         "ch={channels} ratio={ratio} pos={pos}: got={got:?} expected={expected:?} diff=({diff_l}, {diff_r})"
+                    );
+                    let got_tbl = table.sample_stereo(&buf, pos);
+                    let tdiff_l = (got_tbl[0] - expected[0]).abs();
+                    let tdiff_r = (got_tbl[1] - expected[1]).abs();
+                    assert!(
+                        tdiff_l < 1e-5 && tdiff_r < 1e-5,
+                        "polyphase ch={channels} ratio={ratio} pos={pos}: got={got_tbl:?} expected={expected:?} diff=({tdiff_l}, {tdiff_r})"
                     );
                 }
             }

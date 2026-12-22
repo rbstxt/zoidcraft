@@ -6,10 +6,12 @@ use super::*;
 pub(crate) const TOAST_LIFETIME: Duration = Duration::from_secs(4);
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
-
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_RECOVERY_SNAPSHOTS: usize = 10;
+
+/// Total disk budget for retained recovery snapshots. Rotation always keeps the newest
+/// snapshot even if that single file exceeds the budget.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const MAX_RECOVERY_STORAGE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Key stored in `Sequence::preserved` inside `.zcraft` saves (stripped on `.pz` export) to
 /// persist enabled safe built-in plugins across GUI save & reload without polluting vanilla CM3 `.pz`.
@@ -41,13 +43,9 @@ pub(crate) const WEB_AUTOSAVE_MAX_ENCODED_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) const WEB_AUTOSAVE_EXTERNALIZE_THRESHOLD_BYTES: usize = 256 * 1024;
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) const WEB_AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
-
 // ---------------------------------------------------------------------------
 // Base64 & Chunked Web Autosave Codec (Zero External Crates)
 // ---------------------------------------------------------------------------
-
 #[cfg(any(target_arch = "wasm32", test))]
 const BASE64_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -531,6 +529,45 @@ pub(crate) enum PendingUnsavedAction {
     CloseWindow,
 }
 
+struct ProjectSaveSnapshot {
+    project: Project,
+    omitted_embedded_count: usize,
+    missing_asset_names: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ProjectSaveCompletion {
+    result: Result<(), zc_project::ProjectError>,
+    omitted_embedded_count: usize,
+    missing_asset_names: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PendingProjectSave {
+    pub rx: Receiver<ProjectSaveCompletion>,
+    pub cancel: Arc<AtomicBool>,
+    pub target_path: PathBuf,
+    pub revision: u64,
+    pub include_assets: bool,
+    pub started_at: Instant,
+    pub stop_requested: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+pub(crate) enum RestorePointContinuation {
+    UnsavedAction(PendingUnsavedAction),
+    RestoreSnapshot(PathBuf),
+    DisablePlugins(Vec<String>),
+    DisableAllOptionalPlugins,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PendingRestorePointBackup {
+    pub rx: Receiver<Result<RecoverySnapshotInfo, String>>,
+    pub continuation: RestorePointContinuation,
+}
+
 /// Computes the bottom-center anchor point inside the viewport for the non-blocking
 /// crash-recovery banner so it never obscures the top toolbar, sidebar, top-left viewport
 /// HUD, or floating Graph Editor titlebar.
@@ -546,6 +583,10 @@ pub(crate) fn recovery_banner_anchor_pos(viewport_rect: Option<Rect>) -> Option<
     ))
 }
 
+/// Height reserved at the top of the viewport for floating HUD pills (gizmo/camera/guides/FPS)
+/// so top-center banners never cover the viewport toolbar.
+pub(crate) const VIEWPORT_HUD_TOP_CLEARANCE_PX: f32 = 40.0;
+
 /// Computes `(clamped_banner_width, viewport_inner_bounds)` strictly within
 /// `viewport_rect.shrink(8.0)` so viewport banners never spill onto the Media sidebar
 /// even at compact `800×540` window sizes.
@@ -553,7 +594,21 @@ pub(crate) fn compute_viewport_banner_bounds(
     viewport_rect: Rect,
     max_width: f32,
 ) -> Option<(f32, Rect)> {
-    let bounds = viewport_rect.shrink(8.0);
+    compute_viewport_banner_bounds_with_top_inset(viewport_rect, max_width, 8.0)
+}
+
+/// Computes `(clamped_banner_width, viewport_inner_bounds)` clamped within `viewport_rect`
+/// with a custom top inset (e.g. below the floating viewport HUD toolbar).
+pub(crate) fn compute_viewport_banner_bounds_with_top_inset(
+    viewport_rect: Rect,
+    max_width: f32,
+    top_inset: f32,
+) -> Option<(f32, Rect)> {
+    let min_x = viewport_rect.left() + 8.0;
+    let max_x = viewport_rect.right() - 8.0;
+    let min_y = (viewport_rect.top() + top_inset).min(viewport_rect.bottom() - 8.0);
+    let max_y = viewport_rect.bottom() - 8.0;
+    let bounds = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, max_y));
     if bounds.width() <= 40.0 || bounds.height() <= 30.0 {
         return None;
     }
@@ -746,6 +801,7 @@ pub(crate) fn default_recovery_dir() -> PathBuf {
 pub(crate) fn parse_autosave_timestamp_secs(filename: &str, fallback_secs: u64) -> u64 {
     let Some(stem) = filename
         .strip_prefix("autosave-")
+        .or_else(|| filename.strip_prefix("manual-"))
         .and_then(|s| s.strip_suffix(".zcraft"))
     else {
         return fallback_secs;
@@ -768,7 +824,9 @@ pub(crate) fn list_recovery_snapshots_in_dir(dir: &Path) -> Vec<RecoverySnapshot
         let Some(filename) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
             continue;
         };
-        if !filename.starts_with("autosave-") || !filename.ends_with(".zcraft") {
+        if !(filename.starts_with("autosave-") || filename.starts_with("manual-"))
+            || !filename.ends_with(".zcraft")
+        {
             continue;
         }
         let meta = entry.metadata().ok();
@@ -794,11 +852,111 @@ pub(crate) fn list_recovery_snapshots_in_dir(dir: &Path) -> Vec<RecoverySnapshot
     snapshots
 }
 
+/// Selects old recovery snapshots for deletion using count and total-size limits.
+/// `snapshots` must be newest-first. Index 0 is never selected: losing the newest
+/// restore point would defeat crash recovery even when it alone exceeds the budget.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn recovery_snapshot_paths_to_prune(
+    snapshots: &[RecoverySnapshotInfo],
+    max_keep: usize,
+    max_bytes: u64,
+) -> Vec<PathBuf> {
+    let keep_count = max_keep.max(1);
+    let mut prune: Vec<PathBuf> = snapshots
+        .iter()
+        .skip(keep_count)
+        .map(|snap| snap.path.clone())
+        .collect();
+    let mut total: u64 = snapshots
+        .iter()
+        .take(keep_count)
+        .map(|snap| snap.size_bytes)
+        .sum();
+    if total <= max_bytes {
+        return prune;
+    }
+    for snap in snapshots
+        .iter()
+        .take(keep_count)
+        .skip(1)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        if total <= max_bytes {
+            break;
+        }
+        total = total.saturating_sub(snap.size_bytes);
+        prune.push(snap.path.clone());
+    }
+    prune
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clean_shutdown_marker_path(dir: &Path) -> PathBuf {
+    dir.join("last-clean-exit")
+}
+
+/// Records a clean process exit. The marker's mtime is intentionally the authoritative
+/// value: it is monotonic with respect to immutable snapshot files even within one second.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_clean_shutdown_marker(dir: &Path) {
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let _ = zc_project::write_atomic(
+        &clean_shutdown_marker_path(dir),
+        secs.to_string().as_bytes(),
+    );
+}
+
+/// Returns the newest recovery snapshot produced after the last clean shutdown.
+/// A missing marker is treated conservatively as a crash/interrupted first run.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn latest_crash_recovery_snapshot_in_dir(dir: &Path) -> Option<RecoverySnapshotInfo> {
+    let latest = list_recovery_snapshots_in_dir(dir).into_iter().next()?;
+    let marker = clean_shutdown_marker_path(dir);
+    let Ok(marker_meta) = fs::metadata(&marker) else {
+        return Some(latest);
+    };
+    let marker_mtime = marker_meta.modified().ok()?;
+    let snapshot_mtime = fs::metadata(&latest.path).ok()?.modified().ok()?;
+    if snapshot_mtime > marker_mtime {
+        Some(latest)
+    } else {
+        None
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_recovery_snapshot_to_dir(
     project: &Project,
     dir: &Path,
     max_keep: usize,
+) -> Result<RecoverySnapshotInfo, String> {
+    save_recovery_snapshot_with_kind(project, dir, max_keep, false)
+}
+
+/// Writes a manual restore point. Manual points are listed for recovery but are exempt
+/// from automatic count/size rotation and remain until the user deletes them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_manual_recovery_snapshot_to_dir(
+    project: &Project,
+    dir: &Path,
+) -> Result<RecoverySnapshotInfo, String> {
+    save_recovery_snapshot_with_kind(project, dir, MAX_RECOVERY_SNAPSHOTS, true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_recovery_snapshot_with_kind(
+    project: &Project,
+    dir: &Path,
+    max_keep: usize,
+    manual: bool,
 ) -> Result<RecoverySnapshotInfo, String> {
     fs::create_dir_all(dir).map_err(|e| format!("failed to create recovery directory: {e}"))?;
     let now = SystemTime::now()
@@ -806,22 +964,33 @@ pub(crate) fn save_recovery_snapshot_to_dir(
         .unwrap_or_default();
     let secs = now.as_secs();
     let millis = now.subsec_millis();
-    let mut candidate_name = format!("autosave-{secs}-{millis:03}.zcraft");
+    let prefix = if manual { "manual" } else { "autosave" };
+    let mut candidate_name = format!("{prefix}-{secs}-{millis:03}.zcraft");
     let mut path = dir.join(&candidate_name);
     let mut seq = 1u32;
     while path.exists() {
-        candidate_name = format!("autosave-{secs}-{millis:03}-{seq}.zcraft");
+        candidate_name = format!("{prefix}-{secs}-{millis:03}-{seq}.zcraft");
         path = dir.join(&candidate_name);
         seq = seq.saturating_add(1);
     }
 
     save_zcraft(project, &path).map_err(|e| format!("failed to write recovery snapshot: {e}"))?;
+    if let Err(err) = load_zcraft(&path) {
+        let _ = fs::remove_file(&path);
+        return Err(format!("recovery snapshot failed verification: {err}"));
+    }
     let size_bytes = fs::metadata(&path).map_or(0, |m| m.len());
 
-    // Prune older snapshots beyond `max_keep`, keeping the newest entries.
-    let all = list_recovery_snapshots_in_dir(dir);
-    for old in all.into_iter().skip(max_keep.max(1)) {
-        let _ = fs::remove_file(&old.path);
+    // Prune older automatic snapshots beyond count and total-size limits. Manual restore
+    // points are exempt and remain until the user deletes them.
+    let automatic: Vec<RecoverySnapshotInfo> = list_recovery_snapshots_in_dir(dir)
+        .into_iter()
+        .filter(|snap| snap.filename.starts_with("autosave-"))
+        .collect();
+    for old_path in
+        recovery_snapshot_paths_to_prune(&automatic, max_keep, MAX_RECOVERY_STORAGE_BYTES)
+    {
+        let _ = fs::remove_file(old_path);
     }
 
     Ok(RecoverySnapshotInfo {
@@ -1089,7 +1258,15 @@ impl ZoidCraftApp {
             return;
         }
         let elapsed = WEB_AUTOSAVE_RUNTIME.with(|rt| rt.borrow().last_autosave_at.elapsed());
-        if elapsed >= WEB_AUTOSAVE_INTERVAL {
+        let Some(interval) = self
+            .workspace
+            .panels
+            .app_settings
+            .automatic_backup_interval()
+        else {
+            return;
+        };
+        if elapsed >= interval {
             WEB_AUTOSAVE_RUNTIME.with(|rt| {
                 rt.borrow_mut().last_autosave_at = Instant::now();
             });
@@ -1194,6 +1371,7 @@ impl ZoidCraftApp {
         self.graph_editor.focused_property = None;
         self.graph_editor.selected_keys.clear();
         self.graph_editor.handles.clear();
+        self.graph_editor.track_cache = None;
         self.graph_editor.drag_state = GraphDragState::None;
         self.graph_editor.snap_guide_frame = None;
         self.graph_editor.solo_track = None;
@@ -1201,9 +1379,183 @@ impl ZoidCraftApp {
         self.graph_editor.show_all_easings_popup = false;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn needs_restore_point_before_replace(&self) -> bool {
+        // A clean disk-backed project can already be recovered by reopening its file. Dirty
+        // in-memory edits cannot, so destructive replacement first captures them as a verified
+        // automatic restore point.
+        self.session.is_dirty()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_restore_point_backup_then(&mut self, continuation: RestorePointContinuation) -> bool {
+        if let Some(pending) = self.pending_restore_point_backup.as_mut() {
+            // The backup modal blocks project edits; if a close request arrives meanwhile, the
+            // newest requested action takes priority when the backup finishes.
+            pending.continuation = continuation;
+            return true;
+        }
+        if self.session.history.is_in_transaction() {
+            let _ = self.session.commit_transaction(true);
+        }
+        let project = prepare_project_for_zcraft_save(&self.session);
+        let recovery_dir = self.recovery_dir.clone();
+        let (tx, rx) = mpsc::channel();
+        match thread::Builder::new()
+            .name("zc-restore-point-backup".to_owned())
+            .spawn(move || {
+                let res =
+                    save_recovery_snapshot_to_dir(&project, &recovery_dir, MAX_RECOVERY_SNAPSHOTS);
+                let _ = tx.send(res);
+            }) {
+            Ok(_) => {
+                self.pending_restore_point_backup =
+                    Some(PendingRestorePointBackup { rx, continuation });
+                true
+            }
+            Err(err) => {
+                self.failed_restore_point_backup = Some((err.to_string(), continuation));
+                true
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn backup_before_unsaved_action(&mut self, action: PendingUnsavedAction) -> bool {
+        self.needs_restore_point_before_replace()
+            && self.start_restore_point_backup_then(RestorePointContinuation::UnsavedAction(action))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_pending_restore_point_backup(&mut self, ctx: &egui::Context) {
+        let outcome = {
+            let Some(pending) = self.pending_restore_point_backup.as_ref() else {
+                return;
+            };
+            pending.rx.try_recv()
+        };
+        match outcome {
+            Ok(result) => {
+                let pending = self
+                    .pending_restore_point_backup
+                    .take()
+                    .expect("restore-point backup was present while polling");
+                match result {
+                    Ok(_info) => {
+                        self.last_autosave_at = Instant::now();
+                        self.last_autosave_revision = self.session.revision();
+                        self.refresh_recovery_snapshots();
+                        self.perform_restore_point_continuation(pending.continuation, ctx);
+                    }
+                    Err(err) => {
+                        self.failed_restore_point_backup = Some((err, pending.continuation));
+                    }
+                }
+            }
+            Err(TryRecvError::Disconnected) => {
+                let pending = self
+                    .pending_restore_point_backup
+                    .take()
+                    .expect("restore-point backup was present while polling");
+                self.failed_restore_point_backup = Some((
+                    "background restore-point worker stopped".to_owned(),
+                    pending.continuation,
+                ));
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn perform_restore_point_continuation(
+        &mut self,
+        continuation: RestorePointContinuation,
+        ctx: &egui::Context,
+    ) {
+        match continuation {
+            RestorePointContinuation::UnsavedAction(action) => {
+                self.perform_pending_unsaved_action_after_backup(action, ctx);
+            }
+            RestorePointContinuation::RestoreSnapshot(path) => {
+                self.perform_restore_recovery_snapshot(&path);
+            }
+            RestorePointContinuation::DisablePlugins(plugin_ids) => {
+                self.perform_disable_plugins(&plugin_ids);
+            }
+            RestorePointContinuation::DisableAllOptionalPlugins => {
+                self.perform_disable_all_optional_plugins();
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn show_restore_point_backup_modals(&mut self, ctx: &egui::Context) {
+        if self.pending_restore_point_backup.is_some() {
+            Area::new(Id::unique("zc_restore_backup_backdrop"))
+                .order(Order::Foreground)
+                .fixed_pos(Pos2::ZERO)
+                .show(ctx, |ui| {
+                    let screen = ctx.input(|i| i.viewport_rect());
+                    let _ = ui.allocate_rect(screen, egui::Sense::click());
+                    ui.painter().rect_filled(
+                        screen,
+                        CornerRadius::ZERO,
+                        Color32::from_black_alpha(110),
+                    );
+                });
+            egui::Window::new("Backing up project")
+                .id(Id::unique("zc_restore_backup_progress"))
+                .order(Order::Tooltip)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label("Saving a restore point before replacing the current project...");
+                });
+        }
+
+        let Some((error, continuation)) = self.failed_restore_point_backup.clone() else {
+            return;
+        };
+        let mut continue_without_backup = false;
+        let mut keep_current = false;
+        egui::Window::new("Backup failed")
+            .id(Id::unique("zc_restore_backup_failed"))
+            .order(Order::Tooltip)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "The current project could not be backed up: {error}"
+                ));
+                ui.label("Continuing may discard unsaved work if the next step fails.");
+                ui.horizontal(|ui| {
+                    if ui.button("Keep current project").clicked() {
+                        keep_current = true;
+                    }
+                    if ui.button("Continue without backup").clicked() {
+                        continue_without_backup = true;
+                    }
+                });
+            });
+        if keep_current {
+            self.failed_restore_point_backup = None;
+        } else if continue_without_backup {
+            self.failed_restore_point_backup = None;
+            self.perform_restore_point_continuation(continuation, ctx);
+        }
+    }
+
     pub(crate) fn handle_new_project(&mut self) {
         if self.needs_confirmation_before_replace_or_close() {
             self.pending_unsaved_dialog = Some(PendingUnsavedAction::NewProject);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.backup_before_unsaved_action(PendingUnsavedAction::NewProject) {
             return;
         }
         self.perform_new_project();
@@ -1230,6 +1582,7 @@ impl ZoidCraftApp {
         auto_select_default_scene_clip(&mut self.session);
         self.session.playback.editing_camera = false;
         self.current_file = None;
+        self.workspace.project_has_disk_backing = false;
         self.pending_unsaved_dialog = None;
         #[cfg(target_arch = "wasm32")]
         {
@@ -1265,6 +1618,10 @@ impl ZoidCraftApp {
             self.pending_unsaved_dialog = Some(PendingUnsavedAction::OpenProject);
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.backup_before_unsaved_action(PendingUnsavedAction::OpenProject) {
+            return;
+        }
         self.perform_open_project();
     }
 
@@ -1295,6 +1652,103 @@ impl ZoidCraftApp {
         }
     }
 
+    fn damaged_parts_notice(&self) -> Option<String> {
+        fn has_damaged_payload(preserved: &BTreeMap<String, Value>) -> bool {
+            preserved.contains_key("damaged_payload")
+        }
+        fn push_if_damaged(out: &mut Vec<String>, preserved: &BTreeMap<String, Value>, name: &str) {
+            if has_damaged_payload(preserved) {
+                out.push(name.to_owned());
+            }
+        }
+        fn collect_object(object: &zc_project::Object3D, out: &mut Vec<String>) {
+            push_if_damaged(out, &object.preserved, &object.name);
+            if let zc_project::Object3DKind::Group { children, .. } = &object.kind {
+                for child in children {
+                    collect_object(child, out);
+                }
+            }
+        }
+        fn collect_layer(layer: &zc_project::Layer, out: &mut Vec<String>) {
+            push_if_damaged(out, &layer.preserved, &layer.name);
+            for effect in &layer.effects {
+                push_if_damaged(out, &effect.preserved, &effect.name);
+            }
+            match &layer.kind {
+                LayerKind::Composite { layers } => {
+                    for child in layers {
+                        collect_layer(child, out);
+                    }
+                }
+                LayerKind::Scene3D { objects, .. } => {
+                    for object in objects {
+                        collect_object(object, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn collect_sequence(sequence: &zc_project::Sequence, out: &mut Vec<String>) {
+            for track in &sequence.video_tracks {
+                push_if_damaged(out, &track.preserved, &track.name);
+                for clip in &track.clips {
+                    push_if_damaged(out, &clip.preserved, &clip.name);
+                    collect_layer(&clip.layer, out);
+                }
+            }
+            for track in &sequence.audio_tracks {
+                push_if_damaged(out, &track.preserved, &track.name);
+                for clip in &track.clips {
+                    push_if_damaged(out, &clip.preserved, &clip.name);
+                    push_if_damaged(out, &clip.audio.preserved, &clip.audio.name);
+                }
+            }
+        }
+
+        let mut names = Vec::new();
+        collect_sequence(&self.session.project.sequence, &mut names);
+        for composition in self.session.project.compositions.values() {
+            collect_sequence(composition, &mut names);
+        }
+        if names.is_empty() {
+            return None;
+        }
+        let shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        let extra = names.len().saturating_sub(3);
+        let list = if extra > 0 {
+            format!("{shown}, +{extra} more")
+        } else {
+            shown
+        };
+        Some(format!(
+            "Some parts could not be read: {list}; data preserved"
+        ))
+    }
+
+    fn missing_media_relink_notice(&self) -> Option<String> {
+        let names: Vec<String> = self
+            .session
+            .project
+            .assets
+            .values()
+            .filter(|rec| rec.missing)
+            .map(|rec| rec.filename.clone())
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        let shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        let extra = names.len().saturating_sub(3);
+        let list = if extra > 0 {
+            format!("{shown}, +{extra} more")
+        } else {
+            shown
+        };
+        Some(format!(
+            "missing media: {list}; use Media panel > Relink Missing File"
+        ))
+    }
+
     pub(crate) fn finish_open_pz(
         &mut self,
         path: &Path,
@@ -1321,13 +1775,20 @@ impl ZoidCraftApp {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("project.pz");
-                if warn_count > 0 {
-                    self.show_toast(format!(
-                        "Imported {name} ({warn_count} compatibility warning(s))"
-                    ));
+                let mut msg = if warn_count > 0 {
+                    format!("Imported {name} ({warn_count} compatibility warning(s))")
                 } else {
-                    self.show_toast(format!("Imported {name}"));
+                    format!("Imported {name}")
+                };
+                if let Some(damaged) = self.damaged_parts_notice() {
+                    msg.push_str("; ");
+                    msg.push_str(&damaged);
                 }
+                if let Some(missing) = self.missing_media_relink_notice() {
+                    msg.push_str("; ");
+                    msg.push_str(&missing);
+                }
+                self.show_toast(msg);
             }
             Err(err) => self.show_toast(format!("Failed to import .pz: {err}")),
         }
@@ -1364,7 +1825,16 @@ impl ZoidCraftApp {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("project.zcraft");
-                self.show_toast(format!("Opened {name}"));
+                let mut msg = format!("Opened {name}");
+                if let Some(damaged) = self.damaged_parts_notice() {
+                    msg.push_str("; ");
+                    msg.push_str(&damaged);
+                }
+                if let Some(missing) = self.missing_media_relink_notice() {
+                    msg.push_str("; ");
+                    msg.push_str(&missing);
+                }
+                self.show_toast(msg);
             }
             Err(err) => self.show_toast(format!("Failed to open .zcraft: {err}")),
         }
@@ -1390,6 +1860,7 @@ impl ZoidCraftApp {
         self.session.history.set_limits(undo_entries, undo_bytes);
         self.session.selection.clear_all();
         self.session.mark_saved();
+        self.workspace.project_has_disk_backing = path.is_some();
         self.current_file = path;
         self.pending_unsaved_dialog = None;
         self.invalidate_project_hash_caches();
@@ -1447,14 +1918,23 @@ impl ZoidCraftApp {
             chosen
         };
 
-        self.save_project_to_path(&target_path, include_assets)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.start_project_save_to_path(&target_path, include_assets)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.save_project_to_path(&target_path, include_assets)
+        }
     }
 
-    pub(crate) fn save_project_to_path(
+    fn prepare_project_save_snapshot(
         &mut self,
         target_path: &Path,
         include_assets: bool,
-    ) -> bool {
+    ) -> Option<ProjectSaveSnapshot> {
+        #[cfg(target_arch = "wasm32")]
+        let _ = target_path;
         if self.session.history.is_in_transaction() {
             let _ = self.session.commit_transaction(true);
         }
@@ -1465,10 +1945,20 @@ impl ZoidCraftApp {
                 validate_save_without_assets_target(self.current_file.as_deref(), target_path)
         {
             self.show_toast(msg);
-            return false;
+            return None;
         }
 
         let mut project_to_save = prepare_project_for_zcraft_save(&self.session);
+        let missing_asset_names = if include_assets {
+            project_to_save
+                .assets
+                .values()
+                .filter(|rec| rec.missing)
+                .map(|rec| rec.filename.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut omitted_embedded_count = 0usize;
         if !include_assets {
             for rec in project_to_save.assets.values_mut() {
@@ -1481,12 +1971,68 @@ impl ZoidCraftApp {
                 }
             }
         }
+        Some(ProjectSaveSnapshot {
+            project: project_to_save,
+            omitted_embedded_count,
+            missing_asset_names,
+        })
+    }
+
+    fn saved_project_message(
+        target_path: &Path,
+        include_assets: bool,
+        omitted_embedded_count: usize,
+        missing_asset_names: &[String],
+        newer_edits_remain: bool,
+    ) -> String {
+        let name = target_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project.zcraft");
+        let mut msg = if include_assets {
+            format!("Saved {name}")
+        } else if omitted_embedded_count > 0 {
+            format!(
+                "Saved {name} without assets ({omitted_embedded_count} embedded asset(s) omitted; current project intact)"
+            )
+        } else {
+            format!("Saved {name} (without assets)")
+        };
+        if newer_edits_remain {
+            msg.push_str("; newer edits remain unsaved");
+        }
+        if include_assets && !missing_asset_names.is_empty() {
+            let shown = missing_asset_names
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let extra = missing_asset_names.len().saturating_sub(3);
+            if extra > 0 {
+                msg.push_str(&format!("; missing media recorded: {shown}, +{extra} more"));
+            } else {
+                msg.push_str(&format!("; missing media recorded: {shown}"));
+            }
+        }
+        msg
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn save_project_to_path(
+        &mut self,
+        target_path: &Path,
+        include_assets: bool,
+    ) -> bool {
+        let Some(snapshot) = self.prepare_project_save_snapshot(target_path, include_assets) else {
+            return false;
+        };
 
         #[cfg(not(target_arch = "wasm32"))]
-        let result = save_zcraft(&project_to_save, target_path).map_err(|err| err.to_string());
+        let result = save_zcraft(&snapshot.project, target_path).map_err(|err| err.to_string());
         #[cfg(target_arch = "wasm32")]
         let result = web::download_project(
-            &project_to_save,
+            &snapshot.project,
             target_path,
             zc_project::save_zcraft_to_bytes,
         );
@@ -1494,6 +2040,7 @@ impl ZoidCraftApp {
             Ok(()) => {
                 if include_assets {
                     self.current_file = Some(target_path.to_path_buf());
+                    self.workspace.project_has_disk_backing = true;
                     self.session.mark_saved();
                     #[cfg(target_arch = "wasm32")]
                     {
@@ -1501,19 +2048,13 @@ impl ZoidCraftApp {
                         clear_web_autosave_snapshot();
                     }
                 }
-                let name = target_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("project.zcraft");
-                let msg = if include_assets {
-                    format!("Saved {name}")
-                } else if omitted_embedded_count > 0 {
-                    format!(
-                        "Saved {name} without assets ({omitted_embedded_count} embedded asset(s) omitted; current project intact)"
-                    )
-                } else {
-                    format!("Saved {name} (without assets)")
-                };
+                let msg = Self::saved_project_message(
+                    target_path,
+                    include_assets,
+                    snapshot.omitted_embedded_count,
+                    &snapshot.missing_asset_names,
+                    false,
+                );
                 self.show_toast(msg);
                 true
             }
@@ -1522,6 +2063,157 @@ impl ZoidCraftApp {
                 false
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_project_save_to_path(&mut self, target_path: &Path, include_assets: bool) -> bool {
+        if self.pending_project_save.is_some() {
+            self.show_toast("A project save is already in progress");
+            return false;
+        }
+        let Some(snapshot) = self.prepare_project_save_snapshot(target_path, include_assets) else {
+            return false;
+        };
+
+        let revision = self.session.revision();
+        let target = target_path.to_path_buf();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let spawn_res = thread::Builder::new()
+            .name("zc-project-save".to_owned())
+            .spawn(move || {
+                let result =
+                    zc_project::save_zcraft_cancellable(&snapshot.project, &target, || {
+                        worker_cancel.load(Ordering::Relaxed)
+                    });
+                let _ = tx.send(ProjectSaveCompletion {
+                    result,
+                    omitted_embedded_count: snapshot.omitted_embedded_count,
+                    missing_asset_names: snapshot.missing_asset_names,
+                });
+            });
+        match spawn_res {
+            Ok(_) => {
+                self.pending_project_save = Some(PendingProjectSave {
+                    rx,
+                    cancel,
+                    target_path: target_path.to_path_buf(),
+                    revision,
+                    include_assets,
+                    started_at: Instant::now(),
+                    stop_requested: false,
+                });
+                true
+            }
+            Err(err) => {
+                self.show_toast(format!("Failed to start project save: {err}"));
+                false
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_pending_project_save(&mut self, ctx: &egui::Context) {
+        let outcome = {
+            let Some(pending) = self.pending_project_save.as_ref() else {
+                return;
+            };
+            if pending.stop_requested || self.session.revision() != pending.revision {
+                pending.cancel.store(true, Ordering::Relaxed);
+            }
+            pending.rx.try_recv()
+        };
+
+        match outcome {
+            Ok(completion) => {
+                let pending = self
+                    .pending_project_save
+                    .take()
+                    .expect("pending save was present while polling");
+                let revision_unchanged = self.session.revision() == pending.revision;
+                match completion.result {
+                    Ok(()) => {
+                        if pending.include_assets {
+                            self.current_file = Some(pending.target_path.clone());
+                            self.workspace.project_has_disk_backing = true;
+                            if revision_unchanged {
+                                self.session.mark_saved();
+                            }
+                        }
+                        let msg = Self::saved_project_message(
+                            &pending.target_path,
+                            pending.include_assets,
+                            completion.omitted_embedded_count,
+                            &completion.missing_asset_names,
+                            pending.include_assets && !revision_unchanged,
+                        );
+                        self.show_toast(msg);
+                        if let Some(action) = self.pending_post_save_action.take() {
+                            if pending.include_assets && revision_unchanged {
+                                self.perform_pending_unsaved_action(action, ctx);
+                            } else {
+                                self.pending_unsaved_dialog = Some(action);
+                            }
+                        }
+                    }
+                    Err(zc_project::ProjectError::Cancelled) => {
+                        let msg = if pending.stop_requested {
+                            "Save stopped before replacing the project file".to_owned()
+                        } else {
+                            "Save cancelled because the project changed".to_owned()
+                        };
+                        self.show_toast(msg);
+                        if let Some(action) = self.pending_post_save_action.take() {
+                            self.pending_unsaved_dialog = Some(action);
+                        }
+                    }
+                    Err(err) => {
+                        self.show_toast(format!("Failed to save project: {err}"));
+                        if let Some(action) = self.pending_post_save_action.take() {
+                            self.pending_unsaved_dialog = Some(action);
+                        }
+                    }
+                }
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.pending_project_save = None;
+                if let Some(action) = self.pending_post_save_action.take() {
+                    self.pending_unsaved_dialog = Some(action);
+                }
+                self.show_toast("Failed to save project: background save worker stopped");
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(150));
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn show_project_save_progress(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_project_save.as_mut() else {
+            return;
+        };
+        if pending.started_at.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        egui::Window::new("Still working")
+            .id(Id::unique("zc_project_save_still_working"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label("Saving the project is taking longer than expected.");
+                ui.horizontal(|ui| {
+                    if ui.button("Keep waiting").clicked() {
+                        pending.started_at = Instant::now();
+                    }
+                    if ui.button("Stop").clicked() {
+                        pending.stop_requested = true;
+                        pending.cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+            });
     }
 
     pub(crate) fn handle_export_pz(&mut self) -> bool {
@@ -1612,7 +2304,15 @@ impl ZoidCraftApp {
         if !needs_snapshot {
             return;
         }
-        if self.last_autosave_at.elapsed() >= AUTOSAVE_INTERVAL {
+        let Some(interval) = self
+            .workspace
+            .panels
+            .app_settings
+            .automatic_backup_interval()
+        else {
+            return;
+        };
+        if self.last_autosave_at.elapsed() >= interval {
             self.last_autosave_at = Instant::now();
             if self.session.history.is_in_transaction() {
                 return;
@@ -1651,26 +2351,51 @@ impl ZoidCraftApp {
         if self.session.history.is_in_transaction() {
             let _ = self.session.commit_transaction(true);
         }
+        if self.pending_autosave.is_some() {
+            self.show_toast("A recovery snapshot is already in progress");
+            return;
+        }
         let project_to_save = prepare_project_for_zcraft_save(&self.session);
-        match save_recovery_snapshot_to_dir(
-            &project_to_save,
-            &self.recovery_dir,
-            MAX_RECOVERY_SNAPSHOTS,
-        ) {
-            Ok(info) => {
-                self.last_autosave_at = Instant::now();
-                self.last_autosave_revision = self.session.revision();
-                self.refresh_recovery_snapshots();
-                self.show_toast(format!("Saved recovery snapshot: {}", info.filename));
+        let revision = self.session.revision();
+        let recovery_dir = self.recovery_dir.clone();
+        let (tx, rx) = mpsc::channel();
+        match thread::Builder::new()
+            .name("zc-manual-restore-point".to_owned())
+            .spawn(move || {
+                let res = save_manual_recovery_snapshot_to_dir(&project_to_save, &recovery_dir)
+                    .map(|_| revision);
+                let _ = tx.send(res);
+            }) {
+            Ok(_) => {
+                self.pending_autosave = Some(rx);
+                self.show_toast("Saving recovery snapshot...");
             }
             Err(err) => {
-                self.show_toast(format!("Failed to save recovery snapshot: {err}"));
+                self.show_toast(format!("Failed to start recovery snapshot: {err}"));
             }
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn handle_restore_recovery_snapshot(&mut self, path: &Path) {
+        if self.needs_restore_point_before_replace() {
+            // Validate the selected point before spending time and storage backing up the
+            // current project. A broken restore point must leave the current project untouched.
+            if let Err(err) = load_zcraft(path) {
+                self.show_toast(format!("Failed to restore recovery snapshot: {err}"));
+                return;
+            }
+            if self.start_restore_point_backup_then(RestorePointContinuation::RestoreSnapshot(
+                path.to_path_buf(),
+            )) {
+                return;
+            }
+        }
+        self.perform_restore_recovery_snapshot(path);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn perform_restore_recovery_snapshot(&mut self, path: &Path) {
         match load_zcraft(path) {
             Ok(project) => {
                 let name = path
@@ -1693,6 +2418,81 @@ impl ZoidCraftApp {
             Err(err) => {
                 self.show_toast(format!("Failed to restore recovery snapshot: {err}"));
             }
+        }
+    }
+
+    pub(crate) fn handle_disable_plugins(&mut self, plugin_ids: Vec<String>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.start_restore_point_backup_then(RestorePointContinuation::DisablePlugins(
+            plugin_ids.clone(),
+        )) {
+            return;
+        }
+        self.perform_disable_plugins(&plugin_ids);
+    }
+
+    pub(crate) fn handle_disable_all_optional_plugins(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.start_restore_point_backup_then(RestorePointContinuation::DisableAllOptionalPlugins)
+        {
+            return;
+        }
+        self.perform_disable_all_optional_plugins();
+    }
+
+    fn perform_disable_plugins(&mut self, plugin_ids: &[String]) {
+        let mut blocked = 0usize;
+        for plugin_id in plugin_ids {
+            if self.session.plugins.is_enabled(plugin_id)
+                && self
+                    .session
+                    .execute(Command::DisablePlugin {
+                        plugin_id: plugin_id.clone(),
+                    })
+                    .is_err()
+            {
+                blocked += 1;
+            }
+        }
+        if blocked > 0 {
+            self.workspace.panels.plugin_notice = Some(format!(
+                "{blocked} plugin(s) remained enabled because they are in use by the active project."
+            ));
+        } else {
+            self.workspace.panels.plugin_notice = None;
+        }
+        self.invalidate_project_hash_caches();
+        self.cached_missing_plugins_revision = None;
+        self.force_single_render = true;
+        if let Some(r) = self.renderer.as_mut() {
+            r.invalidate();
+        }
+    }
+
+    fn perform_disable_all_optional_plugins(&mut self) {
+        match self.session.execute(Command::DisableAllOptionalPlugins) {
+            Ok(val) => {
+                let blocked_count = val
+                    .get("blocked")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                if blocked_count > 0 {
+                    self.workspace.panels.plugin_notice = Some(format!(
+                        "{blocked_count} plugin(s) remained enabled because they are in use by the active project."
+                    ));
+                } else {
+                    self.workspace.panels.plugin_notice = Some("Switched to Core Mode.".to_owned());
+                }
+            }
+            Err(err) => {
+                self.workspace.panels.plugin_notice = Some(err.to_string());
+            }
+        }
+        self.invalidate_project_hash_caches();
+        self.cached_missing_plugins_revision = None;
+        self.force_single_render = true;
+        if let Some(r) = self.renderer.as_mut() {
+            r.invalidate();
         }
     }
 
@@ -1764,6 +2564,40 @@ impl ZoidCraftApp {
             }
             Err(err) => {
                 self.show_toast(format!("Failed to delete recovery snapshot: {err}"));
+            }
+        }
+    }
+
+    pub(crate) fn perform_pending_unsaved_action(
+        &mut self,
+        pending: PendingUnsavedAction,
+        ctx: &egui::Context,
+    ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.backup_before_unsaved_action(pending.clone()) {
+            return;
+        }
+        self.perform_pending_unsaved_action_after_backup(pending, ctx);
+    }
+
+    fn perform_pending_unsaved_action_after_backup(
+        &mut self,
+        pending: PendingUnsavedAction,
+        ctx: &egui::Context,
+    ) {
+        match pending {
+            PendingUnsavedAction::NewProject => self.perform_new_project(),
+            PendingUnsavedAction::OpenProject => self.perform_open_project(),
+            #[cfg(not(target_arch = "wasm32"))]
+            PendingUnsavedAction::OpenDroppedProject(path) => {
+                self.open_project_from_path(&path);
+            }
+            #[cfg(target_arch = "wasm32")]
+            PendingUnsavedAction::OpenDroppedWebProject(file) => self.open_web_project(file),
+            PendingUnsavedAction::CloseWindow => {
+                self.detach_active_export();
+                self.allow_close_now = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
     }
@@ -1929,24 +2763,20 @@ impl ZoidCraftApp {
                 if self.session.history.is_in_transaction() {
                     let _ = self.session.commit_transaction(true);
                 }
-                if self.handle_save_project(true) {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
                     self.pending_unsaved_dialog = None;
-                    match pending {
-                        PendingUnsavedAction::NewProject => self.perform_new_project(),
-                        PendingUnsavedAction::OpenProject => self.perform_open_project(),
-                        #[cfg(not(target_arch = "wasm32"))]
-                        PendingUnsavedAction::OpenDroppedProject(path) => {
-                            self.open_project_from_path(&path);
-                        }
-                        #[cfg(target_arch = "wasm32")]
-                        PendingUnsavedAction::OpenDroppedWebProject(file) => {
-                            self.open_web_project(file)
-                        }
-                        PendingUnsavedAction::CloseWindow => {
-                            self.detach_active_export();
-                            self.allow_close_now = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
+                    self.pending_post_save_action = Some(pending.clone());
+                    if !self.handle_save_project(true) {
+                        self.pending_post_save_action = None;
+                        self.pending_unsaved_dialog = Some(pending);
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    if self.handle_save_project(true) {
+                        self.pending_unsaved_dialog = None;
+                        self.perform_pending_unsaved_action(pending, ctx);
                     }
                 }
             }
@@ -1955,23 +2785,7 @@ impl ZoidCraftApp {
                     let _ = self.session.cancel_transaction();
                 }
                 self.pending_unsaved_dialog = None;
-                match pending {
-                    PendingUnsavedAction::NewProject => self.perform_new_project(),
-                    PendingUnsavedAction::OpenProject => self.perform_open_project(),
-                    #[cfg(not(target_arch = "wasm32"))]
-                    PendingUnsavedAction::OpenDroppedProject(path) => {
-                        self.open_project_from_path(&path);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    PendingUnsavedAction::OpenDroppedWebProject(file) => {
-                        self.open_web_project(file)
-                    }
-                    PendingUnsavedAction::CloseWindow => {
-                        self.detach_active_export();
-                        self.allow_close_now = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                }
+                self.perform_pending_unsaved_action(pending, ctx);
             }
             _ => {}
         }
@@ -2027,7 +2841,13 @@ impl ZoidCraftApp {
 
                 let (banner_w, clamp_bounds) = self
                     .last_viewport_rect
-                    .and_then(|vp| compute_viewport_banner_bounds(vp, 560.0))
+                    .and_then(|vp| {
+                        compute_viewport_banner_bounds_with_top_inset(
+                            vp,
+                            560.0,
+                            VIEWPORT_HUD_TOP_CLEARANCE_PX,
+                        )
+                    })
                     .map_or((480.0, None), |(w, b)| (w, Some(b)));
                 let inner_w = (banner_w - 18.0).max(120.0);
 
@@ -2411,5 +3231,99 @@ mod web_persistence_tests {
             .expect("asset record preserved in fallback");
         assert!(rec.external);
         assert!(rec.bytes.is_none());
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod recovery_rotation_tests {
+    use super::*;
+
+    fn snapshot(idx: usize, size_bytes: u64) -> RecoverySnapshotInfo {
+        RecoverySnapshotInfo {
+            filename: format!("autosave-{idx:03}-000.zcraft"),
+            timestamp_secs: 1_000 + idx as u64,
+            size_bytes,
+            path: PathBuf::from(format!("/tmp/autosave-{idx:03}-000.zcraft")),
+        }
+    }
+
+    #[test]
+    fn recovery_rotation_enforces_count_and_size_but_keeps_newest() {
+        // Newest-first input: count rotation drops everything after max_keep.
+        let snaps = vec![
+            snapshot(5, 90),
+            snapshot(4, 90),
+            snapshot(3, 90),
+            snapshot(2, 90),
+        ];
+        let prune = recovery_snapshot_paths_to_prune(&snaps, 3, 1_000);
+        assert_eq!(prune, vec![snaps[3].path.clone()]);
+
+        // Size rotation removes oldest extra points first while retaining index 0 even
+        // when the newest snapshot alone exceeds the configured budget.
+        let prune = recovery_snapshot_paths_to_prune(&snaps, 4, 100);
+        assert!(prune.contains(&snaps[3].path));
+        assert!(prune.contains(&snaps[2].path));
+        assert!(!prune.contains(&snaps[0].path));
+
+        let oversized_newest = vec![snapshot(9, 10_000), snapshot(8, 10_000)];
+        let prune = recovery_snapshot_paths_to_prune(&oversized_newest, 2, 100);
+        assert_eq!(prune, vec![oversized_newest[1].path.clone()]);
+    }
+
+    #[test]
+    fn manual_restore_points_survive_automatic_rotation() {
+        let dir = std::env::temp_dir().join(format!("zc-manual-recovery-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create recovery test dir");
+        let project = Project::new_cm3_default();
+        let manual = save_manual_recovery_snapshot_to_dir(&project, &dir).expect("manual point");
+        save_recovery_snapshot_to_dir(&project, &dir, 1).expect("automatic point 1");
+        save_recovery_snapshot_to_dir(&project, &dir, 1).expect("automatic point 2");
+
+        let snapshots = list_recovery_snapshots_in_dir(&dir);
+        assert!(
+            snapshots
+                .iter()
+                .any(|snap| snap.filename == manual.filename),
+            "manual restore point must survive automatic rotation"
+        );
+        assert!(
+            snapshots
+                .iter()
+                .filter(|snap| snap.filename.starts_with("autosave-"))
+                .count()
+                <= 1,
+            "automatic restore points must still rotate"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_recovery_banner_depends_on_clean_exit_marker() {
+        let dir = std::env::temp_dir().join(format!("zc-recovery-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create recovery test dir");
+        let snap_path = dir.join("autosave-1000-000.zcraft");
+        fs::write(&snap_path, b"not-a-real-project").expect("write snapshot");
+
+        assert!(
+            latest_crash_recovery_snapshot_in_dir(&dir).is_some(),
+            "a snapshot without a clean-exit marker is treated as crash recovery"
+        );
+
+        write_clean_shutdown_marker(&dir);
+        assert!(
+            latest_crash_recovery_snapshot_in_dir(&dir).is_none(),
+            "a snapshot older than the clean-exit marker must not prompt again"
+        );
+
+        let crash_path = dir.join("autosave-1001-000.zcraft");
+        fs::write(&crash_path, b"not-a-real-project").expect("write crash snapshot");
+        assert_eq!(
+            latest_crash_recovery_snapshot_in_dir(&dir).map(|s| s.filename),
+            Some("autosave-1001-000.zcraft".to_owned()),
+            "a newer snapshot after the clean-exit marker indicates an unclean shutdown"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

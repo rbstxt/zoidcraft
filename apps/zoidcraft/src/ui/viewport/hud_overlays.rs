@@ -2904,7 +2904,11 @@ pub(crate) fn compute_viewport_hud_guard_rects(
     let left_w = if selected_scene_3d {
         360.0_f32
     } else if state.active_draw_tool == Some(2) {
-        210.0_f32
+        364.0_f32
+    } else if state.active_draw_tool == Some(1) {
+        190.0_f32
+    } else if state.active_draw_tool == Some(0) {
+        138.0_f32
     } else {
         84.0_f32
     }
@@ -2928,7 +2932,7 @@ pub(crate) fn compute_viewport_hud_guard_rects(
     rects
 }
 
-pub(crate) fn hud_pill_button(
+pub(crate) fn hud_pill_button_resp(
     ui: &mut Ui,
     painter: &egui::Painter,
     rect: Rect,
@@ -2936,7 +2940,7 @@ pub(crate) fn hud_pill_button(
     label: &str,
     active: bool,
     tooltip: &str,
-) -> bool {
+) -> egui::Response {
     let resp = ui
         .interact(rect, ui.scope_id().with(id_salt), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
@@ -2965,7 +2969,20 @@ pub(crate) fn hud_pill_button(
         FontId::monospace(10.5),
         fg,
     );
-    resp.clicked_by(PointerButton::Primary)
+    resp
+}
+
+pub(crate) fn hud_pill_button(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    id_salt: &str,
+    label: &str,
+    active: bool,
+    tooltip: &str,
+) -> bool {
+    hud_pill_button_resp(ui, painter, rect, id_salt, label, active, tooltip)
+        .clicked_by(PointerButton::Primary)
 }
 
 pub(crate) fn paint_and_interact_guides_menu_button(
@@ -3283,7 +3300,11 @@ pub(crate) fn paint_and_interact_viewport_hud(
     } else {
         let guides_w = 64.0;
         let extra_w = if state.active_draw_tool == Some(2) {
-            122.0
+            292.0
+        } else if state.active_draw_tool == Some(1) {
+            118.0
+        } else if state.active_draw_tool == Some(0) {
+            54.0
         } else {
             0.0
         };
@@ -3313,40 +3334,154 @@ pub(crate) fn paint_and_interact_viewport_hud(
             );
             x += 1.0;
             let btn_w = 40.0;
-            if hud_pill_button(
-                ui,
-                &painter,
-                Rect::from_min_size(pos2(x, y), vec2(btn_w, pill_h)),
-                "vp_hud_qs_free",
-                "Free",
-                state.quick_shape_kind == QuickShapeKind::Freehand,
-                "Freehand Path",
-            ) {
-                state.quick_shape_kind = QuickShapeKind::Freehand;
+            let shape_buttons = [
+                (
+                    "vp_hud_qs_free",
+                    "Free",
+                    QuickShapeKind::Freehand,
+                    "Freehand Path (draws mask on selected layer, or Shape+ shape)",
+                ),
+                (
+                    "vp_hud_qs_rect",
+                    "Rect",
+                    QuickShapeKind::Rectangle,
+                    "Rectangle (Shift equal, Alt center, Space move, Esc cancel, double-click full layer)",
+                ),
+                (
+                    "vp_hud_qs_round",
+                    "Round",
+                    QuickShapeKind::RoundedRectangle,
+                    "Rounded Rectangle (Shift equal, Alt center, Space move, Up/Down radius, double-click full layer)",
+                ),
+                (
+                    "vp_hud_qs_oval",
+                    "Oval",
+                    QuickShapeKind::Ellipse,
+                    "Ellipse (Shift circle, Alt center, Space move, Esc cancel, double-click full layer)",
+                ),
+                (
+                    "vp_hud_qs_poly",
+                    "Poly",
+                    QuickShapeKind::Polygon,
+                    "Polygon (Shift equal, Alt center, Space move, Up/Down points, double-click full layer)",
+                ),
+                (
+                    "vp_hud_qs_star",
+                    "Star",
+                    QuickShapeKind::Star,
+                    "Star (Shift equal, Alt center, Space move, Up/Down points, double-click full layer)",
+                ),
+            ];
+            for (id, label, kind, tip) in shape_buttons {
+                let resp = hud_pill_button_resp(
+                    ui,
+                    &painter,
+                    Rect::from_min_size(pos2(x, y), vec2(btn_w, pill_h)),
+                    id,
+                    label,
+                    state.quick_shape_kind == kind,
+                    tip,
+                );
+                if resp.double_clicked_by(PointerButton::Primary) {
+                    state.quick_shape_kind = kind;
+                    let _ = create_full_layer_shape_or_mask(session, state, kind, action);
+                } else if resp.clicked_by(PointerButton::Primary) {
+                    state.quick_shape_kind = kind;
+                }
+                x += btn_w;
             }
-            x += btn_w;
-            if hud_pill_button(
-                ui,
-                &painter,
-                Rect::from_min_size(pos2(x, y), vec2(btn_w, pill_h)),
-                "vp_hud_qs_rect",
-                "Rect",
-                state.quick_shape_kind == QuickShapeKind::Rectangle,
-                "Quick Rectangle (Shift for Square)",
-            ) {
-                state.quick_shape_kind = QuickShapeKind::Rectangle;
-            }
-            x += btn_w;
-            if hud_pill_button(
-                ui,
-                &painter,
-                Rect::from_min_size(pos2(x, y), vec2(btn_w, pill_h)),
-                "vp_hud_qs_oval",
-                "Oval",
-                state.quick_shape_kind == QuickShapeKind::Ellipse,
-                "Quick Ellipse (Shift for Circle)",
-            ) {
-                state.quick_shape_kind = QuickShapeKind::Ellipse;
+            painter.line_segment(
+                [pos2(x + 0.5, y + 3.0), pos2(x + 0.5, y + pill_h - 3.0)],
+                sep_stroke,
+            );
+            x += 1.0;
+            let (_, is_sp) = resolve_draw_target(session);
+            let mode_rect = Rect::from_min_size(pos2(x, y), vec2(50.0, pill_h));
+            painter.text(
+                mode_rect.center(),
+                Align2::CENTER_CENTER,
+                if is_sp { "Shape" } else { "Mask" },
+                FontId::monospace(10.0),
+                if is_sp {
+                    COLOR_SHAPE_PATH
+                } else {
+                    Color32::from_rgb(0xf5, 0x9e, 0x0b)
+                },
+            );
+        } else if state.active_draw_tool == Some(0) {
+            painter.line_segment(
+                [pos2(x + 0.5, y + 3.0), pos2(x + 0.5, y + pill_h - 3.0)],
+                sep_stroke,
+            );
+            x += 1.0;
+            let (_, is_sp) = resolve_draw_target(session);
+            let mode_rect = Rect::from_min_size(pos2(x, y), vec2(53.0, pill_h));
+            painter.text(
+                mode_rect.center(),
+                Align2::CENTER_CENTER,
+                if is_sp { "Shape" } else { "Mask" },
+                FontId::monospace(10.0),
+                if is_sp {
+                    COLOR_SHAPE_PATH
+                } else {
+                    Color32::from_rgb(0xf5, 0x9e, 0x0b)
+                },
+            );
+        } else if state.active_draw_tool == Some(1) {
+            painter.line_segment(
+                [pos2(x + 0.5, y + 3.0), pos2(x + 0.5, y + pill_h - 3.0)],
+                sep_stroke,
+            );
+            x += 1.0;
+            let btn_w = 29.0;
+            for (id, label, tooltip, point, decrease) in [
+                (
+                    "vp_hud_point_minus",
+                    "P−",
+                    "Smaller path anchor points",
+                    true,
+                    true,
+                ),
+                (
+                    "vp_hud_point_plus",
+                    "P+",
+                    "Larger path anchor points",
+                    true,
+                    false,
+                ),
+                (
+                    "vp_hud_handle_minus",
+                    "H−",
+                    "Smaller tangent handles",
+                    false,
+                    true,
+                ),
+                (
+                    "vp_hud_handle_plus",
+                    "H+",
+                    "Larger tangent handles",
+                    false,
+                    false,
+                ),
+            ] {
+                if hud_pill_button(
+                    ui,
+                    &painter,
+                    Rect::from_min_size(pos2(x, y), vec2(btn_w, pill_h)),
+                    id,
+                    label,
+                    false,
+                    tooltip,
+                ) {
+                    let value = if point {
+                        &mut state.path_point_size
+                    } else {
+                        &mut state.path_handle_size
+                    };
+                    let (min, max) = if point { (3.0, 10.0) } else { (2.0, 8.0) };
+                    *value = (*value + if decrease { -0.5 } else { 0.5 }).clamp(min, max);
+                }
+                x += btn_w;
             }
         }
     }
@@ -3547,6 +3682,7 @@ mod motion_path_tests {
             time_animated: false,
             media_length: None,
             source_clip_id: None,
+            cut: [0.0; 2],
             properties: BTreeMap::new(),
             objects_3d: vec![SessionObject3D {
                 id: "ortho-cam".to_owned(),

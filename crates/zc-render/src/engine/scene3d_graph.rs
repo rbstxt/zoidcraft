@@ -299,6 +299,7 @@ pub(super) fn evaluate_scene_graph_3d_depth<'a>(
                                 fps: env.fps,
                                 sequence_resolution: env.sequence_resolution,
                                 active_clip_id: Some(clip.id),
+                                cut: clip.cut(),
                                 active_layer_id: Some(clip.layer.id),
                                 active_object_id: None,
                                 active_effect_id: None,
@@ -510,6 +511,7 @@ pub(super) fn evaluate_active_camera_layer(
                 fps,
                 sequence_resolution: sequence.resolution,
                 active_clip_id: Some(clip.id),
+                cut: clip.cut(),
                 active_layer_id: Some(clip.layer.id),
                 active_object_id: None,
                 active_effect_id: None,
@@ -622,6 +624,7 @@ pub(super) fn evaluate_active_camera_layer_dof(env: &EvalEnv<'_>) -> Option<DofP
                 fps,
                 sequence_resolution: env.sequence_resolution,
                 active_clip_id: Some(clip.id),
+                cut: clip.cut(),
                 active_layer_id: Some(clip.layer.id),
                 active_object_id: None,
                 active_effect_id: None,
@@ -690,6 +693,7 @@ pub(super) fn evaluate_active_camera_layer_motion_blur(
                 fps,
                 sequence_resolution: env.sequence_resolution,
                 active_clip_id: Some(clip.id),
+                cut: clip.cut(),
                 active_layer_id: Some(clip.layer.id),
                 active_object_id: None,
                 active_effect_id: None,
@@ -1276,7 +1280,7 @@ pub(super) fn apply_camera_vibrate_to_trs(
         && vib.enabled
     {
         let seed = f64::from(vib.seed);
-        let t = env.frame;
+        let t = env.frame + env.cut[0];
         let stepped = vib.regular_pulse
             || preserved
                 .and_then(|p| {
@@ -1415,7 +1419,12 @@ pub(super) fn eval_camera_shake_matrix(cam: &zc_project::CameraData, env: &EvalE
             cam.shake.smooth[3] >= 0.5,
         ],
     };
-    evaluate_camera_shake(env.frame, shake_amp, shake_speed, &shake_params)
+    evaluate_camera_shake(
+        env.frame + env.cut[0],
+        shake_amp,
+        shake_speed,
+        &shake_params,
+    )
 }
 
 pub(super) fn build_camera_params_without_vibrate(

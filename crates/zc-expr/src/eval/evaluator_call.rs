@@ -862,6 +862,55 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
                     self.call_method_on(rv, method, args, false)
                 }
             },
+            HandleRef::Marker => match method {
+                "key" => {
+                    let markers = self.sorted_sequence_markers()?;
+                    let selected = match args.first() {
+                        Some(RuntimeValue::String(label)) => markers
+                            .iter()
+                            .enumerate()
+                            .find(|(_, (_, comment))| comment.as_str() == label.as_str()),
+                        Some(v) => {
+                            let idx_f = self.runtime_to_number(v)?;
+                            if idx_f < 1.0 || idx_f.fract() != 0.0 || !idx_f.is_finite() {
+                                return Err(ExprError::RangeError(format!(
+                                    "marker key index {idx_f} must be a positive 1-based integer"
+                                )));
+                            }
+                            markers.iter().enumerate().nth(idx_f as usize - 1)
+                        }
+                        None => {
+                            return Err(ExprError::RangeError(
+                                "marker.key() requires a 1-based index or comment".to_string(),
+                            ));
+                        }
+                    };
+                    let Some((index, (time, comment))) = selected else {
+                        return Err(ExprError::NotFound("marker key".to_string()));
+                    };
+                    self.marker_to_object(index + 1, *time, comment)
+                }
+                "nearestKey" => {
+                    let t = match args.first() {
+                        Some(v) => self.runtime_to_number(v)?,
+                        None => self.effective_time(),
+                    };
+                    let markers = self.sorted_sequence_markers()?;
+                    let Some((index, (time, comment))) =
+                        markers.iter().enumerate().min_by(|a, b| {
+                            let da = (a.1.0 - t).abs();
+                            let db = (b.1.0 - t).abs();
+                            da.total_cmp(&db).then_with(|| a.0.cmp(&b.0))
+                        })
+                    else {
+                        return Err(ExprError::NotFound("marker key".to_string()));
+                    };
+                    self.marker_to_object(index + 1, *time, comment)
+                }
+                _ => Err(ExprError::TypeError(format!(
+                    "marker.{method} is not a function"
+                ))),
+            },
             HandleRef::Effect(_)
             | HandleRef::Object(_)
             | HandleRef::Layer(_)
@@ -888,7 +937,9 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
             }
             HandleRef::Sequence => self.ctx.sequence_property(name),
             HandleRef::Property(id) => Ok(id.clone()),
-            HandleRef::Controls => Err(ExprError::NotFound(format!("property '{name}'"))),
+            HandleRef::Controls | HandleRef::Marker => {
+                Err(ExprError::NotFound(format!("property '{name}'")))
+            }
         }
     }
 

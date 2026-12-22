@@ -26,8 +26,6 @@ mkdir -p \
     "${PKG_ROOT}/DEBIAN" \
     "${PKG_ROOT}/usr/bin" \
     "${PKG_ROOT}/usr/share/applications" \
-    "${PKG_ROOT}/usr/share/icons/hicolor/256x256/apps" \
-    "${PKG_ROOT}/usr/share/icons/hicolor/512x512/apps" \
     "${PKG_ROOT}/usr/share/doc/zoidcraft"
 
 cp "${GUI_BIN}" "${PKG_ROOT}/usr/bin/zoidcraft"
@@ -35,8 +33,11 @@ cp "${CLI_BIN}" "${PKG_ROOT}/usr/bin/zoidcraft-cli"
 chmod 755 "${PKG_ROOT}/usr/bin/zoidcraft" "${PKG_ROOT}/usr/bin/zoidcraft-cli"
 
 cp "${SCRIPT_DIR}/zoidcraft.desktop" "${PKG_ROOT}/usr/share/applications/zoidcraft.desktop"
-cp "${REPO_ROOT}/packaging/icons/zoidcraft-256.png" "${PKG_ROOT}/usr/share/icons/hicolor/256x256/apps/zoidcraft.png"
-cp "${REPO_ROOT}/packaging/icons/zoidcraft-512.png" "${PKG_ROOT}/usr/share/icons/hicolor/512x512/apps/zoidcraft.png"
+for size in 32 256 512; do
+    icon_dir="${PKG_ROOT}/usr/share/icons/hicolor/${size}x${size}/apps"
+    mkdir -p "${icon_dir}"
+    cp "${REPO_ROOT}/packaging/icons/zoidcraft-${size}.png" "${icon_dir}/zoidcraft.png"
+done
 cp "${REPO_ROOT}/LICENSE" "${PKG_ROOT}/usr/share/doc/zoidcraft/LICENSE"
 cp "${REPO_ROOT}/README.md" "${PKG_ROOT}/usr/share/doc/zoidcraft/README.md"
 cp "${REPO_ROOT}/THIRD_PARTY_LICENSES.md" "${PKG_ROOT}/usr/share/doc/zoidcraft/THIRD_PARTY_LICENSES.md"

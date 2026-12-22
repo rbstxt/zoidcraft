@@ -68,18 +68,49 @@ impl EulerOrder {
 /// Converts intrinsic Euler angles `(x, y, z)` in radians to a unit quaternion
 /// matching Three.js `Quaternion.setFromEuler`.
 pub fn euler_to_quat(euler: Vec3, order: EulerOrder) -> Quat {
-    let qx = Quat::from_rotation_x(euler.x);
-    let qy = Quat::from_rotation_y(euler.y);
-    let qz = Quat::from_rotation_z(euler.z);
-    let q = match order {
-        EulerOrder::XYZ => qx * qy * qz,
-        EulerOrder::YZX => qy * qz * qx,
-        EulerOrder::ZXY => qz * qx * qy,
-        EulerOrder::XZY => qx * qz * qy,
-        EulerOrder::YXZ => qy * qx * qz,
-        EulerOrder::ZYX => qz * qy * qx,
+    let (sx, cx) = (0.5 * euler.x).sin_cos();
+    let (sy, cy) = (0.5 * euler.y).sin_cos();
+    let (sz, cz) = (0.5 * euler.z).sin_cos();
+
+    let (x, y, z, w) = match order {
+        EulerOrder::XYZ => (
+            sx * cy * cz + cx * sy * sz,
+            cx * sy * cz - sx * cy * sz,
+            cx * cy * sz + sx * sy * cz,
+            cx * cy * cz - sx * sy * sz,
+        ),
+        EulerOrder::YXZ => (
+            sx * cy * cz + cx * sy * sz,
+            cx * sy * cz - sx * cy * sz,
+            cx * cy * sz - sx * sy * cz,
+            cx * cy * cz + sx * sy * sz,
+        ),
+        EulerOrder::ZXY => (
+            sx * cy * cz - cx * sy * sz,
+            cx * sy * cz + sx * cy * sz,
+            cx * cy * sz + sx * sy * cz,
+            cx * cy * cz - sx * sy * sz,
+        ),
+        EulerOrder::ZYX => (
+            sx * cy * cz - cx * sy * sz,
+            cx * sy * cz + sx * cy * sz,
+            cx * cy * sz - sx * sy * cz,
+            cx * cy * cz + sx * sy * sz,
+        ),
+        EulerOrder::YZX => (
+            sx * cy * cz + cx * sy * sz,
+            cx * sy * cz + sx * cy * sz,
+            cx * cy * sz - sx * sy * cz,
+            cx * cy * cz - sx * sy * sz,
+        ),
+        EulerOrder::XZY => (
+            sx * cy * cz - cx * sy * sz,
+            cx * sy * cz - sx * cy * sz,
+            cx * cy * sz + sx * sy * cz,
+            cx * cy * cz + sx * sy * sz,
+        ),
     };
-    q.normalize()
+    Quat::from_xyzw(x, y, z, w)
 }
 
 /// Converts intrinsic Euler angles `(x, y, z)` in radians to a `3x3` rotation matrix.
@@ -163,15 +194,7 @@ pub fn mat3_to_euler(rot: Mat3, order: EulerOrder) -> Vec3 {
     }
 }
 
-/// Extracts intrinsic Euler angles `(x, y, z)` in radians from a `4x4` transform matrix
-/// (normalizing out scale and reflection).
-pub fn mat4_to_euler(mat: Mat4, order: EulerOrder) -> Vec3 {
-    let mut sx = mat.x_axis.truncate().length();
-    let sy = mat.y_axis.truncate().length();
-    let sz = mat.z_axis.truncate().length();
-    if mat.determinant() < 0.0 {
-        sx = -sx;
-    }
+fn mat4_to_euler_with_scale(mat: Mat4, sx: f32, sy: f32, sz: f32, order: EulerOrder) -> Vec3 {
     let col0 = if sx.abs() > 1e-12 {
         mat.x_axis.truncate() / sx
     } else {
@@ -188,6 +211,18 @@ pub fn mat4_to_euler(mat: Mat4, order: EulerOrder) -> Vec3 {
         Vec3::Z
     };
     mat3_to_euler(Mat3::from_cols(col0, col1, col2), order)
+}
+
+/// Extracts intrinsic Euler angles `(x, y, z)` in radians from a `4x4` transform matrix
+/// (normalizing out scale and reflection).
+pub fn mat4_to_euler(mat: Mat4, order: EulerOrder) -> Vec3 {
+    let mut sx = mat.x_axis.truncate().length();
+    let sy = mat.y_axis.truncate().length();
+    let sz = mat.z_axis.truncate().length();
+    if mat.determinant() < 0.0 {
+        sx = -sx;
+    }
+    mat4_to_euler_with_scale(mat, sx, sy, sz, order)
 }
 
 /// Extracts intrinsic Euler angles `(x, y, z)` in radians from a quaternion.
@@ -258,7 +293,7 @@ impl Transform3D {
         if mat.determinant() < 0.0 {
             sx = -sx;
         }
-        let rotation = mat4_to_euler(mat, euler_order);
+        let rotation = mat4_to_euler_with_scale(mat, sx, sy, sz, euler_order);
         Self {
             position,
             rotation,
@@ -269,7 +304,7 @@ impl Transform3D {
 
     /// Transforms a 3D point by this local transform.
     pub fn transform_point(&self, point: Vec3) -> Vec3 {
-        self.to_matrix().transform_point3(point)
+        self.position + self.rotation_quat() * (self.scale * point)
     }
 }
 
@@ -349,18 +384,13 @@ impl Transform2D {
     /// Computes the exact CM3 2D shape canvas transform matrix from Spec 03 §2.3,
     /// mapping Y-up shape space to Y-down 2D canvas space around pixel center `(0.5, 0.5)`.
     pub fn to_shape_canvas_matrix(&self) -> Mat3 {
-        let base = shape_canvas_matrix(self.position, self.rotation, self.scale);
-        if self.anchor == Vec2::ZERO {
-            base
-        } else {
+        let mut base = shape_canvas_matrix(self.position, self.rotation, self.scale);
+        if self.anchor != Vec2::ZERO {
             // Translate by (-anchor.x, +anchor.y) in Y-down canvas space before applying base.
-            let pre = Mat3::from_cols(
-                Vec3::X,
-                Vec3::Y,
-                Vec3::new(-self.anchor.x, self.anchor.y, 1.0),
-            );
-            base * pre
+            base.z_axis.x += -self.anchor.x * base.x_axis.x + self.anchor.y * base.y_axis.x;
+            base.z_axis.y += -self.anchor.x * base.x_axis.y + self.anchor.y * base.y_axis.y;
         }
+        base
     }
 }
 
@@ -659,9 +689,8 @@ pub fn camera_look_at_view(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
 
 /// Builds a camera view matrix from a camera's world transform (camera looks down local `-Z`).
 pub fn view_matrix_from_transform(transform: &Transform3D) -> Mat4 {
-    let rot = Mat4::from_quat(transform.rotation_quat());
-    let world = Mat4::from_translation(transform.position) * rot;
-    world.inverse()
+    let q_inv = transform.rotation_quat().conjugate();
+    Mat4::from_rotation_translation(q_inv, -(q_inv * transform.position))
 }
 
 /// Returns `XYZ` Euler angles in radians orienting an object's local `+Z` axis from `from`
@@ -962,6 +991,27 @@ mod tests {
         let p = Vec3::new(1.5, -2.0, 4.0);
         let expected = tf.position + tf.rotation_quat() * (tf.scale * p);
         assert_vec3_close(m.transform_point3(p), expected, 1e-4);
+
+        assert_vec3_close(m.transform_point3(p), tf.transform_point(p), 1e-5);
+
+        let view = view_matrix_from_transform(&tf);
+        let world_rigid = Mat4::from_translation(tf.position) * Mat4::from_quat(tf.rotation_quat());
+        assert_vec3_close(
+            view.transform_point3(p),
+            world_rigid.inverse().transform_point3(p),
+            1e-4,
+        );
+
+        let t2d = Transform2D::new(Vec2::new(15.0, -8.0), 0.7, Vec2::new(1.5, 2.0))
+            .with_anchor(Vec2::new(4.0, -3.0));
+        let anchored = t2d.to_shape_canvas_matrix();
+        let ref_anchored = shape_canvas_matrix(t2d.position, t2d.rotation, t2d.scale)
+            * Mat3::from_cols(
+                Vec3::X,
+                Vec3::Y,
+                Vec3::new(-t2d.anchor.x, t2d.anchor.y, 1.0),
+            );
+        assert_mat3_close(anchored, ref_anchored, 1e-5);
 
         let back = Transform3D::from_matrix(m, EulerOrder::YXZ);
         assert_vec3_close(back.position, tf.position, 1e-4);

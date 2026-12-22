@@ -84,6 +84,39 @@ fn media_import_transaction_marks_session_dirty_and_undoes_cleanly() {
 }
 
 #[test]
+fn destructive_action_backup_writes_verified_restore_point_off_ui_thread() {
+    let mut app = make_headless_app_for_test();
+    let dir = std::env::temp_dir().join(format!("zoidcraft-backup-test-{}", Uuid::new_v4()));
+    app.recovery_dir = dir.clone();
+    app.session
+        .execute(Command::SetProjectName {
+            name: "Important work".to_owned(),
+        })
+        .expect("mark project dirty");
+
+    assert!(
+        app.backup_before_unsaved_action(PendingUnsavedAction::NewProject),
+        "dirty replacement must start a restore-point backup"
+    );
+    let pending = app
+        .pending_restore_point_backup
+        .take()
+        .expect("backup worker state");
+    assert!(matches!(
+        pending.continuation,
+        RestorePointContinuation::UnsavedAction(PendingUnsavedAction::NewProject)
+    ));
+    let info = pending
+        .rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("backup worker completes")
+        .expect("backup snapshot writes");
+    assert!(info.filename.starts_with("autosave-"));
+    assert!(info.path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn active_export_bounded_cancel_never_hangs_on_stalled_worker() {
     let (_tx, rx) = mpsc::channel::<ExportWorkerEvent>();
     let cancel = Arc::new(AtomicBool::new(false));

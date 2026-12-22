@@ -3,6 +3,8 @@
 //! ZoidCraft headless CLI, batch renderer, `.pz` converter, effect self-test runner,
 //! and JSON-Lines session control loop (L5 headless — zero GUI dependencies).
 
+mod bench;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -166,6 +168,22 @@ enum Commands {
         height: u32,
     },
 
+    /// Time frame rendering over a few built-in scenes and print CPU and total ms per frame.
+    Bench {
+        /// Frame width in pixels.
+        #[arg(long, default_value_t = 1920)]
+        width: u32,
+        /// Frame height in pixels.
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+        /// Timed frames per scene.
+        #[arg(long, default_value_t = 60)]
+        frames: u32,
+        /// Existing directory that receives one rendered PNG per scene.
+        #[arg(long)]
+        save_frames: Option<PathBuf>,
+    },
+
     /// Run an interactive JSON-Lines stdin/stdout control loop backed by `zc_session::Session`.
     Control {
         /// Optional `.zcraft` (or `.pz`) project file to load into the session.
@@ -270,6 +288,12 @@ fn run(cli: Cli) -> Result<(), String> {
             ffmpeg,
         }),
         Commands::SelftestEffects { width, height } => cmd_selftest_effects(width, height),
+        Commands::Bench {
+            width,
+            height,
+            frames,
+            save_frames,
+        } => bench::run(width, height, frames, save_frames.as_deref()),
         Commands::Control { project } => cmd_control(project.as_deref()),
         Commands::SetupFfmpeg {
             check,

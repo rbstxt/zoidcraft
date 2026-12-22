@@ -10,17 +10,18 @@
 mod assets;
 mod effects;
 mod materials;
-mod objects3d;
+pub(crate) mod objects3d;
 mod sequence;
 #[cfg(test)]
 mod tests;
-mod tracks;
+pub(crate) mod tracks;
 
 pub(crate) use effects::parse_effect;
 pub(crate) use materials::parse_material;
 pub(crate) use objects3d::parse_object3d;
 pub(crate) use sequence::{
-    SequenceSideTables, parse_audio_clip, parse_layer, parse_layer_masks, parse_video_clip,
+    SequenceSideTables, parse_audio_clip, parse_layer, parse_layer_masks, parse_mask_path_track,
+    parse_video_clip,
 };
 pub(crate) use tracks::{
     infer_default_value, kf_frame, kf_value, parse_property_track, sanitize_display_name,
@@ -45,6 +46,7 @@ use serde_json::{Map, Value};
 
 use crate::ProjectError;
 use crate::model::{PROJECT_SCHEMA_VERSION, Project};
+use crate::sanitize::sanitize_loaded_project;
 use crate::sha256::sha256_hex;
 use crate::zcraft::{
     LimitedReader, MAX_ARCHIVE_ENTRIES, MAX_JSON_ENTRY_BYTES, MAX_RETAINED_ASSET_BYTES,
@@ -354,7 +356,7 @@ fn import_pz_from_reader<R: Read>(reader: R) -> Result<PzImportResult, ProjectEr
         &compositions,
     );
 
-    let project = Project {
+    let mut project = Project {
         version: PROJECT_SCHEMA_VERSION,
         name: project_name,
         assets,
@@ -366,6 +368,7 @@ fn import_pz_from_reader<R: Read>(reader: R) -> Result<PzImportResult, ProjectEr
         imported_from_pz_version,
         preserved,
     };
+    sanitize_loaded_project(&mut project);
 
     Ok(PzImportResult { project, warnings })
 }

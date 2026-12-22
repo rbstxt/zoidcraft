@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use egui::{Context, Key, Modifiers};
 use zc_project::Uuid;
-use zc_session::{Command, Session};
+use zc_session::{Command, PathTarget, Session};
 
 use super::graph_editor::{GraphDragState, GraphEditorState};
 use super::layout::PanelFocus;
@@ -15,6 +15,8 @@ use super::timeline::TimelineViewState;
 use super::viewport::{Gizmo3DMode, ViewportDragState, ViewportState};
 
 use super::clipboard::CLIPBOARD_SENTINEL;
+
+mod timeline_keys;
 #[cfg(not(test))]
 use super::clipboard::{matches_last_internal_copy, read_system_clipboard, write_system_clipboard};
 
@@ -287,7 +289,7 @@ pub fn dispatch_shortcuts_with_clipboard(
     clipboard: &mut ClipboardAccess<'_>,
 ) -> ShortcutOutcome {
     let mut outcome = ShortcutOutcome::default();
-    if ctx.egui_wants_keyboard_input() || ctx.text_edit_focused() {
+    if shortcut_input_blocked(ctx) {
         return outcome;
     }
 
@@ -297,6 +299,9 @@ pub fn dispatch_shortcuts_with_clipboard(
             match ev {
                 egui::Event::Copy => {
                     p.ev_copy = true;
+                }
+                egui::Event::Cut => {
+                    p.ev_cut = true;
                 }
                 egui::Event::Paste(text) => {
                     if p.paste_text.is_none() {
@@ -324,6 +329,12 @@ pub fn dispatch_shortcuts_with_clipboard(
                         Key::End => {
                             p.end.get_or_insert(m);
                         }
+                        Key::PageUp => {
+                            p.page_up.get_or_insert(m);
+                        }
+                        Key::PageDown => {
+                            p.page_down.get_or_insert(m);
+                        }
                         Key::ArrowLeft => {
                             p.arrow_left.get_or_insert(m);
                         }
@@ -341,6 +352,12 @@ pub fn dispatch_shortcuts_with_clipboard(
                         }
                         Key::C => {
                             p.c.get_or_insert(m);
+                        }
+                        Key::X => {
+                            p.x.get_or_insert(m);
+                        }
+                        Key::F9 => {
+                            p.f9.get_or_insert(m);
                         }
                         Key::T => {
                             p.t.get_or_insert(m);
@@ -418,6 +435,7 @@ pub fn dispatch_shortcuts_with_clipboard(
     });
 
     let graph_focused = graph_editor.open && graph_editor.window_focused;
+    let timeline_focused = !graph_focused && focused_panel == PanelFocus::Timeline;
 
     // --- Escape: cancel active drag / rename or close Graph Editor ---
     // Only claim Escape when something was actually cancelled or closed AND no foreground
@@ -542,8 +560,27 @@ pub fn dispatch_shortcuts_with_clipboard(
         return outcome;
     }
     let copy_triggered = pressed.ev_copy || pressed.c.is_some_and(cmd_only);
+    let cut_triggered = pressed.ev_cut || pressed.x.is_some_and(cmd_only);
+    if !graph_focused
+        && focused_panel == PanelFocus::Viewport
+        && (copy_triggered || cut_triggered)
+        && copy_path_selection(
+            ctx,
+            session,
+            viewport,
+            clipboard,
+            cut_triggered && !copy_triggered,
+            &mut outcome,
+        )
+    {
+        return outcome;
+    }
     if !graph_focused && copy_triggered {
-        smart_copy_selection(ctx, session, timeline, active_tab, clipboard, &mut outcome);
+        if !timeline_focused
+            || !timeline_keys::copy_keyframes(ctx, session, clipboard, &mut outcome)
+        {
+            smart_copy_selection(ctx, session, timeline, active_tab, clipboard, &mut outcome);
+        }
         return outcome;
     }
     let paste_triggered = pressed.paste_text.is_some() || pressed.v.is_some_and(cmd_only);
@@ -552,6 +589,7 @@ pub fn dispatch_shortcuts_with_clipboard(
             session,
             timeline,
             active_tab,
+            timeline_focused,
             pressed.paste_text.as_deref(),
             clipboard,
             &mut outcome,
@@ -569,6 +607,43 @@ pub fn dispatch_shortcuts_with_clipboard(
         });
         outcome.mark_handled(Key::Num0);
         return outcome;
+    }
+
+    if timeline_focused {
+        if (pressed.ev_cut || pressed.x.is_some_and(cmd_only))
+            && timeline_keys::copy_keyframes(ctx, session, clipboard, &mut outcome)
+        {
+            delete_selected(session, Key::X, false, &mut outcome);
+            return outcome;
+        }
+        if timeline_keys::dispatch(ctx, session, timeline, &mut outcome) {
+            return outcome;
+        }
+    }
+    if graph_focused && pressed.f9.is_some_and(no_mods) {
+        let keys = graph_editor
+            .selected_keys
+            .iter()
+            .map(|key| {
+                zc_session::KeyframeRef::new(&key.target_id, &key.property, None, key.local_frame())
+            })
+            .collect();
+        timeline_keys::ease_keys(session, keys, &mut outcome);
+        outcome.mark_handled(Key::F9);
+        return outcome;
+    }
+
+    for (key, modifiers, direction) in [
+        (Key::PageUp, pressed.page_up, -1.0),
+        (Key::PageDown, pressed.page_down, 1.0),
+    ] {
+        if let Some(m) = modifiers
+            && (no_mods(m) || shift_only(m))
+        {
+            let delta = direction * if m.shift { 10.0 } else { 1.0 };
+            exec(session, Command::StepFrame { delta }, key, &mut outcome);
+            return outcome;
+        }
     }
 
     // --- Playback Transport ---
@@ -699,11 +774,7 @@ pub fn dispatch_shortcuts_with_clipboard(
     if let Some(m) = pressed.q
         && no_mods(m)
     {
-        viewport.active_draw_tool = if viewport.active_draw_tool == Some(2) {
-            Some(1)
-        } else {
-            Some(2)
-        };
+        viewport.active_draw_tool = Some(0);
         outcome.mark_handled(Key::Q);
         return outcome;
     }
@@ -767,7 +838,7 @@ pub fn dispatch_shortcuts_with_clipboard(
         && let Some(m) = pressed.s
         && no_mods(m)
     {
-        split_selected_clips_at_playhead(session, &mut outcome);
+        split_selected_clips_at_playhead(session, Key::S, &mut outcome);
         return outcome;
     }
     let delete_key = if let Some(m) = pressed.delete
@@ -961,7 +1032,11 @@ fn keyframe_exists_in_session(
         .is_some_and(|p| p.keyframes.iter().any(|kf| (kf.frame - frame).abs() < 1e-6))
 }
 
-fn split_selected_clips_at_playhead(session: &mut Session, outcome: &mut ShortcutOutcome) {
+fn split_selected_clips_at_playhead(
+    session: &mut Session,
+    key: Key,
+    outcome: &mut ShortcutOutcome,
+) {
     let clip_ids = session.selection.clip_ids.clone();
     if clip_ids.is_empty() {
         return;
@@ -976,7 +1051,7 @@ fn split_selected_clips_at_playhead(session: &mut Session, outcome: &mut Shortcu
             }
         }
         let _ = session.commit_transaction(any_split);
-        outcome.mark_handled(Key::S);
+        outcome.mark_handled(key);
     }
 }
 
@@ -1294,6 +1369,55 @@ fn format_paste_pz_json_toast(result: &serde_json::Value) -> String {
     }
 }
 
+fn selected_viewport_path(viewport: &ViewportState) -> Option<(Uuid, PathTarget)> {
+    let selected = viewport.selected_path_vertex.as_ref()?;
+    let clip_id = Uuid::parse_str(&selected.clip_id).ok()?;
+    let target = match &selected.source {
+        super::viewport::PathContourSource::LayerMask { mask_id } => PathTarget::LayerMask {
+            mask_id: mask_id.clone(),
+        },
+        super::viewport::PathContourSource::ShapePlus { item_id } => PathTarget::ShapePlus {
+            item_id: item_id.clone(),
+        },
+    };
+    Some((clip_id, target))
+}
+
+fn copy_path_selection(
+    ctx: &Context,
+    session: &mut Session,
+    viewport: &ViewportState,
+    clipboard: &mut ClipboardAccess<'_>,
+    cut: bool,
+    outcome: &mut ShortcutOutcome,
+) -> bool {
+    let Some((clip_id, target)) = selected_viewport_path(viewport) else {
+        return false;
+    };
+    match session.copy_path_json(clip_id, &target) {
+        Ok(json) => {
+            let _ = (clipboard.write)(ctx, &json);
+            if cut {
+                match session.remove_path(clip_id, &target) {
+                    Ok(_) => outcome.status_message = Some("Cut path to clipboard".to_owned()),
+                    Err(err) => outcome.last_error = Some(err.to_string()),
+                }
+                outcome.mark_handled(Key::X);
+            } else {
+                outcome.status_message = Some("Copied path JSON to clipboard".to_owned());
+                outcome.mark_handled(Key::C);
+            }
+            outcome.consumed_clipboard_events = true;
+        }
+        Err(err) => {
+            outcome.last_error = Some(err.to_string());
+            outcome.consumed_clipboard_events = true;
+            outcome.mark_handled(if cut { Key::X } else { Key::C });
+        }
+    }
+    true
+}
+
 fn smart_copy_selection(
     ctx: &Context,
     session: &mut Session,
@@ -1423,6 +1547,7 @@ fn smart_paste_clipboard(
     session: &mut Session,
     timeline: &TimelineViewState,
     active_tab: SideTab,
+    timeline_focused: bool,
     event_paste_text: Option<&str>,
     clipboard: &mut ClipboardAccess<'_>,
     outcome: &mut ShortcutOutcome,
@@ -1437,6 +1562,13 @@ fn smart_paste_clipboard(
                 .map(str::to_owned)
         });
 
+    if timeline_focused
+        && let Some(text) = clipboard_text.as_deref()
+        && timeline_keys::paste_keyframes(session, timeline, text, outcome)
+    {
+        return;
+    }
+
     let target_clip_id = session.selection.clip_ids.first().cloned();
     let target_object_id = session.selection.object_3d_ids.first().cloned();
     let parent_object_id = selected_group_object_id(
@@ -1445,6 +1577,32 @@ fn smart_paste_clipboard(
         target_object_id.as_deref(),
     );
     let playhead = session.playback.current_frame.round().max(0.0);
+
+    if let Some(text) = clipboard_text.as_deref()
+        && let Some(clip_id) = target_clip_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        match session.paste_paths(clip_id, text) {
+            Ok(Some(paths)) => {
+                let n = paths.len();
+                outcome.status_message = Some(format!(
+                    "Pasted {n} {}",
+                    if n == 1 { "path" } else { "paths" }
+                ));
+                outcome.consumed_clipboard_events = true;
+                outcome.mark_handled(Key::V);
+                return;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                outcome.last_error = Some(format!("Paste path failed: {err}"));
+                outcome.consumed_clipboard_events = true;
+                outcome.mark_handled(Key::V);
+                return;
+            }
+        }
+    }
 
     match active_tab {
         SideTab::Effects => {
@@ -1552,17 +1710,22 @@ fn exec(session: &mut Session, cmd: Command, key: Key, outcome: &mut ShortcutOut
 #[derive(Debug, Default)]
 struct PressedSnapshot {
     ev_copy: bool,
+    ev_cut: bool,
+    f9: Option<Modifiers>,
     paste_text: Option<String>,
     space: Option<Modifiers>,
     num0: Option<Modifiers>,
     home: Option<Modifiers>,
     end: Option<Modifiers>,
+    page_up: Option<Modifiers>,
+    page_down: Option<Modifiers>,
     arrow_left: Option<Modifiers>,
     arrow_right: Option<Modifiers>,
     j: Option<Modifiers>,
     k: Option<Modifiers>,
     l: Option<Modifiers>,
     c: Option<Modifiers>,
+    x: Option<Modifiers>,
     t: Option<Modifiers>,
     z: Option<Modifiers>,
     y: Option<Modifiers>,
@@ -1617,6 +1780,31 @@ pub(crate) fn next_shuttle_reverse_speed(current: f64) -> f64 {
         }
     }
     STEPS[STEPS.len() - 1]
+}
+
+pub(crate) fn shortcut_input_blocked(ctx: &Context) -> bool {
+    let id = egui::Id::NULL.with("editor_ime_composition");
+    let mut composing = ctx.data_mut(|data| data.get_temp::<bool>(id).unwrap_or(false));
+    let mut saw_ime = false;
+    ctx.input(|input| {
+        if !input.focused {
+            composing = false;
+        }
+        for event in &input.events {
+            if let egui::Event::Ime(event) = event {
+                saw_ime = true;
+                match event {
+                    egui::ImeEvent::Preedit { text, .. } => composing = !text.is_empty(),
+                    egui::ImeEvent::Commit(_) => composing = false,
+                    #[allow(deprecated)]
+                    egui::ImeEvent::Disabled => composing = false,
+                    _ => {}
+                }
+            }
+        }
+    });
+    ctx.data_mut(|data| data.insert_temp(id, composing));
+    composing || saw_ime || ctx.egui_wants_keyboard_input() || ctx.text_edit_focused()
 }
 
 fn no_mods(m: Modifiers) -> bool {
@@ -2152,27 +2340,19 @@ mod tests {
         assert!(out_p.handled_any);
         assert_eq!(viewport.active_draw_tool, Some(0));
 
-        // Q -> Freehand/Quick Shape (Some(2)), repeat Q -> Vertex/Path Edit (Some(1))
-        let _ = run_key_event(
-            &ctx,
-            Key::Q,
-            Modifiers::NONE,
-            &mut session,
-            &mut timeline,
-            &mut graph,
-            &mut viewport,
-        );
-        assert_eq!(viewport.active_draw_tool, Some(2));
-        let _ = run_key_event(
-            &ctx,
-            Key::Q,
-            Modifiers::NONE,
-            &mut session,
-            &mut timeline,
-            &mut graph,
-            &mut viewport,
-        );
-        assert_eq!(viewport.active_draw_tool, Some(1));
+        // Q is the Pen too, and repeating it does not cycle away.
+        for _ in 0..2 {
+            let _ = run_key_event(
+                &ctx,
+                Key::Q,
+                Modifiers::NONE,
+                &mut session,
+                &mut timeline,
+                &mut graph,
+                &mut viewport,
+            );
+            assert_eq!(viewport.active_draw_tool, Some(0));
+        }
 
         // V -> Select/Transform tool (None)
         let _ = run_key_event(

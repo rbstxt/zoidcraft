@@ -3,7 +3,7 @@ use super::property_rows::{
     apply_color_picker_to_session, apply_scrub_to_session, eval_prop_f64, eval_prop_str,
     eval_prop_u32, eval_prop_vec2, eval_prop_vec3, find_clip_cached, normalized_kf_frame,
     show_session_color_prop, show_session_number_prop, show_session_text_prop_ex,
-    show_session_vec2_prop,
+    show_session_vec2_prop, with_docked_keyframe_bar,
 };
 use super::shared_widgets::{empty_panel_message, find_project_video_clip, show_font_selector_row};
 use super::state::{
@@ -56,480 +56,584 @@ pub(super) fn show_edit_tab(
         _ => clip_snapshot.name.as_str(),
     };
 
-    ScrollArea::vertical()
-        .id_salt(("edit_tab_scroll", &clip_id))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
+    with_docked_keyframe_bar(
+        ui,
+        session,
+        viewport_rect,
+        state,
+        theme,
+        actions,
+        |ui, session, state, actions| {
+            ScrollArea::vertical()
+                .id_salt(("edit_tab_scroll", &clip_id))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
 
-            let selected_clip_count = session.selection.clip_ids.len();
-            if selected_clip_count > 1 {
-                let banner_resp = Frame::NONE
-                    .fill(BG_TITLE)
-                    .inner_margin(egui::Margin {
-                        left: 10,
-                        right: 8,
-                        top: 5,
-                        bottom: 5,
-                    })
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(
-                            egui::RichText::new(format!("{selected_clip_count} clips selected"))
-                                .font(theme.font(FONT_SMALL))
-                                .color(theme.value()),
+                    let selected_clip_count = session.selection.clip_ids.len();
+                    if selected_clip_count > 1 {
+                        let banner_resp = Frame::NONE
+                            .fill(BG_TITLE)
+                            .inner_margin(egui::Margin {
+                                left: 10,
+                                right: 8,
+                                top: 5,
+                                bottom: 5,
+                            })
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{selected_clip_count} clips selected"
+                                    ))
+                                    .font(theme.font(FONT_SMALL))
+                                    .color(theme.value()),
+                                );
+                            });
+                        let br = banner_resp.response.rect;
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(br.left_top(), Vec2::new(3.0, br.height())),
+                            CornerRadius::ZERO,
+                            theme.accent(),
                         );
-                    });
-                let br = banner_resp.response.rect;
-                ui.painter().rect_filled(
-                    Rect::from_min_size(br.left_top(), Vec2::new(3.0, br.height())),
-                    CornerRadius::ZERO,
-                    theme.accent(),
-                );
-                ui.painter().rect_filled(
-                    Rect::from_min_max(
-                        Pos2::new(br.left(), (br.bottom() - 1.0).round()),
-                        Pos2::new(br.right(), br.bottom().round()),
-                    ),
-                    CornerRadius::ZERO,
-                    BORDER_ROW_SOFT,
-                );
-            }
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(
+                                Pos2::new(br.left(), (br.bottom() - 1.0).round()),
+                                Pos2::new(br.right(), br.bottom().round()),
+                            ),
+                            CornerRadius::ZERO,
+                            BORDER_ROW_SOFT,
+                        );
+                    }
 
-            // Root collapsible #222222 bar titled with just the clip name (NO "Clip: " prefix)
-            cm3_collapsible_section_with_action(
-                ui,
-                Id::unique(("edit_clip_root", &clip_id)),
-                &clip_snapshot.name,
-                true,
-                false,
-                state.prop_columns.label_ratio,
-                None,
-                theme,
-                |ui| {
-                    // Nested #2a2a2a "Properties" section (Media + Time)
-                    let (reset_props, _) = cm3_collapsible_section_with_action(
+                    // Root collapsible #222222 bar titled with just the clip name (NO "Clip: " prefix)
+                    cm3_collapsible_section_with_action(
                         ui,
-                        Id::unique(("edit_clip_props", &clip_id)),
-                        "Properties",
+                        Id::unique(("edit_clip_root", &clip_id)),
+                        &clip_snapshot.name,
                         true,
-                        true,
+                        false,
                         state.prop_columns.label_ratio,
-                        Some((Cm3Icon::Reset, "Reset properties")),
+                        None,
                         theme,
                         |ui| {
-                            // Media (read-only filename or "(none)" in #999999)
-                            let media_label = eval_prop_str(
-                                clip_snapshot.properties.get("assetId"),
-                                local_frame,
-                                "",
-                            );
-                            let resolved_media = if media_label.is_empty() {
-                                "(none)".to_owned()
-                            } else {
-                                session
-                                    .project
-                                    .assets
-                                    .get(&media_label)
-                                    .map(|a| a.filename.clone())
-                                    .unwrap_or(media_label)
-                            };
-                            cm3_property_row_aligned(
+                            // Nested #2a2a2a "Properties" section (Media + Time)
+                            let (reset_props, _) = cm3_collapsible_section_with_action(
                                 ui,
-                                "Media",
+                                Id::unique(("edit_clip_props", &clip_id)),
+                                "Properties",
                                 true,
-                                state.prop_columns,
+                                true,
+                                state.prop_columns.label_ratio,
+                                Some((Cm3Icon::Reset, "Reset properties")),
                                 theme,
-                                |_| {},
                                 |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&resolved_media)
-                                                .font(theme.font(FONT_BODY))
-                                                .color(TEXT_DISABLED),
-                                        )
-                                        .truncate(),
+                                    // Media (read-only filename or "(none)" in #999999)
+                                    let media_label = eval_prop_str(
+                                        clip_snapshot.properties.get("assetId"),
+                                        local_frame,
+                                        "",
+                                    );
+                                    let resolved_media = if media_label.is_empty() {
+                                        "(none)".to_owned()
+                                    } else {
+                                        session
+                                            .project
+                                            .assets
+                                            .get(&media_label)
+                                            .map(|a| a.filename.clone())
+                                            .unwrap_or(media_label)
+                                    };
+                                    cm3_property_row_aligned(
+                                        ui,
+                                        "Media",
+                                        true,
+                                        state.prop_columns,
+                                        theme,
+                                        |_| {},
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&resolved_media)
+                                                        .font(theme.font(FONT_BODY))
+                                                        .color(TEXT_DISABLED),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
+
+                                    // Time (0.000, with stopwatch)
+                                    show_session_number_prop(
+                                        ui,
+                                        session,
+                                        &clip_id,
+                                        "time",
+                                        "Time",
+                                        (local_frame / session.document().fps.max(1.0)).max(0.0),
+                                        ScrubConfig::new(0.0, 100_000.0, 0.05, 3),
+                                        local_frame,
+                                        clip_start,
+                                        viewport_rect,
+                                        state,
+                                        theme,
+                                        actions,
                                     );
                                 },
                             );
-
-                            // Time (0.000, with stopwatch)
-                            show_session_number_prop(
-                                ui,
-                                session,
-                                &clip_id,
-                                "time",
-                                "Time",
-                                (local_frame / session.document().fps.max(1.0)).max(0.0),
-                                ScrubConfig::new(0.0, 100_000.0, 0.05, 3),
-                                local_frame,
-                                clip_start,
-                                viewport_rect,
-                                state,
-                                theme,
-                                actions,
-                            );
-                        },
-                    );
-                    if reset_props {
-                        let time_animated = clip_snapshot
-                            .properties
-                            .get("time")
-                            .is_some_and(|p| p.animated);
-                        let started_tx = session.begin_transaction("reset properties").is_ok();
-                        if time_animated {
-                            let _ = session.execute(Command::TogglePropertyAnimated {
-                                target_id: clip_id.clone(),
-                                property: "time".to_owned(),
-                                frame: normalized_kf_frame(session, local_frame),
-                            });
-                        }
-                        let _ = session.execute(Command::SetPropertyValue {
-                            target_id: clip_id.clone(),
-                            property: "time".to_owned(),
-                            value: json!(0.0),
-                        });
-                        if started_tx && session.history.is_in_transaction() {
-                            let _ = session.commit_transaction(true);
-                        }
-                    }
-
-                    // Nested #2a2a2a layer section ("Scene" / "Text" / "Shape" / "Audio" etc.)
-                    let (reset_layer, _) = cm3_collapsible_section_with_action(
-                        ui,
-                        Id::unique(("edit_layer_root", &clip_id)),
-                        layer_title,
-                        true,
-                        true,
-                        state.prop_columns.label_ratio,
-                        Some((Cm3Icon::Reset, "Reset layer")),
-                        theme,
-                        |ui| {
-                            if clip_snapshot.kind == "audio" {
-                                show_session_number_prop(
-                                    ui,
-                                    session,
-                                    &clip_id,
-                                    "volume",
-                                    "Volume",
-                                    1.0,
-                                    ScrubConfig::new(0.0, 4.0, 0.05, 2),
-                                    local_frame,
-                                    clip_start,
-                                    viewport_rect,
-                                    state,
-                                    theme,
-                                    actions,
-                                );
-                                show_session_number_prop(
-                                    ui,
-                                    session,
-                                    &clip_id,
-                                    "pan",
-                                    "Pan",
-                                    0.0,
-                                    ScrubConfig::new(-1.0, 1.0, 0.05, 2),
-                                    local_frame,
-                                    clip_start,
-                                    viewport_rect,
-                                    state,
-                                    theme,
-                                    actions,
-                                );
-                                return;
-                            }
-
-                            // Suppress the bottom divider drawn by cm3_collapsible_section_with_action
-                            // directly beneath the nested layer ("Scene") header before Masks.
-                            let hdr_div_y = (ui.cursor().top() - 1.0).round();
-                            ui.painter().rect_filled(
-                                Rect::from_min_max(
-                                    Pos2::new(panel_rect.left() + 1.0, hdr_div_y),
-                                    Pos2::new(panel_rect.right() - 1.0, hdr_div_y + 1.0),
-                                ),
-                                CornerRadius::ZERO,
-                                BG_PANEL,
-                            );
-
-                            // Shape+ Layer Masks (`zoidiumMasks`) full interactive section
-                            show_edit_layer_masks_section(
-                                ui,
-                                session,
-                                &clip_id,
-                                viewport_rect,
-                                state,
-                                theme,
-                                actions,
-                            );
-
-                            // Precomp+ Target Composition selector (when editing a Precomp clip)
-                            show_edit_precomp_target_section(
-                                ui,
-                                session,
-                                &clip_id,
-                                viewport_rect,
-                                state,
-                                theme,
-                            );
-
-                            // Scene3D / visual layer backdrop & resolution controls (no stopwatch)
-                            if clip_snapshot.kind == "scene" {
-                                // Scene Background dropdown ("Transparent" / "Color")
-                                let mut bg_mode_idx = eval_prop_u32(
-                                    clip_snapshot.properties.get("sceneBackground"),
-                                    local_frame,
-                                    0,
-                                ) as usize;
-                                let bg_changed = cm3_property_row_aligned(
-                                    ui,
-                                    "Scene Background",
-                                    true,
-                                    state.prop_columns,
-                                    theme,
-                                    |_| {},
-                                    |ui| {
-                                        cm3_dropdown(
-                                            ui,
-                                            Id::unique(("clip_scene_bg_mode", &clip_id)),
-                                            &mut bg_mode_idx,
-                                            &["Transparent", "Color"],
-                                            false,
-                                            viewport_rect,
-                                            theme,
-                                        )
-                                    },
-                                );
-                                if bg_changed {
-                                    let _ = session.execute(Command::SetPropertyValue {
+                            if reset_props {
+                                let time_animated = clip_snapshot
+                                    .properties
+                                    .get("time")
+                                    .is_some_and(|p| p.animated);
+                                let started_tx =
+                                    session.begin_transaction("reset properties").is_ok();
+                                if time_animated {
+                                    let _ = session.execute(Command::TogglePropertyAnimated {
                                         target_id: clip_id.clone(),
-                                        property: "sceneBackground".to_owned(),
-                                        value: json!(bg_mode_idx),
+                                        property: "time".to_owned(),
+                                        frame: normalized_kf_frame(session, local_frame),
                                     });
                                 }
+                                let _ = session.execute(Command::SetPropertyValue {
+                                    target_id: clip_id.clone(),
+                                    property: "time".to_owned(),
+                                    value: json!(0.0),
+                                });
+                                if started_tx && session.history.is_in_transaction() {
+                                    let _ = session.commit_transaction(true);
+                                }
+                            }
 
-                                // Backdrop Color swatch (no stopwatch, exact 28px pitch)
-                                let bg_rgb = eval_prop_vec3(
-                                    clip_snapshot.properties.get("backgroundColor"),
-                                    local_frame,
-                                    [0.0, 0.0, 0.0],
-                                );
-                                let mut bg_rgba = Rgba::new(
-                                    bg_rgb[0] as f32,
-                                    bg_rgb[1] as f32,
-                                    bg_rgb[2] as f32,
-                                    1.0,
-                                );
-                                let backdrop_before_y = ui.cursor().top();
-                                let cev = cm3_property_row_aligned(
-                                    ui,
-                                    "Backdrop",
-                                    true,
-                                    state.prop_columns,
-                                    theme,
-                                    |_| {},
-                                    |ui| {
-                                        cm3_hsva_color_picker(
+                            // Nested #2a2a2a layer section ("Scene" / "Text" / "Shape" / "Audio" etc.)
+                            let (reset_layer, _) = cm3_collapsible_section_with_action(
+                                ui,
+                                Id::unique(("edit_layer_root", &clip_id)),
+                                layer_title,
+                                true,
+                                true,
+                                state.prop_columns.label_ratio,
+                                Some((Cm3Icon::Reset, "Reset layer")),
+                                theme,
+                                |ui| {
+                                    if clip_snapshot.kind == "audio" {
+                                        show_session_number_prop(
                                             ui,
-                                            Id::unique(("clip_backdrop_color", &clip_id)),
-                                            &mut bg_rgba,
-                                            false,
-                                            false,
+                                            session,
+                                            &clip_id,
+                                            "volume",
+                                            "Volume",
+                                            1.0,
+                                            ScrubConfig::new(0.0, 4.0, 0.05, 2),
+                                            local_frame,
+                                            clip_start,
                                             viewport_rect,
+                                            state,
                                             theme,
-                                        )
-                                    },
-                                );
-                                let backdrop_after_y = ui.cursor().top();
-                                if backdrop_after_y - backdrop_before_y < 27.5 {
-                                    let old_div_y = (backdrop_after_y - 1.0).round();
-                                    let row_w = ui.available_width();
-                                    let row_left = ui.cursor().left().round();
+                                            actions,
+                                        );
+                                        show_session_number_prop(
+                                            ui,
+                                            session,
+                                            &clip_id,
+                                            "pan",
+                                            "Pan",
+                                            0.0,
+                                            ScrubConfig::new(-1.0, 1.0, 0.05, 2),
+                                            local_frame,
+                                            clip_start,
+                                            viewport_rect,
+                                            state,
+                                            theme,
+                                            actions,
+                                        );
+                                        return;
+                                    }
+
+                                    // Suppress the bottom divider drawn by cm3_collapsible_section_with_action
+                                    // directly beneath the nested layer ("Scene") header before Masks.
+                                    let hdr_div_y = (ui.cursor().top() - 1.0).round();
                                     ui.painter().rect_filled(
                                         Rect::from_min_max(
-                                            Pos2::new(row_left, old_div_y),
-                                            Pos2::new(row_left + row_w, old_div_y + 1.0),
+                                            Pos2::new(panel_rect.left() + 1.0, hdr_div_y),
+                                            Pos2::new(panel_rect.right() - 1.0, hdr_div_y + 1.0),
                                         ),
                                         CornerRadius::ZERO,
                                         BG_PANEL,
                                     );
-                                    let (new_div, _) = ui
-                                        .allocate_exact_size(Vec2::new(row_w, 1.0), Sense::hover());
-                                    ui.painter().rect_filled(
-                                        new_div,
-                                        CornerRadius::ZERO,
-                                        BORDER_ROW_SOFT,
-                                    );
-                                }
-                                touch_inspector_tx_owner(state, &clip_id, "backgroundColor");
-                                apply_color_picker_to_session(
-                                    session,
-                                    &clip_id,
-                                    "backgroundColor",
-                                    false,
-                                    local_frame,
-                                    json!([
-                                        f64::from(bg_rgba.0[0]),
-                                        f64::from(bg_rgba.0[1]),
-                                        f64::from(bg_rgba.0[2])
-                                    ]),
-                                    cev,
-                                    state,
-                                );
-                                if cev.eyedropper_clicked {
-                                    actions.push(PanelAction::EyedropperActivate {
-                                        target_id: clip_id.clone(),
-                                        property: "backgroundColor".to_owned(),
-                                    });
-                                }
 
-                                // Backdrop Opacity (1.00, no stopwatch)
-                                touch_inspector_tx_owner(state, &clip_id, "backdropOpacity");
-                                let mut bg_op = eval_prop_f64(
-                                    clip_snapshot.properties.get("backdropOpacity"),
-                                    local_frame,
-                                    1.0,
-                                );
-                                let op_ev = cm3_property_row_aligned(
-                                    ui,
-                                    "Bg alpha",
-                                    true,
-                                    state.prop_columns,
-                                    theme,
-                                    |_| {},
-                                    |ui| {
-                                        cm3_scrub_number(
-                                            ui,
-                                            Id::unique(("clip_backdrop_opacity", &clip_id)),
-                                            &mut bg_op,
-                                            ScrubConfig::new(0.0, 1.0, 0.05, 2),
-                                            theme,
+                                    // Shape+ Layer Masks (`zoidiumMasks`) full interactive section
+                                    show_edit_layer_masks_section(
+                                        ui,
+                                        session,
+                                        &clip_id,
+                                        viewport_rect,
+                                        state,
+                                        theme,
+                                        actions,
+                                    );
+
+                                    // Precomp+ Target Composition selector (when editing a Precomp clip)
+                                    show_edit_precomp_target_section(
+                                        ui,
+                                        session,
+                                        &clip_id,
+                                        viewport_rect,
+                                        state,
+                                        theme,
+                                    );
+
+                                    // Scene3D / visual layer backdrop & resolution controls (no stopwatch)
+                                    if clip_snapshot.kind == "scene" {
+                                        // Scene Background dropdown ("Transparent" / "Color")
+                                        let mut bg_mode_idx = eval_prop_u32(
+                                            clip_snapshot.properties.get("sceneBackground"),
+                                            local_frame,
+                                            0,
                                         )
-                                    },
-                                );
-                                apply_scrub_to_session(
-                                    session,
-                                    &clip_id,
-                                    "backdropOpacity",
-                                    false,
-                                    local_frame,
-                                    json!(bg_op),
-                                    op_ev,
-                                    state,
-                                );
-
-                                // Resolution (1920 x 1080 with "x" separator, no stopwatch)
-                                touch_inspector_tx_owner(state, &clip_id, "resolution");
-                                let [seq_w, seq_h] = session.document().resolution;
-                                let mut layer_res = eval_prop_vec2(
-                                    clip_snapshot.properties.get("resolution"),
-                                    local_frame,
-                                    [f64::from(seq_w), f64::from(seq_h)],
-                                );
-                                let res_ev = cm3_property_row_aligned(
-                                    ui,
-                                    "Resolution",
-                                    true,
-                                    state.prop_columns,
-                                    theme,
-                                    |_| {},
-                                    |ui| {
-                                        cm3_vector2_with_sep(
+                                            as usize;
+                                        let bg_changed = cm3_property_row_aligned(
                                             ui,
-                                            Id::unique(("clip_resolution", &clip_id)),
-                                            &mut layer_res,
-                                            &ScrubConfig::new(16.0, 7680.0, 10.0, 0),
-                                            false,
-                                            "x",
+                                            "Background",
+                                            true,
+                                            state.prop_columns,
                                             theme,
-                                        )
-                                    },
-                                );
-                                apply_scrub_to_session(
-                                    session,
-                                    &clip_id,
-                                    "resolution",
-                                    false,
-                                    local_frame,
-                                    json!(layer_res),
-                                    res_ev,
-                                    state,
-                                );
-                            }
+                                            |_| {},
+                                            |ui| {
+                                                cm3_dropdown(
+                                                    ui,
+                                                    Id::unique(("clip_scene_bg_mode", &clip_id)),
+                                                    &mut bg_mode_idx,
+                                                    &["Transparent", "Color"],
+                                                    false,
+                                                    viewport_rect,
+                                                    theme,
+                                                )
+                                            },
+                                        );
+                                        if bg_changed {
+                                            let _ = session.execute(Command::SetPropertyValue {
+                                                target_id: clip_id.clone(),
+                                                property: "sceneBackground".to_owned(),
+                                                value: json!(bg_mode_idx),
+                                            });
+                                        }
 
-                            // Kind-specific 2D text / shape properties
-                            match clip_snapshot.kind.as_str() {
-                                "text" | "text_2d" => {
-                                    show_session_text_prop_ex(
-                                        ui,
-                                        session,
-                                        &clip_id,
-                                        "text",
-                                        "Text",
-                                        "text",
-                                        true,
-                                        local_frame,
-                                        state,
-                                        theme,
-                                    );
-                                    show_font_selector_row(
-                                        ui,
-                                        session,
-                                        &clip_id,
-                                        "text2d_edit_font",
-                                        local_frame,
-                                        viewport_rect,
-                                        state,
-                                        theme,
-                                        actions,
-                                    );
-                                    show_session_number_prop(
-                                        ui,
-                                        session,
-                                        &clip_id,
-                                        "fontSize",
-                                        "Font size",
-                                        72.0,
-                                        ScrubConfig::new(4.0, 1000.0, 1.0, 0),
-                                        local_frame,
-                                        clip_start,
-                                        viewport_rect,
-                                        state,
-                                        theme,
-                                        actions,
-                                    );
-                                    show_session_color_prop(
-                                        ui,
-                                        session,
-                                        &clip_id,
-                                        "color",
-                                        "Color",
-                                        [1.0, 1.0, 1.0],
-                                        local_frame,
-                                        clip_start,
-                                        viewport_rect,
-                                        state,
-                                        theme,
-                                        actions,
-                                    );
-                                }
-                                "shape" | "preset_shape" => {
-                                    if clip_snapshot.kind == "preset_shape" {
-                                        show_preset_shape_kind_row(
+                                        // Backdrop Color swatch (no stopwatch, exact 28px pitch)
+                                        let bg_rgb = eval_prop_vec3(
+                                            clip_snapshot.properties.get("backgroundColor"),
+                                            local_frame,
+                                            [0.0, 0.0, 0.0],
+                                        );
+                                        let mut bg_rgba = Rgba::new(
+                                            bg_rgb[0] as f32,
+                                            bg_rgb[1] as f32,
+                                            bg_rgb[2] as f32,
+                                            1.0,
+                                        );
+                                        let backdrop_before_y = ui.cursor().top();
+                                        let cev = cm3_property_row_aligned(
                                             ui,
+                                            "Backdrop",
+                                            true,
+                                            state.prop_columns,
+                                            theme,
+                                            |_| {},
+                                            |ui| {
+                                                cm3_hsva_color_picker(
+                                                    ui,
+                                                    Id::unique(("clip_backdrop_color", &clip_id)),
+                                                    &mut bg_rgba,
+                                                    false,
+                                                    false,
+                                                    viewport_rect,
+                                                    theme,
+                                                )
+                                            },
+                                        );
+                                        let backdrop_after_y = ui.cursor().top();
+                                        if backdrop_after_y - backdrop_before_y < 27.5 {
+                                            let old_div_y = (backdrop_after_y - 1.0).round();
+                                            let row_w = ui.available_width();
+                                            let row_left = ui.cursor().left().round();
+                                            ui.painter().rect_filled(
+                                                Rect::from_min_max(
+                                                    Pos2::new(row_left, old_div_y),
+                                                    Pos2::new(row_left + row_w, old_div_y + 1.0),
+                                                ),
+                                                CornerRadius::ZERO,
+                                                BG_PANEL,
+                                            );
+                                            let (new_div, _) = ui.allocate_exact_size(
+                                                Vec2::new(row_w, 1.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                new_div,
+                                                CornerRadius::ZERO,
+                                                BORDER_ROW_SOFT,
+                                            );
+                                        }
+                                        touch_inspector_tx_owner(
+                                            state,
+                                            &clip_id,
+                                            "backgroundColor",
+                                        );
+                                        apply_color_picker_to_session(
                                             session,
                                             &clip_id,
-                                            viewport_rect,
+                                            "backgroundColor",
+                                            false,
+                                            local_frame,
+                                            json!([
+                                                f64::from(bg_rgba.0[0]),
+                                                f64::from(bg_rgba.0[1]),
+                                                f64::from(bg_rgba.0[2])
+                                            ]),
+                                            cev,
                                             state,
+                                        );
+                                        if cev.eyedropper_clicked {
+                                            actions.push(PanelAction::EyedropperActivate {
+                                                target_id: clip_id.clone(),
+                                                property: "backgroundColor".to_owned(),
+                                            });
+                                        }
+
+                                        // Backdrop Opacity (1.00, no stopwatch)
+                                        touch_inspector_tx_owner(
+                                            state,
+                                            &clip_id,
+                                            "backdropOpacity",
+                                        );
+                                        let mut bg_op = eval_prop_f64(
+                                            clip_snapshot.properties.get("backdropOpacity"),
+                                            local_frame,
+                                            1.0,
+                                        );
+                                        let op_ev = cm3_property_row_aligned(
+                                            ui,
+                                            "Bg alpha",
+                                            true,
+                                            state.prop_columns,
                                             theme,
+                                            |_| {},
+                                            |ui| {
+                                                cm3_scrub_number(
+                                                    ui,
+                                                    Id::unique(("clip_backdrop_opacity", &clip_id)),
+                                                    &mut bg_op,
+                                                    ScrubConfig::new(0.0, 1.0, 0.05, 2),
+                                                    theme,
+                                                )
+                                            },
+                                        );
+                                        apply_scrub_to_session(
+                                            session,
+                                            &clip_id,
+                                            "backdropOpacity",
+                                            false,
+                                            local_frame,
+                                            json!(bg_op),
+                                            op_ev,
+                                            state,
+                                        );
+
+                                        // Resolution (1920 x 1080 with "x" separator, no stopwatch)
+                                        touch_inspector_tx_owner(state, &clip_id, "resolution");
+                                        let [seq_w, seq_h] = session.document().resolution;
+                                        let mut layer_res = eval_prop_vec2(
+                                            clip_snapshot.properties.get("resolution"),
+                                            local_frame,
+                                            [f64::from(seq_w), f64::from(seq_h)],
+                                        );
+                                        let res_ev = cm3_property_row_aligned(
+                                            ui,
+                                            "Resolution",
+                                            true,
+                                            state.prop_columns,
+                                            theme,
+                                            |_| {},
+                                            |ui| {
+                                                cm3_vector2_with_sep(
+                                                    ui,
+                                                    Id::unique(("clip_resolution", &clip_id)),
+                                                    &mut layer_res,
+                                                    &ScrubConfig::new(16.0, 7680.0, 10.0, 0),
+                                                    false,
+                                                    "x",
+                                                    theme,
+                                                )
+                                            },
+                                        );
+                                        apply_scrub_to_session(
+                                            session,
+                                            &clip_id,
+                                            "resolution",
+                                            false,
+                                            local_frame,
+                                            json!(layer_res),
+                                            res_ev,
+                                            state,
                                         );
                                     }
-                                    show_session_color_prop(
+
+                                    // Kind-specific 2D text / shape properties
+                                    match clip_snapshot.kind.as_str() {
+                                        "text" | "text_2d" => {
+                                            show_session_text_prop_ex(
+                                                ui,
+                                                session,
+                                                &clip_id,
+                                                "text",
+                                                "Text",
+                                                "text",
+                                                true,
+                                                local_frame,
+                                                state,
+                                                theme,
+                                            );
+                                            show_font_selector_row(
+                                                ui,
+                                                session,
+                                                &clip_id,
+                                                "text2d_edit_font",
+                                                local_frame,
+                                                viewport_rect,
+                                                state,
+                                                theme,
+                                                actions,
+                                            );
+                                            show_session_number_prop(
+                                                ui,
+                                                session,
+                                                &clip_id,
+                                                "fontSize",
+                                                "Font size",
+                                                72.0,
+                                                ScrubConfig::new(4.0, 1000.0, 1.0, 0),
+                                                local_frame,
+                                                clip_start,
+                                                viewport_rect,
+                                                state,
+                                                theme,
+                                                actions,
+                                            );
+                                            show_session_color_prop(
+                                                ui,
+                                                session,
+                                                &clip_id,
+                                                "color",
+                                                "Color",
+                                                [1.0, 1.0, 1.0],
+                                                local_frame,
+                                                clip_start,
+                                                viewport_rect,
+                                                state,
+                                                theme,
+                                                actions,
+                                            );
+                                        }
+                                        "shape" | "preset_shape" => {
+                                            if clip_snapshot.kind == "preset_shape" {
+                                                show_preset_shape_kind_row(
+                                                    ui,
+                                                    session,
+                                                    &clip_id,
+                                                    viewport_rect,
+                                                    state,
+                                                    theme,
+                                                );
+                                            }
+                                            show_session_color_prop(
+                                                ui,
+                                                session,
+                                                &clip_id,
+                                                "fillColor",
+                                                "Fill color",
+                                                [1.0, 1.0, 1.0],
+                                                local_frame,
+                                                clip_start,
+                                                viewport_rect,
+                                                state,
+                                                theme,
+                                                actions,
+                                            );
+                                            show_session_number_prop(
+                                                ui,
+                                                session,
+                                                &clip_id,
+                                                "strokeWidth",
+                                                "Stroke width",
+                                                0.0,
+                                                ScrubConfig::new(0.0, 200.0, 1.0, 1),
+                                                local_frame,
+                                                clip_start,
+                                                viewport_rect,
+                                                state,
+                                                theme,
+                                                actions,
+                                            );
+                                            show_session_color_prop(
+                                                ui,
+                                                session,
+                                                &clip_id,
+                                                "strokeColor",
+                                                "Stroke color",
+                                                [1.0, 1.0, 1.0],
+                                                local_frame,
+                                                clip_start,
+                                                viewport_rect,
+                                                state,
+                                                theme,
+                                                actions,
+                                            );
+                                        }
+                                        _ => {}
+                                    }
+
+                                    // Transform & Compositing rows (Position, Anchor, Scale, Rotation, Opacity, Blending mode)
+                                    show_session_vec2_prop(
                                         ui,
                                         session,
                                         &clip_id,
-                                        "fillColor",
-                                        "Fill color",
-                                        [1.0, 1.0, 1.0],
+                                        "position",
+                                        "Position",
+                                        [0.0, 0.0],
+                                        ScrubConfig::new(-10_000.0, 10_000.0, 1.0, 2),
+                                        false,
+                                        local_frame,
+                                        clip_start,
+                                        viewport_rect,
+                                        state,
+                                        theme,
+                                        actions,
+                                    );
+                                    show_session_vec2_prop(
+                                        ui,
+                                        session,
+                                        &clip_id,
+                                        "anchor",
+                                        "Anchor",
+                                        [0.0, 0.0],
+                                        ScrubConfig::new(-10_000.0, 10_000.0, 1.0, 2),
+                                        false,
+                                        local_frame,
+                                        clip_start,
+                                        viewport_rect,
+                                        state,
+                                        theme,
+                                        actions,
+                                    );
+                                    show_session_vec2_prop(
+                                        ui,
+                                        session,
+                                        &clip_id,
+                                        "scale",
+                                        "Scale",
+                                        [1.0, 1.0],
+                                        ScrubConfig::new(-100.0, 100.0, 0.05, 2),
+                                        true,
                                         local_frame,
                                         clip_start,
                                         viewport_rect,
@@ -541,10 +645,11 @@ pub(super) fn show_edit_tab(
                                         ui,
                                         session,
                                         &clip_id,
-                                        "strokeWidth",
-                                        "Stroke width",
+                                        "rotation",
+                                        "Rotation",
                                         0.0,
-                                        ScrubConfig::new(0.0, 200.0, 1.0, 1),
+                                        ScrubConfig::new(-36_000.0, 36_000.0, 1.0, 1)
+                                            .with_scale_factor(std::f64::consts::PI / 180.0),
                                         local_frame,
                                         clip_start,
                                         viewport_rect,
@@ -552,13 +657,14 @@ pub(super) fn show_edit_tab(
                                         theme,
                                         actions,
                                     );
-                                    show_session_color_prop(
+                                    show_session_number_prop(
                                         ui,
                                         session,
                                         &clip_id,
-                                        "strokeColor",
-                                        "Stroke color",
-                                        [1.0, 1.0, 1.0],
+                                        "opacity",
+                                        "Opacity",
+                                        1.0,
+                                        ScrubConfig::new(0.0, 1.0, 0.05, 2),
                                         local_frame,
                                         clip_start,
                                         viewport_rect,
@@ -566,140 +672,58 @@ pub(super) fn show_edit_tab(
                                         theme,
                                         actions,
                                     );
-                                }
-                                _ => {}
-                            }
 
-                            // Transform & Compositing rows (Position, Anchor, Scale, Rotation, Opacity, Blending mode)
-                            show_session_vec2_prop(
-                                ui,
-                                session,
-                                &clip_id,
-                                "position",
-                                "Position",
-                                [0.0, 0.0],
-                                ScrubConfig::new(-10_000.0, 10_000.0, 1.0, 2),
-                                false,
-                                local_frame,
-                                clip_start,
-                                viewport_rect,
-                                state,
-                                theme,
-                                actions,
-                            );
-                            show_session_vec2_prop(
-                                ui,
-                                session,
-                                &clip_id,
-                                "anchor",
-                                "Anchor",
-                                [0.0, 0.0],
-                                ScrubConfig::new(-10_000.0, 10_000.0, 1.0, 2),
-                                false,
-                                local_frame,
-                                clip_start,
-                                viewport_rect,
-                                state,
-                                theme,
-                                actions,
-                            );
-                            show_session_vec2_prop(
-                                ui,
-                                session,
-                                &clip_id,
-                                "scale",
-                                "Scale",
-                                [1.0, 1.0],
-                                ScrubConfig::new(-100.0, 100.0, 0.05, 2),
-                                true,
-                                local_frame,
-                                clip_start,
-                                viewport_rect,
-                                state,
-                                theme,
-                                actions,
-                            );
-                            show_session_number_prop(
-                                ui,
-                                session,
-                                &clip_id,
-                                "rotation",
-                                "Rotation",
-                                0.0,
-                                ScrubConfig::new(-36_000.0, 36_000.0, 1.0, 1)
-                                    .with_scale_factor(std::f64::consts::PI / 180.0),
-                                local_frame,
-                                clip_start,
-                                viewport_rect,
-                                state,
-                                theme,
-                                actions,
-                            );
-                            show_session_number_prop(
-                                ui,
-                                session,
-                                &clip_id,
-                                "opacity",
-                                "Opacity",
-                                1.0,
-                                ScrubConfig::new(0.0, 1.0, 0.05, 2),
-                                local_frame,
-                                clip_start,
-                                viewport_rect,
-                                state,
-                                theme,
-                                actions,
-                            );
-
-                            // Blending mode dropdown (no stopwatch)
-                            let cur_blend_token = eval_prop_str(
-                                clip_snapshot.properties.get("blending"),
-                                local_frame,
-                                "BLEND_SRC_OVER",
-                            );
-                            let mut blend_idx = BlendMode::ALL
-                                .iter()
-                                .position(|b| b.token() == cur_blend_token)
-                                .unwrap_or(3);
-                            let blend_labels: Vec<&str> =
-                                BlendMode::ALL.iter().map(|b| b.display_name()).collect();
-                            let changed = cm3_property_row_aligned(
-                                ui,
-                                "Blending mode",
-                                true,
-                                state.prop_columns,
-                                theme,
-                                |_| {},
-                                |ui| {
-                                    cm3_dropdown(
+                                    // Blending mode dropdown (no stopwatch)
+                                    let cur_blend_token = eval_prop_str(
+                                        clip_snapshot.properties.get("blending"),
+                                        local_frame,
+                                        "BLEND_SRC_OVER",
+                                    );
+                                    let mut blend_idx = BlendMode::ALL
+                                        .iter()
+                                        .position(|b| b.token() == cur_blend_token)
+                                        .unwrap_or(3);
+                                    let blend_labels: Vec<&str> =
+                                        BlendMode::ALL.iter().map(|b| b.display_name()).collect();
+                                    let changed = cm3_property_row_aligned(
                                         ui,
-                                        Id::unique(("clip_blend", &clip_id)),
-                                        &mut blend_idx,
-                                        &blend_labels,
-                                        false,
-                                        viewport_rect,
+                                        "Blending",
+                                        true,
+                                        state.prop_columns,
                                         theme,
-                                    )
+                                        |_| {},
+                                        |ui| {
+                                            cm3_dropdown(
+                                                ui,
+                                                Id::unique(("clip_blend", &clip_id)),
+                                                &mut blend_idx,
+                                                &blend_labels,
+                                                false,
+                                                viewport_rect,
+                                                theme,
+                                            )
+                                        },
+                                    );
+                                    if changed {
+                                        let token = BlendMode::ALL[blend_idx].token();
+                                        let _ = session.execute(Command::SetPropertyValue {
+                                            target_id: clip_id.clone(),
+                                            property: "blending".to_owned(),
+                                            value: json!(token),
+                                        });
+                                    }
                                 },
                             );
-                            if changed {
-                                let token = BlendMode::ALL[blend_idx].token();
-                                let _ = session.execute(Command::SetPropertyValue {
+                            if reset_layer {
+                                let _ = session.execute(Command::ResetPropertyList {
                                     target_id: clip_id.clone(),
-                                    property: "blending".to_owned(),
-                                    value: json!(token),
                                 });
                             }
                         },
                     );
-                    if reset_layer {
-                        let _ = session.execute(Command::ResetPropertyList {
-                            target_id: clip_id.clone(),
-                        });
-                    }
-                },
-            );
-        });
+                });
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -744,6 +768,21 @@ pub(super) fn default_layer_mask(index: usize, seq_w: u32, seq_h: u32) -> LayerM
     }
 }
 
+fn target_for_menu(mask_id: &str) -> zc_session::PathTarget {
+    zc_session::PathTarget::LayerMask {
+        mask_id: mask_id.to_owned(),
+    }
+}
+
+fn toggle_mask_path_keyframe_at(mask: &mut LayerMask, frame: f64) -> bool {
+    let mut path = zc_session::path_model::EditablePath::from_mask(mask);
+    if path.toggle_key(frame).is_err() {
+        return false;
+    }
+    mask.path = path.track;
+    true
+}
+
 fn show_edit_layer_masks_section(
     ui: &mut Ui,
     session: &mut Session,
@@ -758,6 +797,9 @@ fn show_edit_layer_masks_section(
     let masks: Vec<LayerMask> = layer_id
         .and_then(|lid| session.active_sequence().layer_masks.get(&lid).cloned())
         .unwrap_or_default();
+    let local_frame = find_project_video_clip(session, clip_id)
+        .map(|vc| session.playback.current_frame - vc.start)
+        .unwrap_or(0.0);
 
     let mask_w = ui.available_width();
     let (masks_hdr, _) = ui.allocate_exact_size(Vec2::new(mask_w, 24.0), Sense::hover());
@@ -780,8 +822,8 @@ fn show_edit_layer_masks_section(
             let mut add = false;
             let mut copy = false;
             let mut paste = false;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                 add = cm3_prop_button(ui, "+ Add mask", ButtonVariant::Normal, false, theme)
                     .clicked();
                 copy = cm3_prop_button(ui, "Copy", ButtonVariant::Normal, false, theme)
@@ -877,6 +919,47 @@ fn show_edit_layer_masks_section(
                     {
                         changed = true;
                     }
+                    let has_path_keyframe = mask
+                        .path
+                        .keyframes
+                        .iter()
+                        .any(|k| (k.frame - local_frame).abs() < 1e-4);
+                    if cm3_icon_button_enabled(
+                        ui,
+                        if has_path_keyframe {
+                            Cm3Icon::KeyframeSolid
+                        } else {
+                            Cm3Icon::KeyframeHollow
+                        },
+                        13.0,
+                        if has_path_keyframe {
+                            theme.accent()
+                        } else {
+                            TEXT_MUTED
+                        },
+                        if has_path_keyframe {
+                            "Remove Mask Path keyframe at the playhead"
+                        } else {
+                            "Add Mask Path keyframe at the playhead"
+                        },
+                        !mask.locked,
+                        theme,
+                    ) && toggle_mask_path_keyframe_at(&mut mask, local_frame)
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .small_button("Edit")
+                        .on_hover_text("Edit this mask path in the viewport")
+                        .clicked()
+                    {
+                        actions.push(PanelAction::EditPath {
+                            clip_id: clip_id.to_owned(),
+                            source: crate::ui::viewport::PathContourSource::LayerMask {
+                                mask_id: mask.id.clone(),
+                            },
+                        });
+                    }
                     let btn_count = 2 + usize::from(idx + 1 < total) + usize::from(idx > 0);
                     let buttons_w = btn_count as f32 * 24.0 + 4.0;
                     let name_w = (ui.available_width() - buttons_w).max(32.0);
@@ -938,6 +1021,69 @@ fn show_edit_layer_masks_section(
                             name_galley,
                             TEXT_PRIMARY,
                         );
+                        let ctx_mask_id = mask.id.clone();
+                        name_resp.context_menu(|ui| {
+                            if ui.button("Copy Path").clicked() {
+                                if let Some(cid) = clip_uuid {
+                                    let target = zc_session::PathTarget::LayerMask {
+                                        mask_id: ctx_mask_id.clone(),
+                                    };
+                                    let res = session.copy_path_json(cid, &target);
+                                    copy_pz_json_to_clipboard(
+                                        ui.ctx(),
+                                        res,
+                                        "Copied path JSON to clipboard",
+                                        actions,
+                                    );
+                                }
+                                ui.close();
+                            }
+                            if let Some(cid) = clip_uuid {
+                                ui.menu_button("Convert to Shape+", |ui| {
+                                    if ui.button("New Shape+ Layer").clicked() {
+                                        let target = zc_session::PathTarget::LayerMask {
+                                            mask_id: ctx_mask_id.clone(),
+                                        };
+                                        match session.convert_path(cid, &target, None) {
+                                            Ok(_) => actions.push(PanelAction::StatusMessage(
+                                                "Converted mask to Shape+ path".to_owned(),
+                                            )),
+                                            Err(err) => actions.push(PanelAction::StatusMessage(
+                                                format!("Convert to Shape+ failed: {err}"),
+                                            )),
+                                        }
+                                        ui.close();
+                                    }
+                                    let targets = session
+                                        .path_conversion_targets(&target_for_menu(&ctx_mask_id));
+                                    if !targets.is_empty() {
+                                        ui.separator();
+                                        for (dest, dest_name) in targets {
+                                            if ui.button(dest_name).clicked() {
+                                                let target = zc_session::PathTarget::LayerMask {
+                                                    mask_id: ctx_mask_id.clone(),
+                                                };
+                                                match session.convert_path(cid, &target, Some(dest))
+                                                {
+                                                    Ok(_) => {
+                                                        actions.push(PanelAction::StatusMessage(
+                                                            "Converted mask to Shape+ path"
+                                                                .to_owned(),
+                                                        ))
+                                                    }
+                                                    Err(err) => actions.push(
+                                                        PanelAction::StatusMessage(format!(
+                                                            "Convert to Shape+ failed: {err}"
+                                                        )),
+                                                    ),
+                                                }
+                                                ui.close();
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        });
                         if name_resp.double_clicked() {
                             state.rename_state = Some(InlineRenameState {
                                 target_id: mask_rename_id,
@@ -1043,7 +1189,7 @@ fn show_edit_layer_masks_section(
                         );
                         let expand_resp = ui.add(
                             egui::DragValue::new(&mut mask.expansion)
-                                .range(-500.0..=500.0)
+                                .range(-128.0..=128.0)
                                 .speed(0.5),
                         );
                         if tx_tracker.observe(&expand_resp) {

@@ -4,15 +4,16 @@ use serde_json::{Value, json};
 
 use crate::Session;
 use crate::document::{
-    SessionClip, SessionEffect, SessionObject3D, SessionProperty, SessionValueKind,
+    SessionClip, SessionEffect, SessionObject3D, SessionProperty, SessionValueKind, TrackKind,
+    effect_tree_contains,
 };
 use crate::plugin_defaults::default_shape2d_rectangle_path;
-use crate::pro_commands::clone_layer_masks_shifted;
 use crate::property_conv::{
     find_shape2d_fill_mut, find_shape2d_stroke_size_mut, parse_preserved_bool_u64,
     parse_preserved_rgba, prop_f64_static, prop_str_static, prop_vec3_static, prop_vec4_static,
     property_track_matches_session, session_property_to_track,
 };
+use crate::retime::retime;
 use crate::sync_from_project::parse_uuid_or_new;
 use crate::sync_objects_to_project::{collect_existing_objects, rebuild_object_tree};
 
@@ -47,18 +48,9 @@ impl Session {
 
         let mut next_id_counter = self.next_id;
         let mut used_ids_local = std::mem::take(&mut self.used_ids);
-        let mut alloc_uuid = || -> zc_project::Uuid {
-            loop {
-                let id = next_id_counter;
-                next_id_counter = next_id_counter.saturating_add(1);
-                let candidate = format!("00000000-0000-4000-8000-{id:012x}");
-                if used_ids_local.insert(candidate.clone()) {
-                    return parse_uuid_or_new(&candidate);
-                }
-            }
-        };
+        let mut alloc_uuid = || alloc_sync_uuid(&mut next_id_counter, &mut used_ids_local);
 
-        let pending_shifts = std::mem::take(&mut self.pending_clip_side_table_shifts);
+        let pending_retimes = std::mem::take(&mut self.pending_retimes);
         let mut new_compositions_to_insert: Vec<(zc_project::Uuid, zc_project::Sequence)> =
             Vec::new();
 
@@ -206,7 +198,8 @@ impl Session {
                 .any(|st| st.clips.iter().any(|sc| sc.source_clip_id.is_some()));
             let vclip_templates = needs_vclip_templates.then(|| existing_vclips.clone());
 
-            let mut cloned_layer_pairs: Vec<(zc_project::Uuid, zc_project::Uuid, f64)> = Vec::new();
+            let mut cloned_layer_pairs: Vec<(zc_project::Uuid, zc_project::Uuid)> = Vec::new();
+            let mut retimed_layers: Vec<(zc_project::Uuid, (f64, f64))> = Vec::new();
             let mut side_updates = ClipSideTableUpdates::default();
             let mut synced_vtracks = Vec::with_capacity(self.document.video_tracks.len());
             let mut live_clip_ids: BTreeSet<zc_project::Uuid> = BTreeSet::new();
@@ -291,18 +284,19 @@ impl Session {
                                             true,
                                             &mut alloc_uuid,
                                         );
-                                        let shift =
-                                            pending_shifts.get(&sclip.id).copied().unwrap_or(0.0);
-                                        cloned_layer_pairs.push((
-                                            old_layer_id,
-                                            cloned.layer.id,
-                                            shift,
-                                        ));
+                                        cloned_layer_pairs.push((old_layer_id, cloned.layer.id));
                                         cloned
                                     })
                             })
                         });
                         sclip.source_clip_id = None;
+                        let base = base.map(|mut base| {
+                            if let Some(&by) = pending_retimes.get(&sclip.id) {
+                                retime(&mut base.layer, by);
+                                retimed_layers.push((base.layer.id, by));
+                            }
+                            base
+                        });
                         let mut synced = sync_video_clip_from_session(
                             sclip,
                             base,
@@ -370,12 +364,10 @@ impl Session {
             target_seq.video_tracks = synced_vtracks;
 
             // Propagate sequence side-tables (`layer_masks`, `precomp_offsets`, etc.) from source
-            // clip layers onto split / duplicated clip layers (shifting mask keyframes on split!).
-            for (old_lid, new_lid, shift) in cloned_layer_pairs {
+            // clip layers onto split / duplicated clip layers.
+            for (old_lid, new_lid) in cloned_layer_pairs {
                 if let Some(masks) = target_seq.layer_masks.get(&old_lid).cloned() {
-                    target_seq
-                        .layer_masks
-                        .insert(new_lid, clone_layer_masks_shifted(&masks, shift));
+                    target_seq.layer_masks.insert(new_lid, masks);
                 }
                 if let Some(&offset) = target_seq.precomp_offsets.get(&old_lid) {
                     target_seq.precomp_offsets.insert(new_lid, offset);
@@ -390,18 +382,19 @@ impl Session {
                     target_seq.camera_layer_objects.insert(new_lid, cam_objs);
                 }
             }
-            for (lid, off) in side_updates.precomp_offsets {
-                target_seq.precomp_offsets.insert(lid, off);
+            // Masks, camera and 3D-layer keys move with the clip that was cut.
+            for (lid, by) in retimed_layers {
+                if let Some(masks) = target_seq.layer_masks.get_mut(&lid) {
+                    retime(masks, by);
+                }
+                if let Some(p3d) = target_seq.layer_3d_props.get_mut(&lid) {
+                    retime(p3d, by);
+                }
+                if let Some(objects) = target_seq.camera_layer_objects.get_mut(&lid) {
+                    retime(objects, by);
+                }
             }
-            for (lid, bd) in side_updates.scene_backdrops {
-                target_seq.scene_backdrops.insert(lid, bd);
-            }
-            for (lid, p3d) in side_updates.layer_3d_props {
-                target_seq.layer_3d_props.insert(lid, p3d);
-            }
-            for (lid, cam_objs) in side_updates.camera_layer_objects {
-                target_seq.camera_layer_objects.insert(lid, cam_objs);
-            }
+            apply_side_updates(target_seq, side_updates);
 
             let mut existing_atracks: BTreeMap<String, zc_project::AudioTrack> = target_seq
                 .audio_tracks
@@ -472,6 +465,7 @@ impl Session {
                 synced_atracks.push(at);
             }
             target_seq.audio_tracks = synced_atracks;
+            self.synced_clips += live_clip_ids.len() as u64;
 
             // Prune stale clip UUIDs (e.g. engulfed or deleted clips) from clip_links.
             target_seq.clip_links.retain(|_, members| {
@@ -487,6 +481,142 @@ impl Session {
         self.used_ids = used_ids_local;
         self.refresh_plugin_requirements_from_document();
     }
+
+    /// Number of clips converted from the document into the project so far (work counter).
+    #[must_use]
+    pub fn synced_clip_count(&self) -> u64 {
+        self.synced_clips
+    }
+
+    /// Syncs after a property or keyframe edit on `target_id`. Only the clip that owns the
+    /// target is converted, so scrubbing one value does not rebuild the whole timeline.
+    /// Targets outside a single clip (sequence, track) fall back to the full sync.
+    pub(crate) fn sync_target_to_project(&mut self, target_id: &str) {
+        if self.sync_owning_clip(target_id) {
+            self.refresh_plugin_requirements_from_document();
+        } else {
+            self.sync_document_to_project();
+        }
+    }
+
+    /// Returns `false` without touching the project when the edit needs the full sync.
+    fn sync_owning_clip(&mut self, target_id: &str) -> bool {
+        if !self.pending_retimes.is_empty() {
+            return false;
+        }
+        let group_children = &self.document.effect_group_children;
+        let owns = |clip: &SessionClip| {
+            clip.id == target_id
+                || clip.objects_3d.iter().any(|o| o.id == target_id)
+                || clip.effects.iter().any(|fx| {
+                    fx.id == target_id || effect_tree_contains(group_children, &fx.id, target_id, 0)
+                })
+        };
+        let found = [
+            (TrackKind::Video, &self.document.video_tracks),
+            (TrackKind::Audio, &self.document.audio_tracks),
+        ]
+        .into_iter()
+        .find_map(|(kind, tracks)| {
+            tracks.iter().enumerate().find_map(|(ti, track)| {
+                let ci = track.clips.iter().position(&owns)?;
+                Some((kind, ti, ci))
+            })
+        });
+        let Some((kind, track_idx, clip_idx)) = found else {
+            return false;
+        };
+        let strack = match kind {
+            TrackKind::Video => &mut self.document.video_tracks[track_idx],
+            TrackKind::Audio => &mut self.document.audio_tracks[track_idx],
+        };
+        let track_id = parse_uuid_or_new(&strack.id);
+        let sclip = &mut strack.clips[clip_idx];
+        let clip_id = parse_uuid_or_new(&sclip.id);
+        // Splits, duplicates and precomps create layers or compositions.
+        if sclip.source_clip_id.is_some() || sclip.kind.contains("precomp") {
+            return false;
+        }
+        let seq = match self.document.active_composition_id {
+            Some(comp_id) if self.project.compositions.contains_key(&comp_id) => self
+                .project
+                .compositions
+                .get_mut(&comp_id)
+                .expect("checked contains_key"),
+            _ => &mut self.project.sequence,
+        };
+        match kind {
+            TrackKind::Video => {
+                let Some(vt) = seq.video_tracks.iter_mut().find(|t| t.id == track_id) else {
+                    return false;
+                };
+                let Some(pos) = vt.clips.iter().position(|c| c.id == clip_id) else {
+                    return false;
+                };
+                if matches!(
+                    vt.clips[pos].layer.kind,
+                    zc_project::LayerKind::PrecompRef { .. }
+                ) {
+                    return false;
+                }
+                let base = vt.clips.remove(pos);
+                let sync_ctx = ClipSyncContext {
+                    resolution: self.document.resolution,
+                    fps: seq.fps.max(1),
+                    seq_bg: seq.background_color,
+                    existing_scene_backdrops: &seq.scene_backdrops,
+                    existing_layer_3d_props: &seq.layer_3d_props,
+                    existing_camera_layer_objects: &seq.camera_layer_objects,
+                    effect_group_children: &self.document.effect_group_children,
+                    property_metadata: &self.document.property_metadata,
+                };
+                let mut side_updates = ClipSideTableUpdates::default();
+                let next_id = &mut self.next_id;
+                let used_ids = &mut self.used_ids;
+                let synced = sync_video_clip_from_session(
+                    sclip,
+                    Some(base),
+                    &sync_ctx,
+                    &mut side_updates,
+                    &mut || alloc_sync_uuid(next_id, used_ids),
+                );
+                vt.clips.insert(pos, synced);
+                apply_side_updates(seq, side_updates);
+            }
+            TrackKind::Audio => {
+                let fps = seq.fps.max(1);
+                let Some(at) = seq.audio_tracks.iter_mut().find(|t| t.id == track_id) else {
+                    return false;
+                };
+                let Some(pos) = at.clips.iter().position(|c| c.id == clip_id) else {
+                    return false;
+                };
+                let base = at.clips.remove(pos);
+                at.clips
+                    .insert(pos, sync_audio_clip_from_session(sclip, Some(base), fps));
+            }
+        }
+        self.synced_clips += 1;
+        true
+    }
+}
+
+fn alloc_sync_uuid(next_id: &mut u64, used_ids: &mut BTreeSet<String>) -> zc_project::Uuid {
+    loop {
+        let candidate = format!("00000000-0000-4000-8000-{next_id:012x}");
+        *next_id = next_id.saturating_add(1);
+        if used_ids.insert(candidate.clone()) {
+            return parse_uuid_or_new(&candidate);
+        }
+    }
+}
+
+fn apply_side_updates(seq: &mut zc_project::Sequence, updates: ClipSideTableUpdates) {
+    seq.precomp_offsets.extend(updates.precomp_offsets);
+    seq.scene_backdrops.extend(updates.scene_backdrops);
+    seq.layer_3d_props.extend(updates.layer_3d_props);
+    seq.camera_layer_objects
+        .extend(updates.camera_layer_objects);
 }
 
 fn regenerate_effect_ids(
@@ -1009,6 +1139,14 @@ fn sync_effect_from_session(
     fx
 }
 
+fn store_cut(preserved: &mut BTreeMap<String, Value>, cut: [f64; 2]) {
+    if cut == [0.0, 0.0] {
+        preserved.remove(zc_project::CLIP_CUT_KEY);
+    } else {
+        preserved.insert(zc_project::CLIP_CUT_KEY.to_owned(), json!(cut));
+    }
+}
+
 fn sync_video_clip_from_session(
     sclip: &mut SessionClip,
     existing: Option<zc_project::VideoClip>,
@@ -1121,6 +1259,7 @@ fn sync_video_clip_from_session(
     vc.name = sclip.name.clone();
     vc.start = sclip.start;
     vc.length = sclip.length;
+    store_cut(&mut vc.preserved, sclip.cut);
     vc.layer.name = sclip.name.clone();
     if let Some(arr) = sclip
         .properties
@@ -1740,6 +1879,7 @@ fn sync_audio_clip_from_session(
     ac.name = sclip.name.clone();
     ac.start = sclip.start;
     ac.length = sclip.length;
+    store_cut(&mut ac.preserved, sclip.cut);
     ac.audio.name = sclip.name.clone();
     if let Some(prop) = sclip.properties.get("time") {
         ac.time_curve = session_property_to_track(prop, Some(&ac.time_curve));
@@ -1762,6 +1902,97 @@ fn sync_audio_clip_from_session(
 mod tests {
     use super::*;
     use crate::commands::Command;
+
+    /// 500 clips, each with 10 position keyframes and 4 effects.
+    fn large_session() -> Session {
+        let mut session = Session::new();
+        session.begin_transaction("build").expect("begin");
+        let track_id = session.document().video_tracks[0].id.clone();
+        for i in 0..500 {
+            session
+                .execute(Command::AddClip {
+                    track_id: track_id.clone(),
+                    kind: "scene".to_owned(),
+                    name: None,
+                    start: 1000.0 + f64::from(i) * 10.0,
+                    length: 10.0,
+                })
+                .expect("add clip");
+        }
+        session.commit_transaction(true).expect("commit");
+        for clip in &mut session.document.video_tracks[0].clips {
+            let mut position = SessionProperty::static_value(json!(0.0));
+            position.animated = true;
+            position.keyframes = (0..10)
+                .map(|f| crate::document::SessionKeyframe::new(f64::from(f), json!(f), 1))
+                .collect();
+            clip.properties.insert("opacity".to_owned(), position);
+        }
+        session.sync_to_project();
+        session
+    }
+
+    #[test]
+    fn scrubbing_a_value_in_a_large_timeline_syncs_only_the_edited_clip() {
+        let mut session = large_session();
+        let track_id = session.document().video_tracks[0].id.clone();
+        let clip_id = session.document().video_tracks[0].clips[250].id.clone();
+        let res = session
+            .execute(Command::AddEffect {
+                clip_id: clip_id.clone(),
+                kind: "bloom".to_owned(),
+                name: None,
+            })
+            .expect("add effect");
+        let effect_id = res["effect_id"].as_str().expect("effect id").to_owned();
+
+        let before = session.synced_clip_count();
+        session.begin_transaction("scrub").expect("begin");
+        for step in 0..10 {
+            session
+                .execute(Command::SetPropertyValue {
+                    target_id: clip_id.clone(),
+                    property: "opacity".to_owned(),
+                    value: json!(f64::from(step) / 10.0),
+                })
+                .expect("scrub clip");
+            session
+                .execute(Command::SetPropertyValue {
+                    target_id: effect_id.clone(),
+                    property: "enabled".to_owned(),
+                    value: json!(step % 2),
+                })
+                .expect("scrub effect");
+            session
+                .execute(Command::SetKeyframe {
+                    target_id: clip_id.clone(),
+                    property: "opacity".to_owned(),
+                    frame: 3.0,
+                    value: json!(step),
+                    tween: None,
+                })
+                .expect("key");
+        }
+        session.commit_transaction(true).expect("commit");
+        assert_eq!(session.synced_clip_count() - before, 30);
+
+        // The partial sync leaves the project exactly as a full sync would.
+        let partial = serde_json::to_value(&session.project).expect("serialize");
+        session.sync_to_project();
+        let full = serde_json::to_value(&session.project).expect("serialize");
+        assert_eq!(partial, full);
+
+        // Track-level edits still take the full path.
+        let before = session.synced_clip_count();
+        session
+            .execute(Command::SetPropertyValue {
+                target_id: track_id,
+                property: "trackMatte".to_owned(),
+                value: json!("alpha"),
+            })
+            .expect("track matte");
+        assert!(session.synced_clip_count() - before >= 500);
+    }
 
     #[test]
     fn scene_backdrops_expose_and_sync_from_scene_and_sequence_edits() {

@@ -879,6 +879,8 @@ impl Default for PlayerPlusState {
 pub enum UiAction {
     NewProject,
     OpenProject,
+    DisablePlugins(Vec<String>),
+    DisableAllOptionalPlugins,
     SaveProject {
         include_assets: bool,
     },
@@ -896,6 +898,14 @@ pub enum UiAction {
     OpenGraphForProperty {
         target_id: String,
         property: String,
+    },
+    EditPath {
+        clip_id: String,
+        source: super::viewport::PathContourSource,
+    },
+    OpenTextInspector {
+        clip_id: String,
+        focus_text: bool,
     },
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),
@@ -928,6 +938,7 @@ pub enum UiAction {
         property: String,
     },
     SingleFrameRender,
+    CreateFullLayerShapeOrMask,
     StatusMessage(String),
     ImportThemeFile,
     ExportThemeFile {
@@ -1012,6 +1023,8 @@ impl LayoutLeaf {
 fn map_panel_action(act: PanelAction) -> UiAction {
     match act {
         PanelAction::NewProject => UiAction::NewProject,
+        PanelAction::DisablePlugins(ids) => UiAction::DisablePlugins(ids),
+        PanelAction::DisableAllOptionalPlugins => UiAction::DisableAllOptionalPlugins,
         PanelAction::ImportMedia => UiAction::ImportMedia,
         #[cfg(target_arch = "wasm32")]
         PanelAction::RelinkWebAsset(id) => UiAction::RelinkWebAsset(id),
@@ -1067,6 +1080,14 @@ fn map_panel_action(act: PanelAction) -> UiAction {
             target_id,
             property,
         },
+        PanelAction::EditPath { clip_id, source } => UiAction::EditPath { clip_id, source },
+        PanelAction::OpenTextInspector {
+            clip_id,
+            focus_text,
+        } => UiAction::OpenTextInspector {
+            clip_id,
+            focus_text,
+        },
         PanelAction::StatusMessage(msg) => UiAction::StatusMessage(msg),
         PanelAction::ImportThemeFile => UiAction::ImportThemeFile,
         PanelAction::ExportThemeFile { file_name, json } => {
@@ -1101,7 +1122,10 @@ pub struct Cm3Workspace {
     project_name_buf: String,
     /// Whether the top-left project name field currently has an active edit session.
     project_name_editing: bool,
-    /// Timestamp (seconds) when the project first became dirty, for the >5min save reminder accent dot.
+    /// Whether the current project has a disk-backed project file. A clean but never-saved
+    /// project still shows the muted save reminder dot.
+    pub project_has_disk_backing: bool,
+    /// Timestamp (seconds) when the project first became dirty, for the 10-minute save reminder accent dot.
     dirty_since_sec: Option<f64>,
     /// Audio level meter state (RMS + peak hold).
     pub audio_meter: AudioMeterState,
@@ -1167,6 +1191,7 @@ impl Cm3Workspace {
             maximized_panel: None,
             project_name_buf: "project".to_owned(),
             project_name_editing: false,
+            project_has_disk_backing: false,
             dirty_since_sec: None,
             audio_meter: AudioMeterState::default(),
             player_plus: PlayerPlusState::default(),
@@ -1701,9 +1726,37 @@ impl Cm3Workspace {
         } else {
             self.dirty_since_sec = None;
         }
-        let save_overdue = self
-            .dirty_since_sec
-            .is_some_and(|start| now - start >= 300.0);
+        let reminder_secs = f64::from(self.panels.app_settings.save_reminder_minutes) * 60.0;
+        let reminder_enabled = reminder_secs > 0.0;
+        let save_overdue = reminder_enabled
+            && self
+                .dirty_since_sec
+                .is_some_and(|start| now - start >= reminder_secs);
+        let unsaved_to_disk = reminder_enabled && (is_dirty || !self.project_has_disk_backing);
+        let save_tooltip = if !reminder_enabled {
+            "save (ctrl-s)".to_owned()
+        } else if is_dirty {
+            let elapsed = self
+                .dirty_since_sec
+                .map_or(0.0, |start| (now - start).max(0.0));
+            if elapsed < 60.0 {
+                "Unsaved · <1 min
+save (ctrl-s)"
+                    .to_owned()
+            } else {
+                format!(
+                    "Unsaved · {:.0} min
+save (ctrl-s)",
+                    (elapsed / 60.0).floor()
+                )
+            }
+        } else if !self.project_has_disk_backing {
+            "Not saved to disk
+save (ctrl-s)"
+                .to_owned()
+        } else {
+            "save (ctrl-s)".to_owned()
+        };
 
         // Column 1: Zoidium inline project name input (always visible down to narrow widths)
         let name_edit_id = Id::unique("zoidium_toolbar_project_name");
@@ -1892,9 +1945,9 @@ impl Cm3Workspace {
         if toolbar_btn(
             &mut cursor_x,
             Cm3Icon::Save,
-            "save (ctrl-s)",
+            &save_tooltip,
             true,
-            true,
+            unsaved_to_disk,
             sep_w,
         ) {
             let include_assets = !ui.input(|i| i.modifiers.shift);
@@ -2711,14 +2764,14 @@ impl Cm3Workspace {
             MotionPath,
         }
 
-        let pb_icon_btn_enabled = |cx: &mut f32,
-                                   icon: PbIcon,
-                                   id_key: &str,
-                                   tip: &str,
-                                   tint: Color32,
-                                   accent_border: bool,
-                                   enabled: bool|
-         -> bool {
+        let pb_icon_btn_resp = |cx: &mut f32,
+                                icon: PbIcon,
+                                id_key: &str,
+                                tip: &str,
+                                tint: Color32,
+                                accent_border: bool,
+                                enabled: bool|
+         -> egui::Response {
             let b_rect = snap_rect(Rect::from_min_size(
                 Pos2::new(cx.round(), by),
                 Vec2::splat(btn_size),
@@ -2759,6 +2812,18 @@ impl Cm3Workspace {
                 PbIcon::DrawPencil => paint_draw_pencil_icon(ui.painter(), ic, tint),
                 PbIcon::MotionPath => paint_motion_path_icon(ui.painter(), ic, tint),
             }
+            resp
+        };
+
+        let pb_icon_btn_enabled = |cx: &mut f32,
+                                   icon: PbIcon,
+                                   id_key: &str,
+                                   tip: &str,
+                                   tint: Color32,
+                                   accent_border: bool,
+                                   enabled: bool|
+         -> bool {
+            let resp = pb_icon_btn_resp(cx, icon, id_key, tip, tint, accent_border, enabled);
             enabled && resp.clicked()
         };
 
@@ -2845,7 +2910,7 @@ impl Cm3Workspace {
         if pb_icon_btn(
             &mut left_x,
             PbIcon::ShapePen,
-            "shape pen tool",
+            "pen tool (p) — click to add/delete points on existing paths, or draw mask/shape",
             if self.viewport_draw_tool == Some(0) {
                 TOGGLE_ACTIVE
             } else {
@@ -2876,17 +2941,23 @@ impl Cm3Workspace {
                 Some(1)
             };
         }
-        if pb_icon_btn(
+        let shape_resp = pb_icon_btn_resp(
             &mut left_x,
             PbIcon::DrawPencil,
-            "freehand draw tool",
+            "shape_draw_tool",
+            "shape & freehand tool — draws mask on selected layer or Shape+ shape (double-click for full layer)",
             if self.viewport_draw_tool == Some(2) {
                 TOGGLE_ACTIVE
             } else {
                 TOOLBAR_ICON_INACTIVE
             },
             false,
-        ) {
+            true,
+        );
+        if shape_resp.double_clicked() {
+            self.viewport_draw_tool = Some(2);
+            actions.push(UiAction::CreateFullLayerShapeOrMask);
+        } else if shape_resp.clicked() {
             self.viewport_draw_tool = if self.viewport_draw_tool == Some(2) {
                 None
             } else {

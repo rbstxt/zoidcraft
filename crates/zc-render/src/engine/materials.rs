@@ -48,7 +48,7 @@ impl ProjectRenderEngine {
             }
             MaterialSpec::Video(m) => {
                 let opacity = eval_f32(&m.opacity, env).clamp(0.0, 1.0);
-                let video_time = ((env.frame - f64::from(m.start_offset)
+                let video_time = ((env.frame + env.cut[0] - f64::from(m.start_offset)
                     + f64::from(m.media_offset))
                     / env.fps.max(1.0))
                 .max(0.0);

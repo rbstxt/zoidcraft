@@ -358,11 +358,34 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
                 "Boolean" => return Ok(RuntimeValue::Namespace(NamespaceKind::Boolean)),
                 "Object" => return Ok(RuntimeValue::Namespace(NamespaceKind::Object)),
                 "JSON" => return Ok(RuntimeValue::Namespace(NamespaceKind::Json)),
-                "easeIn" | "easeOut" | "degreesToRadians" | "radiansToDegrees" | "lookAt"
-                | "seedRandom" | "wiggle" | "layer" | "effect" | "object" | "property" | "prop"
-                | "control" | "toWorld" | "fromWorld" | "worldPosition" | "worldRotation"
-                | "toScreen" | "fromScreen" => {
-                    if let Some(s) = static_global_builtin_name(name) {
+                "velocity" => {
+                    if let Some(id) = self.ctx.this_property_id() {
+                        let t = self.property_derivative_time(&id);
+                        let v = self.read_property_velocity(&id, t)?;
+                        return self.intern_value(v);
+                    }
+                    return Ok(RuntimeValue::Undefined);
+                }
+                "speed" => {
+                    if let Some(id) = self.ctx.this_property_id() {
+                        let t = self.property_derivative_time(&id);
+                        return Ok(RuntimeValue::Number(self.read_property_speed(&id, t)?));
+                    }
+                    return Ok(RuntimeValue::Undefined);
+                }
+                "numKeys" => {
+                    return Ok(match self.ctx.this_property_id() {
+                        Some(id) => RuntimeValue::Number(self.ctx.property_num_keys(&id) as f64),
+                        None => RuntimeValue::Undefined,
+                    });
+                }
+                "marker" => return Ok(RuntimeValue::Handle(HandleRef::Marker)),
+                name if static_global_builtin_name(name).is_some()
+                    || Self::extended_builtin_static_name(name).is_some() =>
+                {
+                    if let Some(s) = static_global_builtin_name(name)
+                        .or_else(|| Self::extended_builtin_static_name(name))
+                    {
                         return Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static(s)));
                     }
                     return self.alloc_builtin_fn(name.to_string());

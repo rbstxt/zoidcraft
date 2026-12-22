@@ -423,6 +423,42 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
         Ok(self.alloc_object(map))
     }
 
+    pub(super) fn sorted_sequence_markers(&mut self) -> Result<Vec<(f64, String)>, ExprError> {
+        let mut markers = self.ctx.sequence_markers();
+        self.charge_work(markers.len())?;
+        let bytes: usize = markers.iter().map(|(_, comment)| comment.len()).sum();
+        self.charge_alloc_bytes(bytes)?;
+        markers.retain(|(time, _)| time.is_finite());
+        markers.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(markers)
+    }
+
+    pub(super) fn marker_to_object(
+        &mut self,
+        index: usize,
+        time: f64,
+        comment: &str,
+    ) -> Result<RuntimeValue, ExprError> {
+        self.check_array_alloc(4)?;
+        self.charge_alloc_bytes(
+            "index".len() + "time".len() + "comment".len() + "value".len() + comment.len(),
+        )?;
+        let mut map = BTreeMap::new();
+        map.insert("index".to_string(), RuntimeValue::Number(index as f64));
+        map.insert("time".to_string(), RuntimeValue::Number(time));
+        map.insert(
+            "comment".to_string(),
+            RuntimeValue::String(JsStr::from(comment.to_string())),
+        );
+        // AE marker records expose their marker object as `.value` on property handles.
+        // A detached object cannot contain itself, so `value` carries the marker comment here.
+        map.insert(
+            "value".to_string(),
+            RuntimeValue::String(JsStr::from(comment.to_string())),
+        );
+        Ok(self.alloc_object(map))
+    }
+
     // -----------------------------------------------------------------------
     // Hoisting & Pattern Binding
     // -----------------------------------------------------------------------

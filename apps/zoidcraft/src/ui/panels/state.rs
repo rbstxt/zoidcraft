@@ -432,6 +432,10 @@ pub struct AppSettings {
     pub check_updates_on_startup: bool,
     /// Optional release version (e.g. `"0.2.7"`) skipped by the user for update banners.
     pub skipped_update_version: Option<String>,
+    /// Automatic restore-point interval in minutes (`0` disables automatic backups).
+    pub automatic_backup_interval_minutes: u32,
+    /// Minutes of unsaved work before the Save reminder dot turns accent (`0` disables the accent reminder).
+    pub save_reminder_minutes: u32,
 }
 
 impl Default for AppSettings {
@@ -447,11 +451,19 @@ impl Default for AppSettings {
             ffmpeg_setup_dismissed: false,
             check_updates_on_startup: true,
             skipped_update_version: None,
+            automatic_backup_interval_minutes: 5,
+            save_reminder_minutes: 10,
         }
     }
 }
 
 impl AppSettings {
+    pub(crate) fn automatic_backup_interval(&self) -> Option<std::time::Duration> {
+        (self.automatic_backup_interval_minutes > 0).then(|| {
+            std::time::Duration::from_secs(u64::from(self.automatic_backup_interval_minutes) * 60)
+        })
+    }
+
     pub(crate) fn undo_limits(&self) -> (usize, usize) {
         (
             self.undo_max_entries.clamp(1, 2000),
@@ -477,6 +489,8 @@ pub enum PanelAction {
     #[cfg(target_arch = "wasm32")]
     ImportWebSvg(zc_project::Uuid),
     NewProject,
+    DisablePlugins(Vec<String>),
+    DisableAllOptionalPlugins,
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),
     RunExportQueue,
@@ -517,6 +531,14 @@ pub enum PanelAction {
         target_id: String,
         property: String,
     },
+    EditPath {
+        clip_id: String,
+        source: crate::ui::viewport::PathContourSource,
+    },
+    OpenTextInspector {
+        clip_id: String,
+        focus_text: bool,
+    },
     StatusMessage(String),
     /// Theme Editor "Import…": pick a Zoidium theme JSON file.
     ImportThemeFile,
@@ -536,6 +558,17 @@ pub(super) enum TreeDropMode {
     Before,
     After,
     Inside,
+}
+
+/// Currently focused animated property shown in the docked bottom keyframe bar so
+/// toggling a stopwatch never grows a row or shifts rows below under the pointer.
+#[derive(Debug, Clone)]
+pub(super) struct ActiveKeyframeProp {
+    pub(super) target_id: String,
+    pub(super) property: String,
+    pub(super) label: String,
+    pub(super) clip_start: f64,
+    pub(super) interpolated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -580,6 +613,15 @@ pub(super) struct StopwatchContextMenuState {
     pub(super) pos: Pos2,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct EffectBypassDragState {
+    pub(super) clip_id: String,
+    pub(super) bypassed: bool,
+    pub(super) touched: BTreeSet<String>,
+    pub(super) changed: bool,
+    pub(super) owns_transaction: bool,
+}
+
 /// Stateful UI context for all left-rail panels and inspector sub-windows.
 pub struct PanelsState {
     pub media_search: String,
@@ -590,6 +632,8 @@ pub struct PanelsState {
     pub add_object_picker: FuzzyPickerState,
     pub add_effect_open: bool,
     pub add_effect_picker: FuzzyPickerState,
+    pub(super) add_effect_target_group: Option<String>,
+    pub(crate) recent_effect_ids: Vec<String>,
     pub collapsed_objects: BTreeSet<String>,
     pub export_settings: ExportSettings,
     /// Remembered codec/quality choices per export container.
@@ -615,6 +659,8 @@ pub struct PanelsState {
     pub new_seq_control_name: String,
     pub new_shader_prop_name: String,
     pub new_shader_prop_kind: usize,
+    /// Reveal Shader+ rows hidden by their own or their group's Visible when rule.
+    pub shader_show_hidden: bool,
     pub pending_project_actions: Vec<ProjectAction>,
     pub node_graph_editor: NodeGraphEditorState,
     pub looks_editor: LooksEditorState,
@@ -623,6 +669,7 @@ pub struct PanelsState {
     pub particle_designer: ParticleDesignerState,
     pub(super) object_drag: Option<TreeDragState>,
     pub(super) effect_drag: Option<TreeDragState>,
+    pub(super) effect_bypass_drag: Option<EffectBypassDragState>,
     pub(super) rename_state: Option<InlineRenameState>,
     pub(super) shader_editor: Option<ShaderEditorTarget>,
     pub(super) expr_editor: Option<ExprEditorTarget>,
@@ -646,6 +693,8 @@ pub struct PanelsState {
     pub(super) new_seq_control_min: String,
     pub(super) new_seq_control_max: String,
     pub(super) new_seq_control_step: String,
+    pub(super) new_seq_control_items: String,
+    pub(super) seq_control_items_edits: BTreeMap<String, String>,
     pub(super) particles_tab: usize,
     pub(super) particles_sprite_filter: String,
     pub(super) shape_plus_selected: Option<String>,
@@ -670,6 +719,8 @@ pub struct PanelsState {
     pub(super) inspector_tx_label: Option<String>,
     pub(super) inspector_tx_has_edits: bool,
     pub(super) inspector_tx_owner_seen: bool,
+    pub(super) active_kf_prop: Option<ActiveKeyframeProp>,
+    pub pending_focus_text_clip_id: Option<String>,
     pub(super) picker_open_seq: u64,
     pub(super) font_picker_search: String,
     pub(super) shader_editor_just_opened: bool,
@@ -686,6 +737,9 @@ pub struct PanelsState {
     /// Cached selected clip snapshot keyed by `(session.revision(), clip_id)` so Objects/Effects/Edit
     /// tabs avoid deep-cloning `SessionClip` twice per 60Hz frame when the document hasn't changed.
     pub(super) cached_selected_clip: Option<(u64, String, std::sync::Arc<SessionClip>)>,
+    /// Cached selected effect and object snapshots keyed by `(session.revision(), target_id)`.
+    pub(super) cached_selected_effect: Option<(u64, String, std::sync::Arc<SessionEffect>)>,
+    pub(super) cached_selected_object: Option<(u64, String, std::sync::Arc<SessionObject3D>)>,
 }
 
 impl Default for PanelsState {
@@ -694,11 +748,13 @@ impl Default for PanelsState {
             media_search: String::new(),
             objects_split: SplitPanelState::new(0.40, SplitOrientation::Auto, 80.0, 100.0),
             effects_split: SplitPanelState::new(0.40, SplitOrientation::Auto, 80.0, 100.0),
-            prop_columns: PropertyColumnState { label_ratio: 0.44 },
+            prop_columns: PropertyColumnState::default(),
             add_object_open: false,
             add_object_picker: FuzzyPickerState::default(),
             add_effect_open: false,
             add_effect_picker: FuzzyPickerState::default(),
+            add_effect_target_group: None,
+            recent_effect_ids: Vec::new(),
             collapsed_objects: BTreeSet::new(),
             export_settings: ExportSettings::default(),
             export_format_memory: std::collections::HashMap::new(),
@@ -719,6 +775,7 @@ impl Default for PanelsState {
             new_seq_control_name: String::from("ctl_slider_1"),
             new_shader_prop_name: String::from("Amount"),
             new_shader_prop_kind: 0,
+            shader_show_hidden: false,
             pending_project_actions: Vec::new(),
             node_graph_editor: NodeGraphEditorState::default(),
             looks_editor: LooksEditorState::default(),
@@ -727,6 +784,7 @@ impl Default for PanelsState {
             particle_designer: ParticleDesignerState::default(),
             object_drag: None,
             effect_drag: None,
+            effect_bypass_drag: None,
             rename_state: None,
             shader_editor: None,
             expr_editor: None,
@@ -748,6 +806,8 @@ impl Default for PanelsState {
             new_seq_control_min: String::from("0"),
             new_seq_control_max: String::from("100"),
             new_seq_control_step: String::from("0.1"),
+            new_seq_control_items: String::from("Option 1; Option 2; Option 3"),
+            seq_control_items_edits: BTreeMap::new(),
             particles_tab: 0,
             particles_sprite_filter: String::new(),
             shape_plus_selected: None,
@@ -770,6 +830,8 @@ impl Default for PanelsState {
             inspector_tx_label: None,
             inspector_tx_has_edits: false,
             inspector_tx_owner_seen: false,
+            active_kf_prop: None,
+            pending_focus_text_clip_id: None,
             picker_open_seq: 0,
             font_picker_search: String::new(),
             shader_editor_just_opened: false,
@@ -779,6 +841,8 @@ impl Default for PanelsState {
             cached_compiled_exprs: BTreeMap::new(),
             cached_expr_controls: None,
             cached_selected_clip: None,
+            cached_selected_effect: None,
+            cached_selected_object: None,
         }
     }
 }
@@ -996,6 +1060,37 @@ pub(super) fn paste_pz_json_text(
     target_property: Option<String>,
 ) -> bool {
     commit_inspector_tx_if_open(session, state);
+    if matches!(hint, "masks" | "shape_plus" | "any")
+        && let Some(uuid) = target_clip_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        match session.paste_paths(uuid, &json) {
+            Ok(Some(paths)) => {
+                let count = paths.len();
+                let noun = if paths
+                    .iter()
+                    .all(|p| matches!(p, zc_session::PathTarget::LayerMask { .. }))
+                {
+                    "mask"
+                } else {
+                    "path"
+                };
+                actions.push(PanelAction::StatusMessage(format!(
+                    "Pasted {count} {noun}{}",
+                    if count == 1 { "" } else { "s" }
+                )));
+                return true;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                actions.push(PanelAction::StatusMessage(format!(
+                    "Paste path failed: {err}"
+                )));
+                return false;
+            }
+        }
+    }
     // When pasting into the Layer Masks section, normalize mask objects that serialize with
     // `"kind": "path"` so `zc-project`'s clipboard classifier doesn't mistake them for Shape+
     // vector path items before running `parse_layer_masks`.

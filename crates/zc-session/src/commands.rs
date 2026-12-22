@@ -55,6 +55,8 @@ pub enum Command {
     SetSpeed { speed: f64 },
     #[serde(rename = "playback.toggle_loop")]
     ToggleLoop,
+    #[serde(rename = "timeline.set_work_area_boundary")]
+    SetWorkAreaBoundary { start: bool },
     #[serde(rename = "timeline.add_video_track")]
     AddVideoTrack {
         #[serde(default)]
@@ -139,6 +141,14 @@ pub enum Command {
         #[serde(default)]
         name: Option<String>,
     },
+    #[serde(rename = "effects.add_effect_to_group")]
+    AddEffectToGroup {
+        clip_id: String,
+        group_id: String,
+        kind: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
     #[serde(rename = "effects.delete_effect")]
     DeleteEffect { clip_id: String, effect_id: String },
     #[serde(rename = "effects.duplicate_effect")]
@@ -148,6 +158,12 @@ pub enum Command {
         clip_id: String,
         effect_id: String,
         index: usize,
+    },
+    #[serde(rename = "effects.set_bypassed")]
+    SetEffectsBypassed {
+        clip_id: String,
+        effect_ids: Vec<String>,
+        bypassed: bool,
     },
     #[serde(rename = "property.set_value")]
     SetPropertyValue {
@@ -187,6 +203,8 @@ pub enum Command {
     RemoveProperty { target_id: String, property: String },
     #[serde(rename = "property.reset_list")]
     ResetPropertyList { target_id: String },
+    #[serde(rename = "property.reset")]
+    ResetProperty { target_id: String, property: String },
 
     // --- Plugins ---
     #[serde(rename = "plugins.enable")]
@@ -300,6 +318,8 @@ pub enum Command {
         max: Option<f64>,
         #[serde(default)]
         step: Option<f64>,
+        #[serde(default)]
+        items: Option<Vec<String>>,
     },
     #[serde(rename = "sequence.update_control")]
     UpdateSequenceControl {
@@ -312,6 +332,8 @@ pub enum Command {
         max: Option<f64>,
         #[serde(default)]
         step: Option<f64>,
+        #[serde(default)]
+        items: Option<Vec<String>>,
     },
     #[serde(rename = "sequence.delete_control")]
     DeleteSequenceControl { control_id: String },
@@ -381,6 +403,7 @@ impl Command {
             Self::TogglePlay => "playback.toggle_play",
             Self::SetSpeed { .. } => "playback.set_speed",
             Self::ToggleLoop => "playback.toggle_loop",
+            Self::SetWorkAreaBoundary { .. } => "timeline.set_work_area_boundary",
             Self::AddVideoTrack { .. } => "timeline.add_video_track",
             Self::AddAudioTrack { .. } => "timeline.add_audio_track",
             Self::RemoveTrack { .. } => "timeline.remove_track",
@@ -399,9 +422,11 @@ impl Command {
             Self::DuplicateObject3D { .. } => "scene.duplicate_object_3d",
             Self::ReorderObject3D { .. } => "scene.reorder_object_3d",
             Self::AddEffect { .. } => "effects.add_effect",
+            Self::AddEffectToGroup { .. } => "effects.add_effect_to_group",
             Self::DeleteEffect { .. } => "effects.delete_effect",
             Self::DuplicateEffect { .. } => "effects.duplicate_effect",
             Self::ReorderEffect { .. } => "effects.reorder_effect",
+            Self::SetEffectsBypassed { .. } => "effects.set_bypassed",
             Self::SetPropertyValue { .. } => "property.set_value",
             Self::TogglePropertyAnimated { .. } => "property.toggle_animated",
             Self::SetKeyframe { .. } => "property.set_keyframe",
@@ -409,6 +434,7 @@ impl Command {
             Self::SetExpression { .. } => "property.set_expression",
             Self::RemoveProperty { .. } => "property.remove",
             Self::ResetPropertyList { .. } => "property.reset_list",
+            Self::ResetProperty { .. } => "property.reset",
             Self::EnablePlugin { .. } => "plugins.enable",
             Self::DisablePlugin { .. } => "plugins.disable",
             Self::DisableAllOptionalPlugins => "plugins.disable_all_optional",
@@ -457,6 +483,7 @@ impl Command {
                 | Self::SetResolution { .. }
                 | Self::SetFps { .. }
                 | Self::SetSequenceLength { .. }
+                | Self::SetWorkAreaBoundary { .. }
                 | Self::AddVideoTrack { .. }
                 | Self::AddAudioTrack { .. }
                 | Self::RemoveTrack { .. }
@@ -475,9 +502,11 @@ impl Command {
                 | Self::DuplicateObject3D { .. }
                 | Self::ReorderObject3D { .. }
                 | Self::AddEffect { .. }
+                | Self::AddEffectToGroup { .. }
                 | Self::DeleteEffect { .. }
                 | Self::DuplicateEffect { .. }
                 | Self::ReorderEffect { .. }
+                | Self::SetEffectsBypassed { .. }
                 | Self::SetPropertyValue { .. }
                 | Self::TogglePropertyAnimated { .. }
                 | Self::SetKeyframe { .. }
@@ -485,6 +514,7 @@ impl Command {
                 | Self::SetExpression { .. }
                 | Self::RemoveProperty { .. }
                 | Self::ResetPropertyList { .. }
+                | Self::ResetProperty { .. }
                 | Self::UpdateShapePlusPayload { .. }
                 | Self::AddLayerMask { .. }
                 | Self::UpdateLayerMask { .. }
@@ -496,6 +526,7 @@ impl Command {
                 | Self::DuplicateComposition { .. }
                 | Self::DeleteComposition { .. }
                 | Self::PrecomposeClips { .. }
+                | Self::SetActiveComposition { .. }
                 | Self::SetPrecompClipTarget { .. }
                 | Self::UpdateLayerPreserved { .. }
                 | Self::SetPresetShapeKind { .. }
@@ -577,6 +608,9 @@ fn resolve_canonical_command_id(name: &str) -> Option<&'static str> {
         "playback.toggle_play" | "TogglePlay" => Some("playback.toggle_play"),
         "playback.set_speed" | "SetSpeed" => Some("playback.set_speed"),
         "playback.toggle_loop" | "ToggleLoop" => Some("playback.toggle_loop"),
+        "timeline.set_work_area_boundary" | "SetWorkAreaBoundary" => {
+            Some("timeline.set_work_area_boundary")
+        }
         "timeline.add_video_track" | "AddVideoTrack" => Some("timeline.add_video_track"),
         "timeline.add_audio_track" | "AddAudioTrack" => Some("timeline.add_audio_track"),
         "timeline.remove_track" | "RemoveTrack" => Some("timeline.remove_track"),
@@ -595,9 +629,11 @@ fn resolve_canonical_command_id(name: &str) -> Option<&'static str> {
         "scene.duplicate_object_3d" | "DuplicateObject3D" => Some("scene.duplicate_object_3d"),
         "scene.reorder_object_3d" | "ReorderObject3D" => Some("scene.reorder_object_3d"),
         "effects.add_effect" | "AddEffect" => Some("effects.add_effect"),
+        "effects.add_effect_to_group" | "AddEffectToGroup" => Some("effects.add_effect_to_group"),
         "effects.delete_effect" | "DeleteEffect" => Some("effects.delete_effect"),
         "effects.duplicate_effect" | "DuplicateEffect" => Some("effects.duplicate_effect"),
         "effects.reorder_effect" | "ReorderEffect" => Some("effects.reorder_effect"),
+        "effects.set_bypassed" | "SetEffectsBypassed" => Some("effects.set_bypassed"),
         "property.set_value" | "SetPropertyValue" => Some("property.set_value"),
         "property.toggle_animated" | "TogglePropertyAnimated" => Some("property.toggle_animated"),
         "property.set_keyframe" | "SetKeyframe" => Some("property.set_keyframe"),
@@ -605,6 +641,7 @@ fn resolve_canonical_command_id(name: &str) -> Option<&'static str> {
         "property.set_expression" | "SetExpression" => Some("property.set_expression"),
         "property.remove" | "RemoveProperty" => Some("property.remove"),
         "property.reset_list" | "ResetPropertyList" => Some("property.reset_list"),
+        "property.reset" | "ResetProperty" => Some("property.reset"),
         "plugins.enable" | "EnablePlugin" => Some("plugins.enable"),
         "plugins.disable" | "DisablePlugin" => Some("plugins.disable"),
         "plugins.disable_all_optional" | "DisableAllOptionalPlugins" => {
@@ -888,6 +925,14 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             empty_schema(),
         ),
         CommandMeta::new(
+            "timeline.set_work_area_boundary",
+            "Timeline/Set Work Area Boundary",
+            "Set the work area start or end at the playhead",
+            None,
+            true,
+            object_schema(json!({ "start": { "type": "boolean" } }), &["start"]),
+        ),
+        CommandMeta::new(
             "timeline.add_video_track",
             "Timeline/Tracks/Add Video Track",
             "Append a new video track at the top of the compositing stack",
@@ -1122,6 +1167,22 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             ),
         ),
         CommandMeta::new(
+            "effects.add_effect_to_group",
+            "Effects/Add Effect to Group",
+            "Add a new effect as a child of an Effect Group",
+            None,
+            true,
+            object_schema(
+                json!({
+                    "clip_id": { "type": "string" },
+                    "group_id": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "name": { "type": "string" }
+                }),
+                &["clip_id", "group_id", "kind"],
+            ),
+        ),
+        CommandMeta::new(
             "effects.delete_effect",
             "Effects/Delete Effect",
             "Delete an effect from a clip's effect stack",
@@ -1162,6 +1223,25 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
                     "index": { "type": "integer", "minimum": 0 }
                 }),
                 &["clip_id", "effect_id", "index"],
+            ),
+        ),
+        CommandMeta::new(
+            "effects.set_bypassed",
+            "Effects/Bypass Effects",
+            "Bypass or restore one or more effects without deleting them",
+            None,
+            true,
+            object_schema(
+                json!({
+                    "clip_id": { "type": "string" },
+                    "effect_ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1
+                    },
+                    "bypassed": { "type": "boolean" }
+                }),
+                &["clip_id", "effect_ids", "bypassed"],
             ),
         ),
         CommandMeta::new(
@@ -1262,6 +1342,20 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             None,
             true,
             object_schema(json!({ "target_id": { "type": "string" } }), &["target_id"]),
+        ),
+        CommandMeta::new(
+            "property.reset",
+            "Properties/Reset Property",
+            "Reset one property to its default value, removing keyframes and expressions",
+            None,
+            true,
+            object_schema(
+                json!({
+                    "target_id": { "type": "string" },
+                    "property": { "type": "string" }
+                }),
+                &["target_id", "property"],
+            ),
         ),
         // --- Plugins ---
         CommandMeta::new(
@@ -1467,7 +1561,7 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             "Composition/Switch Active Composition",
             "Switch active timeline editing between root sequence (null) and a nested composition",
             None,
-            false,
+            true,
             object_schema(json!({ "comp_id": { "type": ["string", "null"] } }), &[]),
         ),
         CommandMeta::new(
@@ -1574,7 +1668,7 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
         CommandMeta::new(
             "sequence.add_control",
             "Sequence/Controls/Add Sequence Control",
-            "Add an Expressions+ sequence control (Slider, Angle, Checkbox, Color, Point2D, Point3D)",
+            "Add an Expressions+ sequence control (Slider, Angle, Checkbox, Dropdown, Color, Point2D, Point3D)",
             None,
             true,
             object_schema(
@@ -1584,7 +1678,8 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
                     "value": { "type": "object" },
                     "min": { "type": ["number", "null"] },
                     "max": { "type": ["number", "null"] },
-                    "step": { "type": ["number", "null"] }
+                    "step": { "type": ["number", "null"] },
+                    "items": { "type": ["array", "null"], "items": { "type": "string" } }
                 }),
                 &["name", "kind", "value"],
             ),
@@ -1602,7 +1697,8 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
                     "value": { "type": "object" },
                     "min": { "type": ["number", "null"] },
                     "max": { "type": ["number", "null"] },
-                    "step": { "type": ["number", "null"] }
+                    "step": { "type": ["number", "null"] },
+                    "items": { "type": ["array", "null"], "items": { "type": "string" } }
                 }),
                 &["control_id", "name", "value"],
             ),
@@ -1736,7 +1832,7 @@ mod tests {
     #[test]
     fn registry_contains_all_builtin_commands() {
         let reg = CommandRegistry::new_default();
-        assert_eq!(reg.len(), 76);
+        assert_eq!(reg.len(), 80);
         assert!(reg.get("project.new").is_some());
         assert!(reg.get("NewProject").is_some());
         assert!(reg.get("property.remove").is_some());

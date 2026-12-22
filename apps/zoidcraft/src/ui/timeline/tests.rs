@@ -55,6 +55,7 @@ pub(crate) fn non_overlapping_resolution_clamps_to_neighbor_edge() {
             time_animated: false,
             media_length: None,
             source_clip_id: None,
+            cut: [0.0; 2],
             properties: BTreeMap::new(),
             objects_3d: Vec::new(),
             effects: Vec::new(),
@@ -302,6 +303,7 @@ pub(crate) fn split_audio_clip_waveform_reads_media_offset_not_asset_start() {
         time_animated: false,
         media_length: Some(1.0),
         source_clip_id: None,
+        cut: [0.0; 2],
         properties: BTreeMap::new(),
         objects_3d: Vec::new(),
         effects: Vec::new(),
@@ -424,6 +426,7 @@ pub(crate) fn waveform_skips_silence_renders_symmetric_peaks_and_handles_freeze_
         time_animated: false,
         media_length: Some(2.0),
         source_clip_id: None,
+        cut: [0.0; 2],
         properties: BTreeMap::new(),
         objects_3d: Vec::new(),
         effects: Vec::new(),
@@ -480,6 +483,7 @@ pub(crate) fn waveform_skips_silence_renders_symmetric_peaks_and_handles_freeze_
         time_animated: true,
         media_length: Some(2.0),
         source_clip_id: None,
+        cut: [0.0; 2],
         properties: props,
         objects_3d: Vec::new(),
         effects: Vec::new(),
@@ -1395,6 +1399,7 @@ pub(crate) fn vertical_clip_drag_onto_occupied_track_snaps_nearby_edge_or_reject
             time_animated: false,
             media_length: None,
             source_clip_id: None,
+            cut: [0.0; 2],
             properties: BTreeMap::new(),
             objects_3d: Vec::new(),
             effects: Vec::new(),
@@ -2118,4 +2123,36 @@ pub(crate) fn timeline_shift_click_range_and_ctrl_toggle_multi_selection() {
         session.selection.clip_ids,
         vec![c1.clone(), c2.clone(), c3.clone()]
     );
+}
+
+#[test]
+fn timecode_entry_parses_frames_and_timecodes() {
+    assert_eq!(parse_timecode_entry("45", 30.0), Some(45.0));
+    assert_eq!(parse_timecode_entry("00:00:02:15", 30.0), Some(75.0));
+    assert_eq!(parse_timecode_entry("00:01:00.5", 30.0), Some(1815.0));
+    assert_eq!(parse_timecode_entry("00:60:00:00", 30.0), None);
+    assert_eq!(parse_timecode_entry("00:00:01:30", 30.0), None);
+}
+
+#[test]
+fn work_area_and_shy_track_undo_round_trip() {
+    let mut session = Session::new();
+    let tid = session.document().video_tracks[0].id.clone();
+    let len = session.document().sequence_length;
+    assert_eq!(session.work_area(), [0.0, len]);
+
+    session.set_work_area(10.0, 50.0).expect("set work area");
+    assert_eq!(session.work_area(), [10.0, 50.0]);
+    session.execute(Command::Undo).expect("undo work area");
+    assert_eq!(session.work_area(), [0.0, len]);
+    session.execute(Command::Redo).expect("redo work area");
+    assert_eq!(session.work_area(), [10.0, 50.0]);
+
+    assert!(!session.track_shy(&tid));
+    session.set_track_shy(&tid, true).expect("set shy");
+    assert!(session.track_shy(&tid));
+    session.execute(Command::Undo).expect("undo shy");
+    assert!(!session.track_shy(&tid));
+    session.execute(Command::Redo).expect("redo shy");
+    assert!(session.track_shy(&tid));
 }

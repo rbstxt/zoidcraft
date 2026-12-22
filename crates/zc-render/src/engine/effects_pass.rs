@@ -1,5 +1,41 @@
 use super::*;
 
+/// Evaluates the clip-local temporal environment for a frame offset, including
+/// the source clip's time curve. Shared by temporal inputs and Shader+ feedback.
+pub(super) fn temporal_sample_env<'a>(
+    tctx: &TemporalEffectContext<'_>,
+    env: &EvalEnv<'a>,
+    frame_offset: f64,
+) -> EvalEnv<'a> {
+    let fps = env.fps.max(1.0);
+    let sample_frame = env.frame + frame_offset;
+    let sample_abs_frame = env.abs_frame + frame_offset;
+    // P7 P0-8: Re-evaluate the clip's `time_curve` at `sample_frame` instead of
+    // assuming linear `env.time + frame_offset / fps`!
+    let sample_time = if let Some(tc) = tctx.time_curve {
+        clip_time_across_cut(tc, sample_frame, env.cut).unwrap_or_else(|| {
+            let raw_t = eval_clip_time_curve_raw(tc, sample_frame, fps);
+            let time_env = EvalEnv {
+                frame: sample_frame,
+                abs_frame: sample_abs_frame,
+                time: raw_t,
+                fps,
+                ..env.clone()
+            };
+            eval_clip_time_with_env(tc, &time_env)
+        })
+    } else {
+        env.time + frame_offset / fps
+    };
+    EvalEnv {
+        frame: sample_frame,
+        abs_frame: sample_abs_frame,
+        time: sample_time,
+        fps,
+        ..env.clone()
+    }
+}
+
 impl ProjectRenderEngine {
     // -----------------------------------------------------------------------
     // Effect Stack Execution (Standard 44 + Plugin 12 + CustomShader + Groups)
@@ -151,6 +187,7 @@ impl ProjectRenderEngine {
                 custom_properties,
                 env,
                 temporal_ctx,
+                Some(&fx.enabled),
             ),
         }
     }
@@ -166,31 +203,7 @@ impl ProjectRenderEngine {
         if tctx.depth >= MAX_TEMPORAL_DEPTH {
             return Ok(None);
         }
-        let fps = env.fps.max(1.0);
-        let sample_frame = env.frame + frame_offset;
-        let sample_abs_frame = env.abs_frame + frame_offset;
-        // P7 P0-8: Re-evaluate the clip's `time_curve` at `sample_frame` instead of
-        // assuming linear `env.time + frame_offset / fps`!
-        let sample_time = if let Some(tc) = tctx.time_curve {
-            let raw_t = eval_clip_time_curve_raw(tc, sample_frame, fps);
-            let time_env = EvalEnv {
-                frame: sample_frame,
-                abs_frame: sample_abs_frame,
-                time: raw_t,
-                fps,
-                ..env.clone()
-            };
-            eval_clip_time_with_env(tc, &time_env)
-        } else {
-            env.time + frame_offset / fps
-        };
-        let sample_env = EvalEnv {
-            frame: sample_frame,
-            abs_frame: sample_abs_frame,
-            time: sample_time,
-            fps,
-            ..env.clone()
-        };
+        let sample_env = temporal_sample_env(tctx, env, frame_offset);
 
         // Wave 2D A1: For Adjustment layers, re-render lower visible tracks (`tracks[0..track_idx]`)
         // at `sample_abs_frame` into a fresh temporary `RenderTarget` instead of reusing frozen `tctx.backdrop`!
@@ -201,7 +214,7 @@ impl ProjectRenderEngine {
                 env.project,
                 env.sequence,
                 env.plugins,
-                sample_abs_frame,
+                sample_env.abs_frame,
                 track_idx,
                 width,
                 height,
@@ -529,6 +542,7 @@ impl ProjectRenderEngine {
                 &node_props,
                 env,
                 temporal_ctx,
+                None,
             );
         }
 
@@ -571,12 +585,7 @@ impl ProjectRenderEngine {
                     height,
                     wgpu::TextureFormat::Rgba8Unorm,
                 )?;
-                let mut encoder =
-                    self.ctx
-                        .device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("zc-magic-looks-chain-encoder"),
-                        });
+                let mut encoder = self.ctx.encoder();
                 let targets = EffectTargets {
                     input: &source.view,
                     output: &dst.view,
@@ -593,7 +602,7 @@ impl ProjectRenderEngine {
                     height,
                 ) {
                     Ok(()) => {
-                        self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                        drop(encoder);
                         self.targets.release(source);
                         return Ok(dst);
                     }
@@ -745,12 +754,7 @@ impl ProjectRenderEngine {
             let dst =
                 self.targets
                     .acquire(&self.ctx, width, height, wgpu::TextureFormat::Rgba8Unorm)?;
-            let mut encoder =
-                self.ctx
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("zc-layerinputdisplacement-encoder"),
-                    });
+            let mut encoder = self.ctx.encoder();
             let aux_view = owned_disp_target
                 .as_ref()
                 .map(|t| &t.view)
@@ -774,7 +778,7 @@ impl ProjectRenderEngine {
             }
             return match run_res {
                 Ok(true) => {
-                    self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                    drop(encoder);
                     self.targets.release(source);
                     Ok(dst)
                 }
@@ -878,12 +882,7 @@ impl ProjectRenderEngine {
                     .as_ref()
                     .map(|t| &t.view)
                     .or_else(|| shared_map_tex.as_deref().map(|t| &t.view));
-                let mut encoder =
-                    self.ctx
-                        .device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("zc-timedisplacement-slice-encoder"),
-                        });
+                let mut encoder = self.ctx.encoder();
                 let res = self.effects.run_time_displacement_slice(
                     &self.ctx.device,
                     &mut encoder,
@@ -907,7 +906,7 @@ impl ProjectRenderEngine {
                     self.targets.release(source);
                     return Err(RenderError::Effect(err.to_string()));
                 }
-                self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                drop(encoder);
                 if let Some(st) = sampled_opt {
                     self.targets.release(st);
                 }
@@ -979,12 +978,7 @@ impl ProjectRenderEngine {
                 } else {
                     &acc_out.view
                 };
-                let mut encoder =
-                    self.ctx
-                        .device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("zc-ccwidetime-hdr-tap-encoder"),
-                        });
+                let mut encoder = self.ctx.encoder();
                 let res = self.effects.run_shutter_accumulate(
                     &self.ctx.device,
                     &mut encoder,
@@ -1008,7 +1002,7 @@ impl ProjectRenderEngine {
                     self.targets.release(source);
                     return Err(RenderError::Effect(err.to_string()));
                 }
-                self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                drop(encoder);
                 if let Some(st) = sampled_opt {
                     self.targets.release(st);
                 }
@@ -1036,12 +1030,7 @@ impl ProjectRenderEngine {
             let dst =
                 self.targets
                     .acquire(&self.ctx, width, height, wgpu::TextureFormat::Rgba8Unorm)?;
-            let mut encoder =
-                self.ctx
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("zc-timedifference-encoder"),
-                    });
+            let mut encoder = self.ctx.encoder();
             let targets = EffectTargets {
                 input: &source.view,
                 output: &dst.view,
@@ -1061,7 +1050,7 @@ impl ProjectRenderEngine {
             }
             return match run_res {
                 Ok(true) => {
-                    self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                    drop(encoder);
                     self.targets.release(source);
                     Ok(dst)
                 }
@@ -1107,12 +1096,7 @@ impl ProjectRenderEngine {
                         height,
                         wgpu::TextureFormat::Rgba8Unorm,
                     )?;
-                    let mut enc =
-                        self.ctx
-                            .device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("zc-vhs-trail-mix"),
-                            });
+                    let mut enc = self.ctx.encoder();
                     let mix_res = self.effects.run_frame_mix(
                         &self.ctx.device,
                         &mut enc,
@@ -1126,7 +1110,7 @@ impl ProjectRenderEngine {
                     self.targets.release(older);
                     match mix_res {
                         Ok(()) => {
-                            self.ctx.queue.submit(std::iter::once(enc.finish()));
+                            drop(enc);
                             self.targets.release(trail_acc);
                             trail_acc = blended;
                             acc_w += tap_w;
@@ -1144,12 +1128,7 @@ impl ProjectRenderEngine {
             let dst =
                 self.targets
                     .acquire(&self.ctx, width, height, wgpu::TextureFormat::Rgba8Unorm)?;
-            let mut encoder =
-                self.ctx
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("zc-vhs-persistence-encoder"),
-                    });
+            let mut encoder = self.ctx.encoder();
             let targets = EffectTargets {
                 input: &source.view,
                 output: &dst.view,
@@ -1169,7 +1148,7 @@ impl ProjectRenderEngine {
             }
             return match run_res {
                 Ok(true) => {
-                    self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                    drop(encoder);
                     self.targets.release(source);
                     Ok(dst)
                 }
@@ -1214,12 +1193,7 @@ impl ProjectRenderEngine {
             let dst =
                 self.targets
                     .acquire(&self.ctx, width, height, wgpu::TextureFormat::Rgba8Unorm)?;
-            let mut encoder =
-                self.ctx
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("zc-datamosh-anchor-encoder"),
-                    });
+            let mut encoder = self.ctx.encoder();
             let targets = EffectTargets {
                 input: &source.view,
                 output: &dst.view,
@@ -1242,7 +1216,7 @@ impl ProjectRenderEngine {
             }
             return match run_res {
                 Ok(true) => {
-                    self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                    drop(encoder);
                     self.targets.release(source);
                     Ok(dst)
                 }
@@ -1351,6 +1325,8 @@ impl ProjectRenderEngine {
                 // Support both Zoidium percentage speeds (`100` = 1x, `50` = 0.5x) and normalized `1.0`.
                 if s.abs() > 10.0 { s / 100.0 } else { s }
             };
+            // Both modes count from where the clip started before any split or trim.
+            let head = env.cut[0];
             let target_frame = if has_direct_time {
                 let src_time = if remap_is_float {
                     f64::from(reg_params.float_or("remap", env.time as f32))
@@ -1359,31 +1335,31 @@ impl ProjectRenderEngine {
                 } else {
                     f64::from(reg_params.float_or("time", env.time as f32))
                 };
-                src_time * fps
+                src_time * fps - head
             } else if let Some(speed_track) = param_tracks.get("speed")
                 && (speed_track.animated
                     || speed_track.expression.is_some()
                     || !speed_track.keyframes.is_empty())
             {
-                // Trapezoidal integration of animated `speed(f)` multiplier across `[0..env.frame]`.
-                let end_f = env.frame.max(0.0);
-                let steps = (end_f.ceil() as usize).clamp(1, 2000);
-                let df = end_f / (steps as f64);
+                // Trapezoidal integration of animated `speed(f)` from the old clip start.
+                let span = (env.frame + head).max(0.0);
+                let steps = (span.ceil() as usize).clamp(1, 2000);
+                let df = span / (steps as f64);
                 let mut acc = 0.0_f64;
                 let eval_sp = |f: f64| -> f64 {
                     let e = env_at_frame(env, f);
                     norm_speed(eval_f64(speed_track, &e))
                 };
-                let mut prev_s = eval_sp(0.0);
+                let mut prev_s = eval_sp(-head);
                 for i in 1..=steps {
-                    let cur_s = eval_sp(df * (i as f64));
+                    let cur_s = eval_sp(df * (i as f64) - head);
                     acc += 0.5 * (prev_s + cur_s) * df;
                     prev_s = cur_s;
                 }
-                acc
+                acc - head
             } else {
                 let speed = norm_speed(f64::from(reg_params.float_or("speed", 1.0)));
-                env.frame * speed
+                (env.frame + head) * speed - head
             };
             if !target_frame.is_finite() {
                 return Ok(source);
@@ -1423,11 +1399,7 @@ impl ProjectRenderEngine {
                             2 => 2u32, // optical-flow warp
                             _ => 0u32, // linear premul mix
                         };
-                        let mut encoder = self.ctx.device.create_command_encoder(
-                            &wgpu::CommandEncoderDescriptor {
-                                label: Some("zc-timeremap-framemix-encoder"),
-                            },
-                        );
+                        let mut encoder = self.ctx.encoder();
                         let mix_res = self.effects.run_frame_mix(
                             &self.ctx.device,
                             &mut encoder,
@@ -1442,7 +1414,7 @@ impl ProjectRenderEngine {
                         self.targets.release(b);
                         return match mix_res {
                             Ok(()) => {
-                                self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                                drop(encoder);
                                 self.targets.release(source);
                                 Ok(dst)
                             }
@@ -1591,12 +1563,7 @@ impl ProjectRenderEngine {
                             return Err(err);
                         }
                     };
-                    let mut encoder =
-                        self.ctx
-                            .device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("zc-project-echo-over-encoder"),
-                            });
+                    let mut encoder = self.ctx.encoder();
                     let targets = EffectTargets {
                         input: &accum.view,
                         output: &dst.view,
@@ -1613,7 +1580,7 @@ impl ProjectRenderEngine {
                     );
                     match run_res {
                         Ok(true) => {
-                            self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                            drop(encoder);
                             self.targets.release(tap_target);
                             self.targets.release(accum);
                             accum = dst;
@@ -1643,12 +1610,7 @@ impl ProjectRenderEngine {
                     height,
                     wgpu::TextureFormat::Rgba8Unorm,
                 )?;
-                let mut encoder =
-                    self.ctx
-                        .device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("zc-project-echo-over-final"),
-                        });
+                let mut encoder = self.ctx.encoder();
                 let targets = EffectTargets {
                     input: &source.view,
                     output: &dst.view,
@@ -1666,7 +1628,7 @@ impl ProjectRenderEngine {
                 self.targets.release(accum);
                 return match run_res {
                     Ok(true) => {
-                        self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                        drop(encoder);
                         self.targets.release(source);
                         Ok(dst)
                     }
@@ -1725,11 +1687,7 @@ impl ProjectRenderEngine {
                     )?;
                     // Seed accumulator with `source` at weight 1.0.
                     {
-                        let mut enc = self.ctx.device.create_command_encoder(
-                            &wgpu::CommandEncoderDescriptor {
-                                label: Some("zc-echo-legacy-hdr-init"),
-                            },
-                        );
+                        let mut enc = self.ctx.encoder();
                         if let Err(err) = self.effects.run_shutter_accumulate(
                             &self.ctx.device,
                             &mut enc,
@@ -1749,7 +1707,7 @@ impl ProjectRenderEngine {
                             self.targets.release(source);
                             return Err(RenderError::Effect(err.to_string()));
                         }
-                        self.ctx.queue.submit(std::iter::once(enc.finish()));
+                        drop(enc);
                         std::mem::swap(&mut acc_in, &mut acc_out);
                     }
 
@@ -1787,11 +1745,7 @@ impl ProjectRenderEngine {
                         } else {
                             &acc_out.view
                         };
-                        let mut enc = self.ctx.device.create_command_encoder(
-                            &wgpu::CommandEncoderDescriptor {
-                                label: Some("zc-echo-legacy-hdr-smear"),
-                            },
-                        );
+                        let mut enc = self.ctx.encoder();
                         let res = self.effects.run_shutter_accumulate(
                             &self.ctx.device,
                             &mut enc,
@@ -1815,7 +1769,7 @@ impl ProjectRenderEngine {
                             self.targets.release(source);
                             return Err(RenderError::Effect(err.to_string()));
                         }
-                        self.ctx.queue.submit(std::iter::once(enc.finish()));
+                        drop(enc);
                         if !is_last {
                             std::mem::swap(&mut acc_in, &mut acc_out);
                         }
@@ -1830,11 +1784,7 @@ impl ProjectRenderEngine {
                             height,
                             wgpu::TextureFormat::Rgba8Unorm,
                         )?;
-                        let mut enc = self.ctx.device.create_command_encoder(
-                            &wgpu::CommandEncoderDescriptor {
-                                label: Some("zc-echo-legacy-strength-mix"),
-                            },
-                        );
+                        let mut enc = self.ctx.encoder();
                         let mix_res = self.effects.run_frame_mix(
                             &self.ctx.device,
                             &mut enc,
@@ -1849,7 +1799,7 @@ impl ProjectRenderEngine {
                         self.targets.release(source);
                         return match mix_res {
                             Ok(()) => {
-                                self.ctx.queue.submit(std::iter::once(enc.finish()));
+                                drop(enc);
                                 Ok(mixed)
                             }
                             Err(err) => {
@@ -1914,12 +1864,7 @@ impl ProjectRenderEngine {
                     wgpu::TextureFormat::Rgba8Unorm,
                 )?;
                 {
-                    let mut enc =
-                        self.ctx
-                            .device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("zc-echo-legacy-hdr-seed"),
-                            });
+                    let mut enc = self.ctx.encoder();
                     if let Err(err) = self.effects.run_shutter_accumulate(
                         &self.ctx.device,
                         &mut enc,
@@ -1939,7 +1884,7 @@ impl ProjectRenderEngine {
                         self.targets.release(source);
                         return Err(RenderError::Effect(err.to_string()));
                     }
-                    self.ctx.queue.submit(std::iter::once(enc.finish()));
+                    drop(enc);
                     std::mem::swap(&mut acc_in, &mut acc_out);
                 }
 
@@ -2000,12 +1945,7 @@ impl ProjectRenderEngine {
                         true,
                         false,
                     );
-                    let mut enc =
-                        self.ctx
-                            .device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("zc-echo-legacy-hdr-tap"),
-                            });
+                    let mut enc = self.ctx.encoder();
                     self.effects.encode_pass(
                         &self.ctx.device,
                         &mut enc,
@@ -2017,7 +1957,7 @@ impl ProjectRenderEngine {
                         None,
                         wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     );
-                    self.ctx.queue.submit(std::iter::once(enc.finish()));
+                    drop(enc);
                     if let Some(tt) = tap_opt {
                         self.targets.release(tt);
                     }
@@ -2035,12 +1975,7 @@ impl ProjectRenderEngine {
                         height,
                         wgpu::TextureFormat::Rgba8Unorm,
                     )?;
-                    let mut enc =
-                        self.ctx
-                            .device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("zc-echo-legacy-strength-mix"),
-                            });
+                    let mut enc = self.ctx.encoder();
                     let mix_res = self.effects.run_frame_mix(
                         &self.ctx.device,
                         &mut enc,
@@ -2055,7 +1990,7 @@ impl ProjectRenderEngine {
                     self.targets.release(source);
                     return match mix_res {
                         Ok(()) => {
-                            self.ctx.queue.submit(std::iter::once(enc.finish()));
+                            drop(enc);
                             Ok(mixed)
                         }
                         Err(err) => {
@@ -2105,12 +2040,7 @@ impl ProjectRenderEngine {
                         return Err(err);
                     }
                 };
-                let mut encoder =
-                    self.ctx
-                        .device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("zc-project-echo-encoder"),
-                        });
+                let mut encoder = self.ctx.encoder();
                 let targets = EffectTargets {
                     input: &accum.view,
                     output: &dst.view,
@@ -2127,7 +2057,7 @@ impl ProjectRenderEngine {
                 );
                 match run_res {
                     Ok(true) => {
-                        self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                        drop(encoder);
                         self.targets.release(tap_target);
                         self.targets.release(accum);
                         accum = dst;
@@ -2231,11 +2161,7 @@ impl ProjectRenderEngine {
                         } else {
                             &acc_out.view
                         };
-                        let mut encoder = self.ctx.device.create_command_encoder(
-                            &wgpu::CommandEncoderDescriptor {
-                                label: Some("zc-smb-shutter-accum-encoder"),
-                            },
-                        );
+                        let mut encoder = self.ctx.encoder();
                         let res = self.effects.run_shutter_accumulate(
                             &self.ctx.device,
                             &mut encoder,
@@ -2259,7 +2185,7 @@ impl ProjectRenderEngine {
                             self.targets.release(source);
                             return Err(RenderError::Effect(err.to_string()));
                         }
-                        self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                        drop(encoder);
                         if let Some(st) = sampled_opt {
                             self.targets.release(st);
                         }
@@ -2327,12 +2253,7 @@ impl ProjectRenderEngine {
                     return Err(err);
                 }
             };
-            let mut encoder =
-                self.ctx
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("zc-project-smartmotionblur-encoder"),
-                    });
+            let mut encoder = self.ctx.encoder();
             let targets = EffectTargets {
                 input: &source.view,
                 output: &dst.view,
@@ -2349,7 +2270,7 @@ impl ProjectRenderEngine {
             );
             return match run_res {
                 Ok(true) => {
-                    self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                    drop(encoder);
                     if let Some(prev) = prev_target {
                         self.targets.release(prev);
                     }
@@ -2388,12 +2309,7 @@ impl ProjectRenderEngine {
                 .acquire(&self.ctx, width, height, wgpu::TextureFormat::Rgba8Unorm)?;
         let aux_view = aux_tex.as_deref().map(|t| &t.view);
 
-        let mut encoder = self
-            .ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-project-effect-encoder"),
-            });
+        let mut encoder = self.ctx.encoder();
         let targets = EffectTargets {
             input: &source.view,
             output: &dst.view,
@@ -2412,7 +2328,7 @@ impl ProjectRenderEngine {
 
         match run_res {
             Ok(true) => {
-                self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                drop(encoder);
                 self.targets.release(source);
                 Ok(dst)
             }

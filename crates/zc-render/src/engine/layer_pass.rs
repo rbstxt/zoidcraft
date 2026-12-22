@@ -40,6 +40,7 @@ impl ProjectRenderEngine {
             active_effect_id: None,
             active_property_id: None,
             expr_stack: &expr_stack,
+            cut: [0.0; 2],
         };
 
         let editing_active = overrides
@@ -214,6 +215,7 @@ impl ProjectRenderEngine {
                         controls: &controls,
                         parent_props: &empty_props,
                         active_clip_id: Some(clip.id),
+                        cut: clip.cut(),
                         active_layer_id: Some(clip.layer.id),
                         active_object_id: None,
                         active_effect_id: None,
@@ -233,6 +235,7 @@ impl ProjectRenderEngine {
                         controls: &controls,
                         parent_props: &empty_props,
                         active_clip_id: Some(clip.id),
+                        cut: clip.cut(),
                         active_layer_id: Some(clip.layer.id),
                         active_object_id: None,
                         active_effect_id: None,
@@ -306,6 +309,7 @@ impl ProjectRenderEngine {
                     controls: &controls,
                     parent_props: &empty_props,
                     active_clip_id: Some(clip.id),
+                    cut: clip.cut(),
                     active_layer_id: Some(clip.layer.id),
                     active_object_id: None,
                     active_effect_id: None,
@@ -325,6 +329,7 @@ impl ProjectRenderEngine {
                     controls: &controls,
                     parent_props: &empty_props,
                     active_clip_id: Some(clip.id),
+                    cut: clip.cut(),
                     active_layer_id: Some(clip.layer.id),
                     active_object_id: None,
                     active_effect_id: None,
@@ -505,6 +510,7 @@ impl ProjectRenderEngine {
                     controls: &controls,
                     parent_props: &empty_props,
                     active_clip_id: Some(clip.id),
+                    cut: clip.cut(),
                     active_layer_id: Some(clip.layer.id),
                     active_object_id: None,
                     active_effect_id: None,
@@ -524,6 +530,7 @@ impl ProjectRenderEngine {
                     controls: &controls,
                     parent_props: &empty_props,
                     active_clip_id: Some(clip.id),
+                    cut: clip.cut(),
                     active_layer_id: Some(clip.layer.id),
                     active_object_id: None,
                     active_effect_id: None,
@@ -648,6 +655,7 @@ impl ProjectRenderEngine {
                 controls,
                 parent_props: &empty_props,
                 active_clip_id: Some(matte_clip.id),
+                cut: matte_clip.cut(),
                 active_layer_id: Some(matte_clip.layer.id),
                 active_object_id: None,
                 active_effect_id: None,
@@ -667,6 +675,7 @@ impl ProjectRenderEngine {
                 controls,
                 parent_props: &empty_props,
                 active_clip_id: Some(matte_clip.id),
+                cut: matte_clip.cut(),
                 active_layer_id: Some(matte_clip.layer.id),
                 active_object_id: None,
                 active_effect_id: None,
@@ -726,12 +735,7 @@ impl ProjectRenderEngine {
         ));
         uniforms.mode = mode as u32;
 
-        let mut encoder = self
-            .ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-track-matte-encoder"),
-            });
+        let mut encoder = self.ctx.encoder();
         let targets = EffectTargets {
             input: &fill.view,
             output: &dst.view,
@@ -746,7 +750,7 @@ impl ProjectRenderEngine {
             &targets,
         ) {
             Ok(()) => {
-                self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                drop(encoder);
                 Ok(dst)
             }
             Err(err) => {
@@ -1246,6 +1250,7 @@ impl ProjectRenderEngine {
             controls: env.controls,
             parent_props: &empty_props,
             active_clip_id: Some(clip.id),
+            cut: clip.cut(),
             active_layer_id: Some(clip.layer.id),
             active_object_id: None,
             active_effect_id: None,
@@ -1265,6 +1270,7 @@ impl ProjectRenderEngine {
             controls: env.controls,
             parent_props: &empty_props,
             active_clip_id: Some(clip.id),
+            cut: clip.cut(),
             active_layer_id: Some(clip.layer.id),
             active_object_id: None,
             active_effect_id: None,
@@ -2227,6 +2233,7 @@ impl ProjectRenderEngine {
                     tp_json,
                     char_meshes.len(),
                     env.frame,
+                    env.cut[0],
                     env.fps,
                     Some(&expr_cb),
                 );

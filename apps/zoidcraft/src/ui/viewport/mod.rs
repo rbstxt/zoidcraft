@@ -6,11 +6,12 @@
 use super::gestures::{
     GestureClassifier, ScrollDevice, pointer_on_layer, rect_contains_unoccluded_pointer,
 };
+use super::panels::find_project_video_clip;
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, FontId, PointerButton, Pos2, Rect, Sense, Shape,
     Stroke, StrokeKind, TextureId, Ui, Vec2, pos2, vec2,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::f32::consts::PI;
 use zc_anim::{BezierSegment, InterpolationMode, eval_easing, eval_segment_bezier};
@@ -19,7 +20,7 @@ use zc_geom::{
     CameraProjection, EulerOrder as GeomEulerOrder, Mat4, Quat, Transform3D, Vec2 as GeomVec2,
     Vec3, Vec4, camera_look_at_view,
 };
-use zc_project::{LayerKind, LayerMask, MaskMode, PropertyTrack, PropertyValue, Uuid};
+use zc_project::{LayerKind, PropertyTrack, PropertyValue, Uuid};
 use zc_render::scene3d::{
     mat4_orthographic_film_offset, mat4_perspective_film_gate, mat4_perspective_rh,
 };
@@ -31,8 +32,12 @@ use zc_session::{Command, Session, SessionClip, SessionObject3D, SessionProperty
 
 mod camera_3d;
 mod draw_tools;
+mod expresstext_fields;
 mod gizmos;
 mod hud_overlays;
+mod path_editor;
+mod pen_tool;
+mod shape_tools;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -41,6 +46,9 @@ pub(crate) use camera_3d::*;
 pub(crate) use draw_tools::*;
 pub(crate) use gizmos::*;
 pub use hud_overlays::*;
+pub(crate) use path_editor::*;
+pub(crate) use pen_tool::*;
+pub(crate) use shape_tools::*;
 pub use state::*;
 
 /// Returns `true` only when `pos` is directly on the viewport's egui layer (not covered by
@@ -208,8 +216,13 @@ pub(crate) fn reconcile_active_drag_pre(ui: &Ui, session: &mut Session, state: &
         }
         ViewportDragState::QuickShapeDraw(drag) => {
             let valid = state.active_draw_tool == Some(2)
-                && session.selection.clip_ids.len() == 1
-                && session.selection.clip_ids[0] == drag.clip_id;
+                && match &drag.clip_id {
+                    Some(cid) => {
+                        session.selection.clip_ids.len() == 1
+                            && session.selection.clip_ids[0] == *cid
+                    }
+                    None => session.selection.clip_ids.is_empty(),
+                };
             if !valid {
                 state.drag_state = ViewportDragState::None;
             }
@@ -578,7 +591,30 @@ pub fn show_viewport(
         false
     };
 
-    // 4c. Clean single-click 3D Raycast Object Picking OR 2D Layer Click-to-Select.
+    // 4c. Double-clicking a 2D text clip in the viewport opens its inspector & focuses Text.
+    let double_clicked_text_clip = if state.active_draw_tool.is_none()
+        && !editing_camera_active
+        && !overlay_consumed_pointer
+        && !badge_consumed_pointer
+        && matches!(state.drag_state, ViewportDragState::None)
+        && panel_resp.double_clicked_by(PointerButton::Primary)
+        && let Some(click_pos) = panel_resp.interact_pointer_pos()
+        && pointer_hits_viewport(ui, click_pos, panel_rect)
+        && visible_canvas.contains(click_pos)
+        && let Some((clip_id, clip_kind)) =
+            pick_2d_layer_at_point(session, click_pos, canvas_rect, seq_w as f32, seq_h as f32)
+        && matches!(clip_kind.as_str(), "text" | "text_2d")
+    {
+        let _ = session
+            .selection
+            .select_clip(&clip_id, Some(&clip_kind), false);
+        action.edit_text_clip_id = Some(clip_id);
+        true
+    } else {
+        false
+    };
+
+    // 4d. Clean single-click 3D Raycast Object Picking OR 2D Layer Click-to-Select.
     if state.active_draw_tool.is_none()
         && !overlay_consumed_pointer
         && !badge_consumed_pointer
@@ -631,6 +667,7 @@ pub fn show_viewport(
         && !overlay_consumed_pointer
         && !badge_consumed_pointer
         && !view_reset_this_frame
+        && !double_clicked_text_clip
         && state.active_draw_tool.is_none()
     {
         handle_2d_viewport_controls(ui, state, panel_rect, fit_rect, &panel_resp);

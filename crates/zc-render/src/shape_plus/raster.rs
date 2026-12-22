@@ -1484,18 +1484,9 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 "group" => {
-                    let anchor =
-                        eval_prop_vec2(get("anchor"), self.frame, [0.0, 0.0], self.eval_expr);
-                    let pos =
-                        eval_prop_vec2(get("position"), self.frame, [0.0, 0.0], self.eval_expr);
-                    let scale =
-                        eval_prop_vec2(get("scale"), self.frame, [1.0, 1.0], self.eval_expr);
-                    let rot = eval_prop_f64(get("rotation"), self.frame, 0.0, self.eval_expr);
-                    let skew = eval_prop_f64(get("skew"), self.frame, 0.0, self.eval_expr);
-                    let skew_axis = eval_prop_f64(get("skewAxis"), self.frame, 0.0, self.eval_expr);
                     let opacity = eval_prop_f64(get("opacity"), self.frame, 1.0, self.eval_expr)
                         .clamp(0.0, 1.0);
-                    let m = group_matrix(anchor, pos, scale, rot, skew, skew_axis);
+                    let m = shape_plus_group_matrix(item, self.frame, self.eval_expr);
                     let g_scale = mat_max_scale(m);
                     let mut next_outer = self.below_animators(list, index);
                     next_outer.extend_from_slice(outer_animators);

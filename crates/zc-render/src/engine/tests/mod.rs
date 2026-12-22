@@ -43,6 +43,7 @@ fn test_eval_env<'a>(
         active_effect_id: None,
         active_property_id: None,
         expr_stack,
+        cut: [0.0; 2],
     }
 }
 

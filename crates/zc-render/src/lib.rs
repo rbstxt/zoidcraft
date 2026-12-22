@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cache;
+mod commands;
 pub mod compositor;
 pub mod context;
 pub mod effects;

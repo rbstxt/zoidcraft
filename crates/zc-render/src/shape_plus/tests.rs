@@ -378,11 +378,20 @@ fn isolated_group_opacity_paint_order_disabled_and_bezier_hold_eval() {
     // Hold & Bezier keyframe + expression evaluation
     let hold_val = json!({
         "keyframes": [
-            { "frame": 0, "value": 10.0, "tween": 0 },
-            { "frame": 10, "value": 100.0, "tween": 1 }
+            { "frame": 0, "value": 10.0, "tween": 1 },
+            { "frame": 10, "value": 100.0, "tween": 0 }
         ]
     });
     assert!((eval_prop_f64(Some(&hold_val), 5.0, 0.0, None) - 10.0).abs() < 1e-6);
+
+    // Stored tangents only bend the segment when the arriving key is Bezier.
+    let linear_val = json!({
+        "keyframes": [
+            { "frame": 0, "value": 0.0, "tween": 0, "controlPoints": [[-10.0, 0.0], [10.0, 0.0]] },
+            { "frame": 40, "value": 100.0, "tween": 1, "controlPoints": [[-10.0, 0.0], [10.0, 0.0]] }
+        ]
+    });
+    assert!((eval_prop_f64(Some(&linear_val), 10.0, 0.0, None) - 25.0).abs() < 1e-6);
 
     let bez_val = json!({
         "keyframes": [

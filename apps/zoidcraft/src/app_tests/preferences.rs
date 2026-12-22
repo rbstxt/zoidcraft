@@ -42,6 +42,8 @@ fn preferences_round_trip_and_flush_pending_changes_on_drop() {
         ffmpeg_setup_dismissed: true,
         check_updates_on_startup: false,
         skipped_update_version: Some("0.2.7".to_owned()),
+        automatic_backup_interval_minutes: 15,
+        save_reminder_minutes: 20,
     };
     app.workspace.player_plus.preview_quality = PreviewQuality::Quarter;
     app.theme.set_custom_hue_sat(40.0, 125.0);

@@ -796,13 +796,8 @@ impl ZoidCraftApp {
                             property: "assetId".to_owned(),
                             value: json!(asset_id),
                         });
-                        if let (Some(w), Some(h)) = (payload.probed.width, payload.probed.height) {
-                            let _ = self.session.execute(Command::SetPropertyValue {
-                                target_id: clip_id.to_owned(),
-                                property: "resolution".to_owned(),
-                                value: json!([f64::from(w), f64::from(h)]),
-                            });
-                        }
+                        // Leave `resolution` unset so imported video inherits the sequence frame
+                        // and uses the exact same contain-fit as imported still images.
                         let _ = self
                             .session
                             .selection
@@ -1165,6 +1160,12 @@ impl ZoidCraftApp {
                 self.pending_unsaved_dialog =
                     Some(PendingUnsavedAction::OpenDroppedProject(project_path));
             } else {
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.backup_before_unsaved_action(PendingUnsavedAction::OpenDroppedProject(
+                    project_path.clone(),
+                )) {
+                    return;
+                }
                 self.open_project_from_path(&project_path);
             }
             return;

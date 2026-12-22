@@ -44,9 +44,64 @@ pub(super) fn find_clip_cached(
     Some(clip)
 }
 
+pub(super) fn find_effect_cached(
+    session: &Session,
+    state: &mut PanelsState,
+    clip: &SessionClip,
+    effect_id: &str,
+) -> Option<std::sync::Arc<SessionEffect>> {
+    let rev = session.revision();
+    if let Some((cached_rev, cached_id, cached_effect)) = &state.cached_selected_effect
+        && *cached_rev == rev
+        && cached_id == effect_id
+    {
+        return Some(std::sync::Arc::clone(cached_effect));
+    }
+    let effect = std::sync::Arc::new(clip.effects.iter().find(|e| e.id == effect_id)?.clone());
+    state.cached_selected_effect =
+        Some((rev, effect_id.to_owned(), std::sync::Arc::clone(&effect)));
+    Some(effect)
+}
+
+pub(super) fn find_object_cached(
+    session: &Session,
+    state: &mut PanelsState,
+    clip: &SessionClip,
+    object_id: &str,
+) -> Option<std::sync::Arc<SessionObject3D>> {
+    let rev = session.revision();
+    if let Some((cached_rev, cached_id, cached_object)) = &state.cached_selected_object
+        && *cached_rev == rev
+        && cached_id == object_id
+    {
+        return Some(std::sync::Arc::clone(cached_object));
+    }
+    let object = std::sync::Arc::new(clip.objects_3d.iter().find(|o| o.id == object_id)?.clone());
+    state.cached_selected_object =
+        Some((rev, object_id.to_owned(), std::sync::Arc::clone(&object)));
+    Some(object)
+}
+
 #[cfg(test)]
 pub(super) fn find_clip_clone(session: &Session, clip_id: &str) -> Option<SessionClip> {
     find_clip_ref(session, clip_id).cloned()
+}
+
+fn lookup_clip_prop_ref<'a>(
+    clip: &'a SessionClip,
+    target_id: &str,
+    property: &str,
+) -> Option<&'a SessionProperty> {
+    if clip.id == target_id {
+        return clip.properties.get(property);
+    }
+    if let Some(obj) = clip.objects_3d.iter().find(|o| o.id == target_id) {
+        return obj.properties.get(property);
+    }
+    if let Some(fx) = clip.effects.iter().find(|e| e.id == target_id) {
+        return fx.properties.get(property);
+    }
+    None
 }
 
 pub(super) fn lookup_session_prop_ref<'a>(
@@ -57,22 +112,32 @@ pub(super) fn lookup_session_prop_ref<'a>(
     if target_id == "sequence" {
         return session.document().sequence_properties.get(property);
     }
-    for track in session
-        .document()
-        .video_tracks
-        .iter()
-        .chain(session.document().audio_tracks.iter())
-    {
-        for clip in &track.clips {
-            if clip.id == target_id {
-                return clip.properties.get(property);
-            }
-            if let Some(obj) = clip.objects_3d.iter().find(|o| o.id == target_id) {
-                return obj.properties.get(property);
-            }
-            if let Some(fx) = clip.effects.iter().find(|e| e.id == target_id) {
-                return fx.properties.get(property);
-            }
+    let doc = session.document();
+    let clips = || {
+        doc.video_tracks
+            .iter()
+            .chain(doc.audio_tracks.iter())
+            .flat_map(|track| track.clips.iter())
+    };
+
+    // Inspector rows almost always target the selected clip or one of its objects/effects.
+    // Scanning every object and effect of every unselected clip for each row made large
+    // timelines cost quadratic time per frame. Clip ids themselves are still matched everywhere.
+    for clip in clips() {
+        if clip.id == target_id {
+            return clip.properties.get(property);
+        }
+        if session.selection.clip_ids.iter().any(|id| id == &clip.id)
+            && let Some(prop) = lookup_clip_prop_ref(clip, target_id, property)
+        {
+            return Some(prop);
+        }
+    }
+    for clip in clips() {
+        if clip.id != target_id
+            && let Some(prop) = lookup_clip_prop_ref(clip, target_id, property)
+        {
+            return Some(prop);
         }
     }
     None
@@ -140,17 +205,41 @@ pub(super) fn eval_prop_value(prop: Option<&SessionProperty>, local_frame: f64) 
         return Some(last.value.clone());
     }
 
-    for pair in p.keyframes.windows(2) {
-        let a = &pair[0];
-        let b = &pair[1];
-        if local_frame >= a.frame - 1e-6 && local_frame <= b.frame + 1e-6 {
-            let (mode, _) = InterpolationMode::from_cm3_tween_code(b.tween);
-            if mode == InterpolationMode::Discrete {
-                return Some(a.value.clone());
+    // Keyframes are kept sorted by frame. Find the first segment end that can contain
+    // `local_frame` instead of scanning every keyframe for every inspector row on every frame.
+    let end_idx = p
+        .keyframes
+        .partition_point(|k| k.frame + 1e-6 < local_frame)
+        .max(1)
+        .min(p.keyframes.len() - 1);
+    let a = &p.keyframes[end_idx - 1];
+    let b = &p.keyframes[end_idx];
+    if local_frame >= a.frame - 1e-6 && local_frame <= b.frame + 1e-6 {
+        let (mode, _) = InterpolationMode::from_cm3_tween_code(b.tween);
+        if mode == InterpolationMode::Discrete {
+            return Some(a.value.clone());
+        }
+        match (&a.value, &b.value) {
+            (Value::Number(na), Value::Number(nb)) => {
+                if let (Some(va), Some(vb)) = (na.as_f64(), nb.as_f64()) {
+                    let v = eval_scalar_segment(
+                        a.frame,
+                        va,
+                        a.control_points[1],
+                        b.frame,
+                        vb,
+                        b.control_points[0],
+                        b.tween,
+                        local_frame,
+                    );
+                    return Some(json!(v));
+                }
             }
-            match (&a.value, &b.value) {
-                (Value::Number(na), Value::Number(nb)) => {
-                    if let (Some(va), Some(vb)) = (na.as_f64(), nb.as_f64()) {
+            (Value::Array(aa), Value::Array(ab)) if aa.len() == ab.len() => {
+                let mut out = Vec::with_capacity(aa.len());
+                let mut all_num = true;
+                for (ea, eb) in aa.iter().zip(ab.iter()) {
+                    if let (Some(va), Some(vb)) = (ea.as_f64(), eb.as_f64()) {
                         let v = eval_scalar_segment(
                             a.frame,
                             va,
@@ -161,38 +250,19 @@ pub(super) fn eval_prop_value(prop: Option<&SessionProperty>, local_frame: f64) 
                             b.tween,
                             local_frame,
                         );
-                        return Some(json!(v));
+                        out.push(json!(v));
+                    } else {
+                        all_num = false;
+                        break;
                     }
                 }
-                (Value::Array(aa), Value::Array(ab)) if aa.len() == ab.len() => {
-                    let mut out = Vec::with_capacity(aa.len());
-                    let mut all_num = true;
-                    for (ea, eb) in aa.iter().zip(ab.iter()) {
-                        if let (Some(va), Some(vb)) = (ea.as_f64(), eb.as_f64()) {
-                            let v = eval_scalar_segment(
-                                a.frame,
-                                va,
-                                a.control_points[1],
-                                b.frame,
-                                vb,
-                                b.control_points[0],
-                                b.tween,
-                                local_frame,
-                            );
-                            out.push(json!(v));
-                        } else {
-                            all_num = false;
-                            break;
-                        }
-                    }
-                    if all_num {
-                        return Some(Value::Array(out));
-                    }
+                if all_num {
+                    return Some(Value::Array(out));
                 }
-                _ => {}
             }
-            return Some(a.value.clone());
+            _ => {}
         }
+        return Some(a.value.clone());
     }
 
     Some(last.value.clone())
@@ -295,6 +365,17 @@ pub(super) fn eval_prop_str(
         .unwrap_or_else(|| fallback.to_owned())
 }
 
+fn exact_keyframe(
+    keyframes: &[zc_session::SessionKeyframe],
+    local_frame: f64,
+) -> Option<&zc_session::SessionKeyframe> {
+    let first = keyframes.partition_point(|k| k.frame < local_frame - 1e-4);
+    keyframes[first..]
+        .iter()
+        .take_while(|k| k.frame <= local_frame + 1e-4)
+        .next()
+}
+
 fn build_kf_bar_state(
     prop: Option<&SessionProperty>,
     local_frame: f64,
@@ -313,12 +394,15 @@ fn build_kf_bar_state(
             viewport_rect,
         };
     };
-    let has_prev = p.keyframes.iter().any(|k| k.frame < local_frame - 1e-4);
-    let has_next = p.keyframes.iter().any(|k| k.frame > local_frame + 1e-4);
-    let exact = p
+    let has_prev = p
         .keyframes
-        .iter()
-        .find(|k| (k.frame - local_frame).abs() < 1e-4);
+        .first()
+        .is_some_and(|k| k.frame < local_frame - 1e-4);
+    let has_next = p
+        .keyframes
+        .last()
+        .is_some_and(|k| k.frame > local_frame + 1e-4);
+    let exact = exact_keyframe(&p.keyframes, local_frame);
     KeyframeBarState {
         has_prev,
         is_keyed: exact.is_some(),
@@ -377,10 +461,7 @@ pub(super) fn resolve_kf_write_frame(
     local_frame: f64,
 ) -> f64 {
     if let Some(p) = prop
-        && let Some(kf) = p
-            .keyframes
-            .iter()
-            .find(|k| (k.frame - local_frame).abs() < 1e-4)
+        && let Some(kf) = exact_keyframe(&p.keyframes, local_frame)
     {
         return kf.frame;
     }
@@ -401,11 +482,11 @@ pub(super) fn apply_kf_bar_event(
 ) {
     if ev.prev_kf
         && let Some(p) = prop
-        && let Some(prev) = p
+        && let Some(prev_idx) = p
             .keyframes
-            .iter()
-            .rev()
-            .find(|k| k.frame < local_frame - 1e-4)
+            .partition_point(|k| k.frame < local_frame - 1e-4)
+            .checked_sub(1)
+        && let Some(prev) = p.keyframes.get(prev_idx)
     {
         let _ = session.execute(Command::SetFrame {
             frame: prev.frame + clip_start,
@@ -413,18 +494,17 @@ pub(super) fn apply_kf_bar_event(
     }
     if ev.next_kf
         && let Some(p) = prop
-        && let Some(next) = p.keyframes.iter().find(|k| k.frame > local_frame + 1e-4)
+        && let Some(next) = p.keyframes.get(
+            p.keyframes
+                .partition_point(|k| k.frame <= local_frame + 1e-4),
+        )
     {
         let _ = session.execute(Command::SetFrame {
             frame: next.frame + clip_start,
         });
     }
     if ev.toggle_kf {
-        let exact_kf = prop.and_then(|p| {
-            p.keyframes
-                .iter()
-                .find(|k| (k.frame - local_frame).abs() < 1e-4)
-        });
+        let exact_kf = prop.and_then(|p| exact_keyframe(&p.keyframes, local_frame));
         if let Some(kf) = exact_kf {
             let _ = session.execute(Command::DeleteKeyframe {
                 target_id: target_id.to_owned(),
@@ -443,10 +523,7 @@ pub(super) fn apply_kf_bar_event(
     }
     if ev.toggle_interp
         && let Some(p) = prop
-        && let Some(kf) = p
-            .keyframes
-            .iter()
-            .find(|k| (k.frame - local_frame).abs() < 1e-4)
+        && let Some(kf) = exact_keyframe(&p.keyframes, local_frame)
     {
         let toggled = if (kf.tween & 0xFF) == 0 {
             (1 << 8) | 1
@@ -862,7 +939,6 @@ pub(super) fn show_session_number_prop(
 
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let scrub_ev = panel_property_row(
@@ -876,16 +952,6 @@ pub(super) fn show_session_number_prop(
                 stopwatch_button_with_right_click(ui, prop_key, animated, has_expr, theme);
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state =
-                    build_kf_bar_state(prop, local_frame, true, easing_plus, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let ev = cm3_scrub_number(
                 ui,
                 Id::unique((target_id, prop_key)),
@@ -921,6 +987,17 @@ pub(super) fn show_session_number_prop(
         state,
         viewport_rect,
     );
+    sync_active_kf_prop(
+        state,
+        target_id,
+        prop_key,
+        label,
+        clip_start,
+        true,
+        animated,
+        sw_ev.toggled,
+        scrub_ev.started || scrub_ev.changed || sw_ctx_pos.is_some(),
+    );
     if open_expr {
         open_expression_window(
             target_id,
@@ -930,16 +1007,7 @@ pub(super) fn show_session_number_prop(
             viewport_rect,
         );
     }
-    apply_kf_bar_event_live(
-        session,
-        target_id,
-        prop_key,
-        local_frame,
-        clip_start,
-        json!(val),
-        kf_ev,
-        actions,
-    );
+    let _ = (easing_plus, actions);
     apply_scrub_to_session(
         session,
         target_id,
@@ -987,7 +1055,6 @@ pub(super) fn show_session_vec2_prop(
 
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let scrub_ev = panel_property_row(
@@ -997,9 +1064,9 @@ pub(super) fn show_session_vec2_prop(
         state,
         theme,
         |ui| {
-            // Paint interactive 7x7 tree box 14px left of stopwatch (zero shift to stopwatch!)
-            let box_center = Pos2::new(ui.cursor().left() - 10.5, ui.max_rect().center().y + 2.0);
-            let box_rect = Rect::from_center_size(box_center, Vec2::splat(13.0));
+            // Paint interactive 7x7 tree box left of stopwatch (zero shift to stopwatch!)
+            let box_center = Pos2::new(ui.cursor().left() - 8.5, ui.max_rect().center().y + 2.0);
+            let box_rect = Rect::from_center_size(box_center, Vec2::splat(11.0));
             let box_resp = ui
                 .interact(
                     box_rect,
@@ -1024,16 +1091,6 @@ pub(super) fn show_session_vec2_prop(
                 stopwatch_button_with_right_click(ui, prop_key, animated, has_expr, theme);
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state =
-                    build_kf_bar_state(prop, local_frame, true, easing_plus, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let ev = cm3_vector2(
                 ui,
                 Id::unique((target_id, prop_key)),
@@ -1076,6 +1133,17 @@ pub(super) fn show_session_vec2_prop(
         state,
         viewport_rect,
     );
+    sync_active_kf_prop(
+        state,
+        target_id,
+        prop_key,
+        label,
+        clip_start,
+        true,
+        animated,
+        sw_ev.toggled,
+        scrub_ev.started || scrub_ev.changed || sw_ctx_pos.is_some(),
+    );
     if open_expr {
         open_expression_window(
             target_id,
@@ -1085,16 +1153,7 @@ pub(super) fn show_session_vec2_prop(
             viewport_rect,
         );
     }
-    apply_kf_bar_event_live(
-        session,
-        target_id,
-        prop_key,
-        local_frame,
-        clip_start,
-        json!(val),
-        kf_ev,
-        actions,
-    );
+    let _ = (easing_plus, actions);
     apply_scrub_to_session(
         session,
         target_id,
@@ -1180,7 +1239,6 @@ pub(super) fn show_session_vec3_prop(
 
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let scrub_ev = panel_property_row(
@@ -1190,9 +1248,9 @@ pub(super) fn show_session_vec3_prop(
         state,
         theme,
         |ui| {
-            // Paint interactive 7x7 tree box 14px left of stopwatch (zero shift to stopwatch!)
-            let box_center = Pos2::new(ui.cursor().left() - 10.5, ui.max_rect().center().y + 2.0);
-            let box_rect = Rect::from_center_size(box_center, Vec2::splat(13.0));
+            // Paint interactive 7x7 tree box left of stopwatch (zero shift to stopwatch!)
+            let box_center = Pos2::new(ui.cursor().left() - 8.5, ui.max_rect().center().y + 2.0);
+            let box_rect = Rect::from_center_size(box_center, Vec2::splat(11.0));
             let box_resp = ui
                 .interact(
                     box_rect,
@@ -1217,16 +1275,6 @@ pub(super) fn show_session_vec3_prop(
                 stopwatch_button_with_right_click(ui, prop_key, animated, has_expr, theme);
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state =
-                    build_kf_bar_state(prop, local_frame, true, easing_plus, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let ev = cm3_vector3(
                 ui,
                 Id::unique((target_id, prop_key)),
@@ -1269,6 +1317,17 @@ pub(super) fn show_session_vec3_prop(
         state,
         viewport_rect,
     );
+    sync_active_kf_prop(
+        state,
+        target_id,
+        prop_key,
+        label,
+        clip_start,
+        true,
+        animated,
+        sw_ev.toggled,
+        scrub_ev.started || scrub_ev.changed || sw_ctx_pos.is_some(),
+    );
     if open_expr {
         open_expression_window(
             target_id,
@@ -1278,16 +1337,7 @@ pub(super) fn show_session_vec3_prop(
             viewport_rect,
         );
     }
-    apply_kf_bar_event_live(
-        session,
-        target_id,
-        prop_key,
-        local_frame,
-        clip_start,
-        json!(val),
-        kf_ev,
-        actions,
-    );
+    let _ = (easing_plus, actions);
     apply_scrub_to_session(
         session,
         target_id,
@@ -1405,7 +1455,6 @@ pub(super) fn show_session_vec4_prop_ex(
 
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let scrub_ev = panel_property_row(
@@ -1421,16 +1470,6 @@ pub(super) fn show_session_vec4_prop_ex(
             }
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state =
-                    build_kf_bar_state(prop, local_frame, true, easing_plus, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let cfg = config.with_read_only(config.read_only || has_expr);
             let total = super::super::controls::cm3_vector4(
                 ui,
@@ -1467,6 +1506,17 @@ pub(super) fn show_session_vec4_prop_ex(
             state,
             viewport_rect,
         );
+        sync_active_kf_prop(
+            state,
+            target_id,
+            prop_key,
+            label,
+            clip_start,
+            true,
+            animated,
+            sw_ev.toggled,
+            scrub_ev.started || scrub_ev.changed || sw_ctx_pos.is_some(),
+        );
         if open_expr {
             open_expression_window(
                 target_id,
@@ -1476,17 +1526,8 @@ pub(super) fn show_session_vec4_prop_ex(
                 viewport_rect,
             );
         }
-        apply_kf_bar_event_live(
-            session,
-            target_id,
-            prop_key,
-            local_frame,
-            clip_start,
-            json!(val),
-            kf_ev,
-            actions,
-        );
     }
+    let _ = (easing_plus, actions);
     apply_scrub_to_session(
         session,
         target_id,
@@ -1531,7 +1572,6 @@ pub(super) fn show_session_color_prop(
 
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let cev = panel_property_row(
@@ -1545,16 +1585,6 @@ pub(super) fn show_session_color_prop(
                 stopwatch_button_with_right_click(ui, prop_key, animated, has_expr, theme);
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state =
-                    build_kf_bar_state(prop, local_frame, true, easing_plus, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let ev = cm3_hsva_color_picker(
                 ui,
                 Id::unique((target_id, prop_key)),
@@ -1616,16 +1646,18 @@ pub(super) fn show_session_color_prop(
             viewport_rect,
         );
     }
-    apply_kf_bar_event_live(
-        session,
+    sync_active_kf_prop(
+        state,
         target_id,
         prop_key,
-        local_frame,
+        label,
         clip_start,
-        out_val,
-        kf_ev,
-        actions,
+        true,
+        animated,
+        sw_ev.toggled,
+        cev.started || cev.changed || sw_ctx_pos.is_some(),
     );
+    let _ = (easing_plus, out_val);
     if cev.eyedropper_clicked {
         actions.push(PanelAction::EyedropperActivate {
             target_id: target_id.to_owned(),
@@ -1671,7 +1703,6 @@ pub(super) fn show_session_color_rgba_prop(
 
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let cev = panel_property_row(
@@ -1685,16 +1716,6 @@ pub(super) fn show_session_color_rgba_prop(
                 stopwatch_button_with_right_click(ui, prop_key, animated, has_expr, theme);
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state =
-                    build_kf_bar_state(prop, local_frame, true, easing_plus, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let ev = cm3_hsva_color_picker(
                 ui,
                 Id::unique((target_id, prop_key)),
@@ -1757,16 +1778,18 @@ pub(super) fn show_session_color_rgba_prop(
             viewport_rect,
         );
     }
-    apply_kf_bar_event_live(
-        session,
+    sync_active_kf_prop(
+        state,
         target_id,
         prop_key,
-        local_frame,
+        label,
         clip_start,
-        out_val,
-        kf_ev,
-        actions,
+        true,
+        animated,
+        sw_ev.toggled,
+        cev.started || cev.changed || sw_ctx_pos.is_some(),
     );
+    let _ = (easing_plus, out_val);
     if cev.eyedropper_clicked {
         actions.push(PanelAction::EyedropperActivate {
             target_id: target_id.to_owned(),
@@ -1848,7 +1871,6 @@ pub(super) fn show_session_option_prop_ex(
     };
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let changed = panel_property_row(
@@ -1864,15 +1886,6 @@ pub(super) fn show_session_option_prop_ex(
             }
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state = build_kf_bar_state(prop, local_frame, false, false, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let ch = cm3_dropdown(
                 ui,
                 Id::unique((target_id, prop_key)),
@@ -1910,6 +1923,17 @@ pub(super) fn show_session_option_prop_ex(
             state,
             viewport_rect,
         );
+        sync_active_kf_prop(
+            state,
+            target_id,
+            prop_key,
+            label,
+            clip_start,
+            false,
+            animated,
+            sw_ev.toggled,
+            changed || sw_ctx_pos.is_some(),
+        );
         if open_expr {
             open_expression_window(
                 target_id,
@@ -1919,17 +1943,8 @@ pub(super) fn show_session_option_prop_ex(
                 viewport_rect,
             );
         }
-        apply_kf_bar_event_live(
-            session,
-            target_id,
-            prop_key,
-            local_frame,
-            clip_start,
-            json!(idx),
-            kf_ev,
-            actions,
-        );
     }
+    let _ = actions;
     if changed {
         let cmd = if animated {
             let frame = resolve_kf_write_frame(
@@ -2391,6 +2406,10 @@ pub(super) fn show_session_text_prop_ex(
     let mut commit = false;
     let mut cancel = false;
 
+    let should_focus_text =
+        prop_key == "text" && state.pending_focus_text_clip_id.as_deref() == Some(target_id);
+    let mut focused_text_now = false;
+
     panel_property_row(
         ui,
         label,
@@ -2443,6 +2462,22 @@ pub(super) fn show_session_text_prop_ex(
                 })
                 .inner;
 
+            if should_focus_text {
+                resp.request_focus();
+                let mut te_state =
+                    egui::text_edit::TextEditState::load(ui.ctx(), edit_id).unwrap_or_default();
+                let end = egui::text::CCursor::new(edit_st.buf.chars().count());
+                te_state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        end,
+                    )));
+                te_state.store(ui.ctx(), edit_id);
+                edit_st.editing = true;
+                edit_st.initial = current.clone();
+                focused_text_now = true;
+            }
             if resp.gained_focus() {
                 gained_focus = true;
                 edit_st.editing = true;
@@ -2466,6 +2501,10 @@ pub(super) fn show_session_text_prop_ex(
             }
         },
     );
+
+    if focused_text_now {
+        state.pending_focus_text_clip_id = None;
+    }
 
     if gained_focus && !cancel {
         close_existing_tx_before_start(session, state);
@@ -2530,6 +2569,175 @@ pub(super) fn show_session_text_prop_ex(
     }
 
     ui.data_mut(|d| d.insert_temp(state_id, edit_st));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_active_kf_prop(
+    state: &mut PanelsState,
+    target_id: &str,
+    prop_key: &str,
+    label: &str,
+    clip_start: f64,
+    interpolated: bool,
+    was_animated: bool,
+    toggled: bool,
+    interacted: bool,
+) {
+    if toggled {
+        if !was_animated {
+            state.active_kf_prop = Some(super::state::ActiveKeyframeProp {
+                target_id: target_id.to_owned(),
+                property: prop_key.to_owned(),
+                label: label.to_owned(),
+                clip_start,
+                interpolated,
+            });
+        } else if state
+            .active_kf_prop
+            .as_ref()
+            .is_some_and(|a| a.target_id == target_id && a.property == prop_key)
+        {
+            state.active_kf_prop = None;
+        }
+    } else if was_animated && interacted {
+        state.active_kf_prop = Some(super::state::ActiveKeyframeProp {
+            target_id: target_id.to_owned(),
+            property: prop_key.to_owned(),
+            label: label.to_owned(),
+            clip_start,
+            interpolated,
+        });
+    }
+}
+
+/// Lays out an inspector body above a pinned bottom keyframe bar when an animated property
+/// is focused so toggling a stopwatch never shifts rows below under the pointer.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn with_docked_keyframe_bar(
+    ui: &mut Ui,
+    session: &mut Session,
+    viewport_rect: Rect,
+    state: &mut PanelsState,
+    theme: &Cm3Theme,
+    actions: &mut Vec<PanelAction>,
+    body: impl FnOnce(&mut Ui, &mut Session, &mut PanelsState, &mut Vec<PanelAction>),
+) {
+    let has_bar = state.active_kf_prop.as_ref().is_some_and(|a| {
+        lookup_session_prop_ref(session, &a.target_id, &a.property)
+            .is_some_and(|p| p.animated && p.expression.is_none())
+    });
+    let avail = ui.available_rect_before_wrap();
+    let bar_reserve = if has_bar {
+        if avail.width() < 260.0 { 62.0 } else { 36.0 }
+    } else {
+        0.0
+    };
+    let body_h = (avail.height() - bar_reserve).max(40.0);
+    let body_rect = Rect::from_min_max(
+        avail.min,
+        Pos2::new(avail.max.x, (avail.min.y + body_h).min(avail.max.y)),
+    );
+    ui.allocate_ui_with_layout(
+        body_rect.size(),
+        egui::Layout::top_down(egui::Align::LEFT),
+        |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
+            body(ui, session, state, actions);
+        },
+    );
+    if has_bar {
+        show_docked_keyframe_bar(ui, session, viewport_rect, state, theme, actions);
+    }
+}
+
+/// Renders the focused animated property's keyframe navigation & easing bar in a fixed
+/// docked strip outside scrolling property rows so toggling a stopwatch never shifts rows.
+pub(super) fn show_docked_keyframe_bar(
+    ui: &mut Ui,
+    session: &mut Session,
+    viewport_rect: Rect,
+    state: &mut PanelsState,
+    theme: &Cm3Theme,
+    actions: &mut Vec<PanelAction>,
+) {
+    let Some(active) = state.active_kf_prop.clone() else {
+        return;
+    };
+    let local_frame = session.playback.current_frame - active.clip_start;
+    let prop_opt = lookup_session_prop_ref(session, &active.target_id, &active.property);
+    let Some(prop) = prop_opt else {
+        state.active_kf_prop = None;
+        return;
+    };
+    if !prop.animated || prop.expression.is_some() {
+        state.active_kf_prop = None;
+        return;
+    }
+    let current_val = eval_prop_value(Some(prop), local_frame).unwrap_or_else(|| json!(0.0));
+    let easing_plus = session.plugins.is_enabled("easing-plus");
+    let bar_state = build_kf_bar_state(
+        Some(prop),
+        local_frame,
+        active.interpolated,
+        easing_plus,
+        viewport_rect,
+    );
+
+    let mut kf_ev = KeyframeBarEvent::default();
+    let mut dismiss = false;
+    Frame::NONE
+        .fill(BG_TITLE)
+        .inner_margin(egui::Margin::symmetric(6, 3))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 2.0);
+                let _ = super::super::controls::cm3_ellipsized_label(
+                    ui,
+                    &active.label,
+                    theme.font(FONT_SMALL),
+                    TEXT_PRIMARY,
+                    (ui.available_width() - 32.0).max(40.0),
+                );
+                kf_ev = cm3_keyframe_bar(
+                    ui,
+                    Id::unique(("docked_kf_bar", &active.target_id, &active.property)),
+                    bar_state,
+                    theme,
+                );
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Hide keyframe bar")
+                    .clicked()
+                {
+                    dismiss = true;
+                }
+            });
+        });
+    let top_y = ui.min_rect().top().round();
+    ui.painter().rect_filled(
+        Rect::from_min_max(
+            Pos2::new(ui.min_rect().left(), top_y),
+            Pos2::new(ui.min_rect().right(), top_y + 1.0),
+        ),
+        CornerRadius::ZERO,
+        BORDER_PANEL,
+    );
+
+    if dismiss {
+        state.active_kf_prop = None;
+        return;
+    }
+    apply_kf_bar_event_live(
+        session,
+        &active.target_id,
+        &active.property,
+        local_frame,
+        active.clip_start,
+        current_val,
+        kf_ev,
+        actions,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

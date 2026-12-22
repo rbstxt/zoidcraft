@@ -230,9 +230,10 @@ impl<'a> EngineExprContext<'a> {
             let scene_env = EvalEnv {
                 frame: local_frame,
                 abs_frame: self.env.abs_frame,
-                time: local_frame / fps,
+                time: (local_frame + clip.cut()[0]) / fps,
                 fps,
                 active_clip_id: Some(clip.id),
+                cut: clip.cut(),
                 active_layer_id: Some(layer.id),
                 active_object_id: None,
                 active_effect_id: None,
@@ -286,9 +287,10 @@ impl<'a> EngineExprContext<'a> {
         let scene_env = EvalEnv {
             frame: local_frame,
             abs_frame: self.env.abs_frame,
-            time: local_frame / fps,
+            time: (local_frame + clip.cut()[0]) / fps,
             fps,
             active_clip_id: Some(clip.id),
+            cut: clip.cut(),
             active_layer_id: Some(layer.id),
             active_object_id: None,
             active_effect_id: None,
@@ -481,8 +483,10 @@ pub(super) fn sorted_unique_key_frames(track: &PropertyTrack) -> Vec<f64> {
 }
 
 impl ExprContext for EngineExprContext<'_> {
+    // Expressions count frames and key times from where the clip started before any split or
+    // trim, so `wiggle()`, `random()` and formulas on `frame` do not jump at a cut.
     fn frame(&self) -> f64 {
-        self.env.frame
+        self.env.frame + self.env.cut[0]
     }
 
     fn time(&self) -> f64 {
@@ -625,7 +629,7 @@ impl ExprContext for EngineExprContext<'_> {
                 | HandleRef::Layer(hid)
                 | HandleRef::Clip(hid)
                 | HandleRef::Property(hid) => self.parent_of(hid, 1)?,
-                HandleRef::Sequence | HandleRef::Controls => None,
+                HandleRef::Sequence | HandleRef::Controls | HandleRef::Marker => None,
             };
         }
         Ok(current)
@@ -674,6 +678,7 @@ impl ExprContext for EngineExprContext<'_> {
                 time: target_time,
                 fps,
                 active_clip_id: clip_opt.map(|c| c.id),
+                cut: clip_opt.map_or([0.0; 2], VideoClip::cut),
                 active_layer_id: layer_id,
                 active_object_id: obj_id,
                 active_effect_id: fx_id,
@@ -694,11 +699,12 @@ impl ExprContext for EngineExprContext<'_> {
         let sample_frame = seconds * self.env.fps;
         if id == &self.self_prop_id {
             // P7 P0-7: Sample grouped multi-channel tracks cleanly without running expressions.
-            let raw = eval_track_base_only(self.track, sample_frame);
+            let raw = eval_track_base_only(self.track, sample_frame - self.env.cut[0]);
             return Ok(property_value_to_expr(&raw));
         }
-        if let Some((track, _, _, _, _)) = self.resolve_property_track(id) {
-            let raw = eval_track_base_only(track, sample_frame);
+        if let Some((track, clip, _, _, _)) = self.resolve_property_track(id) {
+            let head = clip.map_or(0.0, |c| c.cut()[0]);
+            let raw = eval_track_base_only(track, sample_frame - head);
             return Ok(property_value_to_expr(&raw));
         }
         self.property_value(id)
@@ -708,7 +714,7 @@ impl ExprContext for EngineExprContext<'_> {
         // P7 P0-7: Zoidium differentiates around `frame / fps` with `dt = 0.01` (`inv_2dt = 50`).
         let dt = 0.01;
         let center_t = if id == &self.self_prop_id && self.env.fps > 0.0 {
-            self.env.frame / self.env.fps
+            self.frame() / self.env.fps
         } else {
             at_time
         };
@@ -747,15 +753,16 @@ impl ExprContext for EngineExprContext<'_> {
         index_1based: usize,
     ) -> Result<KeyframeRecord, ExprError> {
         if index_1based >= 1
-            && let Some((track, _, _, _, _)) = self.resolve_property_track(id)
+            && let Some((track, clip, _, _, _)) = self.resolve_property_track(id)
         {
+            let head = clip.map_or(0.0, |c| c.cut()[0]);
             let frames = sorted_unique_key_frames(track);
             if let Some(&kf_frame) = frames.get(index_1based - 1) {
                 let val = eval_track_base_only(track, kf_frame);
                 return Ok(KeyframeRecord {
                     index: index_1based,
                     time: if self.env.fps > 0.0 {
-                        kf_frame / self.env.fps
+                        (kf_frame + head) / self.env.fps
                     } else {
                         0.0
                     },
@@ -1028,7 +1035,7 @@ impl ExprContext for EngineExprContext<'_> {
                     | HandleRef::Effect(h)
                     | HandleRef::Property(h) => Some(h),
                     HandleRef::Sequence => Some(HandleId::new("seq")),
-                    HandleRef::Controls => None,
+                    HandleRef::Controls | HandleRef::Marker => None,
                 };
                 return self.property(parent_id.as_ref(), rel);
             }
@@ -1120,6 +1127,7 @@ impl ExprContext for EngineExprContext<'_> {
                 active_effect_id: None,
                 active_property_id: Some(cycle_key.clone()),
                 expr_stack: self.env.expr_stack,
+                cut: [0.0; 2],
             };
             let evaluated = eval_sequence_control_value(ctrl, &ctrl_env);
             self.env.expr_stack.borrow_mut().remove(&cycle_key);
@@ -1147,6 +1155,16 @@ impl ExprContext for EngineExprContext<'_> {
             .get(name)
             .cloned()
             .ok_or_else(|| ExprError::NotFound(format!("control '{name}'")))
+    }
+
+    fn sequence_markers(&self) -> Vec<(f64, String)> {
+        let fps = self.env.fps.max(1.0);
+        self.env
+            .sequence
+            .markers
+            .iter()
+            .map(|marker| (marker.frame / fps, marker.label.clone()))
+            .collect()
     }
 
     fn to_world(&self, owner: Option<&HandleId>, local: [f64; 3]) -> Result<[f64; 3], ExprError> {
@@ -1211,6 +1229,7 @@ impl ExprContext for EngineExprContext<'_> {
             frame: self.env.abs_frame - clip.start,
             abs_frame: self.env.abs_frame,
             active_clip_id: Some(clip.id),
+            cut: clip.cut(),
             active_layer_id: Some(layer.id),
             active_object_id: None,
             active_effect_id: None,
@@ -1252,6 +1271,7 @@ impl ExprContext for EngineExprContext<'_> {
             frame: self.env.abs_frame - clip.start,
             abs_frame: self.env.abs_frame,
             active_clip_id: Some(clip.id),
+            cut: clip.cut(),
             active_layer_id: Some(layer.id),
             active_object_id: None,
             active_effect_id: None,
@@ -1358,6 +1378,7 @@ pub(super) fn evaluate_sequence_controls_into(
             active_effect_id: None,
             active_property_id: Some(cycle_key.clone()),
             expr_stack,
+            cut: [0.0; 2],
         };
         if let Ok(evaluated) = eval_sequence_control_value(ctrl, &env) {
             let mut map = controls.borrow_mut();
@@ -1476,6 +1497,26 @@ pub(super) fn eval_clip_time_curve_raw(tc: &PropertyTrack, local_frame: f64, fps
     eval_track_keyframes_only(tc, local_frame)
         .as_f64()
         .unwrap_or(local_frame / fps.max(1.0))
+}
+
+/// Media time of a linear clip `time` outside the clip, inside the frames a split or trim
+/// removed, so time effects still read across the cut.
+pub(super) fn clip_time_across_cut(
+    tc: &PropertyTrack,
+    local_frame: f64,
+    [head, tail]: [f64; 2],
+) -> Option<f64> {
+    let [a, b] = tc.keyframes.as_slice() else {
+        return None;
+    };
+    let linear = tc.expression.is_none() && !b.is_bezier && b.easing_index <= 1;
+    let before = local_frame < a.frame && local_frame >= a.frame - head;
+    let after = local_frame > b.frame && local_frame <= b.frame + tail;
+    if !linear || !(before || after) || b.frame <= a.frame {
+        return None;
+    }
+    let (from, to) = (a.value.as_f64()?, b.value.as_f64()?);
+    Some(from + (to - from) * (local_frame - a.frame) / (b.frame - a.frame))
 }
 
 /// Evaluates a clip's `time_curve` with full expression support, preserving linear

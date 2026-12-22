@@ -603,7 +603,7 @@ pub fn cm3_collapsible_section_with_action<R>(
 
     let depth = CM3_TREE_DEPTH.with(|d| d.get());
     let effective_depth = if nested { depth.max(1) } else { depth };
-    let indent_px = effective_depth as f32 * 15.0;
+    let indent_px = effective_depth as f32 * PROPERTY_ROW_INDENT_STEP_PX;
     let hdr_h = if nested || action_icon.is_some() {
         28.0
     } else {
@@ -616,7 +616,7 @@ pub fn cm3_collapsible_section_with_action<R>(
         .interact(hdr_rect, id.with("hdr"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
 
-    let title_x = hdr_rect.left() + 21.0 + indent_px;
+    let title_x = hdr_rect.left() + PROPERTY_ROW_BASE_INDENT_PX + indent_px + 6.0;
     let action_rect = action_icon.map(|_| {
         let max_x = (hdr_rect.right() - 20.0).max(title_x + 4.0);
         let action_x = ((hdr_rect.left() + hdr_rect.width() * col_ratio).round() + 1.0)
@@ -655,26 +655,41 @@ pub fn cm3_collapsible_section_with_action<R>(
     };
     paint_cm3_tree_box(
         ui.painter(),
-        Pos2::new(
-            hdr_rect.left() + 10.5 + indent_px,
-            hdr_rect.center().y + 0.5,
-        ),
+        Pos2::new(hdr_rect.left() + 8.5 + indent_px, hdr_rect.center().y + 0.5),
         open,
         box_color,
     );
 
     let title_right = action_rect.map_or(hdr_rect.right() - 4.0, |r| (r.left() - 4.0).max(title_x));
+    let title_max_w = (title_right - title_x).max(0.0);
+    let mut title_job = egui::text::LayoutJob::single_section(
+        title.to_owned(),
+        egui::TextFormat {
+            font_id: theme.font(FONT_BODY),
+            color: TEXT_PRIMARY,
+            ..Default::default()
+        },
+    );
+    title_job.wrap = egui::text::TextWrapping {
+        max_width: title_max_w,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let title_galley = ui.painter().layout_job(title_job);
+    let title_truncated = title_galley.elided;
     let title_clip = Rect::from_min_max(
         Pos2::new(title_x - 1.0, hdr_rect.top()),
         Pos2::new(title_right.max(title_x), hdr_rect.bottom()),
     );
-    ui.painter().with_clip_rect(title_clip).text(
-        Pos2::new(title_x, hdr_rect.center().y),
-        Align2::LEFT_CENTER,
-        title,
-        theme.font(FONT_BODY),
+    ui.painter().with_clip_rect(title_clip).galley(
+        Pos2::new(title_x, hdr_rect.center().y - title_galley.size().y * 0.5),
+        title_galley,
         TEXT_PRIMARY,
     );
+    if title_truncated && !action_hovered {
+        hdr_resp.clone().on_hover_text(title);
+    }
 
     if let (Some((icon, _)), Some(a_rect)) = (action_icon, action_rect) {
         let icon_color = if action_hovered {

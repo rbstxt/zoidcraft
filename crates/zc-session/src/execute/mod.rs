@@ -11,7 +11,6 @@ use crate::document::{
     TrackKind, is_valid_namespaced_plugin_effect_id, track_locked_error,
 };
 use crate::history::HistoryError;
-use crate::pro_commands::{scale_property_track_keyframes, shift_property_track_keyframes};
 use crate::selection::PlaybackState;
 use crate::sync_from_project::{default_clip_properties, parse_uuid_or_new};
 use crate::{Session, seed_id_allocator};
@@ -64,7 +63,6 @@ impl Session {
         placed_clips.sort_by(|a, b| a.start.total_cmp(&b.start));
 
         let mut removed_for_selection: Vec<SessionClip> = Vec::new();
-        let mut shifted_keyframes_for_selection: Vec<(String, bool, Vec<String>, f64)> = Vec::new();
         for placed in &placed_clips {
             let placed_start = placed.start;
             let placed_end = placed.start + placed.length;
@@ -108,55 +106,21 @@ impl Session {
                                 .clone()
                                 .or_else(|| Some(other.id.clone()));
                             right_rem.id = right_id.clone();
-                            self.pending_clip_side_table_shifts
-                                .insert(right_id, -cut_right);
-                            right_rem.start = placed_end;
-                            right_rem.length = new_right_len;
-                            right_rem.shift_all_keyframes(-cut_right);
-                            if !right_rem.time_animated {
-                                right_rem.time_start = other.eval_time_at(cut_right);
-                                right_rem.sync_time_property();
-                            }
+                            self.queue_retime(&right_id, &other.id, (1.0, -cut_right));
+                            right_rem.cut_head(cut_right);
                             self.remap_cloned_clip_children(&mut right_rem);
 
-                            if !other.time_animated {
-                                other.time_end = other.eval_time_at(new_left_len);
-                            }
-                            other.length = new_left_len;
-                            other.sync_time_property();
-
+                            other.cut_tail(other.length - new_left_len);
                             next_candidates.push(other);
                             next_candidates.push(right_rem);
                         } else {
                             // Left sliver < 1e-6: discard left half and reuse `other` as right remainder.
-                            if !other.time_animated {
-                                other.time_start = other.eval_time_at(cut_right);
-                            }
-                            other.start = placed_end;
-                            other.length = new_right_len;
-                            other.shift_all_keyframes(-cut_right);
-                            other.sync_time_property();
-                            let child_ids: Vec<String> = other
-                                .objects_3d
-                                .iter()
-                                .map(|o| o.id.clone())
-                                .chain(other.effects.iter().map(|e| e.id.clone()))
-                                .collect();
-                            shifted_keyframes_for_selection.push((
-                                other.id.clone(),
-                                other.time_animated,
-                                child_ids,
-                                -cut_right,
-                            ));
+                            self.cut_neighbor_head(&mut other, cut_right);
                             next_candidates.push(other);
                         }
                     } else {
                         // Right sliver < 1e-6: keep only left half.
-                        if !other.time_animated {
-                            other.time_end = other.eval_time_at(new_left_len);
-                        }
-                        other.length = new_left_len;
-                        other.sync_time_property();
+                        other.cut_tail(other.length - new_left_len);
                         next_candidates.push(other);
                     }
                     continue;
@@ -168,41 +132,17 @@ impl Session {
                     if new_len < 1e-6 {
                         removed_for_selection.push(other);
                     } else {
-                        if !other.time_animated {
-                            other.time_end = other.eval_time_at(new_len);
-                        }
-                        other.length = new_len;
-                        other.sync_time_property();
+                        other.cut_tail(other.length - new_len);
                         next_candidates.push(other);
                     }
                     continue;
                 }
 
                 // Right neighbor partially overlapped on its left edge.
-                let cut = placed_end - other_start;
-                let new_len = other_end - placed_end;
-                if new_len < 1e-6 {
+                if other_end - placed_end < 1e-6 {
                     removed_for_selection.push(other);
                 } else {
-                    if !other.time_animated {
-                        other.time_start = other.eval_time_at(cut);
-                    }
-                    other.start = placed_end;
-                    other.length = new_len;
-                    other.shift_all_keyframes(-cut);
-                    other.sync_time_property();
-                    let child_ids: Vec<String> = other
-                        .objects_3d
-                        .iter()
-                        .map(|o| o.id.clone())
-                        .chain(other.effects.iter().map(|e| e.id.clone()))
-                        .collect();
-                    shifted_keyframes_for_selection.push((
-                        other.id.clone(),
-                        other.time_animated,
-                        child_ids,
-                        -cut,
-                    ));
+                    self.cut_neighbor_head(&mut other, placed_end - other_start);
                     next_candidates.push(other);
                 }
             }
@@ -215,17 +155,38 @@ impl Session {
             TrackKind::Video => self.document.video_tracks[track_idx].clips = candidates,
             TrackKind::Audio => self.document.audio_tracks[track_idx].clips = candidates,
         }
-        for (clip_id, time_animated, child_ids, offset) in shifted_keyframes_for_selection {
-            for kf in &mut self.selection.keyframes {
-                if (kf.target_id == clip_id && (kf.property != "time" || time_animated))
-                    || child_ids.iter().any(|cid| cid == &kf.target_id)
-                {
-                    kf.frame += offset;
-                }
-            }
-        }
         for removed in &removed_for_selection {
             self.prune_clip_selection(removed);
+        }
+    }
+
+    /// Queues a retime of the project-side keyframes of clip `id`, on top of what is already
+    /// queued for `from` (the clip it was copied from, or itself).
+    fn queue_retime(&mut self, id: &str, from: &str, (scale, shift): (f64, f64)) {
+        let (s0, h0) = self
+            .pending_retimes
+            .get(from)
+            .copied()
+            .unwrap_or((1.0, 0.0));
+        self.pending_retimes
+            .insert(id.to_owned(), (s0 * scale, h0 * scale + shift));
+    }
+
+    /// Cuts `frames` from the start of a clip in place, keeping selected keyframes with it.
+    fn cut_neighbor_head(&mut self, clip: &mut SessionClip, frames: f64) {
+        clip.cut_head(frames);
+        self.queue_retime(&clip.id, &clip.id, (1.0, -frames));
+        self.retime_selected_keyframes(clip, (1.0, -frames));
+    }
+
+    fn retime_selected_keyframes(&mut self, clip: &SessionClip, (scale, shift): (f64, f64)) {
+        for kf in &mut self.selection.keyframes {
+            if (kf.target_id == clip.id && (kf.property != "time" || clip.time_animated))
+                || clip.objects_3d.iter().any(|o| o.id == kf.target_id)
+                || clip.effects.iter().any(|e| e.id == kf.target_id)
+            {
+                kf.frame = kf.frame * scale + shift;
+            }
         }
     }
 
@@ -263,7 +224,7 @@ impl Session {
                 self.project = zc_project::Project::new_cm3_default();
                 self.document = SessionDocument::from_project(&self.project);
                 self.asset_blobs.clear();
-                self.pending_clip_side_table_shifts.clear();
+                self.pending_retimes.clear();
                 self.selection.clear_all();
                 self.playback = PlaybackState::default();
                 self.history.clear();
@@ -299,7 +260,45 @@ impl Session {
                         "fps {fps} out of supported range (0, 240]"
                     )));
                 }
-                self.document.fps = fps.round().clamp(1.0, 240.0);
+                let new_fps = fps.round().clamp(1.0, 240.0);
+                let old_fps = self
+                    .active_sequence()
+                    .exact_fps
+                    .filter(|rate| rate.is_finite() && *rate > 0.0)
+                    .unwrap_or(self.document.fps);
+                let scale = new_fps / old_fps;
+                if (scale - 1.0).abs() > 1e-12 {
+                    self.document.sequence_length *= scale;
+                    for property in self.document.sequence_properties.values_mut() {
+                        property.scale_keyframes(scale);
+                    }
+                    for track in self
+                        .document
+                        .video_tracks
+                        .iter_mut()
+                        .chain(&mut self.document.audio_tracks)
+                    {
+                        for clip in &mut track.clips {
+                            clip.start *= scale;
+                            clip.length *= scale;
+                            clip.cut = clip.cut.map(|frames| frames * scale);
+                            clip.media_length = clip.media_length.map(|frames| frames * scale);
+                            clip.scale_all_keyframes(scale);
+                            clip.sync_time_property();
+                            self.pending_retimes.insert(clip.id.clone(), (scale, 0.0));
+                        }
+                    }
+                    for key in &mut self.selection.keyframes {
+                        key.frame *= scale;
+                    }
+                    let length = self.document.sequence_length;
+                    self.playback.current_frame =
+                        (self.playback.current_frame * scale).clamp(0.0, (length - 1.0).max(0.0));
+                    for marker in &mut self.active_sequence_mut().markers {
+                        marker.frame *= scale;
+                    }
+                }
+                self.document.fps = new_fps;
                 self.active_sequence_mut().exact_fps = None;
                 self.playback.bump_epoch();
                 Ok(json!({ "fps": self.document.fps }))
@@ -334,7 +333,8 @@ impl Session {
                 let current = self.capture_history_snapshot();
                 match self.history.undo(current) {
                     Some((label, prev)) => {
-                        self.restore_snapshot(prev);
+                        let restore_comp = label == "comp.set_active";
+                        self.restore_snapshot(prev, restore_comp);
                         self.gc_asset_blobs();
                         Ok(json!({
                             "undone": true,
@@ -369,7 +369,8 @@ impl Session {
                 let current = self.capture_history_snapshot();
                 match self.history.redo(current) {
                     Some((label, next)) => {
-                        self.restore_snapshot(next);
+                        let restore_comp = label == "comp.set_active";
+                        self.restore_snapshot(next, restore_comp);
                         self.gc_asset_blobs();
                         Ok(json!({
                             "redone": true,
@@ -442,6 +443,29 @@ impl Session {
             Command::ToggleLoop => {
                 self.playback.toggle_loop();
                 Ok(json!({ "looping": self.playback.looping }))
+            }
+            Command::SetWorkAreaBoundary { start } => {
+                let [old_start, old_end] = self.work_area();
+                let fps = self.document.fps.max(1.0);
+                let frame = self
+                    .playback
+                    .current_frame
+                    .round()
+                    .clamp(0.0, (self.document.sequence_length - 1.0).max(0.0));
+                let preserved = &mut self.active_sequence_mut().preserved;
+                if start {
+                    preserved.insert("workAreaStartSeconds".to_owned(), json!(frame / fps));
+                    if frame >= old_end {
+                        preserved
+                            .insert("workAreaEndSeconds".to_owned(), json!((frame + 1.0) / fps));
+                    }
+                } else {
+                    preserved.insert("workAreaEndSeconds".to_owned(), json!((frame + 1.0) / fps));
+                    if frame < old_start {
+                        preserved.insert("workAreaStartSeconds".to_owned(), json!(frame / fps));
+                    }
+                }
+                Ok(json!({ "work_area": self.work_area() }))
             }
             Command::AddVideoTrack { name } => {
                 let id = self.alloc_uuid_id();
@@ -692,6 +716,7 @@ impl Session {
                     time_animated: false,
                     media_length: None,
                     source_clip_id: None,
+                    cut: [0.0; 2],
                     properties,
                     objects_3d: Vec::new(),
                     effects: Vec::new(),
@@ -818,11 +843,7 @@ impl Session {
                 let clip = &mut track.clips[clip_idx];
                 let adjust_time = !rate_stretch && !clip.time_animated;
                 let old_length = clip.length;
-                let rate = if old_length > 0.0 {
-                    (clip.time_end - clip.time_start) / old_length
-                } else {
-                    1.0 / fps
-                };
+                let rate = clip.time_rate();
                 // Spec 02 §2.6: clamp start >= 0, media time_start within [0, media_length/fps]
                 // using the clip's actual playback rate, and minimum clip length == 1 frame.
                 let mut min_delta = -clip.start;
@@ -848,71 +869,26 @@ impl Session {
                     ));
                 }
                 let applied_delta = delta_frames.clamp(min_delta, max_delta);
-                clip.start += applied_delta;
-                clip.length -= applied_delta;
-
-                let sel_time_animated = clip.time_animated;
-                let sel_child_ids: Vec<String> = clip
-                    .objects_3d
-                    .iter()
-                    .map(|o| o.id.clone())
-                    .chain(clip.effects.iter().map(|e| e.id.clone()))
-                    .collect();
-
-                if rate_stretch && old_length > 0.0 {
-                    let scale = clip.length / old_length;
+                let retime = if rate_stretch && old_length > 0.0 {
+                    let scale = (old_length - applied_delta) / old_length;
+                    clip.start += applied_delta;
+                    clip.length -= applied_delta;
                     clip.scale_all_keyframes(scale);
+                    clip.cut = clip.cut.map(|frames| frames * scale);
                     clip.sync_time_property();
-                    for kf in &mut self.selection.keyframes {
-                        if (kf.target_id == clip_id && (kf.property != "time" || sel_time_animated))
-                            || sel_child_ids.iter().any(|cid| cid == &kf.target_id)
-                        {
-                            kf.frame *= scale;
-                        }
-                    }
+                    (scale, 0.0)
                 } else {
-                    clip.shift_all_keyframes(-applied_delta);
-                    for kf in &mut self.selection.keyframes {
-                        if (kf.target_id == clip_id && (kf.property != "time" || sel_time_animated))
-                            || sel_child_ids.iter().any(|cid| cid == &kf.target_id)
-                        {
-                            kf.frame -= applied_delta;
-                        }
-                    }
-                    if adjust_time {
-                        clip.time_start = (clip.time_start + applied_delta * rate).max(0.0);
-                        clip.sync_time_property();
-                    }
-                }
+                    clip.cut_head(applied_delta);
+                    (1.0, -applied_delta)
+                };
 
                 let start = clip.start;
                 let length = clip.length;
                 let time_start = clip.time_start;
                 let time_end = clip.time_end;
-                if kind == TrackKind::Video
-                    && let Ok(clip_uuid) = zc_project::Uuid::parse_str(&clip_id)
-                {
-                    let seq = self.active_sequence_mut();
-                    if let Some(layer_id) = seq
-                        .video_tracks
-                        .iter()
-                        .flat_map(|t| t.clips.iter())
-                        .find(|c| c.id == clip_uuid)
-                        .map(|c| c.layer.id)
-                        && let Some(masks) = seq.layer_masks.get_mut(&layer_id)
-                    {
-                        if rate_stretch && old_length > 0.0 {
-                            let scale = length / old_length;
-                            for m in masks {
-                                scale_property_track_keyframes(&mut m.path, scale);
-                            }
-                        } else {
-                            for m in masks {
-                                shift_property_track_keyframes(&mut m.path, -applied_delta);
-                            }
-                        }
-                    }
-                }
+                let clip = clip.clone();
+                self.queue_retime(&clip_id, &clip_id, retime);
+                self.retime_selected_keyframes(&clip, retime);
                 self.resolve_track_overlaps(kind, track_idx, &clip_id);
                 self.playback.bump_epoch();
                 Ok(json!({
@@ -949,11 +925,7 @@ impl Session {
                 let clip = &mut track.clips[clip_idx];
                 let adjust_time = !rate_stretch && !clip.time_animated;
                 let old_length = clip.length;
-                let rate = if old_length > 0.0 {
-                    (clip.time_end - clip.time_start) / old_length
-                } else {
-                    1.0 / fps
-                };
+                let rate = clip.time_rate();
                 let mut clamped_delta = delta_frames;
                 if adjust_time {
                     if rate > 1e-9 {
@@ -975,54 +947,25 @@ impl Session {
                 }
                 let new_length = (old_length + clamped_delta).max(1.0);
                 let applied_delta = new_length - old_length;
-                clip.length = new_length;
-
-                let sel_time_animated = clip.time_animated;
-                let sel_child_ids: Vec<String> = clip
-                    .objects_3d
-                    .iter()
-                    .map(|o| o.id.clone())
-                    .chain(clip.effects.iter().map(|e| e.id.clone()))
-                    .collect();
-
-                if rate_stretch && old_length > 0.0 {
+                let retime = if rate_stretch && old_length > 0.0 {
                     let scale = new_length / old_length;
+                    clip.length = new_length;
                     clip.scale_all_keyframes(scale);
+                    clip.cut = clip.cut.map(|frames| frames * scale);
                     clip.sync_time_property();
-                    for kf in &mut self.selection.keyframes {
-                        if (kf.target_id == clip_id && (kf.property != "time" || sel_time_animated))
-                            || sel_child_ids.iter().any(|cid| cid == &kf.target_id)
-                        {
-                            kf.frame *= scale;
-                        }
-                    }
-                } else if adjust_time {
-                    clip.time_end = (clip.time_end + applied_delta * rate).max(0.0);
-                    clip.sync_time_property();
-                }
+                    Some((scale, 0.0))
+                } else {
+                    clip.cut_tail(-applied_delta);
+                    None
+                };
 
                 let start = clip.start;
                 let time_start = clip.time_start;
                 let time_end = clip.time_end;
-                if kind == TrackKind::Video
-                    && rate_stretch
-                    && old_length > 0.0
-                    && let Ok(clip_uuid) = zc_project::Uuid::parse_str(&clip_id)
-                {
-                    let scale = new_length / old_length;
-                    let seq = self.active_sequence_mut();
-                    if let Some(layer_id) = seq
-                        .video_tracks
-                        .iter()
-                        .flat_map(|t| t.clips.iter())
-                        .find(|c| c.id == clip_uuid)
-                        .map(|c| c.layer.id)
-                        && let Some(masks) = seq.layer_masks.get_mut(&layer_id)
-                    {
-                        for m in masks {
-                            scale_property_track_keyframes(&mut m.path, scale);
-                        }
-                    }
+                if let Some(retime) = retime {
+                    let clip = clip.clone();
+                    self.queue_retime(&clip_id, &clip_id, retime);
+                    self.retime_selected_keyframes(&clip, retime);
                 }
                 self.resolve_track_overlaps(kind, track_idx, &clip_id);
                 self.document.recompute_sequence_length_if_extended();
@@ -1064,38 +1007,25 @@ impl Session {
                 }
 
                 let t_split = orig.eval_time_at(local_offset);
-                let orig_time_animated = orig.time_animated;
                 let mut right_clip = orig.clone();
-                let orig_start = orig.start;
-                let orig_length = orig.length;
                 let right_clip_id = self.alloc_uuid_id();
                 right_clip.source_clip_id = right_clip
                     .source_clip_id
                     .clone()
                     .or_else(|| Some(right_clip.id.clone()));
                 right_clip.id = right_clip_id.clone();
-                self.pending_clip_side_table_shifts
-                    .insert(right_clip_id.clone(), -local_offset);
-                right_clip.start = orig_start + local_offset;
-                right_clip.length = orig_length - local_offset;
-                // Spec 02 §2.7: shift all dynamic keyframes on right half by -local_offset
-                // and update non-animated media-time endpoints to [t_split, old_time_end].
-                right_clip.shift_all_keyframes(-local_offset);
-                if !orig_time_animated {
-                    right_clip.time_start = t_split;
-                    right_clip.sync_time_property();
-                }
+                self.queue_retime(&right_clip_id, &clip_id, (1.0, -local_offset));
+                // Spec 02 §2.7: the right half keeps every key and media time at the same
+                // sequence frame.
+                right_clip.cut_head(local_offset);
                 self.remap_cloned_clip_children(&mut right_clip);
 
                 let track_mut = match kind {
                     TrackKind::Video => &mut self.document.video_tracks[track_idx],
                     TrackKind::Audio => &mut self.document.audio_tracks[track_idx],
                 };
-                track_mut.clips[clip_idx].length = local_offset;
-                if !orig_time_animated {
-                    track_mut.clips[clip_idx].time_end = t_split;
-                    track_mut.clips[clip_idx].sync_time_property();
-                }
+                let left = &mut track_mut.clips[clip_idx];
+                left.cut_tail(left.length - local_offset);
                 let right_start = right_clip.start;
                 let right_length = right_clip.length;
                 let right_time_start = right_clip.time_start;
@@ -1257,9 +1187,11 @@ impl Session {
             | Command::DuplicateObject3D { .. }
             | Command::ReorderObject3D { .. }
             | Command::AddEffect { .. }
+            | Command::AddEffectToGroup { .. }
             | Command::DeleteEffect { .. }
             | Command::DuplicateEffect { .. }
-            | Command::ReorderEffect { .. }) => self.exec_scene_or_effect(cmd),
+            | Command::ReorderEffect { .. }
+            | Command::SetEffectsBypassed { .. }) => self.exec_scene_or_effect(cmd),
 
             // --- Properties & Keyframes ---
             cmd @ (Command::SetPropertyValue { .. }
@@ -1268,7 +1200,8 @@ impl Session {
             | Command::DeleteKeyframe { .. }
             | Command::SetExpression { .. }
             | Command::RemoveProperty { .. }
-            | Command::ResetPropertyList { .. }) => self.exec_property_command(cmd),
+            | Command::ResetPropertyList { .. }
+            | Command::ResetProperty { .. }) => self.exec_property_command(cmd),
 
             // --- Plugins ---
             Command::EnablePlugin { plugin_id } => {
@@ -1429,7 +1362,8 @@ impl Session {
                 min,
                 max,
                 step,
-            } => self.exec_add_sequence_control(name, kind, value, min, max, step),
+                items,
+            } => self.exec_add_sequence_control(name, kind, value, min, max, step, items),
             Command::UpdateSequenceControl {
                 control_id,
                 name,
@@ -1437,7 +1371,8 @@ impl Session {
                 min,
                 max,
                 step,
-            } => self.exec_update_sequence_control(control_id, name, value, min, max, step),
+                items,
+            } => self.exec_update_sequence_control(control_id, name, value, min, max, step, items),
             Command::DeleteSequenceControl { control_id } => {
                 self.exec_delete_sequence_control(control_id)
             }

@@ -218,6 +218,77 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
                     self.intern_value(v)
                 }
             }
+            "valueAtTime" => {
+                let Some(id) = self.ctx.this_property_id() else {
+                    let v = self.ctx.value();
+                    return self.intern_value(v);
+                };
+                let t = match args.first() {
+                    Some(v) => self.runtime_to_number(v)?,
+                    None => self.effective_time(),
+                };
+                let val = self.read_property_value_at_time(&id, t)?;
+                self.intern_value(val)
+            }
+            "velocityAtTime" => {
+                let Some(id) = self.ctx.this_property_id() else {
+                    return Ok(RuntimeValue::Number(0.0));
+                };
+                let t = match args.first() {
+                    Some(v) => self.runtime_to_number(v)?,
+                    None => self.effective_time(),
+                };
+                let val = self.read_property_velocity(&id, t)?;
+                self.intern_value(val)
+            }
+            "speedAtTime" => {
+                let Some(id) = self.ctx.this_property_id() else {
+                    return Ok(RuntimeValue::Number(0.0));
+                };
+                let t = match args.first() {
+                    Some(v) => self.runtime_to_number(v)?,
+                    None => self.effective_time(),
+                };
+                Ok(RuntimeValue::Number(self.read_property_speed(&id, t)?))
+            }
+            "key" => {
+                let Some(id) = self.ctx.this_property_id() else {
+                    return Err(ExprError::NotFound(
+                        "key() requires an owning property".to_string(),
+                    ));
+                };
+                let idx_f = match args.first() {
+                    Some(v) => self.runtime_to_number(v)?,
+                    None => {
+                        return Err(ExprError::RangeError(
+                            "key() requires a 1-based index".to_string(),
+                        ));
+                    }
+                };
+                if idx_f < 1.0 || idx_f.fract() != 0.0 || !idx_f.is_finite() {
+                    return Err(ExprError::RangeError(format!(
+                        "key index {idx_f} must be a positive 1-based integer"
+                    )));
+                }
+                let kf = self.ctx.property_key(&id, idx_f as usize)?;
+                self.keyframe_to_object(kf)
+            }
+            "nearestKey" => {
+                let Some(id) = self.ctx.this_property_id() else {
+                    return Err(ExprError::NotFound(
+                        "nearestKey() requires an owning property".to_string(),
+                    ));
+                };
+                let t = match args.first() {
+                    Some(v) => self.runtime_to_number(v)?,
+                    None => self.effective_time(),
+                };
+                let kf = self.ctx.property_nearest_key(&id, t)?;
+                self.keyframe_to_object(kf)
+            }
+            "hexToRgb" => self.builtin_hex_to_rgb(&args),
+            "rgbToHsl" => self.builtin_rgb_to_hsl(&args),
+            "hslToRgb" => self.builtin_hsl_to_rgb(&args),
             "focusDistanceTo" => self.builtin_focus_distance_to(&args),
             "audio" => self.builtin_audio(&args),
             "audioLevel" => self.builtin_audio_level(&args),
@@ -260,7 +331,7 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
                 let val = self.ctx.control(&ctrl_name, stable_id.as_deref())?;
                 self.intern_value(val)
             }
-            "toWorld" => {
+            "toWorld" | "toComp" => {
                 let pt = match args.first() {
                     Some(v) => self.runtime_to_vec3(v)?,
                     None => [0.0, 0.0, 0.0],
@@ -268,7 +339,7 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
                 let out = self.ctx.to_world(None, pt)?;
                 self.alloc_f64_vec(out.to_vec())
             }
-            "fromWorld" => {
+            "fromWorld" | "fromComp" => {
                 let pt = match args.first() {
                     Some(v) => self.runtime_to_vec3(v)?,
                     None => [0.0, 0.0, 0.0],
@@ -423,21 +494,45 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
         }
     }
 
+    fn next_random_stream_unit(&mut self) -> f64 {
+        let frame = if self.rng_timeless {
+            0.0
+        } else {
+            self.effective_frame()
+        };
+        let base_seed = if self.rng_seeded {
+            self.rng_seed
+        } else {
+            property_seed(self.ctx.property_address().as_deref()) + 911.731
+        };
+        let n = base_seed + frame * 17.173 + (self.rng_index as f64) * 71.137;
+        self.rng_index = self.rng_index.saturating_add(1);
+        cm3_random(n)
+    }
+
     fn builtin_random(&mut self, args: &[RuntimeValue]) -> Result<RuntimeValue, ExprError> {
-        // Matches Zoidium `plugins/expressions-plus/api.js:249-253`:
-        // - 0-arg after `seedRandom(seed, timeless)`:
-        //   `cm3_random(seed + (timeless ? 0 : frame) * 17.173 + randomIndex++ * 71.137)`.
-        // - 0-arg without `seedRandom`: `cm3_random(NaN)` -> `NaN`.
-        // - 1+ args: ALWAYS keeps CM3's 1-arg `cm3_random(args[0])` hash.
-        if self.config.mode == ExprMode::ExpressionsPlus && args.is_empty() && self.rng_seeded {
-            let frame = if self.rng_timeless {
-                0.0
-            } else {
-                self.effective_frame()
-            };
-            let n = self.rng_seed + frame * 17.173 + (self.rng_index as f64) * 71.137;
-            self.rng_index = self.rng_index.saturating_add(1);
-            return Ok(RuntimeValue::Number(cm3_random(n)));
+        // Zoidium compatibility:
+        // - 0-arg after `seedRandom(seed, timeless)` uses the exact documented stream.
+        // - 0-arg without `seedRandom` remains `cm3_random(NaN)` -> `NaN`, so hosts can
+        //   fall back to the keyed value with Zoidium's diagnostic.
+        // - exactly one argument remains CM3's deterministic `cm3_random(seed)` hash.
+        // AE compatibility addition: two or more arguments sample uniformly between
+        // min/max (including vectors), deterministically per property/frame/seed.
+        if self.config.mode == ExprMode::ExpressionsPlus {
+            if args.is_empty() {
+                if self.rng_seeded {
+                    let u = self.next_random_stream_unit();
+                    return Ok(RuntimeValue::Number(u));
+                }
+                return Ok(RuntimeValue::Number(cm3_random(f64::NAN)));
+            }
+            if args.len() >= 2 {
+                let a = self.export_arg(args, 0)?;
+                let b = self.export_arg(args, 1)?;
+                let u = self.next_random_stream_unit();
+                let res = lerp_value(&a, &b, u)?;
+                return self.intern_value(res);
+            }
         }
 
         let seed = match args.first() {
@@ -586,17 +681,31 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
         let Some(first) = args.first() else {
             return Ok(RuntimeValue::Number(0.0));
         };
+        let seed_offset = if self.rng_seeded {
+            let frame = if self.rng_timeless {
+                0.0
+            } else {
+                self.effective_frame()
+            };
+            self.rng_seed * 101.317 + frame * 17.173
+        } else {
+            0.0
+        };
         if let Some(vec) = self.runtime_as_f64_vec(first)? {
             let out = match vec.as_slice() {
                 [] => 0.0,
-                [x] => perlin_noise_1d(*x),
-                [x, y] => perlin_noise_2d(*x, *y),
-                [x, y, z, ..] => perlin_noise_3d(*x, *y, *z),
+                [x] => perlin_noise_1d(*x + seed_offset),
+                [x, y] => perlin_noise_2d(*x + seed_offset, *y + seed_offset * 0.731),
+                [x, y, z, ..] => perlin_noise_3d(
+                    *x + seed_offset,
+                    *y + seed_offset * 0.731,
+                    *z + seed_offset * 0.377,
+                ),
             };
             return Ok(RuntimeValue::Number(out));
         }
         let x = self.runtime_to_number(first)?;
-        Ok(RuntimeValue::Number(perlin_noise_1d(x)))
+        Ok(RuntimeValue::Number(perlin_noise_1d(x + seed_offset)))
     }
 
     fn builtin_posterize_time(&mut self, args: &[RuntimeValue]) -> Result<RuntimeValue, ExprError> {
@@ -807,6 +916,106 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
         }
         let avg = value_average(&vals);
         self.intern_value(avg)
+    }
+
+    fn builtin_hex_to_rgb(&mut self, args: &[RuntimeValue]) -> Result<RuntimeValue, ExprError> {
+        let Some(first) = args.first() else {
+            return Err(ExprError::TypeError(
+                "hexToRgb() requires a hex string".to_string(),
+            ));
+        };
+        let raw = self.runtime_to_js_string(first)?;
+        let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+        let normalized = if hex.len() == 3 {
+            hex.chars().flat_map(|c| [c, c]).collect::<String>()
+        } else {
+            hex.to_string()
+        };
+        let digits = match normalized.len() {
+            6 => normalized.as_str(),
+            _ => {
+                return Err(ExprError::TypeError(format!(
+                    "hexToRgb() expected #RRGGBB or #RGB, got '{}'",
+                    truncate_diag(&raw)
+                )));
+            }
+        };
+        if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ExprError::TypeError(format!(
+                "hexToRgb() expected hexadecimal digits, got '{}'",
+                truncate_diag(&raw)
+            )));
+        }
+        let r = u8::from_str_radix(&digits[0..2], 16).unwrap_or(0) as f64 / 255.0;
+        let g = u8::from_str_radix(&digits[2..4], 16).unwrap_or(0) as f64 / 255.0;
+        let b = u8::from_str_radix(&digits[4..6], 16).unwrap_or(0) as f64 / 255.0;
+        self.alloc_f64_vec(vec![r, g, b, 1.0])
+    }
+
+    fn builtin_rgb_to_hsl(&mut self, args: &[RuntimeValue]) -> Result<RuntimeValue, ExprError> {
+        let input = self.require_vec_arg(args, 0, "rgbToHsl")?;
+        let r = input.first().copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let g = input.get(1).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let b = input.get(2).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let a = input.get(3).copied().unwrap_or(1.0);
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let l = (max + min) * 0.5;
+        let delta = max - min;
+        let (h, sat) = if delta <= 1e-15 {
+            (0.0, 0.0)
+        } else {
+            let sat = if l > 0.5 {
+                delta / (2.0 - max - min).max(1e-15)
+            } else {
+                delta / (max + min).max(1e-15)
+            };
+            let mut hue = if max == r {
+                (g - b) / delta + if g < b { 6.0 } else { 0.0 }
+            } else if max == g {
+                (b - r) / delta + 2.0
+            } else {
+                (r - g) / delta + 4.0
+            };
+            hue /= 6.0;
+            (hue, sat.clamp(0.0, 1.0))
+        };
+        self.alloc_f64_vec(vec![h, sat, l, a])
+    }
+
+    fn builtin_hsl_to_rgb(&mut self, args: &[RuntimeValue]) -> Result<RuntimeValue, ExprError> {
+        let input = self.require_vec_arg(args, 0, "hslToRgb")?;
+        let h = input.first().copied().unwrap_or(0.0).rem_euclid(1.0);
+        let s = input.get(1).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let l = input.get(2).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let a = input.get(3).copied().unwrap_or(1.0);
+        if s <= 1e-15 {
+            return self.alloc_f64_vec(vec![l, l, l, a]);
+        }
+        let q = if l < 0.5 {
+            l * (1.0 + s)
+        } else {
+            l + s - l * s
+        };
+        let p = 2.0 * l - q;
+        fn hue_to_rgb(p: f64, q: f64, mut t: f64) -> f64 {
+            t = t.rem_euclid(1.0);
+            if t < 1.0 / 6.0 {
+                p + (q - p) * 6.0 * t
+            } else if t < 0.5 {
+                q
+            } else if t < 2.0 / 3.0 {
+                p + (q - p) * (2.0 / 3.0 - t) * 6.0
+            } else {
+                p
+            }
+        }
+        self.alloc_f64_vec(vec![
+            hue_to_rgb(p, q, h + 1.0 / 3.0),
+            hue_to_rgb(p, q, h),
+            hue_to_rgb(p, q, h - 1.0 / 3.0),
+            a,
+        ])
     }
 
     fn builtin_focus_distance_to(

@@ -305,7 +305,7 @@ pub struct Gizmo3DDrag {
 }
 
 /// Source of an editable Bezier contour on the viewport canvas.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PathContourSource {
     ShapePlus { item_id: String },
     LayerMask { mask_id: String },
@@ -330,19 +330,17 @@ pub struct SelectedPathVertex {
     pub vertex_index: usize,
 }
 
-/// Multi-vertex selection set on a single editable Bezier contour.
+/// Multi-vertex selection set across one or more masks / Shape+ paths on a single clip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BezierVertexSelection {
     pub clip_id: String,
-    pub source: PathContourSource,
-    pub vertices: BTreeSet<usize>,
+    pub by_source: BTreeMap<PathContourSource, BTreeSet<usize>>,
 }
 
 /// In-progress rectangular marquee selection over Bezier contour vertices.
 #[derive(Debug, Clone)]
 pub struct BezierMarqueeState {
     pub clip_id: String,
-    pub source: Option<PathContourSource>,
     pub start_screen: Pos2,
     pub current_screen: Pos2,
     pub shift_additive: bool,
@@ -365,18 +363,28 @@ pub struct BezierVertex2D {
     pub out_h: [f64; 2],
 }
 
+/// Initial snapshot of one contour participating in a Bezier drag/transform gesture.
 #[derive(Debug, Clone)]
-pub struct BezierEditDrag {
-    pub clip_id: String,
+pub struct BezierContourDragTarget {
     pub source: PathContourSource,
-    pub part: BezierDragPart,
-    pub start_source_pos: [f64; 2],
+    pub space: PathCoordSpace,
+    pub group_affine: [f64; 6],
     pub init_vertices: Vec<BezierVertex2D>,
     pub init_modes: Vec<String>,
     pub init_vertex_ids: Vec<String>,
     pub closed: bool,
-    pub changed: bool,
     pub selected_indices: Vec<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BezierEditDrag {
+    pub clip_id: String,
+    pub primary_source: PathContourSource,
+    pub part: BezierDragPart,
+    pub start_source_pos: [f64; 2],
+    pub start_screen_pos: Pos2,
+    pub targets: Vec<BezierContourDragTarget>,
+    pub changed: bool,
     pub box_pivot_screen: Pos2,
     pub box_handle_screen: Pos2,
     pub box_opposite_screen: Pos2,
@@ -389,18 +397,25 @@ pub enum QuickShapeKind {
     #[default]
     Freehand,
     Rectangle,
+    RoundedRectangle,
     Ellipse,
+    Polygon,
+    Star,
 }
 
 #[derive(Debug, Clone)]
 pub struct QuickShapeDrag {
-    pub clip_id: String,
+    /// Target clip ID, or `None` when nothing was selected (creates a Shape+ layer on commit).
+    pub clip_id: Option<String>,
     pub is_shape_plus: bool,
     pub kind: QuickShapeKind,
     pub start_source: [f64; 2],
     pub current_source: [f64; 2],
     pub raw_points: Vec<[f64; 2]>,
     pub last_screen: Pos2,
+    pub points: usize,
+    pub corner_radius: Option<f64>,
+    pub space_anchor: Option<Pos2>,
 }
 
 /// In-progress Pen tool contour (`active_draw_tool == Some(0)`).
@@ -541,6 +556,7 @@ pub struct ViewportAction {
     pub force_refresh: bool,
     pub canvas_rect: Option<Rect>,
     pub panel_rect: Option<Rect>,
+    pub edit_text_clip_id: Option<String>,
 }
 
 /// Persistent UI state for the main 3D/2D Viewport panel.
@@ -589,6 +605,14 @@ pub struct ViewportState {
     pub(crate) pen_draft: Option<PenDraftState>,
     /// Active Quick Shape / Freehand sub-mode when `active_draw_tool == Some(2)`.
     pub quick_shape_kind: QuickShapeKind,
+    /// Point count for Polygon / Star quick shapes (`3..=32`, adjusted via Up/Down while dragging).
+    pub quick_shape_points: usize,
+    /// Corner radius override (source px) for Rounded Rectangle (`None` = auto 15% of min side).
+    pub quick_shape_corner_radius: Option<f64>,
+    /// Anchor point radius in screen pixels for path editing.
+    pub(crate) path_point_size: f32,
+    /// Tangent handle radius in screen pixels for path editing.
+    pub(crate) path_handle_size: f32,
     /// Last observed egui input timestamp in seconds (for frame delta fallback).
     pub(crate) last_frame_time_sec: Option<f64>,
     /// Active 2D snapping guide lines (in sequence coordinates) shown during Body drag.
@@ -637,6 +661,10 @@ impl ViewportState {
             bezier_context_menu_opened_this_frame: false,
             pen_draft: None,
             quick_shape_kind: QuickShapeKind::Freehand,
+            quick_shape_points: 5,
+            quick_shape_corner_radius: None,
+            path_point_size: 4.5,
+            path_handle_size: 3.5,
             last_frame_time_sec: None,
             active_snap_guides: None,
             last_editing_camera_active: None,
@@ -713,21 +741,17 @@ impl ViewportState {
         source: PathContourSource,
         vertex_index: usize,
     ) {
-        let mut vertices = BTreeSet::new();
-        vertices.insert(vertex_index);
+        let mut by_source = BTreeMap::new();
+        by_source.insert(source.clone(), BTreeSet::from([vertex_index]));
         self.selected_path_vertex = Some(SelectedPathVertex {
             clip_id: clip_id.clone(),
-            source: source.clone(),
+            source,
             vertex_index,
         });
-        self.selected_path_vertices = Some(BezierVertexSelection {
-            clip_id,
-            source,
-            vertices,
-        });
+        self.selected_path_vertices = Some(BezierVertexSelection { clip_id, by_source });
     }
 
-    /// Replaces the selected vertex set on `(clip_id, source)`.
+    /// Replaces the selected vertex set with vertices on a single `(clip_id, source)`.
     pub(crate) fn set_path_vertex_selection(
         &mut self,
         clip_id: String,
@@ -739,23 +763,50 @@ impl ViewportState {
             self.clear_path_vertex_selection();
             return;
         }
-        let primary = primary_hint
-            .filter(|i| vertices.contains(i))
-            .or_else(|| vertices.iter().next().copied())
-            .unwrap_or(0);
-        self.selected_path_vertex = Some(SelectedPathVertex {
-            clip_id: clip_id.clone(),
-            source: source.clone(),
-            vertex_index: primary,
-        });
-        self.selected_path_vertices = Some(BezierVertexSelection {
-            clip_id,
-            source,
-            vertices,
-        });
+        let mut by_source = BTreeMap::new();
+        let hint = primary_hint.map(|i| (source.clone(), i));
+        by_source.insert(source, vertices);
+        self.set_multi_path_vertex_selection(clip_id, by_source, hint);
     }
 
-    /// Toggles `vertex_index` in/out of the selection set for `(clip_id, source)`.
+    /// Replaces the selected vertex set across one or more masks / Shape+ paths on `clip_id`.
+    pub(crate) fn set_multi_path_vertex_selection(
+        &mut self,
+        clip_id: String,
+        mut by_source: BTreeMap<PathContourSource, BTreeSet<usize>>,
+        primary_hint: Option<(PathContourSource, usize)>,
+    ) {
+        by_source.retain(|_, set| !set.is_empty());
+        if by_source.is_empty() {
+            self.clear_path_vertex_selection();
+            return;
+        }
+        let (primary_source, primary_index) = primary_hint
+            .filter(|(src, idx)| by_source.get(src).is_some_and(|s| s.contains(idx)))
+            .or_else(|| {
+                by_source
+                    .iter()
+                    .next()
+                    .and_then(|(s, set)| set.iter().next().copied().map(|i| (s.clone(), i)))
+            })
+            .unwrap_or_else(|| {
+                (
+                    PathContourSource::LayerMask {
+                        mask_id: String::new(),
+                    },
+                    0,
+                )
+            });
+        self.selected_path_vertex = Some(SelectedPathVertex {
+            clip_id: clip_id.clone(),
+            source: primary_source,
+            vertex_index: primary_index,
+        });
+        self.selected_path_vertices = Some(BezierVertexSelection { clip_id, by_source });
+    }
+
+    /// Toggles `vertex_index` on `(clip_id, source)` while preserving selections on other
+    /// masks / paths of the same clip (Shift-click across multiple masks).
     /// Returns `true` if the vertex is selected after toggling, `false` if deselected.
     pub(crate) fn toggle_path_vertex_selection(
         &mut self,
@@ -763,20 +814,27 @@ impl ViewportState {
         source: PathContourSource,
         vertex_index: usize,
     ) -> bool {
-        let mut set = self.selected_vertex_indices_for(&clip_id, &source);
-        let now_selected = if set.contains(&vertex_index) {
-            set.remove(&vertex_index);
+        let mut by_source = self.active_bezier_selection_map(&clip_id);
+        let entry = by_source.entry(source.clone()).or_default();
+        let now_selected = if entry.contains(&vertex_index) {
+            entry.remove(&vertex_index);
             false
         } else {
-            set.insert(vertex_index);
+            entry.insert(vertex_index);
             true
         };
+        if entry.is_empty() {
+            by_source.remove(&source);
+        }
         let hint = if now_selected {
-            Some(vertex_index)
+            Some((source, vertex_index))
         } else {
-            set.iter().next_back().copied()
+            by_source
+                .iter()
+                .next_back()
+                .and_then(|(s, set)| set.iter().next_back().copied().map(|i| (s.clone(), i)))
         };
-        self.set_path_vertex_selection(clip_id, source, set, hint);
+        self.set_multi_path_vertex_selection(clip_id, by_source, hint);
         now_selected
     }
 
@@ -792,43 +850,58 @@ impl ViewportState {
         }
         if let Some(multi) = &self.selected_path_vertices
             && multi.clip_id == clip_id
-            && multi.source == *source
-            && !multi.vertices.is_empty()
+            && let Some(set) = multi.by_source.get(source)
+            && !set.is_empty()
         {
-            return multi.vertices.clone();
+            return set.clone();
         }
         if let Some(single) = &self.selected_path_vertex
             && single.clip_id == clip_id
             && single.source == *source
         {
-            let mut set = BTreeSet::new();
-            set.insert(single.vertex_index);
-            return set;
+            return BTreeSet::from([single.vertex_index]);
         }
         BTreeSet::new()
     }
 
-    /// Returns the active `(source, selected_indices)` for `clip_id`, if any vertices are selected.
+    /// Returns all selected `(source -> vertex_indices)` on `clip_id`.
     #[must_use]
-    pub(crate) fn active_bezier_selection(
+    pub(crate) fn active_bezier_selection_map(
         &self,
         clip_id: &str,
-    ) -> Option<(PathContourSource, BTreeSet<usize>)> {
-        self.selected_path_vertex.as_ref()?;
+    ) -> BTreeMap<PathContourSource, BTreeSet<usize>> {
+        if self.selected_path_vertex.is_none() {
+            return BTreeMap::new();
+        }
         if let Some(multi) = &self.selected_path_vertices
             && multi.clip_id == clip_id
-            && !multi.vertices.is_empty()
+            && !multi.by_source.is_empty()
         {
-            return Some((multi.source.clone(), multi.vertices.clone()));
+            return multi
+                .by_source
+                .iter()
+                .filter(|(_, s)| !s.is_empty())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
         }
         if let Some(single) = &self.selected_path_vertex
             && single.clip_id == clip_id
         {
-            let mut set = BTreeSet::new();
-            set.insert(single.vertex_index);
-            return Some((single.source.clone(), set));
+            return BTreeMap::from([(
+                single.source.clone(),
+                BTreeSet::from([single.vertex_index]),
+            )]);
         }
-        None
+        BTreeMap::new()
+    }
+
+    /// Total number of selected vertices across all contours of `clip_id`.
+    #[must_use]
+    pub(crate) fn total_selected_vertices(&self, clip_id: &str) -> usize {
+        self.active_bezier_selection_map(clip_id)
+            .values()
+            .map(BTreeSet::len)
+            .sum()
     }
 
     /// Cancels an active 2D/3D transform, motion-path, or Bezier edit drag and rolls back its undo transaction.
@@ -845,18 +918,25 @@ impl ViewportState {
         self.bezier_context_menu_opened_this_frame = false;
         if let Some(marquee) = self.bezier_marquee.take() {
             if let Some(prev) = marquee.initial_selection {
-                self.set_path_vertex_selection(prev.clip_id, prev.source, prev.vertices, None);
+                self.set_multi_path_vertex_selection(prev.clip_id, prev.by_source, None);
             } else {
                 self.clear_path_vertex_selection();
             }
             return true;
         }
-        if self.pen_draft.is_some() && matches!(self.drag_state, ViewportDragState::None) {
-            self.pen_draft = None;
-            return true;
-        }
         if matches!(self.drag_state, ViewportDragState::None) {
-            return had_menu;
+            if had_menu {
+                return true;
+            }
+            // A Pen draft is finished (not discarded) by the Pen tool's own Escape handler.
+            if self.pen_draft.is_some() {
+                return false;
+            }
+            if self.selected_path_vertex.is_some() || self.selected_path_vertices.is_some() {
+                self.clear_path_vertex_selection();
+                return true;
+            }
+            return false;
         }
         if was_tx && session.history.is_in_transaction() {
             let _ = session.cancel_transaction();

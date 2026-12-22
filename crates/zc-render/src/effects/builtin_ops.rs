@@ -184,6 +184,8 @@ pub struct EffectRegistry {
     pub(crate) custom_pipelines: HashMap<u64, CustomPipelineEntry>,
     pub(crate) custom_tick: u64,
     pub(crate) scratch_pool: EffectScratchPool,
+    /// Set by the render engine so effect uniforms join the frame's shared buffer.
+    pub(crate) batch_ctx: Option<GpuContext>,
 }
 
 impl EffectRegistry {
@@ -325,6 +327,7 @@ impl EffectRegistry {
             custom_pipelines: HashMap::new(),
             custom_tick: 0,
             scratch_pool: EffectScratchPool::new(DEFAULT_EFFECT_SCRATCH_MAX_BYTES),
+            batch_ctx: None,
         }
     }
 
@@ -587,10 +590,10 @@ impl EffectRegistry {
             );
         }
 
-        let uniform_buf = create_uniform_buffer(device, uniforms);
+        let uniform = self.uniform(device, uniforms);
         let bind_group = self.create_bind_group(
             device,
-            &uniform_buf,
+            &uniform,
             targets.input,
             targets.aux.unwrap_or(&self.fallback_view),
             targets.aux2.unwrap_or(&self.fallback_view),
@@ -1991,27 +1994,6 @@ impl EffectRegistry {
         );
         Ok(())
     }
-}
-
-pub(crate) fn create_uniform_buffer(
-    device: &wgpu::Device,
-    uniforms: &EffectUniforms,
-) -> wgpu::Buffer {
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("zc-effect-uniforms"),
-        size: size_of::<EffectUniforms>() as u64,
-        usage: wgpu::BufferUsages::UNIFORM,
-        mapped_at_creation: true,
-    });
-    {
-        let mut mapped = buffer
-            .slice(..)
-            .get_mapped_range_mut()
-            .expect("mapped_at_creation buffer range must be valid");
-        mapped.copy_from_slice(bytemuck::bytes_of(uniforms));
-    }
-    buffer.unmap();
-    buffer
 }
 
 pub(crate) fn upload_rgba8_texture(

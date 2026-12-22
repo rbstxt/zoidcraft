@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use thiserror::Error;
 use zc_geom::{Vec2, Vec3};
 
+use crate::fxhash::{FxBuildHasher, FxHashMap};
 use crate::mesh::{MeshData, Vertex3D};
 
 /// Errors returned while parsing a Wavefront `.obj` mesh.
@@ -67,16 +68,20 @@ fn parse_i64_token(token: &str, line: usize) -> Result<i64, ObjLoadError> {
     })
 }
 
-fn collect_logical_lines(source: &str) -> Vec<(usize, String)> {
+fn for_each_logical_line<E>(
+    source: &str,
+    mut on_line: impl FnMut(usize, &str) -> Result<(), E>,
+) -> Result<(), E> {
     let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
-    let mut logical_lines = Vec::new();
     let mut acc = String::new();
     let mut start_line = 0_usize;
 
     for (zero_line, raw_line) in source.lines().enumerate() {
         let line_no = zero_line + 1;
-        let without_comment = raw_line.split('#').next().unwrap_or("");
-        let has_comment = raw_line.contains('#');
+        let (without_comment, has_comment) = match raw_line.split_once('#') {
+            Some((prefix, _)) => (prefix, true),
+            None => (raw_line, false),
+        };
         let trimmed_end = without_comment.trim_end_matches([' ', '\t']);
 
         if !has_comment && let Some(continued) = trimmed_end.strip_suffix('\\') {
@@ -91,13 +96,13 @@ fn collect_logical_lines(source: &str) -> Vec<(usize, String)> {
         if acc.is_empty() {
             let trimmed = without_comment.trim();
             if !trimmed.is_empty() {
-                logical_lines.push((line_no, trimmed.to_owned()));
+                on_line(line_no, trimmed)?;
             }
         } else {
             acc.push_str(without_comment);
             let trimmed = acc.trim();
             if !trimmed.is_empty() {
-                logical_lines.push((start_line, trimmed.to_owned()));
+                on_line(start_line, trimmed)?;
             }
             acc.clear();
         }
@@ -106,11 +111,11 @@ fn collect_logical_lines(source: &str) -> Vec<(usize, String)> {
     if !acc.is_empty() {
         let trimmed = acc.trim();
         if !trimmed.is_empty() {
-            logical_lines.push((start_line, trimmed.to_owned()));
+            on_line(start_line, trimmed)?;
         }
     }
 
-    logical_lines
+    Ok(())
 }
 
 fn cross_2d(a: Vec2, b: Vec2, c: Vec2) -> f32 {
@@ -124,13 +129,18 @@ fn point_in_tri_2d(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     c1 >= -1e-6 && c2 >= -1e-6 && c3 >= -1e-6
 }
 
-fn ear_clip_2d(poly: &[Vec2]) -> Vec<[usize; 3]> {
+fn ear_clip_2d_into(
+    poly: &[Vec2],
+    face_verts: &[u32],
+    active: &mut Vec<usize>,
+    indices: &mut Vec<u32>,
+) {
     let n = poly.len();
     if n < 3 {
-        return Vec::new();
+        return;
     }
-    let mut active: Vec<usize> = (0..n).collect();
-    let mut tris = Vec::with_capacity(n - 2);
+    active.clear();
+    active.extend(0..n);
     let mut guard = n * n;
 
     while active.len() > 3 && guard > 0 {
@@ -152,7 +162,7 @@ fn ear_clip_2d(poly: &[Vec2]) -> Vec<[usize; 3]> {
                 }
 
                 let mut contains_other = false;
-                for &idx in &active {
+                for &idx in active.iter() {
                     if idx == prev || idx == curr || idx == next {
                         continue;
                     }
@@ -169,7 +179,11 @@ fn ear_clip_2d(poly: &[Vec2]) -> Vec<[usize; 3]> {
                     }
                 }
                 if !contains_other {
-                    tris.push([prev, curr, next]);
+                    indices.extend_from_slice(&[
+                        face_verts[prev],
+                        face_verts[curr],
+                        face_verts[next],
+                    ]);
                     active.remove(k);
                     clipped = true;
                     break;
@@ -181,21 +195,30 @@ fn ear_clip_2d(poly: &[Vec2]) -> Vec<[usize; 3]> {
         }
 
         if !clipped {
-            let root = active[0];
+            let root = face_verts[active[0]];
             for pair in active[1..].windows(2) {
-                tris.push([root, pair[0], pair[1]]);
+                indices.extend_from_slice(&[root, face_verts[pair[0]], face_verts[pair[1]]]);
             }
-            return tris;
+            return;
         }
     }
 
     if active.len() == 3 {
-        tris.push([active[0], active[1], active[2]]);
+        indices.extend_from_slice(&[
+            face_verts[active[0]],
+            face_verts[active[1]],
+            face_verts[active[2]],
+        ]);
     }
-    tris
 }
 
-fn triangulate_face(face_verts: &[u32], vertices: &[Vertex3D], indices: &mut Vec<u32>) {
+fn triangulate_face(
+    face_verts: &[u32],
+    vertices: &[Vertex3D],
+    projected: &mut Vec<Vec2>,
+    active: &mut Vec<usize>,
+    indices: &mut Vec<u32>,
+) {
     if face_verts.len() == 3 {
         indices.extend_from_slice(&[face_verts[0], face_verts[1], face_verts[2]]);
         return;
@@ -229,17 +252,13 @@ fn triangulate_face(face_verts: &[u32], vertices: &[Vertex3D], indices: &mut Vec
     let tangent_v = face_n.cross(tangent_u).normalize_or_zero();
     let origin = Vec3::from_array(vertices[face_verts[0] as usize].position);
 
-    let projected: Vec<Vec2> = face_verts
-        .iter()
-        .map(|&vi| {
-            let d = Vec3::from_array(vertices[vi as usize].position) - origin;
-            Vec2::new(d.dot(tangent_u), d.dot(tangent_v))
-        })
-        .collect();
+    projected.clear();
+    projected.extend(face_verts.iter().map(|&vi| {
+        let d = Vec3::from_array(vertices[vi as usize].position) - origin;
+        Vec2::new(d.dot(tangent_u), d.dot(tangent_v))
+    }));
 
-    for [i0, i1, i2] in ear_clip_2d(&projected) {
-        indices.extend_from_slice(&[face_verts[i0], face_verts[i1], face_verts[i2]]);
-    }
+    ear_clip_2d_into(projected, face_verts, active, indices);
 }
 
 /// Parses a Wavefront `.mtl` material library into a map of material name -> linear RGBA `[r, g, b, a]`.
@@ -250,10 +269,10 @@ fn parse_mtl_colors(source: &str) -> HashMap<String, [f32; 4]> {
     let mut materials: HashMap<String, [f32; 4]> = HashMap::new();
     let mut current: Option<String> = None;
 
-    for (_line_no, line) in collect_logical_lines(source) {
+    let _ = for_each_logical_line::<()>(source, |_line_no, line| {
         let mut parts = line.split_whitespace();
         let Some(keyword) = parts.next() else {
-            continue;
+            return Ok(());
         };
         match keyword {
             "newmtl" => {
@@ -316,7 +335,8 @@ fn parse_mtl_colors(source: &str) -> HashMap<String, [f32; 4]> {
             }
             _ => {}
         }
-    }
+        Ok(())
+    });
 
     materials
 }
@@ -363,7 +383,8 @@ pub fn parse_obj_with_mtl(
     let mut slot_colors: HashMap<u32, [f32; 4]> = HashMap::new();
     let mut used_mtl_color = false;
 
-    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let est_verts = (source.len() / 64).min(262_144);
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(est_verts);
     let mut texcoords: Vec<[f32; 2]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
 
@@ -379,16 +400,20 @@ pub fn parse_obj_with_mtl(
     let mut next_named_smoothing: u32 = 0x8000_0000;
     let mut face_counter: u32 = 0;
 
-    let mut vertices: Vec<Vertex3D> = Vec::new();
-    let mut missing_normal: Vec<bool> = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
-    let mut dedup: HashMap<VertexKey, u32> = HashMap::new();
+    let mut vertices: Vec<Vertex3D> = Vec::with_capacity(est_verts);
+    let mut missing_normal: Vec<bool> = Vec::with_capacity(est_verts);
+    let mut indices: Vec<u32> = Vec::with_capacity(est_verts * 3);
+    let mut dedup: FxHashMap<VertexKey, u32> =
+        FxHashMap::with_capacity_and_hasher(est_verts, FxBuildHasher);
     let mut missing_any_normal = false;
+    let mut face_verts: Vec<u32> = Vec::with_capacity(8);
+    let mut projected: Vec<Vec2> = Vec::with_capacity(8);
+    let mut active: Vec<usize> = Vec::with_capacity(8);
 
-    for (line_no, line) in collect_logical_lines(source) {
+    for_each_logical_line(source, |line_no, line| {
         let mut parts = line.split_whitespace();
         let Some(keyword) = parts.next() else {
-            continue;
+            return Ok(());
         };
 
         match keyword {
@@ -464,9 +489,14 @@ pub fn parse_obj_with_mtl(
                 let name = line.strip_prefix(keyword).unwrap_or("").trim();
                 if !name.is_empty() {
                     has_seen_usemtl = true;
-                    let offset = u32::from(has_unassigned_faces);
-                    let next_id = offset + material_map.len() as u32;
-                    current_slot = *material_map.entry(name.to_owned()).or_insert(next_id);
+                    current_slot = if let Some(&slot) = material_map.get(name) {
+                        slot
+                    } else {
+                        let offset = u32::from(has_unassigned_faces);
+                        let next_id = offset + material_map.len() as u32;
+                        material_map.insert(name.to_owned(), next_id);
+                        next_id
+                    };
                     if let Some(&rgba) = mtl_colors.get(name) {
                         slot_colors.insert(current_slot, rgba);
                         used_mtl_color = true;
@@ -479,13 +509,13 @@ pub fn parse_obj_with_mtl(
                     current_smoothing = 0;
                 } else if let Ok(group_id) = raw.parse::<u32>() {
                     current_smoothing = group_id;
+                } else if let Some(&id) = named_smoothing.get(raw) {
+                    current_smoothing = id;
                 } else {
-                    current_smoothing =
-                        *named_smoothing.entry(raw.to_owned()).or_insert_with(|| {
-                            let id = next_named_smoothing;
-                            next_named_smoothing = next_named_smoothing.saturating_add(1);
-                            id
-                        });
+                    let id = next_named_smoothing;
+                    next_named_smoothing = next_named_smoothing.saturating_add(1);
+                    named_smoothing.insert(raw.to_owned(), id);
+                    current_smoothing = id;
                 }
             }
             "f" => {
@@ -494,7 +524,7 @@ pub fn parse_obj_with_mtl(
                 }
                 let face_id = face_counter;
                 face_counter = face_counter.wrapping_add(1);
-                let mut face_verts: Vec<u32> = Vec::new();
+                face_verts.clear();
                 for token in parts {
                     let mut comps = token.split('/');
                     let v_str = comps.next().unwrap_or("");
@@ -563,13 +593,20 @@ pub fn parse_obj_with_mtl(
                     });
                 }
 
-                triangulate_face(&face_verts, &vertices, &mut indices);
+                triangulate_face(
+                    &face_verts,
+                    &vertices,
+                    &mut projected,
+                    &mut active,
+                    &mut indices,
+                );
             }
             _ => {
                 // Ignore unsupported/metadata statements (o, g, mtllib, vp, l, etc.)
             }
         }
-    }
+        Ok(())
+    })?;
 
     if vertices.is_empty() || indices.is_empty() {
         return Err(ObjLoadError::EmptyMesh);
@@ -679,5 +716,28 @@ d 0.5
         // Without MTL, colors stay empty for backward compatibility.
         let plain = load_obj_with_mtl(obj, None).expect("plain OBJ should parse");
         assert!(plain.colors.is_empty());
+    }
+
+    #[test]
+    fn streaming_obj_parser_handles_line_continuation_concave_ngon_and_smoothing() {
+        let obj = "\
+# Concave L-shape n-gon with backslash continuation and flat smoothing
+v 0 0 0
+v 2 0 0
+v 2 1 0
+v 1 1 0
+v 1 2 0
+v 0 2 0
+s off
+f 1 2 \\
+  3 4 \\
+  5 6
+";
+        let mesh = parse_obj(obj).expect("continued concave n-gon should parse");
+        assert_eq!(mesh.triangle_count(), 4);
+        assert_eq!(mesh.vertices.len(), 6);
+        for v in &mesh.vertices {
+            assert!((v.normal[2] - 1.0).abs() < 1e-5);
+        }
     }
 }

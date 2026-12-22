@@ -10,23 +10,40 @@ use zc_project::Uuid;
 use crate::{
     ClipSnapshot, Session, SessionClip, SessionDocument, SessionError, SessionKeyframe,
     SessionObject3D, SessionProperty, SessionTrack, SessionValueKind, TrackKind,
-    eval_session_property_at, parse_uuid_or_new, prop_f64_static, prop_str_static,
-    regenerate_cloned_layer_ids,
+    eval_session_property_at, parse_uuid_or_new, prop_str_static, regenerate_cloned_layer_ids,
 };
+
+use crate::pz_clipboard::{find_object3d_in_clip, find_video_clip_ref};
 
 use freeze_expr::{
     FreezeExprState, FreezeTimeExprContext, offset_property_track_expressions_time_origin,
     reverse_session_keyframes,
 };
-pub(crate) use helpers::{
-    clone_layer_masks_shifted, scale_property_track_keyframes, shift_property_track_keyframes,
-};
+pub(crate) use helpers::shift_property_track_keyframes;
 use helpers::{
     collect_sequence_asset_refs, find_video_clip_layer_id_checked, find_video_clip_mut_checked,
-    proportional_char_advance_ratio, refresh_sequence_controls_in_document,
-    regenerate_sequence_uuids, sequence_references_composition, sync_marker_colors_vec,
-    write_marker_colors_vec,
+    refresh_sequence_controls_in_document, regenerate_sequence_uuids,
+    sequence_references_composition, sync_marker_colors_vec, write_marker_colors_vec,
 };
+
+fn validate_layer_mask_ranges(mask: &zc_project::LayerMask) -> Result<(), SessionError> {
+    if !mask.feather.is_finite() || !(0.0..=500.0).contains(&mask.feather) {
+        return Err(SessionError::InvalidArgument(
+            "mask feather must be between 0 and 500 px".to_owned(),
+        ));
+    }
+    if !mask.expansion.is_finite() || !(-128.0..=128.0).contains(&mask.expansion) {
+        return Err(SessionError::InvalidArgument(
+            "mask expansion must be between -128 and 128 px".to_owned(),
+        ));
+    }
+    if !mask.opacity.is_finite() || !(0.0..=1.0).contains(&mask.opacity) {
+        return Err(SessionError::InvalidArgument(
+            "mask opacity must be between 0 and 1".to_owned(),
+        ));
+    }
+    Ok(())
+}
 
 impl Session {
     /// Captures serializable [`ClipSnapshot`] copies of the specified clips from the active
@@ -139,12 +156,19 @@ impl Session {
         if mask.id.trim().is_empty() || existing_ids.contains(&mask.id) {
             mask.id = format!("mask-{}", self.alloc_uuid_id());
         }
+        validate_layer_mask_ranges(&mask)?;
         let mask_id = mask.id.clone();
         let entry = self
             .active_sequence_mut()
             .layer_masks
             .entry(layer_id)
             .or_default();
+        if entry.len() >= crate::path_model::MAX_LAYER_MASKS {
+            return Err(SessionError::InvalidOperation(format!(
+                "a layer holds up to {} masks",
+                crate::path_model::MAX_LAYER_MASKS
+            )));
+        }
         entry.push(mask);
         let count = entry.len();
         self.playback.bump_epoch();
@@ -174,6 +198,17 @@ impl Session {
         let pos = masks.iter().position(|m| m.id == mask_id).ok_or_else(|| {
             SessionError::NotFound(format!("mask '{mask_id}' on clip '{clip_id}'"))
         })?;
+        validate_layer_mask_ranges(&mask)?;
+        if masks[pos].locked {
+            let mut unlock_only = mask.clone();
+            unlock_only.locked = true;
+            if unlock_only != masks[pos] {
+                return Err(SessionError::InvalidOperation(format!(
+                    "mask '{}' is locked",
+                    masks[pos].name
+                )));
+            }
+        }
         if mask.id.trim().is_empty() {
             mask.id = mask_id.clone();
         }
@@ -200,6 +235,12 @@ impl Session {
         let pos = masks.iter().position(|m| m.id == mask_id).ok_or_else(|| {
             SessionError::NotFound(format!("mask '{mask_id}' on clip '{clip_id}'"))
         })?;
+        if masks[pos].locked {
+            return Err(SessionError::InvalidOperation(format!(
+                "mask '{}' is locked",
+                masks[pos].name
+            )));
+        }
         masks.remove(pos);
         let remaining = masks.len();
         if remaining == 0 {
@@ -784,6 +825,11 @@ impl Session {
         self.document.recompute_sequence_length_if_extended();
         self.active_sequence_mut().length_frames = self.document.sequence_length;
         self.selection.clear_all();
+        let _ = self.selection.select_clip(
+            precomp_clip_id.to_string(),
+            Some("zoidium:precomp-plus/precomp"),
+            false,
+        );
         self.playback.bump_epoch();
         self.doc_already_synced_with_project = true;
 
@@ -975,87 +1021,42 @@ impl Session {
             (obj.clone(), pos)
         };
 
-        let text = prop_str_static(&orig_obj.properties, "text").unwrap_or_default();
-        let height = prop_f64_static(&orig_obj.properties, "height")
-            .unwrap_or(20.0)
-            .max(0.05);
-        let spacing = prop_f64_static(&orig_obj.properties, "spacing").unwrap_or(0.0);
-        let line_height = prop_f64_static(&orig_obj.properties, "lineHeight")
-            .unwrap_or(1.2)
-            .max(0.1);
-        let position_mode = prop_f64_static(&orig_obj.properties, "positionMode")
-            .map_or(0_i64, |v| v.round() as i64);
-        let font_lower = prop_str_static(&orig_obj.properties, "font")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let is_monospace = font_lower.contains("mono")
-            || font_lower.contains("source-code-pro")
-            || font_lower.contains("source code pro");
-
-        // Compute per-line proportional character advance positions, preserving `\n` line breaks.
-        let lines: Vec<&str> = text
-            .split('\n')
-            .map(|line| line.strip_suffix('\r').unwrap_or(line))
-            .collect();
-        let line_count = lines.len();
-        let line_step = height * line_height;
-        let vertical_base = match position_mode {
-            3 => 0.0,                                                     // Top
-            4 => (line_count.saturating_sub(1) as f64) * line_step,       // Bottom
-            _ => (line_count.saturating_sub(1) as f64) * 0.5 * line_step, // Center & others
-        };
-
-        let mut placed_chars: Vec<(char, f64, f64)> = Vec::new();
-        for (line_idx, line) in lines.iter().enumerate() {
-            let line_chars: Vec<char> = line.chars().collect();
-            let mut line_placed: Vec<(char, f64)> = Vec::new();
-            let mut cursor = 0.0_f64;
-            for (i, &ch) in line_chars.iter().enumerate() {
-                let adv = proportional_char_advance_ratio(ch, is_monospace) * height;
-                if !ch.is_whitespace() {
-                    line_placed.push((ch, cursor + adv * 0.5));
-                }
-                cursor += adv;
-                if i + 1 < line_chars.len() {
-                    cursor += spacing;
-                }
-            }
-            let line_width = cursor;
-            let align_offset = match position_mode {
-                1 => 0.0,               // Left
-                2 => -line_width,       // Right
-                _ => -line_width * 0.5, // Center (and Top/Bottom/Front/Back)
-            };
-            let line_y = vertical_base - (line_idx as f64) * line_step;
-            for (ch, center_x) in line_placed {
-                placed_chars.push((ch, center_x + align_offset, line_y));
-            }
-        }
+        // Letters go where the renderer draws them, so the layout comes from the same font code.
+        let seq = self.active_sequence();
+        let placed_chars = find_video_clip_ref(seq, clip_id)
+            .and_then(|vc| find_object3d_in_clip(seq, vc, object_id))
+            .cloned()
+            .map(|obj| zc_render::text3d_letter_positions(&self.project, &obj))
+            .unwrap_or_default();
         if placed_chars.is_empty() {
             return Err(SessionError::InvalidOperation(
                 "cannot split Text3D with no non-whitespace characters".to_owned(),
             ));
         }
 
+        let static_vec3 =
+            |v: [f64; 3]| SessionProperty::static_value_with_kind(json!(v), SessionValueKind::Vec3);
+        // The group takes over the transform, its animation and the constraints.
         let group_id = self.alloc_uuid_id();
-        let mut group_props = BTreeMap::new();
-        for key in ["enabled", "position", "rotation", "scale", "eulerOrder"] {
-            if let Some(p) = orig_obj.properties.get(key) {
-                group_props.insert(key.to_owned(), p.clone());
-            }
-        }
+        let mut group_props: BTreeMap<String, SessionProperty> = orig_obj
+            .properties
+            .iter()
+            .filter(|(k, _)| {
+                matches!(
+                    k.as_str(),
+                    "enabled" | "position" | "rotation" | "scale" | "eulerOrder"
+                ) || k.starts_with("constraint.")
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         group_props
             .entry("enabled".to_owned())
             .or_insert_with(|| SessionProperty::static_value(json!(1)));
-        group_props
-            .entry("position".to_owned())
-            .or_insert_with(|| SessionProperty::static_value(json!([0.0, 0.0, 0.0])));
-        group_props
-            .entry("rotation".to_owned())
-            .or_insert_with(|| SessionProperty::static_value(json!([0.0, 0.0, 0.0])));
-        group_props
-            .entry("scale".to_owned())
-            .or_insert_with(|| SessionProperty::static_value(json!([1.0, 1.0, 1.0])));
+        for (key, value) in [("position", 0.0), ("rotation", 0.0), ("scale", 1.0)] {
+            group_props
+                .entry(key.to_owned())
+                .or_insert_with(|| static_vec3([value; 3]));
+        }
 
         let group_obj = SessionObject3D {
             id: group_id.clone(),
@@ -1066,12 +1067,26 @@ impl Session {
             properties: group_props,
         };
 
+        let mut letter_props = orig_obj.properties.clone();
+        for (key, value) in &mut letter_props {
+            // Letters copy the original object, so its constraints are switched off, not removed.
+            if key.starts_with("constraint.") && key.ends_with(".enabled") {
+                *value = SessionProperty::static_value(json!(0));
+            }
+        }
+        letter_props.insert(
+            "enabled".to_owned(),
+            SessionProperty::static_value_with_kind(json!(1), SessionValueKind::Option),
+        );
+        letter_props.insert("rotation".to_owned(), static_vec3([0.0; 3]));
+        letter_props.insert("scale".to_owned(), static_vec3([1.0; 3]));
+
         let mut letter_objs = Vec::with_capacity(placed_chars.len());
         let mut letter_ids = Vec::with_capacity(placed_chars.len());
-        for (ch, pos_x, pos_y) in placed_chars {
+        for (ch, at) in placed_chars {
             let letter_id = self.alloc_uuid_id();
             letter_ids.push(letter_id.clone());
-            let mut lprops = orig_obj.properties.clone();
+            let mut lprops = letter_props.clone();
             lprops.insert(
                 "text".to_owned(),
                 SessionProperty::static_value_with_kind(
@@ -1079,37 +1094,14 @@ impl Session {
                     SessionValueKind::Text,
                 ),
             );
-            lprops.insert(
-                "position".to_owned(),
-                SessionProperty::static_value_with_kind(
-                    json!([pos_x, pos_y, 0.0]),
-                    SessionValueKind::Vec3,
-                ),
-            );
-            lprops.insert(
-                "rotation".to_owned(),
-                SessionProperty::static_value_with_kind(
-                    json!([0.0, 0.0, 0.0]),
-                    SessionValueKind::Vec3,
-                ),
-            );
-            lprops.insert(
-                "scale".to_owned(),
-                SessionProperty::static_value_with_kind(
-                    json!([1.0, 1.0, 1.0]),
-                    SessionValueKind::Vec3,
-                ),
-            );
-            lprops.insert(
-                "positionMode".to_owned(),
-                SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
-            );
+            lprops.insert("position".to_owned(), static_vec3(at));
             letter_objs.push(SessionObject3D {
                 id: letter_id,
                 parent_id: Some(group_id.clone()),
                 kind: "text_3d".to_owned(),
                 name: ch.to_string(),
-                source_id: None,
+                // Carries over what the session does not list, such as materials.
+                source_id: Some(oid_str.clone()),
                 properties: lprops,
             });
         }
@@ -1120,6 +1112,23 @@ impl Session {
             .ok_or_else(|| SessionError::NotFound(format!("clip '{clip_id}'")))?;
         let clip = &mut track.clips[clip_idx];
         clip.objects_3d.remove(orig_pos_idx);
+        // Whatever hung off or aimed at the text now uses the group.
+        for obj in &mut clip.objects_3d {
+            if obj.parent_id.as_deref() == Some(oid_str.as_str()) {
+                obj.parent_id = Some(group_id.clone());
+            }
+            for key in ["constraint.trackTo.targetId", "constraint.follow.targetId"] {
+                if prop_str_static(&obj.properties, key).as_deref() == Some(oid_str.as_str()) {
+                    obj.properties.insert(
+                        key.to_owned(),
+                        SessionProperty::static_value_with_kind(
+                            json!(group_id),
+                            SessionValueKind::Text,
+                        ),
+                    );
+                }
+            }
+        }
         clip.objects_3d.insert(orig_pos_idx, group_obj);
         for (offset, lo) in letter_objs.into_iter().enumerate() {
             clip.objects_3d.insert(orig_pos_idx + 1 + offset, lo);
@@ -1215,6 +1224,21 @@ impl Session {
         }))
     }
 
+    fn normalize_dropdown_items(items: Option<Vec<String>>) -> Vec<String> {
+        let mut labels = items
+            .unwrap_or_else(zc_project::default_dropdown_items)
+            .into_iter()
+            .map(|item| item.trim().replace(';', ","))
+            .filter(|item| !item.is_empty())
+            .collect::<Vec<_>>();
+        labels.truncate(64);
+        if labels.is_empty() {
+            labels = zc_project::default_dropdown_items();
+        }
+        labels
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn exec_add_sequence_control(
         &mut self,
         name: String,
@@ -1223,6 +1247,7 @@ impl Session {
         min: Option<f64>,
         max: Option<f64>,
         step: Option<f64>,
+        items: Option<Vec<String>>,
     ) -> Result<Value, SessionError> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -1246,6 +1271,13 @@ impl Session {
         if let Some(v) = step.filter(|x| x.is_finite()) {
             preserved.insert("step".to_owned(), json!(v));
         }
+        if kind == zc_project::SequenceControlKind::Dropdown {
+            let labels = Self::normalize_dropdown_items(items);
+            preserved.insert(
+                "items".to_owned(),
+                json!(zc_project::dropdown_items_metadata(&labels)),
+            );
+        }
         self.active_sequence_mut()
             .controls
             .push(zc_project::SequenceControl {
@@ -1265,6 +1297,7 @@ impl Session {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn exec_update_sequence_control(
         &mut self,
         control_id: String,
@@ -1273,6 +1306,7 @@ impl Session {
         min: Option<f64>,
         max: Option<f64>,
         step: Option<f64>,
+        items: Option<Vec<String>>,
     ) -> Result<Value, SessionError> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -1314,6 +1348,15 @@ impl Session {
             None => {
                 ctl.preserved.remove("step");
             }
+        }
+        if ctl.kind == zc_project::SequenceControlKind::Dropdown
+            && let Some(raw_items) = items
+        {
+            let labels = Self::normalize_dropdown_items(Some(raw_items));
+            ctl.preserved.insert(
+                "items".to_owned(),
+                json!(zc_project::dropdown_items_metadata(&labels)),
+            );
         }
         refresh_sequence_controls_in_document(self);
         self.playback.bump_epoch();

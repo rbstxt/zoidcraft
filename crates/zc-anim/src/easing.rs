@@ -425,14 +425,24 @@ pub fn eval_easing(kind: EasingKind, t: f64) -> f64 {
                 -0.5 * (d2 * d2 - 2.0)
             }
         }
-        EasingKind::QuintIn => u.powi(5),
-        EasingKind::QuintOut => (u - 1.0).powi(5) + 1.0,
+        EasingKind::QuintIn => {
+            let u2 = u * u;
+            u2 * u2 * u
+        }
+        EasingKind::QuintOut => {
+            let d = u - 1.0;
+            let d2 = d * d;
+            d2 * d2 * d + 1.0
+        }
         EasingKind::QuintInOut => {
             let w = 2.0 * u;
             if w < 1.0 {
-                0.5 * w.powi(5)
+                let w2 = w * w;
+                0.5 * w2 * w2 * w
             } else {
-                0.5 * ((w - 2.0).powi(5) + 2.0)
+                let d = w - 2.0;
+                let d2 = d * d;
+                0.5 * (d2 * d2 * d + 2.0)
             }
         }
         EasingKind::SineIn => 1.0 - (u * FRAC_PI_2).cos(),
@@ -442,14 +452,14 @@ pub fn eval_easing(kind: EasingKind, t: f64) -> f64 {
             if u <= 0.0 {
                 0.0
             } else {
-                1024.0_f64.powf(u - 1.0)
+                (10.0 * (u - 1.0)).exp2()
             }
         }
         EasingKind::ExpoOut => {
             if u >= 1.0 {
                 1.0
             } else {
-                1.0 - 2.0_f64.powf(-10.0 * u)
+                1.0 - (-10.0 * u).exp2()
             }
         }
         EasingKind::ExpoInOut => {
@@ -460,9 +470,9 @@ pub fn eval_easing(kind: EasingKind, t: f64) -> f64 {
             } else {
                 let w = 2.0 * u;
                 if w < 1.0 {
-                    0.5 * 1024.0_f64.powf(w - 1.0)
+                    0.5 * (10.0 * (w - 1.0)).exp2()
                 } else {
-                    0.5 * (2.0 - 2.0_f64.powf(-10.0 * (w - 1.0)))
+                    0.5 * (2.0 - (-10.0 * (w - 1.0)).exp2())
                 }
             }
         }
@@ -481,24 +491,27 @@ pub fn eval_easing(kind: EasingKind, t: f64) -> f64 {
             }
         }
         EasingKind::ElasticIn => {
+            const OMEGA: f64 = TAU / 0.4;
             if u <= 0.0 {
                 0.0
             } else if u >= 1.0 {
                 1.0
             } else {
-                -2.0_f64.powf(10.0 * (u - 1.0)) * ((u - 1.1) * TAU / 0.4).sin()
+                -(10.0 * (u - 1.0)).exp2() * ((u - 1.1) * OMEGA).sin()
             }
         }
         EasingKind::ElasticOut => {
+            const OMEGA: f64 = TAU / 0.4;
             if u <= 0.0 {
                 0.0
             } else if u >= 1.0 {
                 1.0
             } else {
-                2.0_f64.powf(-10.0 * u) * ((u - 0.1) * TAU / 0.4).sin() + 1.0
+                (-10.0 * u).exp2() * ((u - 0.1) * OMEGA).sin() + 1.0
             }
         }
         EasingKind::ElasticInOut => {
+            const OMEGA: f64 = TAU / 0.4;
             if u <= 0.0 {
                 0.0
             } else if u >= 1.0 {
@@ -506,9 +519,9 @@ pub fn eval_easing(kind: EasingKind, t: f64) -> f64 {
             } else {
                 let w = 2.0 * u;
                 if w < 1.0 {
-                    -0.5 * 2.0_f64.powf(10.0 * (w - 1.0)) * ((w - 1.1) * TAU / 0.4).sin()
+                    -0.5 * (10.0 * (w - 1.0)).exp2() * ((w - 1.1) * OMEGA).sin()
                 } else {
-                    0.5 * 2.0_f64.powf(-10.0 * (w - 1.0)) * ((w - 1.1) * TAU / 0.4).sin() + 1.0
+                    0.5 * (-10.0 * (w - 1.0)).exp2() * ((w - 1.1) * OMEGA).sin() + 1.0
                 }
             }
         }
@@ -593,17 +606,20 @@ pub fn solve_bezier_param(x1: f64, x2: f64, t: f64) -> f64 {
     let bx = 3.0 * (x2 - x1) - cx;
     let ax = 1.0 - cx - bx;
 
-    let sample_x = |u: f64| ((ax * u + bx) * u + cx) * u;
-    let sample_dx = |u: f64| (3.0 * ax * u + 2.0 * bx) * u + cx;
-
     const EPS: f64 = 1e-12;
+    if ax.abs() <= EPS && bx.abs() <= EPS {
+        return t;
+    }
+
+    let a3 = 3.0 * ax;
+    let b2 = 2.0 * bx;
     let mut lo = 0.0;
     let mut hi = 1.0;
     let mut u = t;
 
-    // Safeguarded Newton-Raphson phase.
-    for _ in 0..10 {
-        let err = sample_x(u) - t;
+    // Safeguarded Halley's method (cubic convergence) with bisection bracket.
+    for _ in 0..8 {
+        let err = ((ax * u + bx) * u + cx) * u - t;
         if err.abs() <= EPS {
             return u;
         }
@@ -612,22 +628,27 @@ pub fn solve_bezier_param(x1: f64, x2: f64, t: f64) -> f64 {
         } else {
             hi = u;
         }
-        let slope = sample_dx(u);
-        if slope.abs() > 1e-9 {
-            let next = u - err / slope;
-            if next > lo && next < hi {
-                u = next;
-            } else {
-                u = 0.5 * (lo + hi);
-            }
+        let a3u = a3 * u;
+        let dx = (a3u + b2) * u + cx;
+        let ddx = 2.0 * a3u + b2;
+        let denom = dx * dx - 0.5 * err * ddx;
+        let next = if denom.abs() > 1e-18 {
+            u - (err * dx) / denom
+        } else if dx.abs() > 1e-9 {
+            u - err / dx
         } else {
-            u = 0.5 * (lo + hi);
-        }
+            0.5 * (lo + hi)
+        };
+        u = if next > lo && next < hi {
+            next
+        } else {
+            0.5 * (lo + hi)
+        };
     }
 
     // Bisection fallback guarantees convergence even at zero-derivative inflection points.
     for _ in 0..64 {
-        let err = sample_x(u) - t;
+        let err = ((ax * u + bx) * u + cx) * u - t;
         if err.abs() <= EPS || (hi - lo) <= EPS {
             break;
         }
@@ -1722,6 +1743,55 @@ mod tests {
                 approx_eq(v_old, v_new, 1e-6),
                 "normalized value at u={u} drifted: old={v_old} new={v_new}"
             );
+        }
+    }
+
+    #[test]
+    fn bezier_halley_solver_and_exp2_easings_match_exact_equations() {
+        let curves = [
+            (0.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (1.0, 0.0),
+            (1.0 / 3.0, 2.0 / 3.0),
+            (0.42, 0.58),
+            (0.95, 0.05),
+            (0.02, 0.1),
+        ];
+        for (x1, x2) in curves {
+            let cx = 3.0 * x1;
+            let bx = 3.0 * (x2 - x1) - cx;
+            let ax = 1.0 - cx - bx;
+            for step in 0..=100 {
+                let t = step as f64 / 100.0;
+                let u = solve_bezier_param(x1, x2, t);
+                assert!((0.0..=1.0).contains(&u), "u out of [0,1]: {u}");
+                let x_u = ((ax * u + bx) * u + cx) * u;
+                assert!(
+                    (x_u - t).abs() <= 1e-11,
+                    "bezier x(u) mismatch for ({x1}, {x2}) at t={t}: x({u})={x_u}"
+                );
+            }
+        }
+
+        // Verify exp2-based Expo/Elastic easings match powf reference within 1e-12.
+        for step in 1..100 {
+            let u = step as f64 / 100.0;
+            assert!(approx_eq(
+                eval_easing(EasingKind::ExpoIn, u),
+                1024.0_f64.powf(u - 1.0),
+                1e-12
+            ));
+            assert!(approx_eq(
+                eval_easing(EasingKind::ExpoOut, u),
+                1.0 - 2.0_f64.powf(-10.0 * u),
+                1e-12
+            ));
+            assert!(approx_eq(
+                eval_easing(EasingKind::ElasticIn, u),
+                -2.0_f64.powf(10.0 * (u - 1.0)) * ((u - 1.1) * TAU / 0.4).sin(),
+                1e-12
+            ));
         }
     }
 }

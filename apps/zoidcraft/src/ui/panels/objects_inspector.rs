@@ -1,15 +1,16 @@
 use super::effects_inspector::summarize_complex_json_value;
+use super::expresstext_inspector::is_expresstext_property;
 use super::objects_extended::show_extended_3d_object_props;
 use super::objects_materials::show_material_slot_inspector;
 use super::objects_particles::show_particles_3d_inspector;
 use super::objects_tab::is_container_object;
 use super::property_rows::{
     apply_scrub_to_session, eval_prop_f64, eval_prop_str, eval_prop_u32, eval_prop_vec3,
-    lookup_session_prop_ref, open_expression_window, panel_property_row, show_session_color_prop,
-    show_session_color_rgba_prop, show_session_number_prop, show_session_option_prop,
-    show_session_option_prop_ex, show_session_text_prop, show_session_text_prop_ex,
-    show_session_vec2_prop, show_session_vec3_prop, show_session_vec4_prop,
-    show_session_vec4_prop_ex,
+    find_object_cached, lookup_session_prop_ref, open_expression_window, panel_property_row,
+    show_session_color_prop, show_session_color_rgba_prop, show_session_number_prop,
+    show_session_option_prop, show_session_option_prop_ex, show_session_text_prop,
+    show_session_text_prop_ex, show_session_vec2_prop, show_session_vec3_prop,
+    show_session_vec4_prop, show_session_vec4_prop_ex,
 };
 use super::shared_widgets::{
     apply_paired_scalar_scrub, empty_panel_message, eval_session_expr_f64,
@@ -36,7 +37,7 @@ pub(super) fn show_object_inspector(
         empty_panel_message(ui, "select an object", theme);
         return;
     };
-    let Some(obj) = clip.objects_3d.iter().find(|o| o.id == obj_id).cloned() else {
+    let Some(obj) = find_object_cached(session, state, clip, &obj_id) else {
         empty_panel_message(ui, "select an object", theme);
         return;
     };
@@ -130,6 +131,21 @@ pub(super) fn show_object_inspector(
 
             if is_camera {
                 // Camera inspector (exact Zoidium 11_objects_camera.png flat layout)
+                show_session_option_prop(
+                    ui,
+                    session,
+                    &obj.id,
+                    "enabled",
+                    "Enabled",
+                    &["off", "on"],
+                    1,
+                    local_frame,
+                    clip_start,
+                    viewport_rect,
+                    state,
+                    theme,
+                    actions,
+                );
                 show_session_vec3_prop(
                     ui,
                     session,
@@ -1150,6 +1166,30 @@ pub(super) fn show_object_inspector(
                     && !is_container_object(&obj.kind)
                     && !obj.kind.contains("optical-flares")
                     && !obj.kind.contains("trapcode-suite");
+                // Character Material carries the two materials it gives to its letters.
+                if obj.kind.ends_with("/character-material") {
+                    state.inspector_root_indent = false;
+                    for (prefix, title) in [
+                        ("frontMaterial", "Front Material"),
+                        ("sideMaterial", "Side Material"),
+                    ] {
+                        show_material_slot_inspector(
+                            ui,
+                            session,
+                            &clip.id,
+                            &obj.id,
+                            &obj.name,
+                            prefix,
+                            title,
+                            local_frame,
+                            clip_start,
+                            viewport_rect,
+                            state,
+                            theme,
+                            actions,
+                        );
+                    }
+                }
                 if is_mesh_object {
                     state.inspector_root_indent = false;
                     show_material_slot_inspector(
@@ -2675,6 +2715,7 @@ pub(super) fn is_standard_3d_object_property(obj_kind: &str, key: &str) -> bool 
                     | "offset"
                     | "characters"
                     | "characterNumbers"
+                    | "bevelMaterial"
                     | "invertCharacters"
                     | "charPosition"
                     | "charRotation"
@@ -2695,78 +2736,7 @@ pub(super) fn is_standard_3d_object_property(obj_kind: &str, key: &str) -> bool 
     }
 
     if kind_norm.contains("expresstext") {
-        return is_field_key
-            || matches!(
-                key,
-                "lettersMode"
-                    | "delay"
-                    | "delayMode"
-                    | "delayOrder"
-                    | "delayPerCharacter"
-                    | "delayPosition"
-                    | "delayRotation"
-                    | "delayScale"
-                    | "plainInvertOdd"
-                    | "plainPosition"
-                    | "plainRotation"
-                    | "plainScale"
-                    | "randomAnimationSpeed"
-                    | "randomMode"
-                    | "randomNoiseScale"
-                    | "randomPositionMax"
-                    | "randomPositionMin"
-                    | "randomRotationMax"
-                    | "randomRotationMin"
-                    | "randomSeed"
-                    | "formulaExpression"
-                    | "formulaFrequency"
-                    | "formulaPosition"
-                    | "formulaRotation"
-                    | "formulaScale"
-                    | "formulaTime"
-                    | "splineHeight"
-                    | "splineLength"
-                    | "splineOffset"
-                    | "splinePath"
-                    | "splineRadius"
-                    | "splineTurns"
-                    | "orbitAngle"
-                    | "orbitRadius"
-                    | "repeaterCopies"
-                    | "repeaterFade"
-                    | "repeaterLag"
-                    | "repeaterMode"
-                    | "repeaterOffset"
-                    | "repeaterRotation"
-                    | "repeaterScale"
-                    | "twistAngle"
-                    | "twistAxis"
-                    | "wrapAmplitude"
-                    | "wrapDirection"
-                    | "wrapFrequency"
-                    | "wrapPhase"
-                    | "voronoiChunks"
-                    | "voronoiDistance"
-                    | "voronoiGravity"
-                    | "voronoiScatter"
-                    | "voronoiSeed"
-                    | "voronoiSpin"
-                    | "fragmentDirection"
-                    | "fragmentRotation"
-                    | "fragmentScale"
-                    | "shakeAmplitude"
-                    | "shakeFrequency"
-                    | "shakePhase"
-                    | "shakeSeed"
-                    | "shakeMode"
-                    | "shakeAxis"
-                    | "shakePosition"
-                    | "shakeRotation"
-                    | "shakeScale"
-                    | "shakePeriod"
-                    | "shakeOffset"
-                    | "shakeDelayPerCharacter"
-            );
+        return is_field_key || is_expresstext_property(key);
     }
 
     false

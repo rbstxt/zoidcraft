@@ -127,6 +127,19 @@ pub enum SessionValueKind {
 }
 
 impl SessionValueKind {
+    pub(crate) fn from_json_value(v: &Value) -> Self {
+        match v {
+            Value::Bool(_) => Self::Bool,
+            Value::Number(_) => Self::Number,
+            Value::String(_) => Self::Text,
+            Value::Array(items) if items.len() == 2 => Self::Vec2,
+            Value::Array(items) if items.len() == 3 => Self::Vec3,
+            Value::Array(items) if items.len() == 4 => Self::Vec4,
+            Value::Array(_) | Value::Object(_) => Self::Json,
+            Value::Null => Self::Json,
+        }
+    }
+
     pub(crate) fn from_prop_value(v: &zc_project::PropertyValue) -> Self {
         match v {
             zc_project::PropertyValue::Number(_) => Self::Number,
@@ -218,9 +231,21 @@ impl SessionProperty {
     }
 
     pub(crate) fn reset(&mut self) {
+        self.reset_to_value(self.default_value.clone());
+    }
+
+    pub(crate) fn reset_to_value(&mut self, value: Value) {
+        let kind = self
+            .keyframes
+            .first()
+            .and_then(|kf| kf.value_kind)
+            .or_else(|| Some(SessionValueKind::from_json_value(&value)));
+        let mut keyframe = SessionKeyframe::new(0.0, value.clone(), 1);
+        keyframe.value_kind = kind;
         self.animated = false;
         self.expression = None;
-        self.keyframes = vec![SessionKeyframe::new(0.0, self.default_value.clone(), 1)];
+        self.default_value = value;
+        self.keyframes = vec![keyframe];
     }
 }
 
@@ -262,6 +287,10 @@ pub struct SessionClip {
     pub media_length: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_clip_id: Option<String>,
+    /// `[head, tail]` frames cut from the start and end by splits and trims; see
+    /// [`zc_project::CLIP_CUT_KEY`].
+    #[serde(default)]
+    pub cut: [f64; 2],
     pub properties: BTreeMap<String, SessionProperty>,
     pub objects_3d: Vec<SessionObject3D>,
     pub effects: Vec<SessionEffect>,
@@ -295,6 +324,38 @@ impl SessionClip {
                 ],
             },
         );
+    }
+
+    /// Media seconds per timeline frame for a clip with a linear `time`.
+    pub(crate) fn time_rate(&self) -> f64 {
+        if self.length > 0.0 {
+            (self.time_end - self.time_start) / self.length
+        } else {
+            0.0
+        }
+    }
+
+    /// Removes `frames` from the start (negative extends it) so that every kept frame shows
+    /// what it showed before: keyframes and media time stay at their sequence positions.
+    pub(crate) fn cut_head(&mut self, frames: f64) {
+        if !self.time_animated {
+            self.time_start = (self.time_start + frames * self.time_rate()).max(0.0);
+        }
+        self.start += frames;
+        self.length -= frames;
+        self.cut[0] += frames;
+        self.shift_all_keyframes(-frames);
+        self.sync_time_property();
+    }
+
+    /// Removes `frames` from the end (negative extends it), keeping the rest unchanged.
+    pub(crate) fn cut_tail(&mut self, frames: f64) {
+        if !self.time_animated {
+            self.time_end = (self.time_end - frames * self.time_rate()).max(0.0);
+        }
+        self.length -= frames;
+        self.cut[1] = (self.cut[1] + frames).max(0.0);
+        self.sync_time_property();
     }
 
     pub(crate) fn shift_all_keyframes(&mut self, offset: f64) {

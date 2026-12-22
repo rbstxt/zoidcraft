@@ -26,7 +26,7 @@ use zc_render::shape_plus::{
     remove_shape_plus_item, reorder_shape_plus_item, shape_plus_kind_title,
 };
 use zc_scene::all_particle_sprite_names;
-use zc_session::{Command, Session, SessionClip, SessionObject3D, SessionProperty};
+use zc_session::{Command, Session, SessionClip, SessionEffect, SessionObject3D, SessionProperty};
 use zc_shader::{CompileOptions, fix_property_name, translate_glsl_es100_with_options};
 
 use super::clipboard::{read_system_clipboard, write_system_clipboard};
@@ -43,9 +43,10 @@ use super::controls::{
     FuzzyPickerState, KeyframeBarEvent, KeyframeBarState, PropertyColumnState, ScrubConfig,
     ScrubEvent, cm3_collapsible_section, cm3_collapsible_section_with_action,
     cm3_column_adjust_splitter, cm3_dropdown, cm3_floating_window, cm3_gradient_bar,
-    cm3_hsva_color_picker, cm3_icon_button, cm3_keyframe_bar, cm3_prop_button, cm3_property_row,
-    cm3_property_row_aligned, cm3_scrub_number, cm3_stopwatch_button, cm3_vector2,
-    cm3_vector2_with_sep, cm3_vector3, fuzzy_score, paint_cm3_tree_box,
+    cm3_hsva_color_picker, cm3_icon_button, cm3_icon_button_enabled, cm3_keyframe_bar,
+    cm3_prop_button, cm3_property_row, cm3_property_row_aligned, cm3_property_row_inner,
+    cm3_scrub_number, cm3_stopwatch_button, cm3_vector2, cm3_vector2_with_sep, cm3_vector3,
+    fuzzy_score, paint_cm3_tree_box,
 };
 use super::layout::{SplitOrientation, SplitPanelState, begin_split_panel, show_split_pane};
 use super::theme::{
@@ -62,6 +63,7 @@ mod edit_tab;
 mod effects_inspector;
 mod effects_tab;
 mod export_tab;
+mod expresstext_inspector;
 mod media_tab;
 mod objects_2d;
 mod objects_extended;
@@ -100,6 +102,7 @@ use self::plugins_settings::{
 };
 use self::property_rows::show_stopwatch_context_menu;
 use self::sequence_tab::show_sequence_tab;
+pub(crate) use self::shared_widgets::find_project_video_clip;
 use self::shared_widgets::show_inspector_floating_windows;
 use self::state::{clear_inspector_tx_state, commit_inspector_tx_if_open};
 use self::theme_editor::show_theme_editor_window;
@@ -217,7 +220,7 @@ pub fn show_side_panel_content(
             show_export_tab(ui, viewport_rect, session, theme, state, actions);
         }
         SideTab::Restore => show_restore_tab(ui, session, theme, state, actions),
-        SideTab::Plugins => show_plugins_tab(ui, session, theme, state),
+        SideTab::Plugins => show_plugins_tab(ui, session, theme, state, actions),
         SideTab::Assets => show_assets_tab(ui, session, theme, state, actions),
         SideTab::About => show_about_tab(ui, session, theme),
         SideTab::Settings => show_settings_tab(ui, viewport_rect, session, theme, state, actions),

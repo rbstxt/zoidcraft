@@ -655,6 +655,25 @@ pub(super) fn sanitize_control_identifier(raw: &str, fallback: &str) -> String {
     }
 }
 
+fn parse_sequence_control_items_text(text: &str) -> Vec<String> {
+    let pieces: Vec<&str> = if text.contains(';') || text.contains('\n') {
+        text.split([';', '\n']).collect()
+    } else {
+        text.split(',').collect()
+    };
+    let mut items = pieces
+        .into_iter()
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    items.truncate(64);
+    if items.is_empty() {
+        items = zc_project::default_dropdown_items();
+    }
+    items
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_sequence_controls_section(
     ui: &mut Ui,
@@ -665,12 +684,17 @@ fn show_sequence_controls_section(
     theme: &Cm3Theme,
     actions: &mut Vec<PanelAction>,
 ) {
-    const KIND_LABELS: &[&str] = &["Slider", "Angle", "Checkbox", "Color", "Point2D", "Point3D"];
-    const KIND_SLUGS: &[&str] = &["slider", "angle", "check", "color", "point2d", "point3d"];
-    const KINDS: [SequenceControlKind; 6] = [
+    const KIND_LABELS: &[&str] = &[
+        "Slider", "Angle", "Checkbox", "Dropdown", "Color", "Point2D", "Point3D",
+    ];
+    const KIND_SLUGS: &[&str] = &[
+        "slider", "angle", "check", "dropdown", "color", "point2d", "point3d",
+    ];
+    const KINDS: [SequenceControlKind; 7] = [
         SequenceControlKind::Slider,
         SequenceControlKind::Angle,
         SequenceControlKind::Checkbox,
+        SequenceControlKind::Dropdown,
         SequenceControlKind::Color,
         SequenceControlKind::Point2D,
         SequenceControlKind::Point3D,
@@ -774,6 +798,7 @@ fn show_sequence_controls_section(
                                 PropertyValue::Number(0.0)
                             }
                             SequenceControlKind::Checkbox => PropertyValue::Bool(false),
+                            SequenceControlKind::Dropdown => PropertyValue::Option(0),
                             SequenceControlKind::Color => PropertyValue::Color([1.0, 1.0, 1.0]),
                             SequenceControlKind::Point2D => PropertyValue::Vec2([0.0, 0.0]),
                             SequenceControlKind::Point3D => PropertyValue::Vec3([0.0, 0.0, 0.0]),
@@ -781,6 +806,9 @@ fn show_sequence_controls_section(
                         let min = state.new_seq_control_min.trim().parse::<f64>().ok();
                         let max = state.new_seq_control_max.trim().parse::<f64>().ok();
                         let step = state.new_seq_control_step.trim().parse::<f64>().ok();
+                        let items = (kind == SequenceControlKind::Dropdown).then(|| {
+                            parse_sequence_control_items_text(&state.new_seq_control_items)
+                        });
                         let _ = session.execute(Command::AddSequenceControl {
                             name,
                             kind,
@@ -788,6 +816,7 @@ fn show_sequence_controls_section(
                             min,
                             max,
                             step,
+                            items,
                         });
                     }
                     ui.add(
@@ -875,6 +904,25 @@ fn show_sequence_controls_section(
                             });
                         }
                     }
+                    if KINDS[state.new_seq_control_kind.min(KINDS.len() - 1)]
+                        == SequenceControlKind::Dropdown
+                    {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(
+                                egui::RichText::new("Items")
+                                    .font(theme.font(FONT_COMPACT))
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.add(
+                                TextEdit::singleline(&mut state.new_seq_control_items)
+                                    .hint_text("Option 1; Option 2")
+                                    .font(theme.font(FONT_COMPACT))
+                                    .desired_width((form_w - 46.0).max(80.0)),
+                            )
+                            .on_hover_text("Dropdown items separated by semicolons");
+                        });
+                    }
                 });
 
             // Render project SequenceControl items
@@ -887,6 +935,7 @@ fn show_sequence_controls_section(
                 let mut step_v = ctl.preserved.get("step").and_then(Value::as_f64);
                 let mut name_buf = ctl.name.clone();
                 let mut updated_val: Option<PropertyValue> = None;
+                let mut updated_items: Option<Vec<String>> = None;
                 let mut name_changed = false;
                 let mut meta_changed = false;
                 let mut tx_tracker = WidgetTxTracker::default();
@@ -1075,6 +1124,56 @@ fn show_sequence_controls_section(
                                     updated_val = Some(PropertyValue::Bool(b));
                                 }
                             }
+                            SequenceControlKind::Dropdown => {
+                                let items = ctl.dropdown_items();
+                                let raw_idx = match &ctl.track.value {
+                                    PropertyValue::Option(v) => *v as usize,
+                                    PropertyValue::Number(n) if n.is_finite() => {
+                                        n.round().max(0.0) as usize
+                                    }
+                                    PropertyValue::Bool(b) => usize::from(*b),
+                                    _ => 0,
+                                };
+                                let mut selected = raw_idx.min(items.len().saturating_sub(1));
+                                let labels = items.iter().map(String::as_str).collect::<Vec<_>>();
+                                if cm3_dropdown(
+                                    ui,
+                                    Id::unique(("seq_ctl_dropdown", &ctl.id)),
+                                    &mut selected,
+                                    &labels,
+                                    false,
+                                    viewport_rect,
+                                    theme,
+                                ) {
+                                    updated_val = Some(PropertyValue::Option(selected as u32));
+                                }
+                                let edit_result = {
+                                    let buf = state
+                                        .seq_control_items_edits
+                                        .entry(ctl.id.clone())
+                                        .or_insert_with(|| items.join("; "));
+                                    let response = ui.add(
+                                        TextEdit::singleline(buf)
+                                            .hint_text("Option 1; Option 2")
+                                            .font(theme.font(FONT_COMPACT))
+                                            .desired_width(ui.available_width().max(80.0)),
+                                    );
+                                    if response.lost_focus() {
+                                        let parsed = parse_sequence_control_items_text(buf);
+                                        let changed = parsed != items;
+                                        *buf = parsed.join("; ");
+                                        Some((parsed, changed))
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some((parsed, changed)) = edit_result
+                                    && changed
+                                {
+                                    updated_items = Some(parsed);
+                                    meta_changed = true;
+                                }
+                            }
                             SequenceControlKind::Color => {
                                 let c = ctl.track.value.as_vec3().unwrap_or([1.0, 1.0, 1.0]);
                                 let mut rgb = [c[0] as f32, c[1] as f32, c[2] as f32];
@@ -1179,6 +1278,7 @@ fn show_sequence_controls_section(
                             min: min_v,
                             max: max_v,
                             step: step_v,
+                            items: updated_items,
                         });
                     },
                 );

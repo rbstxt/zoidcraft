@@ -18,11 +18,12 @@ use tracing::{debug, warn};
 use zc_anim::{BezierSegment, EasingKind, InterpolationMode, eval_easing, eval_segment_bezier};
 use zc_expr::expresstext::{
     EffectorKind as ExpressTextEffectorKind, EffectorLayer as ExpressTextLayer, EtPropReader,
-    EtValue, EvalAux as ExpressTextEvalAux, LetterList as ExpressTextLetterList,
-    LettersMode as ExpressTextLettersMode, TextTransform as ExpressTextTransform,
+    EtValue, EvalAux as ExpressTextEvalAux, ExpressEffectorConfig, ExpressTextConfig,
+    LETTERS_MODE_KEY, LetterList as ExpressTextLetterList, LettersMode as ExpressTextLettersMode,
+    ROTATION_ORDER_KEY, TextTransform as ExpressTextTransform, VoronoiGlyphParams,
     apply_chunk_pose_to_positions, evaluate_expresstext_repeater_instances,
     evaluate_expresstext_voronoi_params, evaluate_stack as evaluate_expresstext_stack,
-    parse_express_text_config, shatter_glyph_triangles, world_base_of as expresstext_world_base_of,
+    parse_express_text_config, shatter_glyph_triangles,
 };
 use zc_expr::{
     EvalConfig, ExprContext, ExprError, HandleId, HandleRef, KeyframeRecord, NameOrIndex,
@@ -102,6 +103,7 @@ mod custom_shaders;
 mod effectors;
 mod effects_pass;
 mod eval;
+mod expresstext;
 mod layer_pass;
 mod materials;
 mod mesh_builders;
@@ -116,6 +118,8 @@ use assets_cache::*;
 use custom_shaders::*;
 use effectors::*;
 use eval::*;
+use expresstext::*;
+pub use mesh_builders::text3d_letter_positions;
 use mesh_builders::*;
 use raster_2d::*;
 use scene3d_graph::*;
@@ -155,7 +159,8 @@ const MAX_EFFECT_GROUP_DEPTH: usize = 16;
 const MAX_TEMPORAL_DEPTH: usize = 4;
 const MAX_CACHED_GIFS: usize = 32;
 const MAX_CACHED_NODE_MATERIALS: usize = 64;
-const MAX_CACHED_TEXT_CHAR_MESHES: usize = 32;
+/// One entry per distinct text and style; "Split into letters" makes one per character.
+const MAX_CACHED_TEXT_CHAR_MESHES: usize = 512;
 const MAX_CACHED_CUBE_LUTS: usize = 32;
 const MAX_CACHED_NODE_EFFECTS: usize = 32;
 const MAX_CUBE_LUT_3D_SIZE: u32 = 128;
@@ -432,6 +437,9 @@ struct EvalEnv<'a> {
     active_effect_id: Option<Uuid>,
     active_property_id: Option<String>,
     expr_stack: &'a RefCell<HashSet<String>>,
+    /// Frames cut from the start and end of the active clip. Clocks add `cut[0]` to `frame` so a
+    /// split or trim does not restart them.
+    cut: [f64; 2],
 }
 
 impl<'a> EvalEnv<'a> {
@@ -498,6 +506,7 @@ impl<'a> EvalEnv<'a> {
             active_effect_id: self.active_effect_id,
             active_property_id: self.active_property_id.clone(),
             expr_stack: self.expr_stack,
+            cut: self.cut,
         }
     }
 }
@@ -520,6 +529,19 @@ struct TemporalEffectContext<'a> {
     comp_depth: usize,
     depth: usize,
     scene_override: Option<&'a Scene3DOverride<'a>>,
+}
+
+/// Cached Shader+ feedback outputs for one Custom Shader effect instance.
+///
+/// Outputs are keyed by integral clip-local frame. `input_key` hashes the complete serialized
+/// project and the shader text; any edit restarts the history, matching Shader+'s pure-function
+/// feedback semantics.
+struct ShaderFeedbackHistory {
+    input_key: u64,
+    width: u32,
+    height: u32,
+    outputs: BTreeMap<i64, Arc<RenderTarget>>,
+    last_used: u64,
 }
 
 /// High-level project rendering engine that evaluates a [`zc_project::Project`]
@@ -546,6 +568,7 @@ pub struct ProjectRenderEngine {
     readback_staging: Option<(wgpu::Buffer, u64)>,
     registered_custom_3d_materials: HashSet<String>,
     custom_pipelines: HashMap<u64, CachedCustomPipeline>,
+    feedback_histories: HashMap<Uuid, ShaderFeedbackHistory>,
     custom_vs_module: wgpu::ShaderModule,
     custom_sampler: wgpu::Sampler,
     custom_sampler_repeat: wgpu::Sampler,
@@ -575,9 +598,12 @@ impl ProjectRenderEngine {
 
     /// Creates a [`ProjectRenderEngine`] from an existing [`GpuContext`].
     pub fn from_context(ctx: GpuContext) -> Result<Self, RenderError> {
+        let ctx = ctx.with_own_batch();
         let scene3d = Scene3DRenderer::new(&ctx)?;
         let compositor = Compositor2D::new(&ctx);
-        let effects = EffectRegistry::new(&ctx.device, &ctx.queue, wgpu::TextureFormat::Rgba8Unorm);
+        let mut effects =
+            EffectRegistry::new(&ctx.device, &ctx.queue, wgpu::TextureFormat::Rgba8Unorm);
+        effects.batch_ctx = Some(ctx.clone());
 
         let custom_vs_module = ctx
             .device
@@ -627,6 +653,7 @@ impl ProjectRenderEngine {
             readback_staging: None,
             registered_custom_3d_materials: HashSet::new(),
             custom_pipelines: HashMap::new(),
+            feedback_histories: HashMap::new(),
             custom_vs_module,
             custom_sampler,
             custom_sampler_repeat,
@@ -704,6 +731,7 @@ impl ProjectRenderEngine {
         self.scene3d.clear_msaa_attachments();
         self.registered_custom_3d_materials.clear();
         self.custom_pipelines.clear();
+        self.feedback_histories.clear();
         self.effects.evict_custom_shaders();
         self.effects.clear_scratch_pool();
     }
@@ -790,7 +818,8 @@ impl ProjectRenderEngine {
         let mut visited_comps = Vec::with_capacity(4);
         visited_comps.push(project.sequence.id);
         let mut visited_tracks = Vec::with_capacity(4);
-        let final_target = self.render_sequence(
+        self.ctx.begin_batch();
+        let rendered = self.render_sequence(
             project,
             &project.sequence,
             plugins,
@@ -802,7 +831,9 @@ impl ProjectRenderEngine {
             0,
             overrides,
             transparent_background,
-        )?;
+        );
+        self.ctx.end_batch();
+        let final_target = rendered?;
 
         self.targets.trim_stale(4);
         self.effects.trim_scratch_stale(4);
@@ -986,12 +1017,7 @@ impl ProjectRenderEngine {
                     .acquire(&self.ctx, width, height, wgpu::TextureFormat::Rgba8Unorm)?;
 
             let params = build_selftest_effect_params(effect_id, width, height);
-            let mut encoder =
-                self.ctx
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("zc-selftest-effect-encoder"),
-                    });
+            let mut encoder = self.ctx.encoder();
             let aux_view = match effect_id {
                 "overlay" | "displacementmap" | "datamosh" | "smartmotionblur" | "echo" => {
                     Some(&aux_target.view)
@@ -1021,7 +1047,7 @@ impl ProjectRenderEngine {
             let entry = match run_res {
                 Ok(executed) => {
                     if executed {
-                        self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                        drop(encoder);
                         match readback_rgba8(&self.ctx, &dst, &mut readback_buf) {
                             Ok(()) => {
                                 let non_zero = count_non_zero_pixels(&readback_buf);
