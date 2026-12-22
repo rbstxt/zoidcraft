@@ -354,7 +354,7 @@ impl UiTourHarness {
                 .user_themes
                 .push(crate::ui::theme::UserTheme {
                     id: LIGHT_THEME_ID.to_owned(),
-                    name: "UI Tour Light".to_owned(),
+                    name: "pale".to_owned(),
                     main: Rgb::from_u8(0xd8, 0xe4, 0xff),
                     overrides: [None, None, None, None, None],
                     clips: BTreeMap::new(),
