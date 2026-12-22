@@ -1284,7 +1284,7 @@ pub(crate) fn insert_default_trapcode_properties(
                 SessionProperty::static_value_with_kind(json!(3), SessionValueKind::Option),
             );
             props.insert(
-                "position".to_owned(),
+                "geometryPosition".to_owned(),
                 SessionProperty::static_value_with_kind(
                     json!([0.0, 0.0, 0.0]),
                     SessionValueKind::Vec3,
