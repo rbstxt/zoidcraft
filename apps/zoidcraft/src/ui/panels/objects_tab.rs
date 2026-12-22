@@ -1076,6 +1076,7 @@ pub(super) fn show_objects_tab(
                     let anchor_key = Id::unique(("objects_tree_selection_anchor", &clip_id));
                     let mut drop_request: Option<(String, String, TreeDropMode, bool)> = None;
 
+                    let selected_row_fg = theme.contrast_fg(theme.accent());
                     for &(obj_idx, depth, has_children) in &flat_tree {
                         let obj = &clip.objects_3d[obj_idx];
                         let selected = session.selection.object_3d_ids.contains(&obj.id);
@@ -1207,7 +1208,11 @@ pub(super) fn show_objects_tab(
                                 Align2::LEFT_CENTER,
                                 &obj.name,
                                 theme.font(FONT_BODY),
-                                if selected { TEXT_BRIGHT } else { TEXT_PRIMARY },
+                                if selected {
+                                    selected_row_fg
+                                } else {
+                                    TEXT_PRIMARY
+                                },
                             );
                         }
 

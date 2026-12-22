@@ -2767,6 +2767,31 @@ pub(crate) fn average_frame_ms_and_fps(samples: &VecDeque<f32>) -> (f32, f32) {
     (avg_ms, fps)
 }
 
+/// Label and status color for the canonical viewport FPS badge. Paused playback reports the
+/// last render cost as neutral information instead of warning about a meaningless low FPS.
+fn fps_badge_display(avg_ms: f32, fps: f32, target_fps: f32, playing: bool) -> (String, Color32) {
+    if !playing {
+        return (
+            format!("{avg_ms:.1} ms render"),
+            Color32::from_rgb(0xcc, 0xcc, 0xcc),
+        );
+    }
+    let not_realtime = fps < target_fps * 0.85;
+    let label = if not_realtime {
+        format!("{fps:.1} fps · {avg_ms:.1} ms (not realtime)")
+    } else {
+        format!("{fps:.1} fps · {avg_ms:.1} ms")
+    };
+    let color = if fps >= 50.0 {
+        Color32::from_rgb(0x86, 0xef, 0xac)
+    } else if fps >= 28.0 {
+        Color32::from_rgb(0xfd, 0xe0, 0x47)
+    } else {
+        Color32::from_rgb(0xf8, 0x71, 0x71)
+    };
+    (label, color)
+}
+
 /// Action Safe (90%), Title Safe (80%), Center Crosshair, and Rule of Thirds geometry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SafeGuidesGeometry {
@@ -3433,32 +3458,35 @@ pub(crate) fn paint_and_interact_viewport_hud(
                 sep_stroke,
             );
             x += 1.0;
-            let btn_w = 29.0;
-            for (id, label, tooltip, point, decrease) in [
+            for (id, label, btn_w, tooltip, point, decrease) in [
                 (
                     "vp_hud_point_minus",
-                    "P−",
+                    "Point −",
+                    54.0,
                     "Smaller path anchor points",
                     true,
                     true,
                 ),
                 (
                     "vp_hud_point_plus",
-                    "P+",
+                    "Point +",
+                    54.0,
                     "Larger path anchor points",
                     true,
                     false,
                 ),
                 (
                     "vp_hud_handle_minus",
-                    "H−",
+                    "Handle −",
+                    62.0,
                     "Smaller tangent handles",
                     false,
                     true,
                 ),
                 (
                     "vp_hud_handle_plus",
-                    "H+",
+                    "Handle +",
+                    62.0,
                     "Larger tangent handles",
                     false,
                     false,
@@ -3490,12 +3518,8 @@ pub(crate) fn paint_and_interact_viewport_hud(
     if state.show_fps_overlay && panel_rect.width() >= 280.0 {
         let (avg_ms, fps) = average_frame_ms_and_fps(&state.last_frame_times);
         let target_fps = session.document().fps.max(1.0) as f32;
-        let not_realtime = session.playback.is_playing() && fps < target_fps * 0.85;
-        let label = if not_realtime {
-            format!("{fps:.1} fps · {avg_ms:.1} ms (not realtime)")
-        } else {
-            format!("{fps:.1} fps · {avg_ms:.1} ms")
-        };
+        let (label, fps_color) =
+            fps_badge_display(avg_ms, fps, target_fps, session.playback.is_playing());
         let fps_w = (label.len() as f32 * 6.4 + 14.0).max(114.0);
         let fps_rect = Rect::from_min_size(
             pos2(panel_rect.right() - margin - fps_w, y),
@@ -3515,13 +3539,6 @@ pub(crate) fn paint_and_interact_viewport_hud(
             pill_stroke,
             StrokeKind::Inside,
         );
-        let fps_color = if fps >= 50.0 {
-            Color32::from_rgb(0x86, 0xef, 0xac)
-        } else if fps >= 28.0 {
-            Color32::from_rgb(0xfd, 0xe0, 0x47)
-        } else {
-            Color32::from_rgb(0xf8, 0x71, 0x71)
-        };
         painter.text(
             fps_rect.center(),
             Align2::CENTER_CENTER,
@@ -4092,5 +4109,23 @@ mod motion_path_tests {
             "Scene Camera 3D keyframe drag must move position, got {after_scene_drag:?}"
         );
         assert!(!session.history.is_in_transaction());
+    }
+}
+#[cfg(test)]
+mod fps_badge_tests {
+    use super::*;
+
+    #[test]
+    fn paused_fps_badge_shows_neutral_render_time() {
+        let (label, color) = fps_badge_display(192.3, 5.2, 60.0, false);
+        assert_eq!(label, "192.3 ms render");
+        assert_eq!(color, Color32::from_rgb(0xcc, 0xcc, 0xcc));
+    }
+
+    #[test]
+    fn playing_fps_badge_keeps_realtime_warning() {
+        let (label, color) = fps_badge_display(192.3, 5.2, 60.0, true);
+        assert_eq!(label, "5.2 fps · 192.3 ms (not realtime)");
+        assert_eq!(color, Color32::from_rgb(0xf8, 0x71, 0x71));
     }
 }

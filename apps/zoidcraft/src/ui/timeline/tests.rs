@@ -781,6 +781,7 @@ pub(crate) fn right_click_unselected_clip_and_empty_video_track_open_menus_immed
     session.selection.clear_clips();
 
     let mut state = TimelineViewState::new();
+    state.zoom = 0.1;
     let screen_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 220.0));
     let run = |session: &mut Session,
                state: &mut TimelineViewState,
@@ -803,9 +804,9 @@ pub(crate) fn right_click_unselected_clip_and_empty_video_track_open_menus_immed
         full.textures_delta.clear();
     };
 
-    // Prime layout: kf_height=0 -> tracks_top=35, tracks_height=185, video_split_y=97 -> video_rect.bottom=132, V1 sits at y=102..132.
     run(&mut session, &mut state, 0.0, vec![]);
-    let clip_pos = pos2(240.0, 118.0);
+    let v1_center_y = RULER_HEIGHT + state.video_audio_split_y - 15.0;
+    let clip_pos = pos2(240.0, v1_center_y);
     // Right-click unselected clip on V1: must select clip AND keep Clip context menu open on the same click.
     run(
         &mut session,
@@ -844,9 +845,9 @@ pub(crate) fn right_click_unselected_clip_and_empty_video_track_open_menus_immed
         "Right-clicking unselected clip must open Clip context menu on first right-click"
     );
 
-    // Close menu, then right-click empty video space above V1 (y = 65.0).
+    // Close menu, then right-click empty video space in V1 beyond the clip end.
     state.context_menu = None;
-    let empty_v_pos = pos2(650.0, 65.0);
+    let empty_v_pos = pos2(650.0, v1_center_y);
     run(
         &mut session,
         &mut state,
@@ -1570,6 +1571,36 @@ pub(crate) fn video_pane_prioritizes_three_video_tracks_over_single_empty_audio_
 }
 
 #[test]
+pub(crate) fn video_audio_split_exactly_fits_tracks_when_the_timeline_is_tall() {
+    let split = compute_video_audio_split_y_for_activity(
+        900.0,
+        3,
+        2,
+        DEFAULT_VIDEO_TRACK_HEIGHT,
+        DEFAULT_AUDIO_TRACK_HEIGHT,
+        true,
+    );
+    assert!(
+        (split - (TRACK_PANE_BAR_HEIGHT + 3.0 * DEFAULT_VIDEO_TRACK_HEIGHT)).abs() < 1.0,
+        "tall 3V/2A timeline must keep the video divider directly below V3, got {split}"
+    );
+
+    let split_empty_audio = compute_video_audio_split_y_for_activity(
+        900.0,
+        3,
+        1,
+        DEFAULT_VIDEO_TRACK_HEIGHT,
+        DEFAULT_AUDIO_TRACK_HEIGHT,
+        false,
+    );
+    assert!(
+        (split_empty_audio - (TRACK_PANE_BAR_HEIGHT + 3.0 * DEFAULT_VIDEO_TRACK_HEIGHT)).abs()
+            < 1.0,
+        "tall 3V/empty-A1 timeline must not leave a hole above V1, got {split_empty_audio}"
+    );
+}
+
+#[test]
 pub(crate) fn clip_label_elision_appends_ellipsis_cleanly_when_narrower_than_full_label() {
     let ctx = egui::Context::default();
     let raw = egui::RawInput {
@@ -1884,13 +1915,13 @@ pub(crate) fn track_header_visible_layout_prevents_mid_glyph_slicing_and_keeps_s
         vis_partial.bottom()
     );
 
-    // 3. Full 30 px row: preserves exact standard 18 px icons & 15 px font.
+    // 3. Full 30 px row: preserves exact standard 16 px icons & 14 px font.
     let full_row = Rect::from_min_size(pos2(0.0, 95.0), vec2(HEADER_WIDTH, 30.0));
     let (_, full_icon, full_font) =
         track_header_visible_layout(TrackKind::Video, full_row, clip_rect)
             .expect("full row layout");
-    assert_eq!(full_icon, 18.0);
-    assert_eq!(full_font, 15.0);
+    assert_eq!(full_icon, 16.0);
+    assert_eq!(full_font, 14.0);
 
     // 4. Overflowing 3-4 video tracks at 800x540 always yields valid persistent vertical scrollbar geometry.
     let lanes_800 = Rect::from_min_size(pos2(HEADER_WIDTH, 55.0), vec2(600.0, 48.0));

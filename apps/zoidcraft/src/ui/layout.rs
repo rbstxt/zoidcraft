@@ -1770,7 +1770,7 @@ save (ctrl-s)"
         }
 
         let mut cursor_x = if show_name_col {
-            let max_name_w = if compact { 112.0_f32 } else { 184.0_f32 };
+            let max_name_w = if compact { 112.0_f32 } else { 280.0_f32 };
             let name_w = avail_for_name.min(max_name_w).round();
             let name_h = 29.0_f32.min((inner.height() - 6.0).max(20.0)).round();
             let name_y = (inner.top() + (inner.height() - name_h) * 0.5).round();

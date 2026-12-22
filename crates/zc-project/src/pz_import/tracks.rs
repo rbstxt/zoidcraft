@@ -982,6 +982,18 @@ pub(super) fn prop_str(props: &Map<String, Value>, key: &str) -> Option<String> 
     }
 }
 
+pub(super) fn prop_str_or_number(props: &Map<String, Value>, key: &str) -> Option<String> {
+    prop_str(props, key).or_else(|| {
+        props.get(key).and_then(value_as_f64).map(|v| {
+            if v.fract().abs() < f64::EPSILON {
+                format!("{v:.0}")
+            } else {
+                v.to_string()
+            }
+        })
+    })
+}
+
 pub(super) fn prop_f64(props: &Map<String, Value>, key: &str) -> Option<f64> {
     value_as_f64(props.get(key)?)
 }

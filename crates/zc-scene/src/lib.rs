@@ -121,10 +121,11 @@ pub use effector::{
 };
 pub use gltf_loader::{GltfLoadError, parse_glb, parse_gltf, parse_gltf_or_glb};
 pub use mesh::{
-    MAX_SMOOTH_TRIANGLES, MeshData, Vertex3D, budget_subdivision, build_box, build_capsule,
-    build_circle, build_cylinder, build_dodecahedron, build_donut, build_icosahedron,
-    build_octahedron, build_rectangle, build_rounded_box, build_sphere, build_tetrahedron,
-    build_wire, build_wire_in_bounds, compute_bounds, subdivide_mesh, subdivision_polygons,
+    MAX_SMOOTH_TRIANGLES, MeshData, UvReferenceFrame, Vertex3D, budget_subdivision, build_box,
+    build_capsule, build_circle, build_cylinder, build_dodecahedron, build_donut,
+    build_icosahedron, build_octahedron, build_rectangle, build_rounded_box, build_sphere,
+    build_tetrahedron, build_wire, build_wire_in_bounds, compute_bounds, subdivide_mesh,
+    subdivision_polygons,
 };
 pub use obj_loader::{ObjLoadError, parse_obj};
 pub use particles::{
@@ -138,7 +139,8 @@ pub use particles::{
     sample_cm3_gradient_lut, sample_gradient,
 };
 pub use primitives::{
-    apply_flat_normals, apply_normalized_uv_layout, build_gear, build_helix, build_preset_model,
+    SplineCaps, SplineGradientSpace, apply_flat_normals, apply_normalized_uv_layout,
+    apply_normalized_uv_layout_with_reference, build_gear, build_helix, build_preset_model,
     build_rounded_box_ext, build_spline, build_tube,
 };
 pub use text3d::{
@@ -1648,12 +1650,38 @@ mod tests {
         let stops = [(0.0, 0.4), (0.5, 1.5), (1.0, 0.6)];
         for interp in 0..=3 {
             let open_flat = build_spline(
-                &pts, interp, false, 0.0, 1.0, 2.0, &stops, 1.0, 8, 8, true, 0, true,
+                &pts,
+                interp,
+                false,
+                0.0,
+                1.0,
+                2.0,
+                &stops,
+                SplineGradientSpace::Curve,
+                1.0,
+                8,
+                8,
+                SplineCaps::Both,
+                0,
+                true,
             );
             assert_valid_mesh(&open_flat, &format!("spline_interp_{interp}_flat_cap"));
 
             let open_round = build_spline(
-                &pts, interp, false, 0.1, 0.9, 2.0, &stops, 1.0, 6, 8, true, 1, true,
+                &pts,
+                interp,
+                false,
+                0.1,
+                0.9,
+                2.0,
+                &stops,
+                SplineGradientSpace::Curve,
+                1.0,
+                6,
+                8,
+                SplineCaps::Both,
+                1,
+                true,
             );
             assert_valid_mesh(&open_round, &format!("spline_interp_{interp}_round_cap"));
             assert!(open_round.triangle_count() > open_flat.triangle_count() / 2);
@@ -1666,10 +1694,11 @@ mod tests {
                 1.0,
                 2.0,
                 &[],
+                SplineGradientSpace::Curve,
                 1.0,
                 6,
                 8,
-                false,
+                SplineCaps::None,
                 0,
                 false,
             );
@@ -2589,6 +2618,100 @@ f 2 5 6 3
             has_handles,
             "quadratic curve must elevate to non-zero cubic handles"
         );
+    }
+
+    #[test]
+    fn split_text_uvs_use_whole_word_frame_and_legacy_layout_offsets() {
+        let ttf = make_minimal_test_ttf();
+        let params = Text3DParams {
+            text: String::from("AA"),
+            height: 20.0,
+            thickness: 3.0,
+            letter_spacing: 4.0,
+            ..Text3DParams::default()
+        };
+        let chars = build_text3d_character_meshes(
+            &ttf,
+            &params,
+            &Text3DExtendedOptions::default(),
+            Vec3::ONE,
+        )
+        .expect("split chars");
+        assert_eq!(chars.len(), 2);
+        assert!(!chars[0].uv_reference.bounds.is_empty());
+        assert!(chars[1].uv_reference.offset.x > chars[0].uv_reference.offset.x);
+
+        let mut word0 = chars[0].mesh.clone();
+        let mut word1 = chars[1].mesh.clone();
+        apply_normalized_uv_layout_with_reference(&mut word0, Some(chars[0].uv_reference));
+        apply_normalized_uv_layout_with_reference(&mut word1, Some(chars[1].uv_reference));
+        let cap_uv = |mesh: &MeshData| {
+            mesh.vertices
+                .iter()
+                .find(|v| v.material_slot == 0)
+                .expect("cap vertex")
+                .uv
+        };
+        let scale = {
+            let size = chars[0].uv_reference.bounds.size();
+            if size.y > 1e-6 {
+                size.y
+            } else if size.x > 1e-6 {
+                size.x
+            } else {
+                size.z.max(1.0)
+            }
+        };
+        let expected_du = (chars[1].uv_reference.offset.x - chars[0].uv_reference.offset.x) / scale;
+        assert!(
+            (cap_uv(&word1)[0] - cap_uv(&word0)[0] - expected_du).abs() < 1e-4,
+            "whole-word cap U delta mismatch: {:?} vs {:?}, expected {expected_du}",
+            cap_uv(&word0),
+            cap_uv(&word1)
+        );
+
+        let mut isolated0 = chars[0].mesh.clone();
+        let mut isolated1 = chars[1].mesh.clone();
+        apply_normalized_uv_layout(&mut isolated0);
+        apply_normalized_uv_layout(&mut isolated1);
+        assert_eq!(cap_uv(&isolated0), cap_uv(&isolated1));
+
+        let legacy_params = Text3DParams {
+            uv_mode: UvMode::Legacy,
+            ..params
+        };
+        let legacy = build_text3d_character_meshes(
+            &ttf,
+            &legacy_params,
+            &Text3DExtendedOptions::default(),
+            Vec3::ONE,
+        )
+        .expect("legacy split chars");
+        let cap_delta = cap_uv(&legacy[1].mesh)[0] - cap_uv(&legacy[0].mesh)[0];
+        let expected_cap_delta = legacy[1].layout_pos.x - legacy[0].layout_pos.x;
+        assert!((cap_delta - expected_cap_delta).abs() < 1e-4);
+
+        let wall = |mesh: &MeshData| {
+            let start = mesh
+                .vertices
+                .iter()
+                .position(|v| v.material_slot == 1)
+                .expect("wall vertex");
+            (
+                mesh.vertices[start].uv,
+                mesh.vertices[start].position,
+                mesh.vertices[start + 1].position,
+            )
+        };
+        let (uv0, a0, b0) = wall(&legacy[0].mesh);
+        let (uv1, _, _) = wall(&legacy[1].mesh);
+        let vertical = (a0[0] - b0[0]).abs() < (a0[1] - b0[1]).abs();
+        let expected_wall_delta = if vertical {
+            legacy[1].layout_pos.y - legacy[0].layout_pos.y
+        } else {
+            expected_cap_delta
+        };
+        assert!((uv1[0] - uv0[0] - expected_wall_delta).abs() < 1e-4);
     }
 
     #[test]

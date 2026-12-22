@@ -3,13 +3,13 @@
 use crate::ui::gestures::{ScrollDevice, unoccluded_hover_pos};
 use crate::ui::theme::{Cm3Icon, paint_cm3_icon};
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontId, PointerButton, Pos2, Rect, ScrollArea,
-    Sense, Shape, Stroke, StrokeKind, Ui, Window, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontId, Order, PointerButton, Pos2, Rect,
+    ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Window, pos2, vec2,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use zc_anim::{EasingKind, eval_easing};
-use zc_color::{Hsl, Rgb, ThemePalette};
+use zc_color::{Hsl, Rgb, ThemePalette, choose_clip_label_color};
 use zc_session::{Command, Session};
 
 use super::*;
@@ -63,6 +63,7 @@ pub fn show_graph_editor_window(
 
     let mut window = Window::new(title)
         .id(win_id)
+        .order(Order::Foreground)
         .title_bar(false)
         .movable(!state.maximized)
         .default_pos(pos2(spawn_x, spawn_y))
@@ -847,9 +848,22 @@ pub fn show_channel_track_list(
                     } else {
                         Color32::from_rgb(0xac, 0xac, 0xac)
                     };
-                    paint_cm3_icon(p, solo_rect.shrink(2.5), Cm3Icon::SoloCircle, solo_fg);
+                    p.text(
+                        solo_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "S",
+                        FontId::monospace(10.0),
+                        solo_fg,
+                    );
                     if soloed {
-                        p.circle_filled(solo_rect.center(), 2.0, solo_fg);
+                        let y = solo_rect.bottom() - 2.5;
+                        p.line_segment(
+                            [
+                                pos2(solo_rect.left() + 4.0, y),
+                                pos2(solo_rect.right() - 4.0, y),
+                            ],
+                            Stroke::new(1.2, solo_fg),
+                        );
                     }
                     if solo_resp.clicked() {
                         state.solo_track = if soloed {
@@ -1918,7 +1932,7 @@ pub fn show_plot_mode_toggle(
                 label,
                 FontId::monospace(10.5),
                 if active {
-                    COLOR_TEXT_BRIGHT
+                    focus_contrast_color(palette)
                 } else {
                     COLOR_TEXT
                 },
@@ -2209,14 +2223,14 @@ pub fn toolbar_chip(ui: &mut Ui, label: &str, active: bool, palette: &ThemePalet
     } else {
         COLOR_TILE_BG
     };
-    let btn = egui::Button::new(
-        egui::RichText::new(label)
-            .monospace()
-            .size(11.0)
-            .color(COLOR_TEXT_BRIGHT),
-    )
-    .fill(fill)
-    .corner_radius(CornerRadius::ZERO);
+    let fg = if active {
+        focus_contrast_color(palette)
+    } else {
+        COLOR_TEXT_BRIGHT
+    };
+    let btn = egui::Button::new(egui::RichText::new(label).monospace().size(11.0).color(fg))
+        .fill(fill)
+        .corner_radius(CornerRadius::ZERO);
     ui.add(btn).clicked()
 }
 
@@ -2334,6 +2348,11 @@ pub fn short_easing_name(kind: EasingKind) -> &'static str {
 pub fn rgb_color(rgb: Rgb) -> Color32 {
     let [r, g, b] = rgb.to_u8();
     Color32::from_rgb(r, g, b)
+}
+
+/// Foreground color with WCAG contrast against the theme focus/accent fill.
+pub fn focus_contrast_color(palette: &ThemePalette) -> Color32 {
+    rgb_color(choose_clip_label_color(palette.focus))
 }
 
 pub fn rgb_alpha(rgb: Rgb, a: u8) -> Color32 {

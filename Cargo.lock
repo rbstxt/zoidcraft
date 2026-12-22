@@ -4105,6 +4105,7 @@ dependencies = [
  "image",
  "js-sys",
  "png",
+ "pollster",
  "rfd",
  "serde_json",
  "tracing",

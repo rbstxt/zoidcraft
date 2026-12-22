@@ -802,7 +802,6 @@ pub enum Cm3Icon {
     End,
     Loop,
     Graph,
-    SoloCircle,
     // Property & Tree Controls
     Stopwatch,
     KeyframeHollow,
@@ -1434,10 +1433,6 @@ pub fn paint_cm3_icon(painter: &Painter, rect: Rect, icon: Cm3Icon, color: Color
             painter.add(Shape::line(curve, thin));
             painter.circle_filled(pt(r, 0.14, 0.74), side * 0.045, color);
             painter.circle_filled(pt(r, 0.86, 0.74), side * 0.045, color);
-        }
-        Cm3Icon::SoloCircle => {
-            // Hollow circle matching Zoidium's timeline track solo button
-            painter.circle_stroke(r.center(), side * 0.34, Stroke::new(1.8, color));
         }
         Cm3Icon::InterpBezier => {
             // S-curve with two tangent handles (CM3 interp_1 icon)

@@ -1698,7 +1698,10 @@ impl ProjectRenderEngine {
                                                 let mut ch_mesh =
                                                     apply_object_effectors(glyph(), obj, &node_env);
                                                 if object_uses_normalized_uv(obj) {
-                                                    apply_normalized_uv_layout(&mut ch_mesh);
+                                                    apply_normalized_uv_layout_with_reference(
+                                                        &mut ch_mesh,
+                                                        Some(ch.uv_reference),
+                                                    );
                                                 }
                                                 if ch_mesh.indices.is_empty() {
                                                     None
@@ -1787,7 +1790,10 @@ impl ProjectRenderEngine {
                                     let mut ch_mesh =
                                         apply_object_effectors(glyph(), obj, &node_env);
                                     if object_uses_normalized_uv(obj) {
-                                        apply_normalized_uv_layout(&mut ch_mesh);
+                                        apply_normalized_uv_layout_with_reference(
+                                            &mut ch_mesh,
+                                            Some(ch.uv_reference),
+                                        );
                                     }
                                     let mut et_voronoi_applied = false;
                                     if let Some(vparams) = &et_voronoi_params {

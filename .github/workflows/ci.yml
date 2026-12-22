@@ -23,6 +23,7 @@ jobs:
   checks:
     name: Format, Layers & Licenses
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -41,10 +42,11 @@ jobs:
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux desktop dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_DEPS
+        run: .github/scripts/apt-install.sh $LINUX_DEPS
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -56,6 +58,7 @@ jobs:
   wasm:
     name: WebAssembly check
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -69,6 +72,7 @@ jobs:
   web-runtime:
     name: Web runtime tests
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -80,6 +84,32 @@ jobs:
         working-directory: web
       - run: npm test
         working-directory: web
+
+  ui-tour:
+    name: UI screenshot tour
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop dependencies
+        run: .github/scripts/apt-install.sh $LINUX_DEPS ffmpeg mesa-vulkan-drivers libgl1-mesa-dri
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Capture UI tour screenshots
+        env:
+          ZOIDCRAFT_REQUIRE_GPU: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: cargo test --locked -p zoidcraft ui_tour_captures_real_app_screenshots -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-tour
+          path: target/ui-tour/
+          retention-days: 3
+          if-no-files-found: error
 
   test-linux:
     name: Test Linux (${{ matrix.shard }})
@@ -94,10 +124,11 @@ jobs:
           - shard: rest
             packages: --workspace --exclude zc-render --exclude zoidcraft
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux desktop dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_DEPS ffmpeg
+        run: .github/scripts/apt-install.sh $LINUX_DEPS ffmpeg
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -116,6 +147,7 @@ jobs:
       matrix:
         os: [macos-15, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Install macOS FFmpeg
@@ -149,6 +181,7 @@ jobs:
     name: macOS test binaries
     if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[app]') }}
     runs-on: macos-15
+    timeout-minutes: 30
     env:
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
