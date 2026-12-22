@@ -456,7 +456,9 @@ pub fn show_graph_editor_panel(
         }
     }
 
-    if !ui.ctx().egui_wants_keyboard_input() && (state.window_focused || canvas_hovered) {
+    if !crate::ui::shortcuts::shortcut_input_blocked(ui.ctx())
+        && (state.window_focused || canvas_hovered)
+    {
         let (
             k_f,
             k_bslash,
@@ -1259,7 +1261,10 @@ pub fn process_graph_drag(
                 } else {
                     let mut target_abs = (anchor_orig_abs_frame + raw_df).round();
                     if state.snap_enabled && !modifiers.alt {
-                        let mut snap_targets = vec![session.playback.current_frame.round()];
+                        let mut snap_targets = crate::ui::timeline::collect_clip_snap_targets(
+                            session,
+                            &BTreeSet::new(),
+                        );
                         for t in tracks {
                             if !state.is_track_visible(&t.track_key) {
                                 continue;
