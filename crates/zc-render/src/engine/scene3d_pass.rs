@@ -2609,6 +2609,27 @@ impl ProjectRenderEngine {
                     time: t,
                     seed,
                 };
+                let strings_key = strings_enabled.then(|| {
+                    let mut h = fnv1a_hash64(b"trapcode_form_strings_v1");
+                    h = hash_u64(h, base_h);
+                    h = hash_u64(h, u64::from(displace.to_bits()));
+                    h = hash_u64(h, u64::from(disperse.to_bits()));
+                    h = hash_u64(h, u64::from(twist_deg.to_bits()));
+                    h = hash_u64(h, u64::from(fractal_scale.to_bits()));
+                    h = hash_u64(h, u64::from(fractal_octaves));
+                    h = hash_u64(h, u64::from(sphere_strength.to_bits()));
+                    h = hash_u64(h, u64::from(sphere_radius.to_bits()));
+                    h = hash_u64(h, u64::from(particle_size.to_bits()));
+                    if displace.abs() > 1e-5 {
+                        h = hash_f64(h, f64::from(t));
+                    }
+                    h = hash_u64(h, seed as u64);
+                    MeshCacheKey {
+                        object_id: obj.id,
+                        content_hash: h,
+                    }
+                });
+                let cached_strings = strings_key.and_then(|key| self.touch_cached_mesh(key));
                 let (instances, strings_mesh) = {
                     let workspace = self.form_workspaces.entry(obj.id).or_default();
                     workspace.ensure_base(base_h, counts, size, per_axis, base_shape);
@@ -2635,7 +2656,7 @@ impl ProjectRenderEngine {
                             });
                         }
                     }
-                    let strings_mesh = if strings_enabled {
+                    let strings_mesh = if strings_enabled && cached_strings.is_none() {
                         build_form_strings_mesh(
                             &workspace.positions,
                             &workspace.intensities,
@@ -2666,55 +2687,47 @@ impl ProjectRenderEngine {
                     });
                 }
 
-                if strings_enabled && !strings_mesh.indices.is_empty() {
-                    let mut h = fnv1a_hash64(b"trapcode_form_strings_v1");
-                    h = hash_u64(h, base_h);
-                    h = hash_u64(h, u64::from(displace.to_bits()));
-                    h = hash_u64(h, u64::from(disperse.to_bits()));
-                    h = hash_u64(h, u64::from(twist_deg.to_bits()));
-                    h = hash_u64(h, u64::from(fractal_scale.to_bits()));
-                    h = hash_u64(h, u64::from(fractal_octaves));
-                    h = hash_u64(h, u64::from(sphere_strength.to_bits()));
-                    h = hash_u64(h, u64::from(sphere_radius.to_bits()));
-                    h = hash_u64(h, u64::from(particle_size.to_bits()));
-                    h = hash_f64(h, f64::from(t));
-                    h = hash_u64(h, seed as u64);
-                    let key = MeshCacheKey {
-                        object_id: obj.id,
-                        content_hash: h,
+                if strings_enabled {
+                    let cached = if let Some(hit) = cached_strings {
+                        Some(hit)
+                    } else if strings_mesh.indices.is_empty() {
+                        None
+                    } else {
+                        strings_key.map(|key| {
+                            self.insert_cached_mesh(key, &strings_mesh, "zc-trapcode-form-strings")
+                        })
                     };
-                    let cached = self.touch_cached_mesh(key).unwrap_or_else(|| {
-                        self.insert_cached_mesh(key, &strings_mesh, "zc-trapcode-form-strings")
-                    });
-                    let mat_eval = obj
-                        .material
-                        .as_ref()
-                        .map(|m| self.evaluate_material(Some(m), env))
-                        .unwrap_or_else(|| EvaluatedMaterial {
-                            params: MaterialParams {
-                                shading: ShadingModel::Basic,
-                                base_color: color,
-                                opacity,
-                                blend: if opacity < 0.999 {
-                                    MaterialBlend::Normal
-                                } else {
-                                    MaterialBlend::Opaque
+                    if let Some(cached) = cached {
+                        let mat_eval = obj
+                            .material
+                            .as_ref()
+                            .map(|m| self.evaluate_material(Some(m), env))
+                            .unwrap_or_else(|| EvaluatedMaterial {
+                                params: MaterialParams {
+                                    shading: ShadingModel::Basic,
+                                    base_color: color,
+                                    opacity,
+                                    blend: if opacity < 0.999 {
+                                        MaterialBlend::Normal
+                                    } else {
+                                        MaterialBlend::Opaque
+                                    },
+                                    ..Default::default()
                                 },
                                 ..Default::default()
-                            },
-                            ..Default::default()
-                        });
-                    push_prepared_mesh_3d(
-                        out,
-                        obj.id,
-                        &cached,
-                        world,
-                        &mat_eval,
-                        &HashMap::new(),
-                        cast_sh,
-                        recv_sh,
-                        false,
-                    );
+                            });
+                        push_prepared_mesh_3d(
+                            out,
+                            obj.id,
+                            &cached,
+                            world,
+                            &mat_eval,
+                            &HashMap::new(),
+                            cast_sh,
+                            recv_sh,
+                            false,
+                        );
+                    }
                 }
             }
             TrapcodeExtendedKind::Plexus => {
@@ -2748,22 +2761,8 @@ impl ProjectRenderEngine {
                 let noise_frequency =
                     eval_obj_f32(obj, &["noiseFrequency", "noiseScale"], 0.08, env)
                         .clamp(0.005, 10.0);
-                let cfg = TrapcodePlexusConfig {
-                    count,
-                    radius,
-                    size: primitive_size.to_array(),
-                    primitive_shape,
-                    max_distance,
-                    max_connections,
-                    noise_amplitude,
-                    noise_frequency,
-                    point_size,
-                    line_width,
-                    time: t,
-                    seed,
-                };
-                let mesh = build_trapcode_plexus_mesh_ex(&cfg, &mut self.plexus_workspace);
-                if !mesh.indices.is_empty() {
+
+                if count > 0 {
                     let mut h = fnv1a_hash64(b"trapcode_plexus_ex_v4");
                     h = hash_u64(
                         h,
@@ -2787,38 +2786,61 @@ impl ProjectRenderEngine {
                         object_id: obj.id,
                         content_hash: h,
                     };
-                    let cached = self.touch_cached_mesh(key).unwrap_or_else(|| {
-                        self.insert_cached_mesh(key, &mesh, "zc-trapcode-plexus")
-                    });
-                    let mat_eval = obj
-                        .material
-                        .as_ref()
-                        .map(|m| self.evaluate_material(Some(m), env))
-                        .unwrap_or_else(|| EvaluatedMaterial {
-                            params: MaterialParams {
-                                shading: ShadingModel::Basic,
-                                base_color: color,
-                                opacity,
-                                blend: if opacity < 0.999 {
-                                    MaterialBlend::Normal
-                                } else {
-                                    MaterialBlend::Opaque
+                    let cached = if let Some(hit) = self.touch_cached_mesh(key) {
+                        Some(hit)
+                    } else {
+                        let cfg = TrapcodePlexusConfig {
+                            count,
+                            radius,
+                            size: primitive_size.to_array(),
+                            primitive_shape,
+                            max_distance,
+                            max_connections,
+                            noise_amplitude,
+                            noise_frequency,
+                            point_size,
+                            line_width,
+                            time: t,
+                            seed,
+                        };
+                        let mesh = build_trapcode_plexus_mesh_ex(&cfg, &mut self.plexus_workspace);
+                        if mesh.indices.is_empty() {
+                            None
+                        } else {
+                            Some(self.insert_cached_mesh(key, &mesh, "zc-trapcode-plexus"))
+                        }
+                    };
+                    if let Some(cached) = cached {
+                        let mat_eval = obj
+                            .material
+                            .as_ref()
+                            .map(|m| self.evaluate_material(Some(m), env))
+                            .unwrap_or_else(|| EvaluatedMaterial {
+                                params: MaterialParams {
+                                    shading: ShadingModel::Basic,
+                                    base_color: color,
+                                    opacity,
+                                    blend: if opacity < 0.999 {
+                                        MaterialBlend::Normal
+                                    } else {
+                                        MaterialBlend::Opaque
+                                    },
+                                    ..Default::default()
                                 },
                                 ..Default::default()
-                            },
-                            ..Default::default()
-                        });
-                    push_prepared_mesh_3d(
-                        out,
-                        obj.id,
-                        &cached,
-                        world,
-                        &mat_eval,
-                        &HashMap::new(),
-                        cast_sh,
-                        recv_sh,
-                        false,
-                    );
+                            });
+                        push_prepared_mesh_3d(
+                            out,
+                            obj.id,
+                            &cached,
+                            world,
+                            &mat_eval,
+                            &HashMap::new(),
+                            cast_sh,
+                            recv_sh,
+                            false,
+                        );
+                    }
                 }
             }
             TrapcodeExtendedKind::Stroke => {
@@ -2847,38 +2869,44 @@ impl ProjectRenderEngine {
                 }
                 .clamp(start_frac + 0.01, 1.0);
                 let taper = eval_obj_bool(obj, &["taper", "taperEnabled"], true, env);
-                let mesh = build_trapcode_stroke_mesh(
-                    segments,
-                    radial_segments,
-                    radius,
-                    thickness,
-                    turns,
-                    start_frac,
-                    end_frac,
-                    taper,
-                    t,
+                let mut h = fnv1a_hash64(b"trapcode_stroke_v1");
+                h = hash_u64(
+                    h,
+                    u64::from(segments)
+                        ^ (u64::from(radial_segments) << 16)
+                        ^ (u64::from(taper) << 32),
                 );
-                if !mesh.indices.is_empty() {
-                    let mut h = fnv1a_hash64(b"trapcode_stroke_v1");
-                    h = hash_u64(
-                        h,
-                        u64::from(segments)
-                            ^ (u64::from(radial_segments) << 16)
-                            ^ (u64::from(taper) << 32),
+                h = hash_u64(h, u64::from(radius.to_bits()));
+                h = hash_u64(h, u64::from(thickness.to_bits()));
+                h = hash_u64(h, u64::from(turns.to_bits()));
+                h = hash_u64(h, u64::from(start_frac.to_bits()));
+                h = hash_u64(h, u64::from(end_frac.to_bits()));
+                h = hash_f64(h, f64::from(t));
+                let key = MeshCacheKey {
+                    object_id: obj.id,
+                    content_hash: h,
+                };
+                let cached = if let Some(hit) = self.touch_cached_mesh(key) {
+                    Some(hit)
+                } else {
+                    let mesh = build_trapcode_stroke_mesh(
+                        segments,
+                        radial_segments,
+                        radius,
+                        thickness,
+                        turns,
+                        start_frac,
+                        end_frac,
+                        taper,
+                        t,
                     );
-                    h = hash_u64(h, u64::from(radius.to_bits()));
-                    h = hash_u64(h, u64::from(thickness.to_bits()));
-                    h = hash_u64(h, u64::from(turns.to_bits()));
-                    h = hash_u64(h, u64::from(start_frac.to_bits()));
-                    h = hash_u64(h, u64::from(end_frac.to_bits()));
-                    h = hash_f64(h, f64::from(t));
-                    let key = MeshCacheKey {
-                        object_id: obj.id,
-                        content_hash: h,
-                    };
-                    let cached = self.touch_cached_mesh(key).unwrap_or_else(|| {
-                        self.insert_cached_mesh(key, &mesh, "zc-trapcode-stroke")
-                    });
+                    if mesh.indices.is_empty() {
+                        None
+                    } else {
+                        Some(self.insert_cached_mesh(key, &mesh, "zc-trapcode-stroke"))
+                    }
+                };
+                if let Some(cached) = cached {
                     let mat_eval = obj
                         .material
                         .as_ref()
@@ -2927,21 +2955,27 @@ impl ProjectRenderEngine {
                         .clamp(0.05, 20.0);
                 let intensity =
                     eval_obj_f32(obj, &["intensity", "brightness"], 1.0, env).clamp(0.0, 10.0);
-                let mesh =
-                    build_trapcode_lux_mesh(length, cone_angle, radial_segments, core_radius);
-                if !mesh.indices.is_empty() {
-                    let mut h = fnv1a_hash64(b"trapcode_lux_v1");
-                    h = hash_u64(h, u64::from(radial_segments));
-                    h = hash_u64(h, u64::from(length.to_bits()));
-                    h = hash_u64(h, u64::from(cone_angle.to_bits()));
-                    h = hash_u64(h, u64::from(core_radius.to_bits()));
-                    let key = MeshCacheKey {
-                        object_id: obj.id,
-                        content_hash: h,
-                    };
-                    let cached = self
-                        .touch_cached_mesh(key)
-                        .unwrap_or_else(|| self.insert_cached_mesh(key, &mesh, "zc-trapcode-lux"));
+                let mut h = fnv1a_hash64(b"trapcode_lux_v1");
+                h = hash_u64(h, u64::from(radial_segments));
+                h = hash_u64(h, u64::from(length.to_bits()));
+                h = hash_u64(h, u64::from(cone_angle.to_bits()));
+                h = hash_u64(h, u64::from(core_radius.to_bits()));
+                let key = MeshCacheKey {
+                    object_id: obj.id,
+                    content_hash: h,
+                };
+                let cached = if let Some(hit) = self.touch_cached_mesh(key) {
+                    Some(hit)
+                } else {
+                    let mesh =
+                        build_trapcode_lux_mesh(length, cone_angle, radial_segments, core_radius);
+                    if mesh.indices.is_empty() {
+                        None
+                    } else {
+                        Some(self.insert_cached_mesh(key, &mesh, "zc-trapcode-lux"))
+                    }
+                };
+                if let Some(cached) = cached {
                     let mut mat_eval = obj
                         .material
                         .as_ref()

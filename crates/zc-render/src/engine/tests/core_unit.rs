@@ -1087,3 +1087,37 @@ fn form_workspace_rebuilds_base_once_and_reuses_deformed_buffers() {
     workspace.ensure_base(8, counts, size, false, 0);
     assert_eq!(workspace.base_rebuilds(), 2);
 }
+
+#[test]
+fn plexus_primitive_base_is_reused_and_parallel_noise_is_bitwise_serial() {
+    let mut workspace = PlexusWorkspace::default();
+    workspace.set_primitive_points(27, 0, [10.0, 20.0, 30.0]);
+    let first = workspace.points.clone();
+    assert_eq!(workspace.primitive_rebuilds(), 1);
+    workspace.set_primitive_points(27, 0, [10.0, 20.0, 30.0]);
+    assert_eq!(workspace.primitive_rebuilds(), 1);
+    assert_eq!(workspace.points, first);
+    workspace.set_primitive_points(27, 1, [10.0, 20.0, 30.0]);
+    assert_eq!(workspace.primitive_rebuilds(), 2);
+
+    let base: Vec<Vec3> = (0..4096)
+        .map(|i| {
+            let f = i as f32;
+            Vec3::new(
+                (f * 0.17).sin() * 9.0,
+                (f * 0.11).cos() * 7.0,
+                (f * 0.07).sin() * 5.0,
+            )
+        })
+        .collect();
+    let mut parallel = base.clone();
+    displace_plexus_points(&mut parallel, 0.08, 1.4, 2.751, 3.0);
+    let mut serial = base;
+    for point in &mut serial {
+        displace_plexus_point(point, 0.08, 1.4, 2.751, 3.0);
+    }
+    assert_eq!(
+        parallel, serial,
+        "chunked threaded displacement must be bitwise identical to serial evaluation"
+    );
+}
