@@ -1426,6 +1426,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn work_area_wraps_in_both_directions_and_preserves_its_stop_frame() {
+        let range = [10.0, 30.0];
+        assert_eq!(apply_bounds(31.5, range, true), (11.5, false));
+        assert_eq!(apply_bounds(9.5, range, true), (29.5, false));
+        assert_eq!(apply_bounds(30.0, range, false), (29.0, true));
+        assert_eq!(apply_bounds(9.5, range, false), (10.0, true));
+    }
+
+    #[test]
     fn master_clock_seek_reanchors_without_desync() {
         let clock = MasterPlaybackClock::new(30.0, 300.0);
         clock.set_hardware_clock_mode(true, STANDARD_SAMPLE_RATE);
