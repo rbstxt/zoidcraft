@@ -325,6 +325,7 @@ pub enum TrackToggleKind {
     Solo,
     Locked,
     Shy,
+    ThreeD,
 }
 
 /// Snapshot of one keyframe participating in a horizontal keyframe drag.

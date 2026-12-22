@@ -1730,7 +1730,7 @@ pub(crate) fn paint_track_header(
         let r = Rect::from_center_size(pos2(cursor_x + badge_size.x * 0.5, cy), badge_size);
         let is_3d = track.is_3d;
         state.track_3d_flags.insert(track.id.clone(), is_3d);
-        if paint_header_toggle(
+        let _ = paint_header_toggle(
             ui,
             r.intersect(clip_rect),
             clip_rect,
@@ -1738,12 +1738,16 @@ pub(crate) fn paint_track_header(
             "3D",
             is_3d,
             false,
-        ) {
-            let next_3d = !is_3d;
-            if session.set_track_3d(&track.id, next_3d).is_ok() {
-                state.track_3d_flags.insert(track.id.clone(), next_3d);
-            }
-        }
+        );
+        apply_swipe_toggle(
+            ui,
+            session,
+            state,
+            TrackToggleKind::ThreeD,
+            &track.id,
+            is_3d,
+            r,
+        );
         cursor_x -= 3.0;
     }
 
@@ -2050,6 +2054,7 @@ fn apply_track_toggle_value(
             })
             .is_ok(),
         TrackToggleKind::Shy => session.set_track_shy(track_id, value).is_ok(),
+        TrackToggleKind::ThreeD => session.set_track_3d(track_id, value).is_ok(),
     }
 }
 
