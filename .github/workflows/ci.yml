@@ -65,7 +65,21 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --locked --target wasm32-unknown-unknown --lib -p zoidcraft
-      - run: node --test web/zc_web_runtime.test.js
+
+  web-runtime:
+    name: Web runtime tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+      - run: npm test
+        working-directory: web
 
   test-linux:
     name: Test Linux (${{ matrix.shard }})
