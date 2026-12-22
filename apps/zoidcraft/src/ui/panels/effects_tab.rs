@@ -212,7 +212,11 @@ pub(crate) fn decode_pack_thumbnail_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<
     limits.max_alloc = Some(MAX_THUMBNAIL_DECODE_ALLOC_BYTES);
     reader.limits(limits);
     let img = reader.decode().ok()?;
-    let resized = img.thumbnail(64, 48).to_rgba8();
+    let resized = if img.width() > 64 || img.height() > 48 {
+        img.thumbnail(64, 48).to_rgba8()
+    } else {
+        img.to_rgba8()
+    };
     let (w, h) = resized.dimensions();
     Some((w, h, resized.into_raw()))
 }

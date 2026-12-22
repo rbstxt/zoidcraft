@@ -115,10 +115,10 @@ fn build_clean_room_pack_zip() -> Vec<u8> {
                 ]
             },
             {
-                "type": "blur",
+                "type": "boxblur",
                 "properties": {
                     "name": "Finish Blur",
-                    "strength": {
+                    "delta": {
                         "animated": false,
                         "keyframes": [{ "frame": 0, "value": 6.0, "tween": 1 }]
                     }
@@ -220,7 +220,7 @@ fn imported_effect_and_group_preset_insert_editable_and_undo_in_one_step() {
             .as_str()
             .is_some_and(|s| s.contains("PulseTime"))
     );
-    assert_eq!(children[1].kind, "blur");
+    assert_eq!(children[1].kind, "boxblur");
     assert_eq!(children[1].name, "Finish Blur");
 
     // Child inside the group is directly editable.
@@ -228,12 +228,12 @@ fn imported_effect_and_group_preset_insert_editable_and_undo_in_one_step() {
     session
         .execute(Command::SetPropertyValue {
             target_id: blur_id.clone(),
-            property: "strength".to_owned(),
+            property: "delta".to_owned(),
             value: json!(12.0),
         })
         .expect("child effect inside group preset must be editable");
     assert_eq!(
-        session.document().find_effect(&blur_id).unwrap().properties["strength"].default_value,
+        session.document().find_effect(&blur_id).unwrap().properties["delta"].default_value,
         json!(12.0)
     );
 
