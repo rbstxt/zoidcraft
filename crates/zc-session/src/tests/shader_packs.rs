@@ -233,7 +233,7 @@ fn imported_effect_and_group_preset_insert_editable_and_undo_in_one_step() {
         })
         .expect("child effect inside group preset must be editable");
     assert_eq!(
-        session.document().find_effect(&blur_id).unwrap().properties["delta"].default_value,
+        session.document().find_effect(&blur_id).unwrap().properties["delta"].keyframes[0].value,
         json!(12.0)
     );
 
