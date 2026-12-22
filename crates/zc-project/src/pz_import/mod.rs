@@ -211,6 +211,7 @@ fn import_pz_from_reader<R: Read>(reader: R) -> Result<PzImportResult, ProjectEr
 
     let mut warnings = Vec::new();
     let mut plugin_requirements = BTreeSet::new();
+    let mut plugin_versions: BTreeMap<String, String> = BTreeMap::new();
     let mut manifest_plugin_features: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut preserved = BTreeMap::new();
 
@@ -242,6 +243,7 @@ fn import_pz_from_reader<R: Read>(reader: R) -> Result<PzImportResult, ProjectEr
         collect_plugin_entries(
             zoidium.get("plugins"),
             &mut plugin_requirements,
+            &mut plugin_versions,
             &mut manifest_plugin_features,
         );
         if let Some(missing) = zoidium.get("missingAssets").and_then(Value::as_array) {
@@ -287,12 +289,15 @@ fn import_pz_from_reader<R: Read>(reader: R) -> Result<PzImportResult, ProjectEr
         .as_object()
         .expect("verified project entry is an object");
 
-    // Zoidium writes serialized project plugin descriptors into `project.plugins`.
+    // Zoidium writes serialized project plugin descriptors into `project.plugins`
+    // and preserves newer plugin versions in `project.zoidiumNewerPlugins`.
     collect_plugin_entries(
         root_obj.get("plugins"),
         &mut plugin_requirements,
+        &mut plugin_versions,
         &mut manifest_plugin_features,
     );
+    collect_newer_plugin_versions_map(root_obj.get("zoidiumNewerPlugins"), &mut plugin_versions);
 
     let (mut assets, asset_key_remap, explicit_kind_keys) = parse_assets(
         root_obj.get("assets"),
@@ -365,6 +370,7 @@ fn import_pz_from_reader<R: Read>(reader: R) -> Result<PzImportResult, ProjectEr
         compositions,
         composition_ids,
         plugin_requirements,
+        plugin_versions,
         imported_from_pz_version,
         preserved,
     };
@@ -407,9 +413,38 @@ fn parse_meta_version(meta_val: Option<&Value>) -> (Option<u32>, Option<String>,
     (None, None, false)
 }
 
+fn extract_plugin_version_string(val: Option<&Value>) -> Option<String> {
+    match val? {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn collect_newer_plugin_versions_map(
+    newer_val: Option<&Value>,
+    plugin_versions: &mut BTreeMap<String, String>,
+) {
+    let Some(map) = newer_val.and_then(Value::as_object) else {
+        return;
+    };
+    for (id, ver_val) in map {
+        if id.is_empty() {
+            continue;
+        }
+        if let Some(ver) = extract_plugin_version_string(Some(ver_val)) {
+            plugin_versions.insert(id.clone(), ver);
+        }
+    }
+}
+
 fn collect_plugin_entries(
     plugins_val: Option<&Value>,
     plugin_requirements: &mut BTreeSet<String>,
+    plugin_versions: &mut BTreeMap<String, String>,
     manifest_features: &mut BTreeMap<String, Vec<String>>,
 ) {
     let Some(arr) = plugins_val.and_then(Value::as_array) else {
@@ -433,6 +468,9 @@ fn collect_plugin_entries(
             continue;
         };
         plugin_requirements.insert(id.to_owned());
+        if let Some(ver) = extract_plugin_version_string(obj.get("version")) {
+            plugin_versions.insert(id.to_owned(), ver);
+        }
         let mut feats: BTreeSet<String> = manifest_features
             .get(id)
             .into_iter()

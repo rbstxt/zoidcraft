@@ -1372,3 +1372,100 @@ fn poll_export_worker_shows_total_and_requested_bitrate_for_video_exports() {
             .is_none()
     );
 }
+
+#[test]
+fn newer_plugin_version_notice_shows_once_without_mutating_project_and_keeps_unknown_data() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("zoidcraft-newer-plugin-test-{}", Uuid::new_v4()));
+    fs::create_dir_all(&tmp_dir).expect("create temp dir");
+
+    // 1. Save a .zcraft project with a newer enabled plugin version, an unknown version string,
+    //    an older version, and unknown preserved project data.
+    let mut saved_project = Project::new_cm3_default();
+    saved_project
+        .plugin_requirements
+        .insert("expressions-plus".to_owned());
+    saved_project
+        .plugin_requirements
+        .insert("shape-plus".to_owned());
+    saved_project
+        .plugin_versions
+        .insert("expressions-plus".to_owned(), "2.3.0".to_owned());
+    saved_project
+        .plugin_versions
+        .insert("shape-plus".to_owned(), "dev-custom".to_owned());
+    saved_project
+        .plugin_versions
+        .insert("native-fx".to_owned(), "0.9.0".to_owned());
+    saved_project.preserved.insert(
+        "futurePluginPayload".to_owned(),
+        json!({ "extraMode": "v2", "weights": [1, 2, 3] }),
+    );
+    let zcraft_path = tmp_dir.join("future-plugin.zcraft");
+    save_zcraft(&saved_project, &zcraft_path).expect("save zcraft");
+
+    let mut app = make_headless_app_for_test();
+    app.open_project_from_path(&zcraft_path);
+
+    // Only the enabled plugin with a valid newer semver triggers a notice.
+    let visible = app.visible_newer_plugin_versions();
+    assert_eq!(
+        visible.len(),
+        1,
+        "expected 1 newer plugin notice: {visible:?}"
+    );
+    assert_eq!(visible[0].id, "expressions-plus");
+    assert_eq!(visible[0].saved_version, "2.3.0");
+    assert_eq!(visible[0].installed_version, "1.0.0");
+    assert!(
+        !app.session.is_dirty(),
+        "opening a project with a newer plugin version must not modify the project"
+    );
+    assert_eq!(
+        app.session.project.preserved.get("futurePluginPayload"),
+        Some(&json!({ "extraMode": "v2", "weights": [1, 2, 3] })),
+        "unknown saved data must stay intact"
+    );
+
+    // Dismissing hides the notice for the rest of this project.
+    app.dismiss_newer_plugin_versions_banner();
+    assert!(app.visible_newer_plugin_versions().is_empty());
+
+    // Re-saving preserves both unknown saved data and the newer plugin version marker.
+    let resaved_path = tmp_dir.join("resaved.zcraft");
+    assert!(app.save_project_to_path(&resaved_path, true));
+    let reloaded = load_zcraft(&resaved_path).expect("reload resaved zcraft");
+    assert_eq!(
+        reloaded
+            .plugin_versions
+            .get("expressions-plus")
+            .map(String::as_str),
+        Some("2.3.0")
+    );
+    assert_eq!(
+        reloaded.preserved.get("futurePluginPayload"),
+        Some(&json!({ "extraMode": "v2", "weights": [1, 2, 3] }))
+    );
+
+    // 2. Opening a .pz archive with a newer plugin version in `project.plugins` also triggers once,
+    //    and creating a new project clears the notice.
+    let mut pz_project = Project::new_cm3_default();
+    pz_project
+        .plugin_requirements
+        .insert("expressions-plus".to_owned());
+    pz_project
+        .plugin_versions
+        .insert("expressions-plus".to_owned(), "3.0.0".to_owned());
+    let pz_path = tmp_dir.join("future-plugin.pz");
+    export_pz(&pz_project, &pz_path).expect("export pz");
+    app.open_project_from_path(&pz_path);
+    let pz_visible = app.visible_newer_plugin_versions();
+    assert_eq!(pz_visible.len(), 1);
+    assert_eq!(pz_visible[0].id, "expressions-plus");
+    assert_eq!(pz_visible[0].saved_version, "3.0.0");
+
+    app.handle_new_project();
+    assert!(app.visible_newer_plugin_versions().is_empty());
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}

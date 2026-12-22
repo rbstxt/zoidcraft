@@ -80,6 +80,8 @@ fn make_headless_app_for_test() -> ZoidCraftApp {
         cached_missing_plugins_revision: None,
         cached_missing_plugins: Vec::new(),
         dismissed_missing_plugins: BTreeSet::new(),
+        newer_plugin_versions_banner: Vec::new(),
+        newer_plugin_versions_dismissed: false,
         pending_eyedropper: None,
         pending_color_sample: None,
         pending_frame_export: None,

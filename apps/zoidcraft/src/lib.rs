@@ -262,6 +262,10 @@ struct ZoidCraftApp {
     cached_missing_plugins: Vec<String>,
     /// Disabled required plugin IDs dismissed by the user for the current project session.
     dismissed_missing_plugins: BTreeSet<String>,
+    /// Enabled plugins for which the opened project was saved with a newer semver version.
+    newer_plugin_versions_banner: Vec<zc_plugin::NewerPluginVersion>,
+    /// Whether the newer-plugin-version notice has been dismissed for the current project.
+    newer_plugin_versions_dismissed: bool,
     pending_eyedropper: Option<(String, String)>,
     /// Property waiting for the color the eyedropper picked.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1189,6 +1193,8 @@ impl ZoidCraftApp {
             cached_missing_plugins_revision: None,
             cached_missing_plugins: Vec::new(),
             dismissed_missing_plugins: BTreeSet::new(),
+            newer_plugin_versions_banner: Vec::new(),
+            newer_plugin_versions_dismissed: false,
             pending_eyedropper: None,
             #[cfg(not(target_arch = "wasm32"))]
             pending_color_sample: None,

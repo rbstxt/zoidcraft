@@ -455,6 +455,14 @@ fn build_plugins_manifest(project: &Project) -> Vec<Value> {
             {
                 let mut obj = Map::new();
                 obj.insert("id".to_owned(), Value::String(id.to_owned()));
+                if let Some(ver) = project
+                    .plugin_versions
+                    .get(id)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    obj.insert("version".to_owned(), Value::String(ver.to_owned()));
+                }
                 if let Some(feats) = saved_features.get(id)
                     && !feats.is_empty()
                 {
@@ -472,6 +480,14 @@ fn build_plugins_manifest(project: &Project) -> Vec<Value> {
         if included_ids.insert(id.clone()) {
             let mut obj = Map::new();
             obj.insert("id".to_owned(), Value::String(id.clone()));
+            if let Some(ver) = project
+                .plugin_versions
+                .get(id)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("version".to_owned(), Value::String(ver.to_owned()));
+            }
             if let Some(feats) = saved_features.get(id)
                 && !feats.is_empty()
             {
