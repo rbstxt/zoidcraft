@@ -236,6 +236,7 @@ pub(crate) struct VideoImportPayload {
     pub(crate) probed: ProbedVideoInfo,
     pub(crate) decoded_audio: Option<(Arc<AudioBuffer>, AudioWaveformPeaks)>,
     pub(crate) desired_start: f64,
+    pub(crate) place_at_playhead: bool,
 }
 
 pub(crate) type MediaImportOutcome = Result<VideoImportPayload, String>;
@@ -282,6 +283,7 @@ pub(crate) fn prepare_video_import_work(
     path: &Path,
     existing_embedded_bytes: u64,
     desired_start: f64,
+    place_at_playhead: bool,
 ) -> MediaImportOutcome {
     let meta = fs::metadata(path).map_err(|err| format!("Failed to inspect media file: {err}"))?;
     let file_len = meta.len();
@@ -360,6 +362,7 @@ pub(crate) fn prepare_video_import_work(
         probed,
         decoded_audio,
         desired_start,
+        place_at_playhead,
     })
 }
 
@@ -565,7 +568,7 @@ impl ZoidCraftApp {
         let (ext, prepared_record) = if is_video_path(&path) {
             let existing = self.existing_embedded_asset_bytes();
             let desired_start = self.session.playback.current_frame.round().max(0.0);
-            match prepare_video_import_work(&path, existing, desired_start) {
+            match prepare_video_import_work(&path, existing, desired_start, true) {
                 Ok(payload) => {
                     let ext = path
                         .extension()
@@ -670,6 +673,15 @@ impl ZoidCraftApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn spawn_video_import(&mut self, path: PathBuf) -> String {
+        self.spawn_video_import_with_placement(path, true)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn spawn_video_import_with_placement(
+        &mut self,
+        path: PathBuf,
+        place_at_playhead: bool,
+    ) -> String {
         let filename = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -681,8 +693,12 @@ impl ZoidCraftApp {
         let spawn_res = thread::Builder::new()
             .name("zc-video-import".to_owned())
             .spawn(move || {
-                let outcome =
-                    prepare_video_import_work(&path, existing_embedded_bytes, desired_start);
+                let outcome = prepare_video_import_work(
+                    &path,
+                    existing_embedded_bytes,
+                    desired_start,
+                    place_at_playhead,
+                );
                 let _ = tx.send(outcome);
             });
         match spawn_res {
@@ -771,17 +787,21 @@ impl ZoidCraftApp {
         let desired_start = payload.desired_start.round().max(0.0);
 
         let mut placement_warning: Option<String> = None;
-        let track_id =
-            choose_free_video_track_at(&self.session, desired_start, length).or_else(|| {
-                self.session
-                    .execute(Command::AddVideoTrack { name: None })
-                    .ok()
-                    .and_then(|res| {
-                        res.get("track_id")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    })
-            });
+        let track_id = payload
+            .place_at_playhead
+            .then(|| {
+                choose_free_video_track_at(&self.session, desired_start, length).or_else(|| {
+                    self.session
+                        .execute(Command::AddVideoTrack { name: None })
+                        .ok()
+                        .and_then(|res| {
+                            res.get("track_id")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        })
+                })
+            })
+            .flatten();
         if let Some(track_id) = track_id {
             match self.session.execute(Command::AddClip {
                 track_id,
@@ -819,8 +839,8 @@ impl ZoidCraftApp {
                 .insert(asset_id.clone(), ui_peaks.clone());
             self.decoded_audio.insert(asset_id.clone(), audio_buf);
 
-            let audio_track_id = choose_free_audio_track_at(&self.session, desired_start, length)
-                .or_else(|| {
+            let audio_track_id = if payload.place_at_playhead {
+                choose_free_audio_track_at(&self.session, desired_start, length).or_else(|| {
                     self.session
                         .execute(Command::AddAudioTrack { name: None })
                         .ok()
@@ -829,7 +849,10 @@ impl ZoidCraftApp {
                                 .and_then(Value::as_str)
                                 .map(str::to_owned)
                         })
-                });
+                })
+            } else {
+                None
+            };
             if let Some(audio_track_id) = audio_track_id
                 && let Ok(res) = self.session.execute(Command::AddClip {
                     track_id: audio_track_id,
@@ -929,16 +952,33 @@ impl ZoidCraftApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn import_media_from_path(&mut self, path: &Path) -> Result<String, String> {
+        self.import_media_from_path_with_placement(path, true)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn import_media_from_path_with_placement(
+        &mut self,
+        path: &Path,
+        place_at_playhead: bool,
+    ) -> Result<String, String> {
         if is_video_path(path) {
             let existing = self.existing_embedded_asset_bytes();
             let desired_start = self.session.playback.current_frame.round().max(0.0);
-            let payload = prepare_video_import_work(path, existing, desired_start)?;
+            let payload =
+                prepare_video_import_work(path, existing, desired_start, place_at_playhead)?;
             return self.finalize_video_import_payload(payload);
         }
 
         let (filename, ext, kind, bytes) = self.read_asset_bytes_within_budget(path)?;
 
-        self.import_media_bytes(filename, ext, kind, bytes, Some(canonical_local_url(path)))
+        self.import_media_bytes_with_placement(
+            filename,
+            ext,
+            kind,
+            bytes,
+            Some(canonical_local_url(path)),
+            place_at_playhead,
+        )
     }
 
     pub(crate) fn import_media_bytes(
@@ -948,6 +988,18 @@ impl ZoidCraftApp {
         kind: AssetKind,
         bytes: Vec<u8>,
         url: Option<String>,
+    ) -> Result<String, String> {
+        self.import_media_bytes_with_placement(filename, ext, kind, bytes, url, true)
+    }
+
+    pub(crate) fn import_media_bytes_with_placement(
+        &mut self,
+        filename: String,
+        ext: String,
+        kind: AssetKind,
+        bytes: Vec<u8>,
+        url: Option<String>,
+        place_at_playhead: bool,
     ) -> Result<String, String> {
         let is_audio_ext = is_audio_extension(&ext);
         let maybe_audio = if is_audio_ext {
@@ -1010,61 +1062,69 @@ impl ZoidCraftApp {
             self.decoded_audio
                 .insert(asset_id.clone(), Arc::new(audio_buf));
 
-            let desired_start = self.session.playback.current_frame.round().max(0.0);
-            let target_slot = choose_audio_clip_placement(&self.session, desired_start, dur_frames)
-                .or_else(|| {
-                    self.session
-                        .execute(Command::AddAudioTrack { name: None })
-                        .ok()
-                        .and_then(|res| {
-                            res.get("track_id")
-                                .and_then(Value::as_str)
-                                .map(|tid| (tid.to_owned(), desired_start))
-                        })
-                });
-
-            if let Some((track_id, start)) = target_slot {
-                match self.session.execute(Command::AddClip {
-                    track_id,
-                    kind: "audio".to_owned(),
-                    name: Some(filename.clone()),
-                    start,
-                    length: dur_frames,
-                }) {
-                    Ok(res) => {
-                        if let Some(clip_id) = res.get("clip_id").and_then(Value::as_str) {
-                            // Bind `assetId` via session command so both `session.document`
-                            // (Edit tab Media field) and `session.project` (`ac.media`) stay in sync.
-                            if self
-                                .session
-                                .execute(Command::SetPropertyValue {
-                                    target_id: clip_id.to_owned(),
-                                    property: "assetId".to_owned(),
-                                    value: json!(asset_id),
+            if place_at_playhead {
+                let desired_start = self.session.playback.current_frame.round().max(0.0);
+                let target_slot =
+                    choose_audio_clip_placement(&self.session, desired_start, dur_frames).or_else(
+                        || {
+                            self.session
+                                .execute(Command::AddAudioTrack { name: None })
+                                .ok()
+                                .and_then(|res| {
+                                    res.get("track_id")
+                                        .and_then(Value::as_str)
+                                        .map(|tid| (tid.to_owned(), desired_start))
                                 })
-                                .is_err()
-                            {
-                                for at in &mut self.session.project.sequence.audio_tracks {
-                                    if let Some(ac) =
-                                        at.clips.iter_mut().find(|c| c.id.to_string() == clip_id)
-                                    {
-                                        ac.media = Some(asset_id.clone());
+                        },
+                    );
+
+                if let Some((track_id, start)) = target_slot {
+                    match self.session.execute(Command::AddClip {
+                        track_id,
+                        kind: "audio".to_owned(),
+                        name: Some(filename.clone()),
+                        start,
+                        length: dur_frames,
+                    }) {
+                        Ok(res) => {
+                            if let Some(clip_id) = res.get("clip_id").and_then(Value::as_str) {
+                                // Bind `assetId` via session command so both `session.document`
+                                // (Edit tab Media field) and `session.project` (`ac.media`) stay in sync.
+                                if self
+                                    .session
+                                    .execute(Command::SetPropertyValue {
+                                        target_id: clip_id.to_owned(),
+                                        property: "assetId".to_owned(),
+                                        value: json!(asset_id),
+                                    })
+                                    .is_err()
+                                {
+                                    for at in &mut self.session.project.sequence.audio_tracks {
+                                        if let Some(ac) = at
+                                            .clips
+                                            .iter_mut()
+                                            .find(|c| c.id.to_string() == clip_id)
+                                        {
+                                            ac.media = Some(asset_id.clone());
+                                        }
                                     }
                                 }
+                                self.timeline
+                                    .audio_peaks
+                                    .insert(clip_id.to_owned(), ui_peaks);
                             }
-                            self.timeline
-                                .audio_peaks
-                                .insert(clip_id.to_owned(), ui_peaks);
                         }
-                    }
-                    Err(err) => {
-                        placement_warning = Some(format!(
-                            "Imported {filename} to Media (could not place clip: {err})"
-                        ));
+                        Err(err) => {
+                            placement_warning = Some(format!(
+                                "Imported {filename} to Media (could not place clip: {err})"
+                            ));
+                        }
                     }
                 }
             }
-        } else if matches!(kind, AssetKind::Image) || (kind == AssetKind::Av && !is_audio_ext) {
+        } else if place_at_playhead
+            && (matches!(kind, AssetKind::Image) || (kind == AssetKind::Av && !is_audio_ext))
+        {
             let clip_kind = if kind == AssetKind::Image {
                 "image"
             } else {
@@ -1129,6 +1189,15 @@ impl ZoidCraftApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn import_media_paths_best_effort(&mut self, media_paths: Vec<PathBuf>) {
+        self.import_media_paths_best_effort_with_placement(media_paths, true);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn import_media_paths_best_effort_with_placement(
+        &mut self,
+        media_paths: Vec<PathBuf>,
+        place_at_playhead: bool,
+    ) {
         if media_paths.is_empty() {
             return;
         }
@@ -1139,10 +1208,10 @@ impl ZoidCraftApp {
         let mut first_err: Option<String> = None;
         for path in media_paths {
             if is_video_path(&path) {
-                last_video_name = self.spawn_video_import(path);
+                last_video_name = self.spawn_video_import_with_placement(path, place_at_playhead);
                 spawned_videos += 1;
             } else {
-                match self.import_media_from_path(&path) {
+                match self.import_media_from_path_with_placement(&path, place_at_playhead) {
                     Ok(msg) => {
                         imported_count += 1;
                         last_msg = msg;

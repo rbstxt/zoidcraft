@@ -65,6 +65,7 @@ pub(crate) struct ImageSequenceImportState {
     paths: Vec<PathBuf>,
     groups: Vec<ImageSequenceGroup>,
     frame_rate: f64,
+    place_at_playhead: bool,
 }
 
 impl ImageSequenceImportState {
@@ -84,6 +85,7 @@ impl ImageSequenceImportState {
 
 pub(crate) struct PendingImageSequenceImport {
     title: String,
+    place_at_playhead: bool,
     rx: Receiver<Result<Vec<ImageSequenceImportOutput>, String>>,
 }
 
@@ -171,13 +173,23 @@ pub(crate) fn find_image_sequence_import(
         paths: paths.to_vec(),
         groups,
         frame_rate: frame_rate.clamp(1.0, 240.0),
+        place_at_playhead: true,
     })
 }
 
 impl ZoidCraftApp {
     pub(crate) fn offer_image_sequence_import(&mut self, paths: Vec<PathBuf>) -> bool {
+        self.offer_image_sequence_import_with_placement(paths, true)
+    }
+
+    pub(crate) fn offer_image_sequence_import_with_placement(
+        &mut self,
+        paths: Vec<PathBuf>,
+        place_at_playhead: bool,
+    ) -> bool {
         let fps = self.session.document().fps.max(1.0);
-        if let Some(state) = find_image_sequence_import(&paths, fps) {
+        if let Some(mut state) = find_image_sequence_import(&paths, fps) {
+            state.place_at_playhead = place_at_playhead;
             self.image_sequence_import = Some(state);
             true
         } else {
@@ -188,7 +200,10 @@ impl ZoidCraftApp {
     fn spawn_image_sequence_encode(&mut self, state: ImageSequenceImportState) {
         let remaining_paths = state.remaining_paths();
         if !remaining_paths.is_empty() {
-            self.import_media_paths_best_effort(remaining_paths);
+            self.import_media_paths_best_effort_with_placement(
+                remaining_paths,
+                state.place_at_playhead,
+            );
         }
 
         let frame_rate = state.frame_rate.clamp(1.0, 240.0);
@@ -198,6 +213,7 @@ impl ZoidCraftApp {
         } else {
             format!("{group_count} image sequences")
         };
+        let state_place_at_playhead = state.place_at_playhead;
         let encode_groups: Vec<(String, Vec<zc_render::apng::SequenceEncodeInput>)> = state
             .groups
             .into_iter()
@@ -244,9 +260,13 @@ impl ZoidCraftApp {
             });
         match spawn_res {
             Ok(_) => {
-                self.pending_image_sequence_imports
-                    .push(PendingImageSequenceImport { title, rx });
                 self.show_toast(format!("Importing {title}..."));
+                self.pending_image_sequence_imports
+                    .push(PendingImageSequenceImport {
+                        title,
+                        place_at_playhead: state_place_at_playhead,
+                        rx,
+                    });
             }
             Err(err) => {
                 self.show_toast(format!("Failed to start image sequence import: {err}"));
@@ -272,6 +292,7 @@ impl ZoidCraftApp {
                             AssetKind::Image,
                             output.bytes,
                             None,
+                            item.place_at_playhead,
                         ) {
                             if first_error.is_none() {
                                 first_error = Some(err);
@@ -360,7 +381,10 @@ impl ZoidCraftApp {
         match action {
             Action::KeepOpen => self.image_sequence_import = Some(state),
             Action::Cancel => {}
-            Action::Separate => self.import_media_paths_best_effort(state.paths),
+            Action::Separate => self.import_media_paths_best_effort_with_placement(
+                state.paths,
+                state.place_at_playhead,
+            ),
             Action::Sequence => self.spawn_image_sequence_encode(state),
         }
     }

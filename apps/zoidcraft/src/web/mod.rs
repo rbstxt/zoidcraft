@@ -432,6 +432,7 @@ impl ZoidCraftApp {
                                 },
                                 decoded_audio,
                                 desired_start: start,
+                                place_at_playhead: true,
                             };
                             match app.finalize_video_import_payload(payload) {
                                 Ok(message) | Err(message) => app.show_toast(message),

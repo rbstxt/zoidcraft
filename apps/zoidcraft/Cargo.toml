@@ -38,6 +38,8 @@ tracing = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { workspace = true, features = ["x11", "wayland"] }
 rfd = { workspace = true }
+arboard = { workspace = true }
+png = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -50,3 +52,4 @@ web-time = { workspace = true }
 
 [dev-dependencies]
 ttf-parser = { workspace = true }
+image = { workspace = true }
