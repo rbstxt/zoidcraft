@@ -113,13 +113,32 @@ impl UniformSlice {
         self.binding_of_size(self.size)
     }
 
-    /// Binds only the first `size` bytes, for arrays indexed with dynamic offsets.
+    /// Binds only the first `size` bytes at this slice's offset.
     pub(crate) fn binding_of_size(&self, size: u64) -> wgpu::BindingResource<'_> {
         wgpu::BindingResource::Buffer(wgpu::BufferBinding {
             buffer: &self.buffer,
             offset: self.offset,
             size: NonZeroU64::new(size),
         })
+    }
+
+    /// Binds `size` bytes from the start of the backing buffer for use with a dynamic offset.
+    pub(crate) fn dynamic_binding(&self, size: u64) -> wgpu::BindingResource<'_> {
+        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &self.buffer,
+            offset: 0,
+            size: NonZeroU64::new(size),
+        })
+    }
+
+    /// This slice's dynamic offset in bytes.
+    pub(crate) fn dynamic_offset(&self) -> u32 {
+        self.offset as u32
+    }
+
+    /// Identity of the backing buffer, for sharing one dynamic-offset bind group.
+    pub(crate) fn buffer_handle(&self) -> wgpu::Buffer {
+        self.buffer.clone()
     }
 }
 

@@ -24,6 +24,7 @@ pub struct Scene3DRenderer {
     pub(crate) dof_dilate_shader: wgpu::ShaderModule,
     pub(crate) dof_composite_shader: wgpu::ShaderModule,
     pub(crate) optical_flare_shader: wgpu::ShaderModule,
+    pub(crate) shadow_bgl: wgpu::BindGroupLayout,
     pub(crate) shadow_pipeline_current: wgpu::RenderPipeline,
     pub(crate) shadow_pipeline_legacy: wgpu::RenderPipeline,
     pub(crate) mesh_scene_bgl: wgpu::BindGroupLayout,
@@ -196,10 +197,26 @@ impl Scene3DRenderer {
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(CUBE_TO_EQUIRECT_WGSL)),
                 });
 
-        let shadow_pipeline_current =
-            create_shadow_pipeline(ctx, &shadow_shader, CompatMode::Current);
-        let shadow_pipeline_legacy =
-            create_shadow_pipeline(ctx, &shadow_shader, CompatMode::Legacy);
+        let shadow_bgl = create_shadow_bind_group_layout(ctx);
+        let shadow_pipeline_layout =
+            ctx.device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("zc-render shadow pipeline layout"),
+                    bind_group_layouts: &[Some(&shadow_bgl)],
+                    immediate_size: 0,
+                });
+        let shadow_pipeline_current = create_shadow_pipeline(
+            ctx,
+            &shadow_shader,
+            &shadow_pipeline_layout,
+            CompatMode::Current,
+        );
+        let shadow_pipeline_legacy = create_shadow_pipeline(
+            ctx,
+            &shadow_shader,
+            &shadow_pipeline_layout,
+            CompatMode::Legacy,
+        );
         let dof_tile_bgl = create_dof_tile_bind_group_layout(ctx);
         let dof_tile_layout = ctx
             .device
@@ -434,7 +451,7 @@ impl Scene3DRenderer {
                         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
+                            has_dynamic_offset: true,
                             min_binding_size: None,
                         },
                         count: None,
@@ -469,6 +486,7 @@ impl Scene3DRenderer {
             dof_dilate_shader,
             dof_composite_shader,
             optical_flare_shader,
+            shadow_bgl,
             shadow_pipeline_current,
             shadow_pipeline_legacy,
             mesh_scene_bgl,
@@ -783,7 +801,7 @@ impl Scene3DRenderer {
                 CompatMode::Current => &self.shadow_pipeline_current,
                 CompatMode::Legacy => &self.shadow_pipeline_legacy,
             };
-            let shadow_bgl = shadow_pipeline.get_bind_group_layout(0);
+            let shadow_bgl = &self.shadow_bgl;
 
             // 1a. 2D shadow array layers (Spot + Directional)
             let mut active_2d_layers = [false; MAX_SHADOW_MAPS_2D];
@@ -800,7 +818,7 @@ impl Scene3DRenderer {
                             ctx,
                             &mut encoder,
                             shadow_pipeline,
-                            &shadow_bgl,
+                            shadow_bgl,
                             &self.shadow_maps_2d_layer_views[slot],
                             light_view_proj,
                             input.meshes,
@@ -851,7 +869,7 @@ impl Scene3DRenderer {
                                 ctx,
                                 &mut encoder,
                                 shadow_pipeline,
-                                &shadow_bgl,
+                                shadow_bgl,
                                 &self.point_shadow_maps_layer_views[layer],
                                 face_vp,
                                 input.meshes,
@@ -939,10 +957,27 @@ impl Scene3DRenderer {
             key: MeshPipelineKey,
             mesh: &'a GpuMesh,
             obj_bg: wgpu::BindGroup,
+            obj_offset: u32,
             view_z: f32,
         }
 
+        #[derive(PartialEq, Eq, Hash)]
+        struct MeshObjectBindGroupKey {
+            uniform_buffer: wgpu::Buffer,
+            albedo: wgpu::TextureView,
+            normal: wgpu::TextureView,
+            matcap: wgpu::TextureView,
+            mat_sampler: wgpu::Sampler,
+            emissive: wgpu::TextureView,
+            roughness: wgpu::TextureView,
+            metalness: wgpu::TextureView,
+            alpha_map: wgpu::TextureView,
+            env_map: wgpu::TextureView,
+            ao_map: wgpu::TextureView,
+        }
+
         let mut prepared_meshes = Vec::with_capacity(input.meshes.len());
+        let mut mesh_object_bgs: HashMap<MeshObjectBindGroupKey, wgpu::BindGroup> = HashMap::new();
         for (draw_idx, draw) in input.meshes.iter().enumerate() {
             if draw.mesh.index_count == 0 {
                 continue;
@@ -987,59 +1022,74 @@ impl Scene3DRenderer {
                 TextureWrap::MirroredRepeat => &self.mirror_sampler,
             };
 
-            let obj_bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("zc-render scene3d group1"),
-                layout: &self.mesh_obj_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: obj_ubo.binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(albedo),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(normal),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(matcap),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::Sampler(mat_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(emissive),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(roughness),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::TextureView(metalness),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: wgpu::BindingResource::TextureView(alpha_map),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: wgpu::BindingResource::TextureView(env_map),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: wgpu::BindingResource::Sampler(&self.clamp_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 11,
-                        resource: wgpu::BindingResource::TextureView(ao_map),
-                    },
-                ],
+            let bg_key = MeshObjectBindGroupKey {
+                uniform_buffer: obj_ubo.buffer_handle(),
+                albedo: albedo.clone(),
+                normal: normal.clone(),
+                matcap: matcap.clone(),
+                mat_sampler: mat_sampler.clone(),
+                emissive: emissive.clone(),
+                roughness: roughness.clone(),
+                metalness: metalness.clone(),
+                alpha_map: alpha_map.clone(),
+                env_map: env_map.clone(),
+                ao_map: ao_map.clone(),
+            };
+            let obj_bg = mesh_object_bgs.entry(bg_key).or_insert_with(|| {
+                ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("zc-render scene3d group1"),
+                    layout: &self.mesh_obj_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: obj_ubo.dynamic_binding(size_of::<ObjectUniforms>() as u64),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(albedo),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(normal),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(matcap),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(mat_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(emissive),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(roughness),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: wgpu::BindingResource::TextureView(metalness),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::TextureView(alpha_map),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: wgpu::BindingResource::TextureView(env_map),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 10,
+                            resource: wgpu::BindingResource::Sampler(&self.clamp_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 11,
+                            resource: wgpu::BindingResource::TextureView(ao_map),
+                        },
+                    ],
+                })
             });
 
             let world_origin = [draw.model[3][0], draw.model[3][1], draw.model[3][2]];
@@ -1048,7 +1098,8 @@ impl Scene3DRenderer {
             prepared_meshes.push(PreparedMeshDraw {
                 key,
                 mesh: draw.mesh,
-                obj_bg,
+                obj_bg: obj_bg.clone(),
+                obj_offset: obj_ubo.dynamic_offset(),
                 view_z,
             });
         }
@@ -1312,7 +1363,7 @@ impl Scene3DRenderer {
                     let item = &prepared_meshes[*idx];
                     let pipeline = &self.mesh_pipelines[&item.key];
                     rpass.set_pipeline(pipeline);
-                    rpass.set_bind_group(1, &item.obj_bg, &[]);
+                    rpass.set_bind_group(1, &item.obj_bg, &[item.obj_offset]);
                     rpass.set_vertex_buffer(0, item.mesh.vertex_buffer.slice(..));
                     rpass.set_vertex_buffer(1, item.mesh.color_buffer.slice(..));
                     rpass.set_index_buffer(
