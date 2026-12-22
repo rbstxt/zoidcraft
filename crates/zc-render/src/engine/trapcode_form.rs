@@ -191,6 +191,7 @@ pub(super) struct FormWorkspace {
     base_positions: Vec<Vec3>,
     pub positions: Vec<Vec3>,
     pub intensities: Vec<f32>,
+    pub(super) last_used: u64,
     rebuilds: usize,
 }
 

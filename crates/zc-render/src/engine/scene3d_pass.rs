@@ -2790,8 +2790,21 @@ impl ProjectRenderEngine {
                     }
                 });
                 let cached_strings = strings_key.and_then(|key| self.touch_cached_mesh(key));
+                if !self.form_workspaces.contains_key(&obj.id)
+                    && self.form_workspaces.len() >= MAX_FORM_WORKSPACES
+                    && let Some((oldest_id, _)) = self
+                        .form_workspaces
+                        .iter()
+                        .min_by_key(|(_, workspace)| workspace.last_used)
+                        .map(|(id, workspace)| (*id, workspace.last_used))
+                {
+                    self.form_workspaces.remove(&oldest_id);
+                }
+                self.cache_tick = self.cache_tick.wrapping_add(1);
+                let form_tick = self.cache_tick;
                 let (instances, strings_mesh) = {
                     let workspace = self.form_workspaces.entry(obj.id).or_default();
+                    workspace.last_used = form_tick;
                     workspace.ensure_base_with_assets(
                         base_h,
                         counts,
