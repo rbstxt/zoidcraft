@@ -886,7 +886,7 @@ mod sequence_encode {
                         if next_job.load(std::sync::atomic::Ordering::Relaxed)
                             >= written.saturating_add(memory_window)
                         {
-                            std::thread::yield_now();
+                            std::thread::sleep(std::time::Duration::from_millis(1));
                             continue;
                         }
                         let idx = next_job.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -925,10 +925,19 @@ mod sequence_encode {
                         cancel_requested.store(true, std::sync::atomic::Ordering::Relaxed);
                         return Err("Image sequence import cancelled".to_owned());
                     }
-                    let (idx, result) = result_rx.recv().map_err(|_| {
-                        "Image sequence encoder stopped before all frames were compressed"
-                            .to_owned()
-                    })?;
+                    let (idx, result) = match result_rx.recv() {
+                        Ok(result) => result,
+                        Err(_) if should_cancel() => {
+                            cancel_requested.store(true, std::sync::atomic::Ordering::Relaxed);
+                            return Err("Image sequence import cancelled".to_owned());
+                        }
+                        Err(_) => {
+                            return Err(
+                                "Image sequence encoder stopped before all frames were compressed"
+                                    .to_owned(),
+                            );
+                        }
+                    };
                     completed = completed.saturating_add(1);
                     progress(completed, total);
                     match result {
