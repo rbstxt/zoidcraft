@@ -372,7 +372,9 @@ pub(crate) fn paint_editable_contours(
                     painter.circle(a_s, point_size, fill, border);
                     painter.circle_filled(a_s, 1.5, c.color);
                 }
-                "smooth" => painter.circle(a_s, (point_size - 0.5).max(2.0), fill, border),
+                "smooth" => {
+                    painter.circle(a_s, (point_size - 0.5).max(2.0), fill, border);
+                }
                 _ => {
                     let side = ((point_size - 1.0).max(3.0) * 2.0).round();
                     painter.rect(
@@ -537,7 +539,7 @@ pub(crate) fn apply_bezier_drag_step(
     let snap_disabled = modifiers.command || modifiers.ctrl;
     let mut guides = Vec::new();
     let committed = match drag.part {
-        BezierDragPart::Anchor(idx) | BezierDragPart::WholeContour => {
+        BezierDragPart::Anchor(_) | BezierDragPart::WholeContour => {
             let whole = matches!(drag.part, BezierDragPart::WholeContour);
             let mut ds = pos - drag.start_screen_pos;
             if modifiers.shift {
@@ -570,7 +572,6 @@ pub(crate) fn apply_bezier_drag_step(
                 ds += res.snapped - proposed;
                 guides = res.guides;
             }
-            let _ = idx;
             apply_drag_to_targets(
                 session,
                 clip_tf,

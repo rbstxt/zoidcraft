@@ -784,7 +784,7 @@ mod tests {
         );
 
         // Unselected: creates new Shape+ layer + path in ONE undo step.
-        session.selection.clear();
+        session.selection.clip_ids.clear();
         let undo_unselected = session.history.undo_len();
         let tracks_before = session.document().video_tracks.len();
         state.quick_shape_kind = QuickShapeKind::Rectangle;
