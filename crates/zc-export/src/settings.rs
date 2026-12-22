@@ -468,3 +468,58 @@ where
         self(frame_index, rgba_out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(
+        container: ExportContainer,
+        codec: VideoCodec,
+        transparent: bool,
+    ) -> ExportSettings {
+        ExportSettings {
+            width: 320,
+            height: 180,
+            fps: 30.0,
+            start_frame: 0,
+            end_frame: 1,
+            container,
+            video_codec: codec,
+            audio_codec: AudioCodec::None,
+            quality: QualityMode::Crf(18),
+            audio_bitrate_kbps: 0,
+            sample_rate: 48_000,
+            transparent_alpha: transparent,
+            output_path: PathBuf::new(),
+            ffmpeg_binary: None,
+        }
+    }
+
+    #[test]
+    fn preferred_frame_format_uses_yuv_only_for_opaque_h264_h265_video() {
+        for codec in [VideoCodec::H264, VideoCodec::H265] {
+            assert_eq!(
+                settings(ExportContainer::Mp4, codec, false).preferred_frame_format(),
+                FrameFormat::Yuv420
+            );
+        }
+        assert_eq!(
+            settings(ExportContainer::Webm, VideoCodec::Vp9, true).preferred_frame_format(),
+            FrameFormat::Rgba8
+        );
+        assert_eq!(
+            settings(ExportContainer::Webm, VideoCodec::Vp9, false).preferred_frame_format(),
+            FrameFormat::Rgba8
+        );
+        assert_eq!(
+            settings(ExportContainer::Gif, VideoCodec::H264, false).preferred_frame_format(),
+            FrameFormat::Rgba8
+        );
+        assert_eq!(
+            settings(ExportContainer::PngSequence, VideoCodec::H264, false)
+                .preferred_frame_format(),
+            FrameFormat::Rgba8
+        );
+    }
+}

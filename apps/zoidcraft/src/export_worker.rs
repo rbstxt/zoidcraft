@@ -1331,7 +1331,7 @@ impl ZoidCraftApp {
                             (w, h),
                             frame_format,
                             core_settings.transparent_alpha,
-                            move |engine, output_step, readback| {
+                            move |engine: &mut ProjectRenderEngine, output_step: u32, readback: &mut zc_render::FrameReadback| {
                                 let seq_frame = f64::from(start_seq_frame)
                                     + f64::from(output_step) * frame_advance;
                                 engine

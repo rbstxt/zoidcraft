@@ -1152,7 +1152,9 @@ fn cmd_export(args: ExportCliArgs<'_>) -> Result<(), String> {
         (width, height),
         frame_format,
         args.transparent,
-        move |engine, output_frame_idx, readback| {
+        move |engine: &mut ProjectRenderEngine,
+              output_frame_idx: u32,
+              readback: &mut zc_render::FrameReadback| {
             let scene_frame = timing.scene_frame_for_output(start_seq_frame, output_frame_idx);
             engine
                 .render_frame_to_readback(&project, &plugins, scene_frame, readback)

@@ -1323,7 +1323,7 @@ mod tests {
     use std::path::PathBuf;
     use std::process::Command;
     use std::sync::atomic::AtomicU64;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     use super::*;
     use crate::ffmpeg::probe_ffmpeg;
@@ -1431,6 +1431,7 @@ mod tests {
             let cancel_mid = Arc::new(AtomicBool::new(false));
             let cancel_trigger = Arc::clone(&cancel_mid);
             let audio = vec![[0.1_f32, -0.1_f32]; 48_000];
+            let cancel_started = Instant::now();
             let err = export_video(
                 &settings,
                 Some(&audio),
@@ -1445,7 +1446,12 @@ mod tests {
             )
             .expect_err("mid-stream cancel must fail with Cancelled");
 
+            let cancel_elapsed = cancel_started.elapsed();
             assert!(matches!(err, ExportError::Cancelled));
+            assert!(
+                cancel_elapsed < Duration::from_secs(3),
+                "mid-export cancellation took too long: {cancel_elapsed:?}"
+            );
             assert!(
                 !out_file.exists(),
                 "partial MP4 output must be deleted on cancel"
@@ -1466,10 +1472,10 @@ mod tests {
         let width = 160;
         let height = 90;
         let fps = 30.0;
-        let frames = 15_u32;
+        let frames = 30_u32;
         let sample_rate = 48_000_u32;
 
-        // 0.5 seconds of 440 Hz stereo sine wave
+        // 1 second of 440 Hz stereo sine wave
         let total_samples = ((f64::from(frames) / fps) * f64::from(sample_rate)).floor() as usize;
         let audio: Vec<[f32; 2]> = (0..total_samples)
             .map(|i| {
@@ -1526,8 +1532,9 @@ mod tests {
             .args([
                 "-v",
                 "error",
+                "-count_packets",
                 "-show_entries",
-                "stream=codec_type,codec_name,width,height",
+                "stream=codec_type,codec_name,width,height,nb_read_frames",
                 "-of",
                 "default=noprint_wrappers=1",
             ])
@@ -1546,6 +1553,10 @@ mod tests {
             );
             assert!(text.contains("width=160"), "unexpected width: {text}");
             assert!(text.contains("height=90"), "unexpected height: {text}");
+            assert!(
+                text.contains("nb_read_frames=30"),
+                "H.264 export must contain exactly 30 video packets: {text}"
+            );
         }
     }
 

@@ -28,7 +28,10 @@ impl<R> ReadbackFrameProvider<R> {
         format: FrameFormat,
         transparent: bool,
         render: R,
-    ) -> Result<Self, zc_render::RenderError> {
+    ) -> Result<Self, zc_render::RenderError>
+    where
+        R: FnMut(&mut ProjectRenderEngine, u32, &mut FrameReadback) -> Result<(), ExportError>,
+    {
         let readback = FrameReadback::new(&engine.ctx, source, output, format, transparent)?;
         Ok(Self {
             engine,
