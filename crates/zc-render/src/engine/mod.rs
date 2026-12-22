@@ -18,11 +18,12 @@ use tracing::{debug, warn};
 use zc_anim::{BezierSegment, EasingKind, InterpolationMode, eval_easing, eval_segment_bezier};
 use zc_expr::expresstext::{
     EffectorKind as ExpressTextEffectorKind, EffectorLayer as ExpressTextLayer, EtPropReader,
-    EtValue, EvalAux as ExpressTextEvalAux, LetterList as ExpressTextLetterList,
-    LettersMode as ExpressTextLettersMode, TextTransform as ExpressTextTransform,
+    EtValue, EvalAux as ExpressTextEvalAux, ExpressEffectorConfig, ExpressTextConfig,
+    LETTERS_MODE_KEY, LetterList as ExpressTextLetterList, LettersMode as ExpressTextLettersMode,
+    ROTATION_ORDER_KEY, TextTransform as ExpressTextTransform, VoronoiGlyphParams,
     apply_chunk_pose_to_positions, evaluate_expresstext_repeater_instances,
     evaluate_expresstext_voronoi_params, evaluate_stack as evaluate_expresstext_stack,
-    parse_express_text_config, shatter_glyph_triangles, world_base_of as expresstext_world_base_of,
+    parse_express_text_config, shatter_glyph_triangles,
 };
 use zc_expr::{
     EvalConfig, ExprContext, ExprError, HandleId, HandleRef, KeyframeRecord, NameOrIndex,
@@ -101,6 +102,7 @@ mod custom_shaders;
 mod effectors;
 mod effects_pass;
 mod eval;
+mod expresstext;
 mod layer_pass;
 mod materials;
 mod mesh_builders;
@@ -115,6 +117,7 @@ use assets_cache::*;
 use custom_shaders::*;
 use effectors::*;
 use eval::*;
+use expresstext::*;
 use mesh_builders::*;
 use raster_2d::*;
 use scene3d_graph::*;
@@ -154,7 +157,8 @@ const MAX_EFFECT_GROUP_DEPTH: usize = 16;
 const MAX_TEMPORAL_DEPTH: usize = 4;
 const MAX_CACHED_GIFS: usize = 32;
 const MAX_CACHED_NODE_MATERIALS: usize = 64;
-const MAX_CACHED_TEXT_CHAR_MESHES: usize = 32;
+/// One entry per distinct text and style; "Split into letters" makes one per character.
+const MAX_CACHED_TEXT_CHAR_MESHES: usize = 512;
 const MAX_CACHED_CUBE_LUTS: usize = 32;
 const MAX_CACHED_NODE_EFFECTS: usize = 32;
 const MAX_CUBE_LUT_3D_SIZE: u32 = 128;

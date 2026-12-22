@@ -347,13 +347,8 @@ fn gpu_wave_b_text3d_extended_options_and_expresstext_plus() {
     // ExpressText+ per-character animation lifts letters upward via Plain effector.
     let mut et_text = make_text(0.0, false, 0, 3);
     et_text.preserved.insert(
-        "expressTextEffectors".to_owned(),
-        serde_json::json!([
-            {
-                "kind": "plain",
-                "plainPosition": [0.0, 18.0, 0.0]
-            }
-        ]),
+        "expressProperties".to_owned(),
+        serde_json::json!({ "plainPosition": [0.0, 18.0, 0.0] }),
     );
     let proj_et = make_test_scene_project(vec![cam, et_text], [128, 64]);
     let px_et = engine
@@ -379,6 +374,73 @@ fn gpu_wave_b_text3d_extended_options_and_expresstext_plus() {
     assert!(
         cy_et < cy_base - 8.0,
         "ExpressText+ Plain +Y must shift letters upward in screen space (base={cy_base:.2}, et={cy_et:.2})"
+    );
+}
+
+#[test]
+fn gpu_expresstext_effector_child_of_container_animates() {
+    let mut engine = match ProjectRenderEngine::new_headless() {
+        Ok(engine) => engine,
+        Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => return,
+        Err(err) => panic!("failed to initialize ProjectRenderEngine: {err}"),
+    };
+    let plugins = PluginRegistry::new();
+
+    let mut cam = Object3D::new_perspective_camera();
+    cam.position = PropertyTrack::vec3([0.0, 0.0, 70.0]);
+
+    let group = |plugin_type: &str, children: Vec<Object3D>| {
+        let mut obj = Object3D::new(
+            plugin_type,
+            Object3DKind::Group {
+                reflection_visibility: 0,
+                custom_properties: Vec::new(),
+                children,
+            },
+        );
+        obj.preserved.insert(
+            "zoidiumPluginObjectType".to_owned(),
+            serde_json::json!(plugin_type),
+        );
+        obj
+    };
+    let mut text = Object3D::new_text_3d("HI");
+    if let Object3DKind::Text3D(ref mut data) = text.kind {
+        data.size = [20.0, 4.0];
+    }
+    text.material = Some(MaterialSpec::SingleColor {
+        color: PropertyTrack::color([1.0, 1.0, 1.0]),
+        side: 2,
+    });
+
+    // The Add menu puts effectors next to the text, inside the container.
+    let mut plain = group("zoidium:expresstext-plus/plain", Vec::new());
+    let mut lift = PropertyTrack::vec3([0.0, 0.0, 0.0]);
+    lift.animated = true;
+    lift.keyframes = vec![
+        PropertyKeyframe::linear(0.0, PropertyValue::Vec3([0.0, 0.0, 0.0])),
+        PropertyKeyframe::linear(10.0, PropertyValue::Vec3([0.0, 18.0, 0.0])),
+    ];
+    plain.preserved.insert(
+        "property.plainPosition".to_owned(),
+        serde_json::to_value(lift).expect("serialize track"),
+    );
+    let container = group("zoidium:expresstext-plus/expresstext", vec![plain, text]);
+    let project = make_test_scene_project(vec![cam, container], [128, 64]);
+
+    let mut centroid_y = |frame: f64| -> f64 {
+        let pixels = engine
+            .render_frame_rgba8(&project, &plugins, frame, 128, 64)
+            .expect("render expresstext+ container");
+        let lit: Vec<usize> = (0..128 * 64).filter(|i| pixels[i * 4] > 40).collect();
+        assert!(!lit.is_empty(), "expected visible text pixels");
+        lit.iter().map(|i| (i / 128) as f64).sum::<f64>() / lit.len() as f64
+    };
+    let start = centroid_y(0.0);
+    let end = centroid_y(10.0);
+    assert!(
+        end < start - 8.0,
+        "the keyframed Plain effector must lift the letters (start={start:.2}, end={end:.2})"
     );
 }
 
