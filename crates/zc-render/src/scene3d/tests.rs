@@ -2227,3 +2227,36 @@ fn singular_perspective_camera_frustum_clamps_to_finite_projection() {
         }
     }
 }
+
+#[test]
+fn ies_light_uniform_carries_atlas_slot_not_vertical_lut() {
+    let cam = CameraParams::perspective_look_at(
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        50.0,
+        1.0,
+        0.1,
+        100.0,
+    );
+    let profile = std::sync::Arc::new(IesProfile::from_sample_fn(|_, _| 1.0));
+    let lights = [
+        SceneLight {
+            kind: LightKind::Point,
+            ..Default::default()
+        },
+        SceneLight {
+            kind: LightKind::Point,
+            penumbra: -2000.0,
+            ies_profile: Some(profile),
+            cast_shadow: false,
+            ..Default::default()
+        },
+    ];
+    let assign = assign_shadow_lights(&lights, &[], CompatMode::Current);
+    let uniforms = build_scene_uniforms(&cam, &lights, &assign, false, SHADOW_MAP_SIZE);
+    let gpu = uniforms.lights[1];
+    assert_eq!(gpu.ground_kind[3], 7.0);
+    assert_eq!(gpu.cos_inner_decay_penumbra[0], 1.0);
+    assert_eq!(gpu.cos_inner_decay_penumbra[2], 0.0);
+}

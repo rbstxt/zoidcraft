@@ -774,7 +774,7 @@ impl ProjectRenderEngine {
             .iter()
             .map(|l| SceneLight {
                 cast_shadow: false,
-                ..*l
+                ..l.clone()
             })
             .collect();
         let refl_meshes_draw: Vec<MeshDrawCall<'_>> = refl_mesh_indices
@@ -1151,6 +1151,7 @@ impl ProjectRenderEngine {
                         let mut helper_angle = angle_deg;
                         let mut helper_ground = ground;
                         let mut light_ground = ground;
+                        let mut light_ies_profile = None;
                         let plugin_kind = obj
                             .preserved
                             .get("zoidiumPluginObjectType")
@@ -1220,10 +1221,7 @@ impl ProjectRenderEngine {
                                 }
                             };
                             target = (p + fwd * 50.0).to_array();
-                            let ies_profile = resolve_ies_candela_profile(obj, &node_env);
-                            let c0_u8 = (ies_profile[0].clamp(0.0, 1.0) * 255.0).round() as u32;
-                            let c4_u8 = (ies_profile[4].clamp(0.0, 1.0) * 255.0).round() as u32;
-                            let c5_u8 = (ies_profile[5].clamp(0.0, 1.0) * 255.0).round() as u32;
+                            light_ies_profile = Some(resolve_ies_profile(obj, &node_env));
                             kind = RenderLightKind::Point;
                             helper_kind = RenderLightKind::Spot;
                             helper_angle = if angle_deg > 1.0 {
@@ -1231,13 +1229,9 @@ impl ProjectRenderEngine {
                             } else {
                                 60.0
                             };
-                            light_ground = [
-                                ies_profile[1].clamp(0.0, 1.0),
-                                ies_profile[2].clamp(0.0, 1.0),
-                                ies_profile[3].clamp(0.0, 1.0),
-                            ];
-                            angle_deg = (c0_u8 | (c4_u8 << 8)) as f32;
-                            penumbra = -(2000.0 + (c5_u8 as f32));
+                            light_ground = [0.0, 0.0, 0.0];
+                            angle_deg = 0.0;
+                            penumbra = -2000.0;
                         } else if plugin_kind.contains("portal-light")
                             || plugin_kind.contains("portal_light")
                         {
@@ -1325,6 +1319,7 @@ impl ProjectRenderEngine {
                                 distance,
                                 decay,
                                 penumbra,
+                                ies_profile: light_ies_profile,
                                 cast_shadow: light.cast_shadow,
                                 shadow_bias: light.shadow_bias as f32,
                             });
@@ -3380,197 +3375,285 @@ fn parse_optical_flare_source_mode(
     }
 }
 
-/// Resolves an IES Photometric Light's 6-band vertical candela profile (`[0°, 18°, 36°, 54°, 72°, 90°]`).
-/// Parses LM-63 `.ies` text from a referenced project asset or inline string, or falls back to
-/// a named/indexed photometric preset LUT.
-fn resolve_ies_candela_profile(obj: &Object3D, env: &EvalEnv<'_>) -> [f32; 6] {
-    let raw_ref = eval_obj_str(
-        obj,
-        &[
-            "iesProfile",
-            "iesAsset",
-            "iesFile",
-            "photometricProfile",
-            "iesData",
-            "iesPreset",
-            "profile",
-        ],
-        env,
-    );
-    if let Some(ref_str) = raw_ref {
-        let trimmed = ref_str.trim();
-        if !trimmed.is_empty() {
-            // 1. Direct project asset lookup (by ID, filename, or URL).
-            let asset_rec = env.project.assets.get(trimmed).or_else(|| {
-                env.project.assets.values().find(|rec| {
-                    rec.filename.eq_ignore_ascii_case(trimmed)
-                        || rec
-                            .url
-                            .as_deref()
-                            .is_some_and(|u| u.eq_ignore_ascii_case(trimmed))
-                })
-            });
-            if let Some(rec) = asset_rec {
-                if let Some(bytes) = rec.bytes.as_deref()
-                    && let Ok(text) = std::str::from_utf8(bytes)
-                    && let Some(parsed) = parse_ies_profile_lm63(text)
-                {
-                    return parsed;
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                if rec.bytes.is_none()
-                    && let Some(url) = rec.url.as_deref()
-                {
-                    let disk_path = url.strip_prefix("file://").unwrap_or(url);
-                    if !disk_path.starts_with("http://")
-                        && !disk_path.starts_with("https://")
-                        && let Ok(meta) = std::fs::metadata(disk_path)
-                        && meta.is_file()
-                        && meta.len() > 0
-                        && meta.len() <= 8 * 1024 * 1024
-                        && let Ok(text) = std::fs::read_to_string(disk_path)
-                        && let Some(parsed) = parse_ies_profile_lm63(&text)
-                    {
-                        return parsed;
-                    }
-                }
-            }
-            // 2. Inline LM-63 `.ies` text payload.
-            if (trimmed.contains("TILT=") || trimmed.contains("IESNA"))
-                && let Some(parsed) = parse_ies_profile_lm63(trimmed)
-            {
-                return parsed;
-            }
-            // 3. Built-in photometric preset LUTs.
-            let lower = trimmed.to_ascii_lowercase();
-            if lower.contains("narrow") || lower.contains("pin") || lower == "1" {
-                return [1.0, 0.78, 0.34, 0.08, 0.01, 0.0];
-            }
-            if lower.contains("wide") || lower.contains("flood") || lower == "2" {
-                return [1.0, 0.98, 0.92, 0.78, 0.52, 0.14];
-            }
-            if lower.contains("wall") || lower.contains("wash") || lower == "3" {
-                return [0.42, 0.86, 1.0, 0.76, 0.34, 0.05];
-            }
-            if lower.contains("ring")
-                || lower.contains("scallop")
-                || lower.contains("double")
-                || lower == "4"
-            {
-                return [0.35, 0.96, 0.52, 0.90, 0.28, 0.02];
-            }
-            if lower.contains("diffuse") || lower.contains("soft") || lower == "5" {
-                return [1.0, 0.95, 0.81, 0.59, 0.31, 0.0];
-            }
-        }
-    }
-    // Numeric preset index fallback.
-    let preset_idx = eval_obj_i32(obj, &["iesPreset", "profileIndex"], 0, env);
-    match preset_idx {
-        1 => [1.0, 0.78, 0.34, 0.08, 0.01, 0.0],
-        2 => [1.0, 0.98, 0.92, 0.78, 0.52, 0.14],
-        3 => [0.42, 0.86, 1.0, 0.76, 0.34, 0.05],
-        4 => [0.35, 0.96, 0.52, 0.90, 0.28, 0.02],
-        5 => [1.0, 0.95, 0.81, 0.59, 0.31, 0.0],
-        _ => [1.0, 0.92, 0.72, 0.42, 0.16, 0.02],
-    }
+/// Parsed LM-63 Type C photometry. Candela rows are horizontal C-planes, each
+/// containing every vertical angle (`candela[h * vertical.len() + v]`).
+struct ParsedIes {
+    vertical: Vec<f32>,
+    horizontal: Vec<f32>,
+    candela: Vec<f32>,
+    peak: f32,
 }
 
-/// Parses an ANSI/IESNA LM-63 `.ies` photometric file into 6 normalized vertical candela
-/// bands at `[0°, 18°, 36°, 54°, 72°, 90°]`, averaged across horizontal C-planes.
-fn parse_ies_profile_lm63(text: &str) -> Option<[f32; 6]> {
-    let mut lines = text.lines();
-    let mut tilt_mode: Option<String> = None;
-    for line in &mut lines {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("TILT=") {
-            tilt_mode = Some(rest.trim().to_ascii_uppercase());
+/// Parses an ANSI/IESNA LM-63 Type C file with `TILT=NONE`, matching Zoidium
+/// `plugins/trapcode-suite/lights-c4d.js:parseIES`.
+fn parse_ies_lm63(text: &str) -> Option<ParsedIes> {
+    if text.len() > 2_000_000 {
+        return None;
+    }
+    let mut data_start = None;
+    let mut offset = 0usize;
+    for line in text.split_inclusive(['\n', '\r']) {
+        let trimmed = line.trim_start();
+        let upper = trimmed.to_ascii_uppercase();
+        if upper.starts_with("TILT=") {
+            let value = trimmed[5..].trim().trim_end_matches(['\r', '\n']);
+            if !value.eq_ignore_ascii_case("NONE") {
+                return None;
+            }
+            data_start = Some(offset + line.len());
             break;
         }
+        offset += line.len();
     }
-    let tilt = tilt_mode?;
-    let mut nums: Vec<f32> = Vec::new();
-    for line in lines {
-        for tok in line.split(|c: char| c.is_ascii_whitespace() || c == ',') {
-            if !tok.is_empty()
-                && let Ok(v) = tok.parse::<f32>()
-                && v.is_finite()
-            {
-                nums.push(v);
-            }
-        }
-    }
-    let mut cursor = 0usize;
-    if tilt == "INCLUDE" {
-        // LM-63 TILT=INCLUDE block: lamp_to_luminaire_geom, num_tilt_pairs, angles[n], mults[n].
-        if nums.len() < 2 {
-            return None;
-        }
-        let n_tilt = nums[1].round().max(0.0) as usize;
-        cursor = 2 + n_tilt.saturating_mul(2);
-    }
-    // Header has 13 numeric fields:
-    // [0] num_lamps, [1] lumens_per_lamp, [2] candela_mult, [3] num_v, [4] num_h,
-    // [5] photometric_type, [6] units_type, [7..10] dims, [10..13] ballast/future/watts.
-    if nums.len() < cursor + 13 {
+    let data_start = data_start?;
+    let values: Vec<f32> = text[data_start..]
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|token| !token.is_empty())
+        .map(str::parse::<f32>)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if values.iter().any(|v| !v.is_finite()) || values.len() < 13 {
         return None;
     }
-    let n_v = nums[cursor + 3].round() as usize;
-    let n_h = nums[cursor + 4].round() as usize;
-    if n_v < 2 || n_h < 1 || n_v > 4096 || n_h > 4096 {
+    let nv = values[3];
+    let nh = values[4];
+    if values[5] != 1.0
+        || nv.fract() != 0.0
+        || nh.fract() != 0.0
+        || nv < 2.0
+        || nh < 1.0
+        || nv > 1024.0
+        || nh > 1024.0
+        || nv * nh > 65_536.0
+        || values[2] <= 0.0
+    {
         return None;
     }
-    cursor += 13;
-    let needed = n_v + n_h + n_v.saturating_mul(n_h);
-    if nums.len() < cursor + needed {
+    let nv = nv as usize;
+    let nh = nh as usize;
+    let needed = 13 + nv + nh + nv * nh;
+    if values.len() < needed {
         return None;
     }
-    let v_angles = &nums[cursor..cursor + n_v];
-    cursor += n_v + n_h;
-    let candela_data = &nums[cursor..cursor + n_v * n_h];
-
-    let mut avg_v = vec![0.0_f32; n_v];
-    let inv_h = 1.0 / (n_h as f32);
-    let mut peak = 0.0_f32;
-    for iv in 0..n_v {
-        let mut sum = 0.0_f32;
-        for ih in 0..n_h {
-            sum += candela_data[ih * n_v + iv].max(0.0);
-        }
-        let val = sum * inv_h;
-        avg_v[iv] = val;
-        if val > peak {
-            peak = val;
-        }
-    }
-    if peak <= 1e-6 {
-        return None;
-    }
-
-    let sample_at = |deg: f32| -> f32 {
-        if deg <= v_angles[0] {
-            return (avg_v[0] / peak).clamp(0.0, 1.0);
-        }
-        for i in 0..(n_v - 1) {
-            let a0 = v_angles[i];
-            let a1 = v_angles[i + 1];
-            if deg <= a1 && (a1 - a0).abs() > 1e-6 {
-                let f = ((deg - a0) / (a1 - a0)).clamp(0.0, 1.0);
-                let c = avg_v[i] + (avg_v[i + 1] - avg_v[i]) * f;
-                return (c / peak).clamp(0.0, 1.0);
-            }
-        }
-        (avg_v[n_v - 1] / peak).clamp(0.0, 1.0)
+    let vertical = values[13..13 + nv].to_vec();
+    let horizontal = values[13 + nv..13 + nv + nh].to_vec();
+    let ordered = |a: &[f32], limit: f32| {
+        a.iter()
+            .enumerate()
+            .all(|(i, &n)| (0.0..=limit).contains(&n) && (i == 0 || n > a[i - 1]))
     };
+    if !ordered(&vertical, 180.0) || !ordered(&horizontal, 360.0) || horizontal[0] != 0.0 {
+        return None;
+    }
+    let multiplier = values[2];
+    let candela: Vec<f32> = values[13 + nv + nh..needed]
+        .iter()
+        .map(|v| v * multiplier)
+        .collect();
+    if candela.iter().any(|v| *v < 0.0) {
+        return None;
+    }
+    let peak = candela.iter().copied().fold(0.0_f32, f32::max);
+    (peak > 0.0).then_some(ParsedIes {
+        vertical,
+        horizontal,
+        candela,
+        peak,
+    })
+}
 
-    Some([
-        sample_at(0.0),
-        sample_at(18.0),
-        sample_at(36.0),
-        sample_at(54.0),
-        sample_at(72.0),
-        sample_at(90.0),
-    ])
+/// Bilinear normalized candela sample, including LM-63 horizontal symmetry folding,
+/// matching Zoidium `sampleIES`.
+fn sample_ies_lm63(profile: &ParsedIes, vertical: f32, horizontal: f32) -> f32 {
+    let v = &profile.vertical;
+    let h = &profile.horizontal;
+    if vertical < v[0] || vertical > v[v.len() - 1] {
+        return 0.0;
+    }
+    let mut horizontal = horizontal.rem_euclid(360.0);
+    let last = h[h.len() - 1];
+    if h.len() == 1 {
+        horizontal = 0.0;
+    } else if last <= 90.0 {
+        horizontal = horizontal.rem_euclid(180.0);
+        if horizontal > 90.0 {
+            horizontal = 180.0 - horizontal;
+        }
+    } else if last <= 180.0 && horizontal > 180.0 {
+        horizontal = 360.0 - horizontal;
+    }
+
+    fn bracket(a: &[f32], n: f32) -> (usize, f32) {
+        let mut i = 0usize;
+        while i + 1 < a.len().saturating_sub(1) && a[i + 1] < n {
+            i += 1;
+        }
+        if a.len() == 1 {
+            return (0, 0.0);
+        }
+        let denom = a[i + 1] - a[i];
+        let f = if denom.abs() > 1e-6 {
+            ((n - a[i]) / denom).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (i, f)
+    }
+
+    let (vi, vf) = bracket(v, vertical);
+    let (hi, hf) = bracket(h, horizontal);
+    let j = (hi + 1).min(h.len() - 1);
+    let k = (vi + 1).min(v.len() - 1);
+    let stride = v.len();
+    let a = profile.candela[hi * stride + vi] * (1.0 - vf) + profile.candela[hi * stride + k] * vf;
+    let b = profile.candela[j * stride + vi] * (1.0 - vf) + profile.candela[j * stride + k] * vf;
+    ((a * (1.0 - hf) + b * hf) / profile.peak).clamp(0.0, 1.0)
+}
+
+fn ies_profile_from_parsed(parsed: &ParsedIes) -> crate::scene3d::IesProfile {
+    crate::scene3d::IesProfile::from_sample_fn(|v, h| sample_ies_lm63(parsed, v, h))
+}
+
+fn ies_preset_profile(name: &str) -> crate::scene3d::IesProfile {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower == "uniform" {
+        return crate::scene3d::IesProfile::from_sample_fn(|_, _| 1.0);
+    }
+    if lower == "wall wash" || lower.contains("wall") || lower.contains("wash") {
+        return crate::scene3d::IesProfile::from_sample_fn(|v, h| {
+            let vertical = ((v - 55.0).to_radians().cos()).max(0.0).powi(12);
+            let horizontal = (h.to_radians().cos()).max(0.0).powi(4);
+            vertical * horizontal
+        });
+    }
+    // Compatibility presets from the earlier six-band implementation. They are
+    // shaped analytically here rather than collapsed into horizontal averages.
+    if lower.contains("narrow") || lower.contains("pin") || lower == "1" {
+        return crate::scene3d::IesProfile::from_sample_fn(|v, _| {
+            if v > 90.0 {
+                0.0
+            } else {
+                v.to_radians().cos().powi(24)
+            }
+        });
+    }
+    if lower.contains("wide") || lower.contains("flood") || lower == "2" {
+        return crate::scene3d::IesProfile::from_sample_fn(|v, _| {
+            if v > 90.0 {
+                0.0
+            } else {
+                v.to_radians().cos().powi(2)
+            }
+        });
+    }
+    if lower.contains("ring")
+        || lower.contains("scallop")
+        || lower.contains("double")
+        || lower == "4"
+    {
+        return crate::scene3d::IesProfile::from_sample_fn(|v, _| {
+            let ring = (1.0 - ((v - 42.0) / 18.0).powi(2)).max(0.0);
+            if v > 90.0 {
+                0.0
+            } else {
+                ring.max(v.to_radians().cos().powi(10) * 0.35)
+            }
+        });
+    }
+    if lower.contains("diffuse") || lower.contains("soft") || lower == "5" {
+        return crate::scene3d::IesProfile::from_sample_fn(|v, _| {
+            if v > 90.0 {
+                0.0
+            } else {
+                v.to_radians().cos().powi(1)
+            }
+        });
+    }
+    // Zoidium's default "Downlight" preset.
+    crate::scene3d::IesProfile::from_sample_fn(|v, _| {
+        if v > 90.0 {
+            0.0
+        } else {
+            v.to_radians().cos().powi(12)
+        }
+    })
+}
+
+fn parse_ies_reference_text(
+    obj: &Object3D,
+    env: &EvalEnv<'_>,
+    reference: &str,
+) -> Option<ParsedIes> {
+    let trimmed = reference.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("TILT=") || trimmed.contains("IESNA") {
+        return parse_ies_lm63(trimmed);
+    }
+    let asset_rec = env.project.assets.get(trimmed).or_else(|| {
+        env.project.assets.values().find(|rec| {
+            rec.filename.eq_ignore_ascii_case(trimmed)
+                || rec
+                    .url
+                    .as_deref()
+                    .is_some_and(|u| u.eq_ignore_ascii_case(trimmed))
+        })
+    })?;
+    if let Some(bytes) = asset_rec.bytes.as_deref()
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return parse_ies_lm63(text);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if asset_rec.bytes.is_none()
+        && let Some(url) = asset_rec.url.as_deref()
+    {
+        let disk_path = url.strip_prefix("file://").unwrap_or(url);
+        if !disk_path.starts_with("http://")
+            && !disk_path.starts_with("https://")
+            && let Ok(meta) = std::fs::metadata(disk_path)
+            && meta.is_file()
+            && meta.len() > 0
+            && meta.len() <= 2 * 1024 * 1024
+            && let Ok(text) = std::fs::read_to_string(disk_path)
+        {
+            return parse_ies_lm63(&text);
+        }
+    }
+    let _ = obj;
+    let _ = env;
+    None
+}
+
+/// Resolves the two-dimensional photometric profile used by an IES light.
+/// `iesData` is the authoritative stored LM-63 payload; `iesProfile` selects
+/// a preset or names the loaded file. This keeps horizontal C-planes independent
+/// instead of averaging them into a rotationally symmetric beam.
+fn resolve_ies_profile(obj: &Object3D, env: &EvalEnv<'_>) -> Arc<crate::scene3d::IesProfile> {
+    let name = eval_obj_str(obj, &["iesProfile", "iesPreset", "profile"], env)
+        .unwrap_or_else(|| "Downlight".to_owned());
+    let builtin = matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "uniform" | "downlight" | "wall wash"
+    );
+    if !builtin
+        && let Some(raw) = eval_obj_str(obj, &["iesData"], env)
+        && let Some(parsed) = parse_ies_lm63(raw.trim())
+    {
+        return Arc::new(ies_profile_from_parsed(&parsed));
+    }
+    for keys in [
+        &["iesAsset", "iesFile", "photometricProfile"][..],
+        &["iesProfile", "iesPreset", "profile"][..],
+    ] {
+        if let Some(reference) = eval_obj_str(obj, keys, env)
+            && let Some(parsed) = parse_ies_reference_text(obj, env, &reference)
+        {
+            return Arc::new(ies_profile_from_parsed(&parsed));
+        }
+    }
+    Arc::new(ies_preset_profile(&name))
 }
 
 /// Divergence-free 3D curl turbulence vector field for Particular physics.
@@ -3902,4 +3985,53 @@ pub(super) fn default_scene_camera(width: u32, height: u32) -> CameraParams {
         0.1,
         5000.0,
     )
+}
+
+#[cfg(test)]
+mod ies_tests {
+    use super::*;
+    use crate::scene3d::IES_ATLAS_WIDTH;
+
+    fn asymmetric_test_ies() -> ParsedIes {
+        parse_ies_lm63(
+            "IESNA:LM-63-2002\n[TEST]\nTILT=NONE\n\
+             1 1000 1 2 2 1 1 1 1 1 1 1 1\n\
+             0 90\n0 90\n1 0\n0.2 0\n",
+        )
+        .expect("synthetic IES must parse")
+    }
+
+    #[test]
+    fn lm63_type_c_keeps_horizontal_c_planes_independent() {
+        let profile = asymmetric_test_ies();
+        assert!((sample_ies_lm63(&profile, 0.0, 0.0) - 1.0).abs() < 1e-5);
+        assert!((sample_ies_lm63(&profile, 0.0, 90.0) - 0.2).abs() < 1e-5);
+        assert!((sample_ies_lm63(&profile, 0.0, 270.0) - 0.2).abs() < 1e-5);
+        assert!((sample_ies_lm63(&profile, 0.0, 45.0) - 0.6).abs() < 1e-5);
+        // Type C profiles emit nothing beyond their declared vertical range.
+        assert_eq!(sample_ies_lm63(&profile, 135.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn photometric_atlas_rows_encode_horizontal_variation() {
+        let parsed = asymmetric_test_ies();
+        let atlas = ies_profile_from_parsed(&parsed).atlas_rgba8;
+        let row0 = atlas[0];
+        let row16 = atlas[(16 * IES_ATLAS_WIDTH) * 4];
+        assert_eq!(row0, 255);
+        assert!(
+            row16 < 80,
+            "90-degree row must retain the dim C-plane, got {row16}"
+        );
+        assert_ne!(row0, row16);
+    }
+
+    #[test]
+    fn non_type_c_or_tilted_ies_is_rejected() {
+        assert!(
+            parse_ies_lm63("TILT=INCLUDE\n1 2 0 1\n1 1 1 2 1 1 1 1 1 1 1 1 1\n0 90\n0\n1 0\n")
+                .is_none()
+        );
+        assert!(parse_ies_lm63("TILT=NONE\n1 1 1 2 1 2 1 1 1 1 1 1 1\n0 90\n0\n1 0\n").is_none());
+    }
 }

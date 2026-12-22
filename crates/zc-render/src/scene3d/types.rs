@@ -81,8 +81,47 @@ pub enum LightKind {
     Ambient = 5,
 }
 
+/// Width in texels of one photometric IES profile slice.
+///
+/// The horizontal axis of the texture is the vertical photometric angle
+/// (`0..=180°`), matching Zoidium's `lights-c4d.js` atlas layout.
+pub const IES_ATLAS_WIDTH: usize = 128;
+/// Height in texels of one light's IES profile slice (`0..=360°` horizontal angle).
+pub const IES_ATLAS_SLOT_HEIGHT: usize = 64;
+/// Number of bytes in one RGBA8 IES profile slice.
+pub const IES_ATLAS_SLOT_BYTES: usize = IES_ATLAS_WIDTH * IES_ATLAS_SLOT_HEIGHT * 4;
+
+/// Normalized RGBA8 photometric IES profile slice.
+///
+/// The red channel stores normalized candela intensity. The layout is exactly
+/// `[horizontal_angle_row][vertical_angle_column]`; bilinear texture filtering
+/// performs the angular interpolation in the shader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IesProfile {
+    pub atlas_rgba8: Vec<u8>,
+}
+
+impl IesProfile {
+    /// Builds a normalized profile slice from an angular intensity callback.
+    /// `vertical` is in `[0, 180]` degrees and `horizontal` in `[0, 360)` degrees.
+    pub fn from_sample_fn(mut sample: impl FnMut(f32, f32) -> f32) -> Self {
+        let mut atlas_rgba8 = vec![0_u8; IES_ATLAS_SLOT_BYTES];
+        for y in 0..IES_ATLAS_SLOT_HEIGHT {
+            let horizontal = y as f32 / (IES_ATLAS_SLOT_HEIGHT - 1) as f32 * 360.0;
+            for x in 0..IES_ATLAS_WIDTH {
+                let vertical = x as f32 / (IES_ATLAS_WIDTH - 1) as f32 * 180.0;
+                let value = (sample(vertical, horizontal).clamp(0.0, 1.0) * 255.0).round() as u8;
+                let i = (y * IES_ATLAS_WIDTH + x) * 4;
+                atlas_rgba8[i] = value;
+                atlas_rgba8[i + 3] = 255;
+            }
+        }
+        Self { atlas_rgba8 }
+    }
+}
+
 /// Dynamic light definition passed into a 3D scene render pass.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SceneLight {
     pub kind: LightKind,
     pub color: [f32; 3],
@@ -98,6 +137,8 @@ pub struct SceneLight {
     pub decay: f32,
     /// Spot cone penumbra fraction `[0, 1]` (Spec 03 §3.6).
     pub penumbra: f32,
+    /// Photometric profile for GPU light kind 7 (`None` for every other light).
+    pub ies_profile: Option<std::sync::Arc<IesProfile>>,
     pub cast_shadow: bool,
     /// Additional shadow receiver depth bias.
     pub shadow_bias: f32,
@@ -116,6 +157,7 @@ impl Default for SceneLight {
             distance: 0.0,
             decay: 1.0,
             penumbra: 0.5,
+            ies_profile: None,
             cast_shadow: true,
             shadow_bias: 0.0,
         }

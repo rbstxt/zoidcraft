@@ -55,6 +55,8 @@ pub struct Scene3DRenderer {
     pub(crate) _point_shadow_maps_tex: wgpu::Texture,
     pub(crate) point_shadow_maps_array_view: wgpu::TextureView,
     pub(crate) point_shadow_maps_layer_views: Vec<wgpu::TextureView>,
+    pub(crate) ies_atlas_tex: wgpu::Texture,
+    pub(crate) ies_atlas_view: wgpu::TextureView,
     pub(crate) shadow_initialized: bool,
     pub(crate) shadow_2d_dirty: [bool; MAX_SHADOW_MAPS_2D],
     pub(crate) point_shadow_dirty: [bool; MAX_POINT_SHADOW_LIGHTS],
@@ -316,6 +318,21 @@ impl Scene3DRenderer {
                 (MAX_POINT_SHADOW_LIGHTS * 6) as u32,
                 "zc-render point shadow map array",
             );
+        let ies_atlas_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("zc-render IES photometric atlas"),
+            size: wgpu::Extent3d {
+                width: IES_ATLAS_WIDTH as u32,
+                height: (IES_ATLAS_SLOT_HEIGHT * MAX_SCENE_LIGHTS) as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let ies_atlas_view = ies_atlas_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
         let shadow_sampler = ctx.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("zc-render shadow comparison sampler"),
@@ -422,6 +439,22 @@ impl Scene3DRenderer {
                             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                             count: None,
                         },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 4,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 5,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
                     ],
                 });
 
@@ -517,6 +550,8 @@ impl Scene3DRenderer {
             _point_shadow_maps_tex: point_shadow_maps_tex,
             point_shadow_maps_array_view,
             point_shadow_maps_layer_views,
+            ies_atlas_tex,
+            ies_atlas_view,
             shadow_initialized: false,
             shadow_2d_dirty: [false; MAX_SHADOW_MAPS_2D],
             point_shadow_dirty: [false; MAX_POINT_SHADOW_LIGHTS],
@@ -895,6 +930,36 @@ impl Scene3DRenderer {
             }
         }
 
+        // Refresh the shared photometric atlas. Empty slots stay black; only lights
+        // carrying the IES sentinel sample their own 64-row slice.
+        let mut ies_atlas = vec![0_u8; IES_ATLAS_SLOT_BYTES * MAX_SCENE_LIGHTS];
+        for (idx, light) in input.lights.iter().take(MAX_SCENE_LIGHTS).enumerate() {
+            if let Some(profile) = light.ies_profile.as_ref() {
+                let start = idx * IES_ATLAS_SLOT_BYTES;
+                let len = profile.atlas_rgba8.len().min(IES_ATLAS_SLOT_BYTES);
+                ies_atlas[start..start + len].copy_from_slice(&profile.atlas_rgba8[..len]);
+            }
+        }
+        ctx.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.ies_atlas_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &ies_atlas,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some((IES_ATLAS_WIDTH * 4) as u32),
+                rows_per_image: Some((IES_ATLAS_SLOT_HEIGHT * MAX_SCENE_LIGHTS) as u32),
+            },
+            wgpu::Extent3d {
+                width: IES_ATLAS_WIDTH as u32,
+                height: (IES_ATLAS_SLOT_HEIGHT * MAX_SCENE_LIGHTS) as u32,
+                depth_or_array_layers: 1,
+            },
+        );
+
         // Build scene uniform buffer shared across all mesh draw calls.
         let scene_uniforms = build_scene_uniforms_with_sizes(
             &input.camera,
@@ -931,6 +996,14 @@ impl Scene3DRenderer {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&self.ies_atlas_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
                     },
                 ],
             })

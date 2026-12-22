@@ -31,6 +31,7 @@ pub(crate) const SCENE3D_WGSL: &str = r#"
 const PI: f32 = 3.14159265359;
 const RECIPROCAL_PI: f32 = 0.31830988618;
 const RECIPROCAL_PI2: f32 = 0.15915494309;
+const IES_ATLAS_ROWS: f32 = 512.0;
 
 struct LightGpu {
     color_intensity: vec4<f32>,
@@ -76,6 +77,8 @@ struct ObjectUniforms {
 @group(0) @binding(1) var shadow_maps_2d: texture_depth_2d_array;
 @group(0) @binding(2) var point_shadow_maps: texture_depth_2d_array;
 @group(0) @binding(3) var shadow_sampler: sampler_comparison;
+@group(0) @binding(4) var ies_atlas: texture_2d<f32>;
+@group(0) @binding(5) var ies_sampler: sampler;
 
 @group(1) @binding(0) var<uniform> u_obj: ObjectUniforms;
 @group(1) @binding(1) var albedo_tex: texture_2d<f32>;
@@ -753,7 +756,10 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
                 vis = sample_shadow_2d_pcf(u32(shadow_slot + 0.5), fin.world_pos, n_dot_l_sh);
             }
         } else if (kind == 7u) {
-            // IES Photometric Light: 6-band vertical candela profile along actual light orientation.
+            // IES Photometric Light: sample the light's 128x64 slice of the shared
+            // photometric atlas. This is Zoidium's angular mapping exactly: vertical
+            // is the angle away from the beam forward axis, horizontal is measured
+            // around a deterministic up/right frame and wraps over 360 degrees.
             let to_light = light.position_distance.xyz - fin.world_pos;
             let dist = max(length(to_light), 1e-4);
             l_dir = to_light / dist;
@@ -767,31 +773,22 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
             }
 
             let ies_fwd = safe_normalize(light.direction_cos_outer.xyz, vec3<f32>(0.0, -1.0, 0.0));
-            let cos_theta = clamp(dot(-l_dir, ies_fwd), -1.0, 1.0);
-            let angle_rad = acos(cos_theta);
-            let norm_t = clamp(angle_rad / (PI * 0.5), 0.0, 1.0);
-            let seg_f = norm_t * 5.0;
-            let c0 = light.direction_cos_outer.w;
-            let c1 = light.ground_kind.x;
-            let c2 = light.ground_kind.y;
-            let c3 = light.ground_kind.z;
-            let c4 = light.cos_inner_decay_penumbra.x;
-            let c5 = light.cos_inner_decay_penumbra.z;
-            var candela = c5;
-            if (seg_f < 1.0) {
-                candela = mix(c0, c1, seg_f);
-            } else if (seg_f < 2.0) {
-                candela = mix(c1, c2, seg_f - 1.0);
-            } else if (seg_f < 3.0) {
-                candela = mix(c2, c3, seg_f - 2.0);
-            } else if (seg_f < 4.0) {
-                candela = mix(c3, c4, seg_f - 3.0);
-            } else {
-                candela = mix(c4, c5, seg_f - 4.0);
+            let ray = -l_dir;
+            var up = vec3<f32>(0.0, 1.0, 0.0);
+            if (abs(ies_fwd.y) > 0.99) {
+                up = vec3<f32>(0.0, 0.0, 1.0);
             }
-            // Smoothly fade beyond 90 degrees horizon.
-            let back_fade = 1.0 - smoothstep(PI * 0.5, PI * 0.65, angle_rad);
-            atten = atten * max(candela, 0.0) * back_fade;
+            let right = safe_normalize(cross(ies_fwd, up), vec3<f32>(1.0, 0.0, 0.0));
+            up = safe_normalize(cross(right, ies_fwd), vec3<f32>(0.0, 1.0, 0.0));
+            let vertical = acos(clamp(dot(ray, ies_fwd), -1.0, 1.0)) / PI;
+            let horizontal = fract(atan2(dot(ray, up), dot(ray, right)) * RECIPROCAL_PI2 + 1.0);
+            let slot = clamp(light.cos_inner_decay_penumbra.x, 0.0, 7.0);
+            let ies_uv = vec2<f32>(
+                (vertical * 127.0 + 0.5) / 128.0,
+                (slot * 64.0 + horizontal * 63.0 + 0.5) / IES_ATLAS_ROWS,
+            );
+            let candela = textureSampleLevel(ies_atlas, ies_sampler, ies_uv, 0.0).r;
+            atten = atten * candela;
             if (atten <= 0.0) {
                 continue;
             }

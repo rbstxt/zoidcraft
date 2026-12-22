@@ -985,25 +985,15 @@ pub(crate) fn build_scene_uniforms_with_sizes(
         }
 
         if is_ies_light_sentinel(src) {
-            let packed = if src.angle_deg.is_finite() {
-                src.angle_deg.max(0.0).round() as u32
-            } else {
-                255
-            };
-            let c0 = ((packed & 0xFF) as f32) / 255.0;
-            let c4 = (((packed >> 8) & 0xFF) as f32) / 255.0;
-            let c5 = ((-(src.penumbra + 2000.0)).clamp(0.0, 255.0)) / 255.0;
+            // GPU kind 7 samples the light's independent two-dimensional photometric
+            // slice from the shared IES atlas. `x` carries this light's atlas slot;
+            // `direction_cos_outer.xyz` is the beam forward axis.
             *dst = LightGpu {
                 color_intensity: [src.color[0], src.color[1], src.color[2], src.intensity],
-                ground_kind: [
-                    src.ground_color[0].clamp(0.0, 1.0),
-                    src.ground_color[1].clamp(0.0, 1.0),
-                    src.ground_color[2].clamp(0.0, 1.0),
-                    7.0,
-                ],
+                ground_kind: [0.0, 0.0, 0.0, 7.0],
                 position_distance: [src.position[0], src.position[1], src.position[2], distance],
-                direction_cos_outer: [dir[0], dir[1], dir[2], c0],
-                cos_inner_decay_penumbra: [c4, decay, c5, shadow_assign.light_slots[idx]],
+                direction_cos_outer: [dir[0], dir[1], dir[2], 0.0],
+                cos_inner_decay_penumbra: [idx as f32, decay, 0.0, shadow_assign.light_slots[idx]],
             };
             continue;
         }
