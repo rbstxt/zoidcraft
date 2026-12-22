@@ -296,11 +296,7 @@ impl Compositor2D {
     /// Clears a render target to `color` (e.g. `wgpu::Color::BLACK` for root
     /// canvas or `wgpu::Color::TRANSPARENT` for nested composite buffers).
     pub fn clear_target(&self, ctx: &GpuContext, target: &RenderTarget, color: wgpu::Color) {
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-render clear target encoder"),
-            });
+        let mut encoder = ctx.encoder();
         {
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("zc-render clear target pass"),
@@ -319,7 +315,7 @@ impl Compositor2D {
                 multiview_mask: None,
             });
         }
-        ctx.queue.submit(std::iter::once(encoder.finish()));
+        drop(encoder);
     }
 
     /// Transforms `layer` by `transform`, scales premultiplied RGBA by `opacity`,
@@ -380,13 +376,7 @@ impl Compositor2D {
             mode_pad: [blend_mode.as_u32(), 0, 0, 0],
         };
 
-        let ubo = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("zc-render composite ubo"),
-            size: std::mem::size_of::<CompositeUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        ctx.queue.write_buffer(&ubo, 0, bytemuck::bytes_of(&u));
+        let ubo = ctx.uniform(bytemuck::bytes_of(&u));
 
         let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("zc-render composite bg"),
@@ -394,7 +384,7 @@ impl Compositor2D {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: ubo.as_entire_binding(),
+                    resource: ubo.binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -411,11 +401,7 @@ impl Compositor2D {
             ],
         });
 
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-render composite encoder"),
-            });
+        let mut encoder = ctx.encoder();
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("zc-render composite pass"),
@@ -437,7 +423,7 @@ impl Compositor2D {
             pass.set_bind_group(0, &bg, &[]);
             pass.draw(0..3, 0..1);
         }
-        ctx.queue.submit(std::iter::once(encoder.finish()));
+        drop(encoder);
     }
 
     /// Accumulates one multisample motion-blur sub-frame into `accum_target`
@@ -489,13 +475,7 @@ impl Compositor2D {
         let u = BlitUniforms {
             weight_pad: [weight, 0.0, 0.0, 0.0],
         };
-        let ubo = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("zc-render blit ubo"),
-            size: std::mem::size_of::<BlitUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        ctx.queue.write_buffer(&ubo, 0, bytemuck::bytes_of(&u));
+        let ubo = ctx.uniform(bytemuck::bytes_of(&u));
 
         let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("zc-render blit bg"),
@@ -503,7 +483,7 @@ impl Compositor2D {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: ubo.as_entire_binding(),
+                    resource: ubo.binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -516,11 +496,7 @@ impl Compositor2D {
             ],
         });
 
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-render blit encoder"),
-            });
+        let mut encoder = ctx.encoder();
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("zc-render blit pass"),
@@ -542,7 +518,7 @@ impl Compositor2D {
             pass.set_bind_group(0, &bg, &[]);
             pass.draw(0..3, 0..1);
         }
-        ctx.queue.submit(std::iter::once(encoder.finish()));
+        drop(encoder);
     }
 
     fn ensure_composite_pipeline(&mut self, ctx: &GpuContext, format: wgpu::TextureFormat) {

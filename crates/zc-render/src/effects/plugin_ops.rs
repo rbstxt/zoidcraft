@@ -915,10 +915,10 @@ impl EffectRegistry {
         }
         vb.unmap();
 
-        let uniform_buf = create_uniform_buffer(device, &u);
+        let uniform = self.uniform(device, &u);
         let bind_group = self.create_bind_group(
             device,
-            &uniform_buf,
+            &uniform,
             targets.input,
             &self.fallback_view,
             &self.fallback_view,
@@ -1040,10 +1040,18 @@ impl EffectRegistry {
         })
     }
 
+    fn uniform(&self, device: &wgpu::Device, uniforms: &EffectUniforms) -> UniformSlice {
+        let bytes = bytemuck::bytes_of(uniforms);
+        match &self.batch_ctx {
+            Some(ctx) => ctx.uniform(bytes),
+            None => UniformSlice::dedicated(device, bytes),
+        }
+    }
+
     pub(crate) fn create_bind_group(
         &self,
         device: &wgpu::Device,
-        uniform_buf: &wgpu::Buffer,
+        uniform: &UniformSlice,
         input_view: &wgpu::TextureView,
         aux_view: &wgpu::TextureView,
         aux2_view: &wgpu::TextureView,
@@ -1054,7 +1062,7 @@ impl EffectRegistry {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniform_buf.as_entire_binding(),
+                    resource: uniform.binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1093,10 +1101,10 @@ impl EffectRegistry {
         aux2_view: Option<&wgpu::TextureView>,
         load_op: wgpu::LoadOp<wgpu::Color>,
     ) {
-        let uniform_buf = create_uniform_buffer(device, uniforms);
+        let uniform = self.uniform(device, uniforms);
         let bind_group = self.create_bind_group(
             device,
-            &uniform_buf,
+            &uniform,
             input_view,
             aux_view.unwrap_or(&self.fallback_view),
             aux2_view.unwrap_or(&self.fallback_view),

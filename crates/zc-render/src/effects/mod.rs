@@ -25,6 +25,8 @@ pub(crate) use std::collections::{BTreeMap, HashMap};
 pub(crate) use std::f32::consts::FRAC_PI_2;
 pub(crate) use std::num::NonZeroU64;
 
+pub(crate) use crate::commands::UniformSlice;
+pub(crate) use crate::context::GpuContext;
 pub(crate) use bytemuck::{Pod, Zeroable};
 pub(crate) use thiserror::Error;
 
