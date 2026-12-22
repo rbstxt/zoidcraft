@@ -763,8 +763,13 @@ fn save_zcraft_to_writer_with_limits<W: Write>(
             );
             compression_probe.push((record.filename.clone(), bytes));
             embedded_assets.push((entry_path, bytes));
-        } else if !record.external || record.missing {
+        } else if record.missing {
             missing_assets.push(asset_key.clone());
+        } else if !record.external {
+            return Err(ProjectError::UnsupportedFormat(format!(
+                "asset {:?} cannot be saved because its bytes could not be read; relink or reimport it before saving",
+                record.filename
+            )));
         }
     }
 
@@ -1121,7 +1126,7 @@ fn load_zcraft_from_reader_with_limits<R: Read>(
     let mut project: Project = serde_json::from_value(project_document)?;
     if project.version > PROJECT_SCHEMA_VERSION {
         return Err(ProjectError::UnsupportedFormat(format!(
-            "unsupported project version {} (max supported: {PROJECT_SCHEMA_VERSION})",
+            "Project from a newer version: project version {} is newer than supported version {PROJECT_SCHEMA_VERSION}; some settings may be unavailable",
             project.version
         )));
     }
@@ -1214,9 +1219,9 @@ fn load_zcraft_from_reader_with_limits<R: Read>(
     Ok(project)
 }
 
-fn preserved_map_mut<'a>(
-    obj: &'a mut serde_json::Map<String, serde_json::Value>,
-) -> &'a mut serde_json::Map<String, serde_json::Value> {
+fn preserved_map_mut(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+) -> &mut serde_json::Map<String, serde_json::Value> {
     let needs_replacement = obj.get("preserved").is_some_and(|value| !value.is_object());
     if needs_replacement {
         let damaged = obj.remove("preserved").unwrap_or(serde_json::Value::Null);
@@ -1447,23 +1452,23 @@ fn preprocess_layer_value(layer: &mut serde_json::Value) {
         "precomp_ref",
         "plugin",
     ];
-    if !layer_type.is_empty() && !KNOWN_LAYER_TYPES.contains(&layer_type.as_str()) {
-        if let Some(kind) = obj
+    if !layer_type.is_empty()
+        && !KNOWN_LAYER_TYPES.contains(&layer_type.as_str())
+        && let Some(kind) = obj
             .get_mut("kind")
             .and_then(serde_json::Value::as_object_mut)
-        {
-            let original = serde_json::Value::Object(kind.clone());
-            kind.clear();
-            kind.insert(
-                "type".to_owned(),
-                serde_json::Value::String("plugin".to_owned()),
-            );
-            kind.insert(
-                "plugin_type".to_owned(),
-                serde_json::Value::String(layer_type.clone()),
-            );
-            kind.insert("payload".to_owned(), original);
-        }
+    {
+        let original = serde_json::Value::Object(kind.clone());
+        kind.clear();
+        kind.insert(
+            "type".to_owned(),
+            serde_json::Value::String("plugin".to_owned()),
+        );
+        kind.insert(
+            "plugin_type".to_owned(),
+            serde_json::Value::String(layer_type.clone()),
+        );
+        kind.insert("payload".to_owned(), original);
     }
 
     if let Some(kind) = obj.get_mut("kind") {
@@ -1598,23 +1603,23 @@ fn preprocess_object_value(object: &mut serde_json::Value) {
         "model",
         "dummy",
     ];
-    if !object_type.is_empty() && !KNOWN_OBJECT_TYPES.contains(&object_type.as_str()) {
-        if let Some(kind) = obj
+    if !object_type.is_empty()
+        && !KNOWN_OBJECT_TYPES.contains(&object_type.as_str())
+        && let Some(kind) = obj
             .get_mut("kind")
             .and_then(serde_json::Value::as_object_mut)
-        {
-            let original = serde_json::Value::Object(kind.clone());
-            kind.clear();
-            kind.insert(
-                "type".to_owned(),
-                serde_json::Value::String("dummy".to_owned()),
-            );
-            kind.insert(
-                "original_type".to_owned(),
-                serde_json::Value::String(object_type.clone()),
-            );
-            kind.insert("payload".to_owned(), original);
-        }
+    {
+        let original = serde_json::Value::Object(kind.clone());
+        kind.clear();
+        kind.insert(
+            "type".to_owned(),
+            serde_json::Value::String("dummy".to_owned()),
+        );
+        kind.insert(
+            "original_type".to_owned(),
+            serde_json::Value::String(object_type.clone()),
+        );
+        kind.insert("payload".to_owned(), original);
     }
     if object_type == "group"
         && let Some(children) = obj
@@ -1890,7 +1895,7 @@ mod tests {
                 url: None,
                 external: false,
                 bytes: None,
-                missing: false,
+                missing: true,
                 sha256: "deadbeef".to_owned(),
                 size: 42,
                 preserved: BTreeMap::new(),
@@ -1903,6 +1908,38 @@ mod tests {
         assert!(rec.missing);
         assert!(rec.bytes.is_none());
         assert_eq!(rec.filename, "missing.png");
+    }
+
+    #[test]
+    fn attached_asset_without_readable_bytes_stops_save_and_names_asset() {
+        let mut project = Project::new_cm3_default();
+        project.assets.insert(
+            "unreadable".to_owned(),
+            AssetRecord {
+                id: "unreadable".to_owned(),
+                kind: AssetKind::Image,
+                source: AssetSource::File,
+                filename: "broken-image.png".to_owned(),
+                url: None,
+                external: false,
+                bytes: None,
+                missing: false,
+                sha256: String::new(),
+                size: 0,
+                preserved: BTreeMap::new(),
+            },
+        );
+
+        let err = save_zcraft_to_bytes(&project).expect_err("save must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("broken-image.png"),
+            "error must name the unreadable asset: {msg}"
+        );
+        assert!(
+            msg.contains("bytes could not be read"),
+            "error must explain why saving stopped: {msg}"
+        );
     }
 
     #[test]

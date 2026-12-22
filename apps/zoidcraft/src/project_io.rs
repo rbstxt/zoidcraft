@@ -11,6 +11,11 @@ pub(crate) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_RECOVERY_SNAPSHOTS: usize = 10;
 
+/// Total disk budget for retained recovery snapshots. Rotation always keeps the newest
+/// snapshot even if that single file exceeds the budget.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const MAX_RECOVERY_STORAGE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Key stored in `Sequence::preserved` inside `.zcraft` saves (stripped on `.pz` export) to
 /// persist enabled safe built-in plugins across GUI save & reload without polluting vanilla CM3 `.pz`.
 pub(crate) const ZOIDCRAFT_ENABLED_PLUGINS_KEY: &str = "zoidcraftEnabledPlugins";
@@ -794,6 +799,86 @@ pub(crate) fn list_recovery_snapshots_in_dir(dir: &Path) -> Vec<RecoverySnapshot
     snapshots
 }
 
+/// Selects old recovery snapshots for deletion using count and total-size limits.
+/// `snapshots` must be newest-first. Index 0 is never selected: losing the newest
+/// restore point would defeat crash recovery even when it alone exceeds the budget.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn recovery_snapshot_paths_to_prune(
+    snapshots: &[RecoverySnapshotInfo],
+    max_keep: usize,
+    max_bytes: u64,
+) -> Vec<PathBuf> {
+    let keep_count = max_keep.max(1);
+    let mut prune: Vec<PathBuf> = snapshots
+        .iter()
+        .skip(keep_count)
+        .map(|snap| snap.path.clone())
+        .collect();
+    let mut total: u64 = snapshots
+        .iter()
+        .take(keep_count)
+        .map(|snap| snap.size_bytes)
+        .sum();
+    if total <= max_bytes {
+        return prune;
+    }
+    for snap in snapshots
+        .iter()
+        .take(keep_count)
+        .skip(1)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        if total <= max_bytes {
+            break;
+        }
+        total = total.saturating_sub(snap.size_bytes);
+        prune.push(snap.path.clone());
+    }
+    prune
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn clean_shutdown_marker_path(dir: &Path) -> PathBuf {
+    dir.join("last-clean-exit")
+}
+
+/// Records a clean process exit. The marker's mtime is intentionally the authoritative
+/// value: it is monotonic with respect to immutable snapshot files even within one second.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_clean_shutdown_marker(dir: &Path) {
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let _ = zc_project::write_atomic(
+        &clean_shutdown_marker_path(dir),
+        secs.to_string().as_bytes(),
+    );
+}
+
+/// Returns the newest recovery snapshot produced after the last clean shutdown.
+/// A missing marker is treated conservatively as a crash/interrupted first run.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn latest_crash_recovery_snapshot_in_dir(dir: &Path) -> Option<RecoverySnapshotInfo> {
+    let latest = list_recovery_snapshots_in_dir(dir).into_iter().next()?;
+    let marker = clean_shutdown_marker_path(dir);
+    let Ok(marker_meta) = fs::metadata(&marker) else {
+        return Some(latest);
+    };
+    let marker_mtime = marker_meta.modified().ok()?;
+    let snapshot_mtime = fs::metadata(&latest.path).ok()?.modified().ok()?;
+    if snapshot_mtime > marker_mtime {
+        Some(latest)
+    } else {
+        None
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_recovery_snapshot_to_dir(
     project: &Project,
@@ -818,10 +903,10 @@ pub(crate) fn save_recovery_snapshot_to_dir(
     save_zcraft(project, &path).map_err(|e| format!("failed to write recovery snapshot: {e}"))?;
     let size_bytes = fs::metadata(&path).map_or(0, |m| m.len());
 
-    // Prune older snapshots beyond `max_keep`, keeping the newest entries.
+    // Prune older snapshots beyond count and total-size limits, always keeping the newest entry.
     let all = list_recovery_snapshots_in_dir(dir);
-    for old in all.into_iter().skip(max_keep.max(1)) {
-        let _ = fs::remove_file(&old.path);
+    for old_path in recovery_snapshot_paths_to_prune(&all, max_keep, MAX_RECOVERY_STORAGE_BYTES) {
+        let _ = fs::remove_file(old_path);
     }
 
     Ok(RecoverySnapshotInfo {
@@ -1230,6 +1315,7 @@ impl ZoidCraftApp {
         auto_select_default_scene_clip(&mut self.session);
         self.session.playback.editing_camera = false;
         self.current_file = None;
+        self.workspace.project_has_disk_backing = false;
         self.pending_unsaved_dialog = None;
         #[cfg(target_arch = "wasm32")]
         {
@@ -1307,6 +1393,7 @@ impl ZoidCraftApp {
                 let missing_plugins =
                     plugins.missing_required_plugins(&imported.project.plugin_requirements);
                 self.load_project_into_session(imported.project, None);
+                self.workspace.project_has_disk_backing = true;
                 if !missing_plugins.is_empty() {
                     let missing_labels: Vec<&str> = missing_plugins
                         .iter()
@@ -1390,6 +1477,7 @@ impl ZoidCraftApp {
         self.session.history.set_limits(undo_entries, undo_bytes);
         self.session.selection.clear_all();
         self.session.mark_saved();
+        self.workspace.project_has_disk_backing = path.is_some();
         self.current_file = path;
         self.pending_unsaved_dialog = None;
         self.invalidate_project_hash_caches();
@@ -1494,6 +1582,7 @@ impl ZoidCraftApp {
             Ok(()) => {
                 if include_assets {
                     self.current_file = Some(target_path.to_path_buf());
+                    self.workspace.project_has_disk_backing = true;
                     self.session.mark_saved();
                     #[cfg(target_arch = "wasm32")]
                     {
@@ -2411,5 +2500,72 @@ mod web_persistence_tests {
             .expect("asset record preserved in fallback");
         assert!(rec.external);
         assert!(rec.bytes.is_none());
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod recovery_rotation_tests {
+    use super::*;
+
+    fn snapshot(idx: usize, size_bytes: u64) -> RecoverySnapshotInfo {
+        RecoverySnapshotInfo {
+            filename: format!("autosave-{idx:03}-000.zcraft"),
+            timestamp_secs: 1_000 + idx as u64,
+            size_bytes,
+            path: PathBuf::from(format!("/tmp/autosave-{idx:03}-000.zcraft")),
+        }
+    }
+
+    #[test]
+    fn recovery_rotation_enforces_count_and_size_but_keeps_newest() {
+        // Newest-first input: count rotation drops everything after max_keep.
+        let snaps = vec![
+            snapshot(5, 90),
+            snapshot(4, 90),
+            snapshot(3, 90),
+            snapshot(2, 90),
+        ];
+        let prune = recovery_snapshot_paths_to_prune(&snaps, 3, 1_000);
+        assert_eq!(prune, vec![snaps[3].path.clone()]);
+
+        // Size rotation removes oldest extra points first while retaining index 0 even
+        // when the newest snapshot alone exceeds the configured budget.
+        let prune = recovery_snapshot_paths_to_prune(&snaps, 4, 100);
+        assert!(prune.contains(&snaps[3].path));
+        assert!(prune.contains(&snaps[2].path));
+        assert!(!prune.contains(&snaps[0].path));
+
+        let oversized_newest = vec![snapshot(9, 10_000), snapshot(8, 10_000)];
+        let prune = recovery_snapshot_paths_to_prune(&oversized_newest, 2, 100);
+        assert_eq!(prune, vec![oversized_newest[1].path.clone()]);
+    }
+
+    #[test]
+    fn crash_recovery_banner_depends_on_clean_exit_marker() {
+        let dir = std::env::temp_dir().join(format!("zc-recovery-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create recovery test dir");
+        let snap_path = dir.join("autosave-1000-000.zcraft");
+        fs::write(&snap_path, b"not-a-real-project").expect("write snapshot");
+
+        assert!(
+            latest_crash_recovery_snapshot_in_dir(&dir).is_some(),
+            "a snapshot without a clean-exit marker is treated as crash recovery"
+        );
+
+        write_clean_shutdown_marker(&dir);
+        assert!(
+            latest_crash_recovery_snapshot_in_dir(&dir).is_none(),
+            "a snapshot older than the clean-exit marker must not prompt again"
+        );
+
+        let crash_path = dir.join("autosave-1001-000.zcraft");
+        fs::write(&crash_path, b"not-a-real-project").expect("write crash snapshot");
+        assert_eq!(
+            latest_crash_recovery_snapshot_in_dir(&dir).map(|s| s.filename),
+            Some("autosave-1001-000.zcraft".to_owned()),
+            "a newer snapshot after the clean-exit marker indicates an unclean shutdown"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

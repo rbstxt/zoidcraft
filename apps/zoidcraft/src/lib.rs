@@ -259,6 +259,8 @@ impl Drop for ZoidCraftApp {
             let _ = job.cancel_and_join_bounded(Duration::from_millis(50));
         }
         self.renderer = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        write_clean_shutdown_marker(&self.recovery_dir);
     }
 }
 
@@ -1001,7 +1003,7 @@ impl ZoidCraftApp {
         let (recovery_dir, startup_recovery_banner) = {
             let dir = default_recovery_dir();
             let snapshots = list_recovery_snapshots_in_dir(&dir);
-            let banner = snapshots.first().cloned();
+            let banner = latest_crash_recovery_snapshot_in_dir(&dir);
             workspace.panels.recovery_snapshots = snapshots;
             (dir, banner)
         };

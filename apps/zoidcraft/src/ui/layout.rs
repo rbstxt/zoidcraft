@@ -1101,7 +1101,10 @@ pub struct Cm3Workspace {
     project_name_buf: String,
     /// Whether the top-left project name field currently has an active edit session.
     project_name_editing: bool,
-    /// Timestamp (seconds) when the project first became dirty, for the >5min save reminder accent dot.
+    /// Whether the current project has a disk-backed project file. A clean but never-saved
+    /// project still shows the muted save reminder dot.
+    pub project_has_disk_backing: bool,
+    /// Timestamp (seconds) when the project first became dirty, for the 10-minute save reminder accent dot.
     dirty_since_sec: Option<f64>,
     /// Audio level meter state (RMS + peak hold).
     pub audio_meter: AudioMeterState,
@@ -1167,6 +1170,7 @@ impl Cm3Workspace {
             maximized_panel: None,
             project_name_buf: "project".to_owned(),
             project_name_editing: false,
+            project_has_disk_backing: false,
             dirty_since_sec: None,
             audio_meter: AudioMeterState::default(),
             player_plus: PlayerPlusState::default(),
@@ -1703,7 +1707,30 @@ impl Cm3Workspace {
         }
         let save_overdue = self
             .dirty_since_sec
-            .is_some_and(|start| now - start >= 300.0);
+            .is_some_and(|start| now - start >= 600.0);
+        let unsaved_to_disk = is_dirty || !self.project_has_disk_backing;
+        let save_tooltip = if is_dirty {
+            let elapsed = self
+                .dirty_since_sec
+                .map_or(0.0, |start| (now - start).max(0.0));
+            if elapsed < 60.0 {
+                "Unsaved · <1 min
+save (ctrl-s)"
+                    .to_owned()
+            } else {
+                format!(
+                    "Unsaved · {:.0} min
+save (ctrl-s)",
+                    (elapsed / 60.0).floor()
+                )
+            }
+        } else if !self.project_has_disk_backing {
+            "Not saved to disk
+save (ctrl-s)"
+                .to_owned()
+        } else {
+            "save (ctrl-s)".to_owned()
+        };
 
         // Column 1: Zoidium inline project name input (always visible down to narrow widths)
         let name_edit_id = Id::unique("zoidium_toolbar_project_name");
@@ -1892,9 +1919,9 @@ impl Cm3Workspace {
         if toolbar_btn(
             &mut cursor_x,
             Cm3Icon::Save,
-            "save (ctrl-s)",
+            &save_tooltip,
             true,
-            true,
+            unsaved_to_disk,
             sep_w,
         ) {
             let include_assets = !ui.input(|i| i.modifiers.shift);
