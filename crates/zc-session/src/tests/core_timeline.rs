@@ -1750,6 +1750,7 @@ fn project_cuts(session: &Session) -> Vec<[f64; 2]> {
         .iter()
         .flat_map(|t| t.clips.iter())
         .map(zc_project::VideoClip::cut)
+        .filter(|cut| *cut != [0.0, 0.0])
         .collect()
 }
 
@@ -1784,7 +1785,16 @@ fn split_and_trim_remember_the_cut_frames_so_clocks_continue() {
 #[test]
 fn a_clip_trimmed_by_its_neighbour_moves_its_mask_keys_with_it() {
     let (mut session, track_id, clip_id) = session_with_clip("scene", 0.0, 100.0);
-    let layer_id = session.active_sequence().video_tracks[0].clips[0].layer.id;
+    let clip_uuid = zc_project::Uuid::parse_str(&clip_id).expect("uuid");
+    let layer_id = session
+        .active_sequence()
+        .video_tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| c.id == clip_uuid)
+        .expect("project clip")
+        .layer
+        .id;
     let mut mask = zc_project::LayerMask {
         id: "m".to_owned(),
         name: "Mask".to_owned(),
@@ -1808,7 +1818,7 @@ fn a_clip_trimmed_by_its_neighbour_moves_its_mask_keys_with_it() {
     )];
     session
         .execute(Command::AddLayerMask {
-            clip_id: zc_project::Uuid::parse_str(&clip_id).expect("uuid"),
+            clip_id: clip_uuid,
             mask,
         })
         .expect("mask");

@@ -677,6 +677,7 @@ pub(super) fn sanitize_pan_f64(v: f64) -> f64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn eval_time_track(
     has_keyframes: bool,
     prop: &ScalarTrack,
@@ -709,6 +710,7 @@ pub(super) fn eval_time_track(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn eval_scalar_expr_track(
     prop: &ScalarTrack,
     expr: Option<&CompiledAudioExpr>,
