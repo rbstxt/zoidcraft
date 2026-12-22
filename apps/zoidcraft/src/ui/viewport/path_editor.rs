@@ -1994,25 +1994,39 @@ mod tests {
                     pressed: true,
                     modifiers: egui::Modifiers::NONE,
                 },
-                egui::Event::PointerMoved(pos2(440.0, 150.0)),
-                egui::Event::PointerButton {
-                    pos: pos2(440.0, 150.0),
-                    button: PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
             ],
+        );
+        run_step(
+            &ctx,
+            &mut session,
+            &mut state,
+            0.14,
+            egui::Modifiers::NONE,
+            vec![egui::Event::PointerMoved(pos2(440.0, 150.0))],
+        );
+        run_step(
+            &ctx,
+            &mut session,
+            &mut state,
+            0.16,
+            egui::Modifiers::NONE,
+            vec![egui::Event::PointerButton {
+                pos: pos2(440.0, 150.0),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
         );
         assert_eq!(
             state.selected_vertex_indices_for(&clip_id, &source),
             BTreeSet::from([2, 3])
         );
         let drag_end = pos2(v2_s.x + 30.0, v2_s.y - 15.0);
-        let act = run_step(
+        run_step(
             &ctx,
             &mut session,
             &mut state,
-            0.16,
+            0.18,
             egui::Modifiers::NONE,
             vec![
                 egui::Event::PointerMoved(v2_s),
@@ -2022,14 +2036,28 @@ mod tests {
                     pressed: true,
                     modifiers: egui::Modifiers::NONE,
                 },
-                egui::Event::PointerMoved(drag_end),
-                egui::Event::PointerButton {
-                    pos: drag_end,
-                    button: PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
             ],
+        );
+        let act = run_step(
+            &ctx,
+            &mut session,
+            &mut state,
+            0.20,
+            egui::Modifiers::NONE,
+            vec![egui::Event::PointerMoved(drag_end)],
+        );
+        run_step(
+            &ctx,
+            &mut session,
+            &mut state,
+            0.22,
+            egui::Modifiers::NONE,
+            vec![egui::Event::PointerButton {
+                pos: drag_end,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
         );
         assert!(act.transform_modified);
         let verts = &collect_editable_contours_for_clip(&session, &clip_id, 0.0)[0].vertices;
