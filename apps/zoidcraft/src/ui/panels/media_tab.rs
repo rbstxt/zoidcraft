@@ -2768,6 +2768,7 @@ pub(super) fn show_assets_tab(
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+                        ui.style_mut().spacing.button_padding = Vec2::new(4.0, 2.0);
                         for kind_chip in AssetKindFilter::ALL {
                             let active = mgr_state.kind_filter == kind_chip;
                             let btn = egui::Button::new(
