@@ -298,7 +298,7 @@ impl ProjectRenderEngine {
         uniform_values.insert("ne_time".to_owned(), UniformValue::Float(env.time as f32));
         uniform_values.insert(
             "frame".to_owned(),
-            UniformValue::Float((env.frame + env.cut[0]) as f32),
+            UniformValue::Float(env.clock_frame() as f32),
         );
         uniform_values.insert("fps".to_owned(), UniformValue::Float(env.fps as f32));
 
@@ -306,7 +306,7 @@ impl ProjectRenderEngine {
             uniform_values.insert("zTime".to_owned(), UniformValue::Float(env.time as f32));
             uniform_values.insert(
                 "zFrame".to_owned(),
-                UniformValue::Float((env.frame + env.cut[0]) as f32),
+                UniformValue::Float(env.clock_frame() as f32),
             );
             uniform_values.insert("zFps".to_owned(), UniformValue::Float(env.fps as f32));
 
@@ -1346,8 +1346,8 @@ fn shader_feedback_first_frame(tctx: &TemporalEffectContext<'_>, env: &EvalEnv<'
         return 0;
     };
     let fps = env.fps.max(1.0);
-    let t0 = eval_clip_time_curve_raw(time_curve, 0.0, fps);
-    let t1 = eval_clip_time_curve_raw(time_curve, 1.0, fps);
+    let t0 = eval_clip_time_curve_raw(time_curve, 0.0, fps, env.cut);
+    let t1 = eval_clip_time_curve_raw(time_curve, 1.0, fps, env.cut);
     if t0.is_finite() && t1.is_finite() && t0 > 1e-9 && ((t1 - t0) * fps - 1.0).abs() < 1e-4 {
         -(t0 * fps).ceil() as i64
     } else {

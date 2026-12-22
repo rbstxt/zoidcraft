@@ -489,7 +489,6 @@ fn queued_export_snapshot_preserves_original_project_across_project_switch_and_c
             comp_id: Some(comp_uuid),
         })
         .expect("activate comp");
-
     let cfg_a = UiExportSettings {
         container: UiExportContainer::Mp4,
         width: 1280,

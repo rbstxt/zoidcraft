@@ -199,6 +199,9 @@ pub struct MaterialParams {
     pub bump_strength: f32,
     /// Spatial frequency scale for 3D procedural bump noise (default `4.0`).
     pub bump_noise_scale: f32,
+    /// Material+ Bump MIP Falloff (default `true`): distant procedural bump detail fades out
+    /// instead of shimmering; `false` keeps full-frequency noise at all distances.
+    pub bump_mip_falloff: bool,
     /// UV projection mode: `0` = UV, `1` = Spherical, `2` = Cylindrical, `3` = Cubic/Triplanar.
     pub uv_projection: u32,
     /// Projection scale `[sx, sy]` (default `[1.0, 1.0]`).
@@ -269,6 +272,7 @@ impl Default for MaterialParams {
             bump_noise_enabled: false,
             bump_strength: 0.0,
             bump_noise_scale: 4.0,
+            bump_mip_falloff: true,
             uv_projection: 0,
             proj_scale: [1.0, 1.0],
             proj_translate: [0.0, 0.0],

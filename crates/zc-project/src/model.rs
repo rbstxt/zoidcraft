@@ -779,11 +779,17 @@ pub struct MotionBlurSettings {
     #[serde(default = "default_motion_blur_shutter")]
     pub shutter: PropertyTrack,
     /// Camera+ motion blur frame tracking mode (`0=auto, 1=previous, 2=next`).
-    #[serde(default)]
-    pub track_frame: u32,
+    #[serde(
+        default = "default_motion_blur_track_frame",
+        deserialize_with = "deserialize_option_track_or_number"
+    )]
+    pub track_frame: PropertyTrack,
     /// Camera+ motion blur sensitivity (`0..200`, default `100`).
-    #[serde(default = "default_motion_blur_sensitivity")]
-    pub sensitivity: f64,
+    #[serde(
+        default = "default_motion_blur_sensitivity",
+        deserialize_with = "deserialize_number_track_or_number"
+    )]
+    pub sensitivity: PropertyTrack,
 }
 
 impl Default for MotionBlurSettings {
@@ -792,7 +798,7 @@ impl Default for MotionBlurSettings {
             enabled: false,
             samples: default_motion_blur_samples(),
             shutter: default_motion_blur_shutter(),
-            track_frame: 0,
+            track_frame: default_motion_blur_track_frame(),
             sensitivity: default_motion_blur_sensitivity(),
         }
     }
@@ -1160,6 +1166,25 @@ pub fn clip_cut(preserved: &BTreeMap<String, serde_json::Value>) -> [f64; 2] {
             .unwrap_or(0.0)
     };
     [at(0), at(1)]
+}
+
+/// Stores or clears [`CLIP_CUT_KEY`] in a clip's `preserved` map.
+pub fn set_clip_cut(preserved: &mut BTreeMap<String, serde_json::Value>, cut: [f64; 2]) {
+    let head = if cut[0].is_finite() && cut[0].abs() >= 1e-9 {
+        cut[0]
+    } else {
+        0.0
+    };
+    let tail = if cut[1].is_finite() && cut[1] >= 1e-9 {
+        cut[1]
+    } else {
+        0.0
+    };
+    if head == 0.0 && tail == 0.0 {
+        preserved.remove(CLIP_CUT_KEY);
+    } else {
+        preserved.insert(CLIP_CUT_KEY.to_owned(), serde_json::json!([head, tail]));
+    }
 }
 
 impl VideoClip {
@@ -2634,8 +2659,47 @@ fn default_motion_blur_shutter() -> PropertyTrack {
     PropertyTrack::number(0.5)
 }
 
-const fn default_motion_blur_sensitivity() -> f64 {
-    100.0
+fn default_motion_blur_track_frame() -> PropertyTrack {
+    PropertyTrack::option(0)
+}
+
+fn default_motion_blur_sensitivity() -> PropertyTrack {
+    PropertyTrack::number(100.0)
+}
+
+fn deserialize_track_or_number<'de, D>(
+    deserializer: D,
+    plain: impl FnOnce(&serde_json::Value) -> Option<PropertyTrack>,
+) -> Result<PropertyTrack, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if let Some(track) = plain(&value) {
+        return Ok(track);
+    }
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
+fn deserialize_number_track_or_number<'de, D>(deserializer: D) -> Result<PropertyTrack, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_track_or_number(deserializer, |value| {
+        value.as_f64().map(PropertyTrack::number)
+    })
+}
+
+fn deserialize_option_track_or_number<'de, D>(deserializer: D) -> Result<PropertyTrack, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_track_or_number(deserializer, |value| {
+        value
+            .as_f64()
+            .map(|n| PropertyTrack::option(n.round().max(0.0) as u32))
+            .or_else(|| value.as_bool().map(|b| PropertyTrack::option(u32::from(b))))
+    })
 }
 
 const fn default_camera_mb_samples() -> u32 {
@@ -2986,5 +3050,17 @@ mod tests {
         assert_eq!(loaded_rec.sha256, id);
         assert_eq!(loaded_rec.size, size);
         assert_eq!(loaded_rec.filename, "4k_master_raw.mov");
+    }
+
+    #[test]
+    fn legacy_scalar_motion_blur_clock_settings_still_deserialize() {
+        let settings: MotionBlurSettings = serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "track_frame": 2,
+            "sensitivity": 145.5
+        }))
+        .expect("legacy scalar camera-plus settings");
+        assert_eq!(settings.track_frame.value, PropertyValue::Option(2));
+        assert_eq!(settings.sensitivity.value.as_f64(), Some(145.5));
     }
 }

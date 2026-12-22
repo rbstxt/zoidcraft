@@ -48,10 +48,7 @@ impl ProjectRenderEngine {
             }
             MaterialSpec::Video(m) => {
                 let opacity = eval_f32(&m.opacity, env).clamp(0.0, 1.0);
-                let video_time = ((env.frame + env.cut[0] - f64::from(m.start_offset)
-                    + f64::from(m.media_offset))
-                    / env.fps.max(1.0))
-                .max(0.0);
+                let video_time = eval_video_material_time(m, env);
                 let gif_enabled = env.plugins.is_enabled("gif-support");
                 let video_hint = self.current_render_dims.or_else(|| {
                     (env.sequence_resolution[0] > 0 && env.sequence_resolution[1] > 0)
@@ -90,7 +87,7 @@ impl ProjectRenderEngine {
                 let normal = m
                     .normal_map
                     .as_deref()
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 EvaluatedMaterial {
                     params: MaterialParams {
                         shading: ShadingModel::StandardPbr,
@@ -152,7 +149,7 @@ impl ProjectRenderEngine {
                 let normal = m
                     .normal_map
                     .as_deref()
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 let emissive_map = m
                     .emissive_map
                     .as_deref()
@@ -161,15 +158,15 @@ impl ProjectRenderEngine {
                 let roughness_map = m
                     .roughness_map
                     .as_deref()
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 let metalness_map = m
                     .metalness_map
                     .as_deref()
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 let alpha_map = m
                     .alpha_map
                     .as_deref()
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 let ao_map = m
                     .ao_texture
                     .as_deref()
@@ -179,14 +176,14 @@ impl ProjectRenderEngine {
                             .or_else(|| m.preserved.get("aoMap"))
                             .and_then(serde_json::Value::as_str)
                     })
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 let env_map = m
                     .preserved
                     .get("envMap")
                     .or_else(|| m.preserved.get("environmentMap"))
                     .or_else(|| m.preserved.get("env_map"))
                     .and_then(serde_json::Value::as_str)
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
 
                 let mut params = MaterialParams {
                     shading: ShadingModel::StandardPbr,
@@ -238,7 +235,7 @@ impl ProjectRenderEngine {
                 let matcap = m
                     .texture
                     .as_deref()
-                    .and_then(|id| self.ensure_image_asset_texture(env.project, id, false));
+                    .and_then(|id| self.ensure_material_image_texture(env.project, id, false, env));
                 EvaluatedMaterial {
                     params: MaterialParams {
                         shading: ShadingModel::Matcap,
@@ -287,30 +284,67 @@ impl ProjectRenderEngine {
                 resolution, graph, ..
             } => {
                 let bake_res = (*resolution).clamp(32, 2048);
-                let mut h = fnv1a_hash64(b"node_material_v4");
+                let unwrapped = unwrap_node_material_graph(graph);
+                let gif_enabled = env.plugins.is_enabled("gif-support");
+                // Zoidium `node-material.js`: the bake clock counts local frames plus the
+                // clock offset preserved across cuts, in seconds.
+                let bake_time = (env.frame + env.cut[0]) / env.fps.max(1.0);
+                // Cache key = what truly changes the bake: continuous time only when a
+                // procedural node scrolls, and the resolved GIF frame index per animated
+                // image input, so a GIF input whose frame did not change is a cache hit.
+                let scrolls = node_material_graph_has_scroll_speeds(&unwrapped);
+                let mut gif_frame_keys: Vec<(String, usize)> = Vec::new();
+                if gif_enabled {
+                    let mut aids: Vec<String> = collect_image_node_asset_pairs(&unwrapped)
+                        .into_iter()
+                        .map(|(_, aid)| aid)
+                        .collect();
+                    aids.sort();
+                    aids.dedup();
+                    for aid in aids {
+                        if let Some(idx) =
+                            self.gif_frame_index_at_time(env.project, &aid, bake_time)
+                        {
+                            gif_frame_keys.push((aid, idx));
+                        }
+                    }
+                }
+                let mut h = fnv1a_hash64(b"node_material_v6");
                 h = hash_u64(h, u64::from(bake_res));
                 h = hash_json_value(h, graph);
                 h = hash_node_material_referenced_assets(h, graph, env.project);
+                if scrolls {
+                    h = hash_u64(h, bake_time.to_bits());
+                }
+                for (aid, idx) in &gif_frame_keys {
+                    h = hash_u64(h, fnv1a_hash64(aid.as_bytes()));
+                    h = hash_u64(h, *idx as u64);
+                }
                 if let Some(entry) = self.node_material_cache.get_mut(&h) {
                     self.cache_tick = self.cache_tick.wrapping_add(1);
                     entry.last_used = self.cache_tick;
                     return entry.eval.clone();
                 }
 
-                let unwrapped = unwrap_node_material_graph(graph);
-                let (sanitized_graph, direct_asset_slots, decoded_images) =
-                    prepare_node_material_graph_with_assets(&unwrapped, env.project);
+                let (sanitized_graph, direct_asset_slots, decoded_images) = self
+                    .prepare_node_material_graph_with_assets(
+                        &unwrapped,
+                        env.project,
+                        bake_time,
+                        gif_enabled,
+                    );
 
                 let resolve_direct_tex =
                     |engine: &mut Self, slot_name: &str| -> Option<Arc<RenderTarget>> {
                         let asset_id = direct_asset_slots.get(slot_name)?;
-                        engine.ensure_image_asset_texture(env.project, asset_id, false)
+                        engine.ensure_material_image_texture(env.project, asset_id, false, env)
                     };
 
                 let eval = match zc_shader::node_graph::bake_node_material_with_images(
                     &sanitized_graph,
                     bake_res,
                     &decoded_images,
+                    bake_time,
                 ) {
                     Ok(baked) => {
                         let upload_baked = |engine: &mut Self,
@@ -358,6 +392,15 @@ impl ProjectRenderEngine {
                         } else {
                             MaterialBlend::Opaque
                         };
+                        // Zoidium `graph-runtime.js:fresnelSettings`: a Fresnel node wired to
+                        // the output's fresnel port drives the rim-tint uniforms and wins over
+                        // the channel controls.
+                        let (fr_enabled, fr_color, fr_power, fr_mix) =
+                            if let Some((fc, fp, fm)) = baked.fresnel_settings {
+                                (true, fc, fp.clamp(0.1, 32.0), fm.clamp(0.0, 1.0))
+                            } else {
+                                (false, [1.0, 1.0, 1.0], 4.0, 0.7)
+                            };
                         EvaluatedMaterial {
                             params: MaterialParams {
                                 shading: ShadingModel::StandardPbr,
@@ -389,6 +432,10 @@ impl ProjectRenderEngine {
                                 normal_scale: baked.normal_strength,
                                 blend,
                                 albedo_premultiplied: false,
+                                fresnel_enabled: fr_enabled,
+                                fresnel_color: fr_color,
+                                fresnel_power: fr_power,
+                                fresnel_mix_strength: fr_mix,
                                 ..Default::default()
                             },
                             albedo,
@@ -414,24 +461,51 @@ impl ProjectRenderEngine {
                     }
                 };
 
-                while self.node_material_cache.len() >= MAX_CACHED_NODE_MATERIALS {
-                    let Some(&oldest) = self
+                // Byte-bounded LRU: scrolling materials insert one entry per frame, so the
+                // budget (not the count) is what keeps memory bounded; static materials are
+                // cache hits every frame, which refreshes their `last_used` and keeps them
+                // ahead of one-shot animated entries in the eviction order.
+                let map_count = [
+                    eval.albedo.is_some(),
+                    eval.normal.is_some(),
+                    eval.emissive_map.is_some(),
+                    eval.roughness_map.is_some(),
+                    eval.metalness_map.is_some(),
+                    eval.alpha_map.is_some(),
+                ]
+                .iter()
+                .filter(|x| **x)
+                .count();
+                let byte_cost = (bake_res as usize)
+                    .saturating_mul(bake_res as usize)
+                    .saturating_mul(4)
+                    .saturating_mul(map_count.max(1));
+                self.cache_tick = self.cache_tick.wrapping_add(1);
+                let tick = self.cache_tick;
+                self.node_material_cache_bytes =
+                    self.node_material_cache_bytes.saturating_add(byte_cost);
+                while (self.node_material_cache_bytes > NODE_MATERIAL_CACHE_BYTE_BUDGET
+                    || self.node_material_cache.len() >= MAX_CACHED_NODE_MATERIALS)
+                    && self.node_material_cache.len() > 1
+                {
+                    let Some((&oldest, oldest_cost)) = self
                         .node_material_cache
                         .iter()
                         .min_by_key(|(_, e)| e.last_used)
-                        .map(|(k, _)| k)
+                        .map(|(k, e)| (k, e.byte_cost))
                     else {
                         break;
                     };
                     self.node_material_cache.remove(&oldest);
+                    self.node_material_cache_bytes =
+                        self.node_material_cache_bytes.saturating_sub(oldest_cost);
                 }
-                self.cache_tick = self.cache_tick.wrapping_add(1);
-                let tick = self.cache_tick;
                 self.node_material_cache.insert(
                     h,
                     CachedNodeMaterial {
                         eval: eval.clone(),
                         last_used: tick,
+                        byte_cost,
                     },
                 );
                 eval
@@ -683,6 +757,26 @@ impl ProjectRenderEngine {
         }
     }
 
+    /// Resolves a project image asset texture for 3D material slots, honoring animated GIF
+    /// playback at the clip's media time when `gif-support` is enabled (Zoidium
+    /// `gif-support.js`: texture consumers are driven by `clip.properties.time`, which the
+    /// caller's `env.time` already holds in seconds).
+    pub(super) fn ensure_material_image_texture(
+        &mut self,
+        project: &Project,
+        asset_id: &str,
+        premultiply: bool,
+        env: &EvalEnv<'_>,
+    ) -> Option<Arc<RenderTarget>> {
+        if env.plugins.is_enabled("gif-support")
+            && let Some(gif_tex) =
+                self.ensure_gif_frame_texture(project, asset_id, env.time.max(0.0), premultiply)
+        {
+            return Some(gif_tex);
+        }
+        self.ensure_image_asset_texture(project, asset_id, premultiply)
+    }
+
     /// Resolves a texture reference to either a project image asset `(tex, false)` or a live
     /// timeline layer/track capture `(tex, true)` (premultiplied alpha).
     pub(super) fn resolve_material_texture(
@@ -700,7 +794,7 @@ impl ProjectRenderEngine {
                 .resolve_layer_source_texture(trimmed, stage, env)
                 .map(|t| (t, true));
         }
-        if let Some(tex) = self.ensure_image_asset_texture(env.project, trimmed, false) {
+        if let Some(tex) = self.ensure_material_image_texture(env.project, trimmed, false, env) {
             return Some((tex, false));
         }
         self.resolve_layer_source_texture(trimmed, stage, env)
@@ -980,6 +1074,160 @@ fn extract_material_layer_stage<'a>(
         .unwrap_or("effects-masks")
 }
 
+/// Zoidium `graph-runtime.js:isAnimated` (speed half): the material rebakes when a
+/// procedural noise/fractal/voronoi node scrolls via `speedX` / `speedY` params or links.
+fn node_material_graph_has_scroll_speeds(graph: &serde_json::Value) -> bool {
+    let Some(nodes) = graph.get("nodes").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    let mut speed_linked: HashSet<String> = HashSet::new();
+    for key in ["links", "edges", "connections"] {
+        if let Some(links) = graph.get(key).and_then(serde_json::Value::as_array) {
+            for l in links {
+                let Some(lo) = l.as_object() else { continue };
+                let to_port = lo
+                    .get("toPort")
+                    .or_else(|| lo.get("targetPort"))
+                    .or_else(|| lo.get("toSocket"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if to_port != "speedx" && to_port != "speedy" {
+                    continue;
+                }
+                if let Some(tid) = lo
+                    .get("to")
+                    .or_else(|| lo.get("toNode"))
+                    .or_else(|| lo.get("target"))
+                    .and_then(|v| {
+                        v.as_str()
+                            .map(str::to_owned)
+                            .or_else(|| v.as_i64().map(|x| x.to_string()))
+                    })
+                {
+                    speed_linked.insert(tid);
+                }
+            }
+        }
+    }
+    for n in nodes {
+        let Some(no) = n.as_object() else { continue };
+        let kind_low = no
+            .get("type")
+            .or_else(|| no.get("kind"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let id = no.get("id").and_then(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .or_else(|| v.as_i64().map(|x| x.to_string()))
+        });
+        if !matches!(
+            kind_low.as_str(),
+            "noise" | "ridgedfractal" | "turbulence" | "marble" | "dirt" | "voronoi"
+        ) {
+            continue;
+        }
+        if id.as_ref().is_some_and(|i| speed_linked.contains(i)) {
+            return true;
+        }
+        if let Some(params) = no.get("params").and_then(serde_json::Value::as_object) {
+            for key in ["speedX", "speedY", "speed_x", "speed_y"] {
+                if params
+                    .get(key)
+                    .and_then(serde_json::Value::as_f64)
+                    .is_some_and(|v| v != 0.0)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Image-family node kinds whose pixels enter a bake or bind directly as material maps.
+const IMAGE_NODE_KINDS: &[&str] = &[
+    "image",
+    "imagetexture",
+    "image_texture",
+    "texture",
+    "bitmap",
+    "assettexture",
+];
+
+/// Asset reference keys accepted on image nodes, in priority order.
+const IMAGE_ASSET_KEYS: &[&str] = &[
+    "assetId", "asset_id", "asset", "image", "texture", "src", "media", "file", "url",
+];
+
+fn image_asset_id_in_map(m: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    for k in IMAGE_ASSET_KEYS {
+        if let Some(s) = m.get(*k).and_then(|v| {
+            v.as_str()
+                .or_else(|| v.get("value").and_then(serde_json::Value::as_str))
+        }) && !s.is_empty()
+        {
+            return Some(s.to_owned());
+        }
+    }
+    None
+}
+
+/// `(node_id, asset_id)` for every image-family node of a material graph. The asset
+/// reference is looked up in `params`, `values`, `inputs`, and on the node object itself —
+/// the same resolution the bake path uses, so cache keys never miss an animated input.
+fn collect_image_node_asset_pairs(graph: &serde_json::Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let Some(nodes) = graph.get("nodes").and_then(serde_json::Value::as_array) else {
+        return out;
+    };
+    for n in nodes {
+        let Some(no) = n.as_object() else { continue };
+        let kind_low = no
+            .get("type")
+            .or_else(|| no.get("kind"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !IMAGE_NODE_KINDS.contains(&kind_low.as_str()) {
+            continue;
+        }
+        let Some(id) = no.get("id").and_then(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .or_else(|| v.as_i64().map(|x| x.to_string()))
+        }) else {
+            continue;
+        };
+        let asset_id = no
+            .get("params")
+            .and_then(serde_json::Value::as_object)
+            .and_then(image_asset_id_in_map)
+            .or_else(|| {
+                no.get("values")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(image_asset_id_in_map)
+            })
+            .or_else(|| {
+                no.get("inputs")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(image_asset_id_in_map)
+            })
+            .or_else(|| image_asset_id_in_map(no));
+        if let Some(aid) = asset_id
+            && !out.iter().any(|(nid, _)| *nid == id)
+        {
+            out.push((id, aid));
+        }
+    }
+    out
+}
+
 /// Unwraps `.pz`-imported `NodeMaterial` JSON wrappers (`{ properties: { graph: "<json>" } }`,
 /// `{ graph: ... }`, or stringified JSON) down to the inner `{ nodes, links }` graph object.
 pub(super) fn unwrap_node_material_graph(raw: &serde_json::Value) -> serde_json::Value {
@@ -1024,299 +1272,276 @@ pub(super) fn unwrap_node_material_graph(raw: &serde_json::Value) -> serde_json:
 ///   inside `zc_shader::node_graph::bake_node_material_with_images`.
 /// - Missing/undecodable image nodes fall back cleanly to `"color"` nodes so baking still succeeds.
 #[allow(clippy::type_complexity)]
-pub(super) fn prepare_node_material_graph_with_assets(
-    graph: &serde_json::Value,
-    project: &Project,
-) -> (
-    serde_json::Value,
-    HashMap<String, String>,
-    HashMap<String, (u32, u32, Vec<u8>)>,
-) {
-    let mut direct_slots: HashMap<String, String> = HashMap::new();
-    let mut decoded_images: HashMap<String, (u32, u32, Vec<u8>)> = HashMap::new();
-    let Some(root_obj) = graph.as_object() else {
-        return (graph.clone(), direct_slots, decoded_images);
-    };
-    let Some(raw_nodes) = root_obj.get("nodes").and_then(serde_json::Value::as_array) else {
-        return (graph.clone(), direct_slots, decoded_images);
-    };
-
-    let mut image_node_assets: HashMap<String, String> = HashMap::new();
-    let mut output_node_ids: HashSet<String> = HashSet::new();
-    for n in raw_nodes {
-        let Some(no) = n.as_object() else {
-            continue;
+impl ProjectRenderEngine {
+    #[allow(clippy::type_complexity)]
+    pub(super) fn prepare_node_material_graph_with_assets(
+        &mut self,
+        graph: &serde_json::Value,
+        project: &Project,
+        time_secs: f64,
+        gif_enabled: bool,
+    ) -> (
+        serde_json::Value,
+        HashMap<String, String>,
+        HashMap<String, (u32, u32, Vec<u8>)>,
+    ) {
+        let mut direct_slots: HashMap<String, String> = HashMap::new();
+        let mut decoded_images: HashMap<String, (u32, u32, Vec<u8>)> = HashMap::new();
+        let Some(root_obj) = graph.as_object() else {
+            return (graph.clone(), direct_slots, decoded_images);
         };
-        let Some(id) = no.get("id").and_then(|v| {
-            v.as_str()
-                .map(str::to_owned)
-                .or_else(|| v.as_i64().map(|x| x.to_string()))
-        }) else {
-            continue;
+        let Some(raw_nodes) = root_obj.get("nodes").and_then(serde_json::Value::as_array) else {
+            return (graph.clone(), direct_slots, decoded_images);
         };
-        let kind_low = no
-            .get("type")
-            .or_else(|| no.get("kind"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if matches!(
-            kind_low.as_str(),
-            "output" | "pbroutput" | "pbr_output" | "materialoutput"
-        ) {
-            output_node_ids.insert(id);
-            continue;
-        }
-        if matches!(
-            kind_low.as_str(),
-            "image" | "imagetexture" | "image_texture" | "texture" | "bitmap" | "assettexture"
-        ) {
-            let find_asset_in_map = |m: &serde_json::Map<String, serde_json::Value>| {
-                for k in [
-                    "assetId", "asset_id", "asset", "image", "texture", "src", "media", "file",
-                    "url",
-                ] {
-                    if let Some(s) = m.get(k).and_then(|v| {
-                        v.as_str()
-                            .or_else(|| v.get("value").and_then(serde_json::Value::as_str))
-                    }) && !s.is_empty()
-                    {
-                        return Some(s.to_owned());
-                    }
-                }
-                None
-            };
-            let asset_id = no
-                .get("params")
-                .and_then(serde_json::Value::as_object)
-                .and_then(find_asset_in_map)
-                .or_else(|| {
-                    no.get("values")
-                        .and_then(serde_json::Value::as_object)
-                        .and_then(find_asset_in_map)
-                })
-                .or_else(|| {
-                    no.get("inputs")
-                        .and_then(serde_json::Value::as_object)
-                        .and_then(find_asset_in_map)
-                })
-                .or_else(|| find_asset_in_map(no));
-            if let Some(aid) = asset_id {
-                image_node_assets.insert(id, aid);
-            }
-        }
-    }
 
-    // Collect all existing incoming (node_id, port_lower) pairs and direct links from image nodes.
-    let mut incoming_ports: HashSet<(String, String)> = HashSet::new();
-    let link_array_key = if root_obj.contains_key("links") {
-        "links"
-    } else if root_obj.contains_key("edges") {
-        "edges"
-    } else if root_obj.contains_key("connections") {
-        "connections"
-    } else {
-        "links"
-    };
-    if let Some(raw_links) = root_obj
-        .get(link_array_key)
-        .and_then(serde_json::Value::as_array)
-    {
-        for link in raw_links {
-            let Some(lo) = link.as_object() else {
+        let image_node_assets: HashMap<String, String> =
+            collect_image_node_asset_pairs(graph).into_iter().collect();
+        let mut output_node_ids: HashSet<String> = HashSet::new();
+        for n in raw_nodes {
+            let Some(no) = n.as_object() else {
                 continue;
             };
-            let from_id = lo
-                .get("from")
-                .or_else(|| lo.get("fromNode"))
-                .or_else(|| lo.get("source"))
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| v.as_i64().map(|x| x.to_string()))
-                });
-            let to_id = lo
-                .get("to")
-                .or_else(|| lo.get("toNode"))
-                .or_else(|| lo.get("target"))
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| v.as_i64().map(|x| x.to_string()))
-                });
-            let to_port = lo
-                .get("toPort")
-                .or_else(|| lo.get("targetPort"))
-                .or_else(|| lo.get("toSocket"))
+            let Some(id) = no.get("id").and_then(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .or_else(|| v.as_i64().map(|x| x.to_string()))
+            }) else {
+                continue;
+            };
+            let kind_low = no
+                .get("type")
+                .or_else(|| no.get("kind"))
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("")
                 .trim()
                 .to_ascii_lowercase();
-            if let Some(tid) = to_id.as_ref() {
-                incoming_ports.insert((tid.clone(), to_port.clone()));
+            if matches!(
+                kind_low.as_str(),
+                "output" | "pbroutput" | "pbr_output" | "materialoutput"
+            ) {
+                output_node_ids.insert(id);
             }
-            if let (Some(fid), Some(tid)) = (from_id, to_id)
-                && output_node_ids.contains(&tid)
-                && let Some(asset_id) = image_node_assets.get(&fid)
-            {
-                let canon_slot = match to_port.as_str() {
-                    "color" | "basecolor" | "albedo" => Some("color"),
-                    "emissive" | "emission" | "luminance" => Some("emissive"),
-                    "roughness" => Some("roughness"),
-                    "metalness" | "metallic" => Some("metalness"),
-                    "normal" => Some("normal"),
-                    "opacity" | "alpha" => Some("opacity"),
-                    _ => None,
+        }
+
+        // Collect all existing incoming (node_id, port_lower) pairs and direct links from image nodes.
+        let mut incoming_ports: HashSet<(String, String)> = HashSet::new();
+        let link_array_key = if root_obj.contains_key("links") {
+            "links"
+        } else if root_obj.contains_key("edges") {
+            "edges"
+        } else if root_obj.contains_key("connections") {
+            "connections"
+        } else {
+            "links"
+        };
+        if let Some(raw_links) = root_obj
+            .get(link_array_key)
+            .and_then(serde_json::Value::as_array)
+        {
+            for link in raw_links {
+                let Some(lo) = link.as_object() else {
+                    continue;
                 };
-                if let Some(slot) = canon_slot {
-                    direct_slots.insert(slot.to_owned(), asset_id.clone());
+                let from_id = lo
+                    .get("from")
+                    .or_else(|| lo.get("fromNode"))
+                    .or_else(|| lo.get("source"))
+                    .and_then(|v| {
+                        v.as_str()
+                            .map(str::to_owned)
+                            .or_else(|| v.as_i64().map(|x| x.to_string()))
+                    });
+                let to_id = lo
+                    .get("to")
+                    .or_else(|| lo.get("toNode"))
+                    .or_else(|| lo.get("target"))
+                    .and_then(|v| {
+                        v.as_str()
+                            .map(str::to_owned)
+                            .or_else(|| v.as_i64().map(|x| x.to_string()))
+                    });
+                let to_port = lo
+                    .get("toPort")
+                    .or_else(|| lo.get("targetPort"))
+                    .or_else(|| lo.get("toSocket"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if let Some(tid) = to_id.as_ref() {
+                    incoming_ports.insert((tid.clone(), to_port.clone()));
+                }
+                if let (Some(fid), Some(tid)) = (from_id, to_id)
+                    && output_node_ids.contains(&tid)
+                    && let Some(asset_id) = image_node_assets.get(&fid)
+                {
+                    let canon_slot = match to_port.as_str() {
+                        "color" | "basecolor" | "albedo" => Some("color"),
+                        "emissive" | "emission" | "luminance" => Some("emissive"),
+                        "roughness" => Some("roughness"),
+                        "metalness" | "metallic" => Some("metalness"),
+                        "normal" => Some("normal"),
+                        "opacity" | "alpha" => Some("opacity"),
+                        _ => None,
+                    };
+                    if let Some(slot) = canon_slot {
+                        direct_slots.insert(slot.to_owned(), asset_id.clone());
+                    }
                 }
             }
         }
-    }
 
-    // Materialize inline `a`/`base` and `b`/`top` color params on `mix`/`blend`/`cosineMix`
-    // nodes (such as the built-in "Brushed Metal" preset) when those input sockets are not
-    // wired, because `zc_shader`'s baker defaults unwired `mix` inputs to black `[0, 0, 0]`.
-    let mut synth_nodes: Vec<serde_json::Value> = Vec::new();
-    let mut synth_links: Vec<serde_json::Value> = Vec::new();
-    for n in raw_nodes {
-        let Some(no) = n.as_object() else {
-            continue;
-        };
-        let Some(id) = no.get("id").and_then(|v| {
-            v.as_str()
-                .map(str::to_owned)
-                .or_else(|| v.as_i64().map(|x| x.to_string()))
-        }) else {
-            continue;
-        };
-        let kind_low = no
-            .get("type")
-            .or_else(|| no.get("kind"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if !matches!(kind_low.as_str(), "mix" | "blend" | "cosinemix") {
-            continue;
-        }
-        let Some(params) = no.get("params").and_then(serde_json::Value::as_object) else {
-            continue;
-        };
-        for (port, aliases) in [("a", &["a", "base"][..]), ("b", &["b", "top"][..])] {
-            let already_wired = aliases
-                .iter()
-                .any(|al| incoming_ports.contains(&(id.clone(), (*al).to_owned())));
-            if already_wired {
-                continue;
-            }
-            let inline_val = aliases.iter().find_map(|al| params.get(*al));
-            let Some(val) = inline_val else {
+        // Materialize inline `a`/`base` and `b`/`top` color params on `mix`/`blend`/`cosineMix`
+        // nodes (such as the built-in "Brushed Metal" preset) when those input sockets are not
+        // wired, because `zc_shader`'s baker defaults unwired `mix` inputs to black `[0, 0, 0]`.
+        let mut synth_nodes: Vec<serde_json::Value> = Vec::new();
+        let mut synth_links: Vec<serde_json::Value> = Vec::new();
+        for n in raw_nodes {
+            let Some(no) = n.as_object() else {
                 continue;
             };
-            let rgb = if let Some(rgba) = parse_json_rgba(val) {
-                Some([rgba[0], rgba[1], rgba[2]])
+            let Some(id) = no.get("id").and_then(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .or_else(|| v.as_i64().map(|x| x.to_string()))
+            }) else {
+                continue;
+            };
+            let kind_low = no
+                .get("type")
+                .or_else(|| no.get("kind"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !matches!(kind_low.as_str(), "mix" | "blend" | "cosinemix") {
+                continue;
+            }
+            let Some(params) = no.get("params").and_then(serde_json::Value::as_object) else {
+                continue;
+            };
+            for (port, aliases) in [("a", &["a", "base"][..]), ("b", &["b", "top"][..])] {
+                let already_wired = aliases
+                    .iter()
+                    .any(|al| incoming_ports.contains(&(id.clone(), (*al).to_owned())));
+                if already_wired {
+                    continue;
+                }
+                let inline_val = aliases.iter().find_map(|al| params.get(*al));
+                let Some(val) = inline_val else {
+                    continue;
+                };
+                let rgb = if let Some(rgba) = parse_json_rgba(val) {
+                    Some([rgba[0], rgba[1], rgba[2]])
+                } else {
+                    val.as_f64().map(|x| {
+                        let xf = x as f32;
+                        [xf, xf, xf]
+                    })
+                };
+                if let Some(c) = rgb {
+                    let synth_id = format!("__zc_inline_{id}_{port}");
+                    synth_nodes.push(serde_json::json!({
+                        "id": synth_id,
+                        "type": "color",
+                        "params": { "color": [c[0], c[1], c[2]] }
+                    }));
+                    synth_links.push(serde_json::json!({
+                        "from": synth_id,
+                        "fromPort": "out",
+                        "to": id,
+                        "toPort": port
+                    }));
+                }
+            }
+        }
+
+        if image_node_assets.is_empty() && synth_nodes.is_empty() {
+            return (graph.clone(), direct_slots, decoded_images);
+        }
+
+        // Decode full RGBA8 pixel buffers for all referenced image nodes so
+        // `zc_shader::node_graph::bake_node_material_with_images` samples real pixels with UV transforms.
+        let mut decoded_node_ids: HashSet<String> = HashSet::new();
+        for (node_id, asset_id) in &image_node_assets {
+            if let Some(existing) = decoded_images.get(asset_id).cloned() {
+                decoded_images.entry(node_id.clone()).or_insert(existing);
+                decoded_node_ids.insert(node_id.clone());
+                continue;
+            }
+            // Animated GIFs come from the engine's shared decode cache (one decoder, one set of
+            // delay rules); still images decode straight from the asset bytes as before.
+            let is_gif = gif_enabled && project.assets.get(asset_id).is_some_and(peek_gif_magic);
+            let decoded = if is_gif {
+                self.gif_cpu_frame_at_time(project, asset_id, time_secs)
             } else {
-                val.as_f64().map(|x| {
-                    let xf = x as f32;
-                    [xf, xf, xf]
-                })
+                project
+                    .assets
+                    .get(asset_id)
+                    .and_then(|rec| rec.bytes.as_deref())
+                    .and_then(|bytes| image::load_from_memory(bytes).ok())
+                    .map(|img| {
+                        let rgba = img.to_rgba8();
+                        (rgba.width(), rgba.height(), rgba.into_raw())
+                    })
             };
-            if let Some(c) = rgb {
-                let synth_id = format!("__zc_inline_{id}_{port}");
-                synth_nodes.push(serde_json::json!({
-                    "id": synth_id,
-                    "type": "color",
-                    "params": { "color": [c[0], c[1], c[2]] }
-                }));
-                synth_links.push(serde_json::json!({
-                    "from": synth_id,
-                    "fromPort": "out",
-                    "to": id,
-                    "toPort": port
-                }));
-            }
-        }
-    }
-
-    if image_node_assets.is_empty() && synth_nodes.is_empty() {
-        return (graph.clone(), direct_slots, decoded_images);
-    }
-
-    // Decode full RGBA8 pixel buffers for all referenced image nodes so
-    // `zc_shader::node_graph::bake_node_material_with_images` samples real pixels with UV transforms.
-    let mut decoded_node_ids: HashSet<String> = HashSet::new();
-    for (node_id, asset_id) in &image_node_assets {
-        if let Some(existing) = decoded_images.get(asset_id).cloned() {
-            decoded_images.entry(node_id.clone()).or_insert(existing);
-            decoded_node_ids.insert(node_id.clone());
-            continue;
-        }
-        if let Some(img) = project
-            .assets
-            .get(asset_id)
-            .and_then(|rec| rec.bytes.as_deref())
-            .and_then(|bytes| image::load_from_memory(bytes).ok())
-        {
-            let rgba = img.to_rgba8();
-            let entry = (rgba.width(), rgba.height(), rgba.into_raw());
-            if node_id != asset_id {
-                decoded_images.insert(node_id.clone(), entry.clone());
-            }
-            decoded_images.insert(asset_id.clone(), entry);
-            decoded_node_ids.insert(node_id.clone());
-        }
-    }
-
-    let mut sanitized = graph.clone();
-    if let Some(obj_mut) = sanitized.as_object_mut() {
-        if let Some(nodes_mut) = obj_mut
-            .get_mut("nodes")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            for n in nodes_mut.iter_mut() {
-                let Some(no) = n.as_object_mut() else {
-                    continue;
-                };
-                let Some(id) = no.get("id").and_then(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| v.as_i64().map(|x| x.to_string()))
-                }) else {
-                    continue;
-                };
-                if !image_node_assets.contains_key(&id) {
-                    continue;
+            if let Some(entry) = decoded {
+                if node_id != asset_id {
+                    decoded_images.insert(node_id.clone(), entry.clone());
                 }
-                if decoded_node_ids.contains(&id) {
-                    // Keep as `"image"` node so `bake_node_material_with_images` samples the real buffer.
-                    continue;
-                }
-                no.insert("type".to_owned(), serde_json::json!("color"));
-                no.insert(
-                    "params".to_owned(),
-                    serde_json::json!({ "color": [0.8, 0.8, 0.8] }),
-                );
+                decoded_images.insert(asset_id.clone(), entry);
+                decoded_node_ids.insert(node_id.clone());
             }
-            nodes_mut.extend(synth_nodes);
         }
-        if !synth_links.is_empty() {
-            if let Some(links_mut) = obj_mut
-                .get_mut(link_array_key)
+
+        let mut sanitized = graph.clone();
+        if let Some(obj_mut) = sanitized.as_object_mut() {
+            if let Some(nodes_mut) = obj_mut
+                .get_mut("nodes")
                 .and_then(serde_json::Value::as_array_mut)
             {
-                links_mut.extend(synth_links);
-            } else {
-                obj_mut.insert(
-                    link_array_key.to_owned(),
-                    serde_json::Value::Array(synth_links),
-                );
+                for n in nodes_mut.iter_mut() {
+                    let Some(no) = n.as_object_mut() else {
+                        continue;
+                    };
+                    let Some(id) = no.get("id").and_then(|v| {
+                        v.as_str()
+                            .map(str::to_owned)
+                            .or_else(|| v.as_i64().map(|x| x.to_string()))
+                    }) else {
+                        continue;
+                    };
+                    if !image_node_assets.contains_key(&id) {
+                        continue;
+                    }
+                    if decoded_node_ids.contains(&id) {
+                        // Keep as `"image"` node so `bake_node_material_with_images` samples the real buffer.
+                        continue;
+                    }
+                    no.insert("type".to_owned(), serde_json::json!("color"));
+                    no.insert(
+                        "params".to_owned(),
+                        serde_json::json!({ "color": [0.8, 0.8, 0.8] }),
+                    );
+                }
+                nodes_mut.extend(synth_nodes);
+            }
+            if !synth_links.is_empty() {
+                if let Some(links_mut) = obj_mut
+                    .get_mut(link_array_key)
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    links_mut.extend(synth_links);
+                } else {
+                    obj_mut.insert(
+                        link_array_key.to_owned(),
+                        serde_json::Value::Array(synth_links),
+                    );
+                }
             }
         }
+        (sanitized, direct_slots, decoded_images)
     }
-    (sanitized, direct_slots, decoded_images)
 }
 
 /// Checks if `ident` appears as a whole identifier token in GLSL source `src`.
@@ -1566,18 +1791,15 @@ pub(super) fn apply_pbr_plus_surface_props(
         }
     }
 
-    // Procedural Bump Noise
-    let bump_strength = eval_num(&["bumpStrength", "bump_strength", "bumpNoiseStrength"], 0.0);
-    if eval_flag(&["bumpNoise", "bump_noise", "bumpNoiseEnabled"], false)
-        || bump_strength.abs() > 1e-4
-    {
-        params.bump_noise_enabled = true;
-        params.bump_strength = if bump_strength.abs() > 1e-4 {
-            bump_strength
-        } else {
-            0.35
-        };
+    // Procedural Bump Noise (Zoidium `surface-material.js:updateBumpMap`): the Bump Noise
+    // toggle alone enables the effect; Bump Strength scales it verbatim (zero means no relief,
+    // so the shader path stays off) and Bump MIP Falloff controls distance fade-out.
+    if eval_flag(&["bumpNoise", "bump_noise", "bumpNoiseEnabled"], false) {
+        let bump_strength = eval_num(&["bumpStrength", "bump_strength", "bumpNoiseStrength"], 0.0);
+        params.bump_noise_enabled = bump_strength != 0.0;
+        params.bump_strength = bump_strength;
         params.bump_noise_scale = eval_num(&["bumpNoiseScale", "bump_noise_scale"], 4.0).max(0.05);
+        params.bump_mip_falloff = eval_flag(&["bumpMipFalloff", "bump_mip_falloff"], true);
     }
 
     // UV Projection (0 = UV, 1 = Spherical, 2 = Cylindrical, 3 = Cubic/Triplanar)
@@ -1630,4 +1852,41 @@ pub(super) fn apply_pbr_plus_surface_props(
         &["reflectionEnvRotation", "envRotation", "env_rotation"],
         params.env_rotation,
     );
+}
+/// Computes media playback time in seconds for a 3D `VideoMaterial` on the owning clip.
+/// Honors the owning clip's `time_curve` (continuing linearly across cut boundaries) and
+/// counts `start_offset` from the clip's original start before any split or start-trim.
+pub(super) fn eval_video_material_time(m: &zc_project::VideoMaterial, env: &EvalEnv<'_>) -> f64 {
+    let fps = env.fps.max(1.0);
+    let wait_frames = f64::from(m.start_offset);
+    let after_wait_local = (env.frame - wait_frames).max(env.history_min_frame());
+    let base_time = env
+        .active_clip_id
+        .and_then(|cid| {
+            env.sequence
+                .video_tracks
+                .iter()
+                .flat_map(|t| t.clips.iter())
+                .find(|c| c.id == cid)
+        })
+        .map(|clip| {
+            let cut = clip.cut();
+            let raw_t = eval_clip_time_curve_raw(&clip.time_curve, after_wait_local, fps, cut);
+            if clip.time_curve.expression.is_some() {
+                let time_env = EvalEnv {
+                    frame: after_wait_local,
+                    abs_frame: env.abs_frame + (after_wait_local - env.frame),
+                    time: raw_t,
+                    fps,
+                    active_property_id: Some(format!("prop:clip:{}:time", clip.id)),
+                    cut,
+                    ..env.clone()
+                };
+                eval_clip_time_with_env(&clip.time_curve, &time_env)
+            } else {
+                raw_t
+            }
+        })
+        .unwrap_or_else(|| (env.clock_frame() - wait_frames).max(0.0) / fps);
+    (base_time + f64::from(m.media_offset) / fps).max(0.0)
 }

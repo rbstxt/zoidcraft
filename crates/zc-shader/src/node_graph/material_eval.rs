@@ -105,6 +105,9 @@ pub(super) struct MaterialEvaluator<'a> {
     pub(super) outputs: BTreeMap<String, BTreeMap<String, MatBuf>>,
     pub(super) tracker: Arc<BakeMemoryTracker>,
     pub(super) images: &'a HashMap<String, (u32, u32, Vec<u8>)>,
+    /// Bake clock in seconds (`(local_frame + clock_offset) / rate` in Zoidium); drives
+    /// `speedX` / `speedY` scrolling of procedural noise, fractal, and Voronoi patterns.
+    pub(super) time: f64,
 }
 
 impl<'a> MaterialEvaluator<'a> {
@@ -194,6 +197,8 @@ impl<'a> MaterialEvaluator<'a> {
                     "turbulence" | "dirt" => 2,
                     _ => 0,
                 };
+                let offset_x = param_f64(p, &["speedX", "speed_x"], 0.0) * self.time;
+                let offset_y = param_f64(p, &["speedY", "speed_y"], 0.0) * self.time;
                 let mut main_buf = eval_fractal_buffer(
                     size,
                     FractalParams {
@@ -205,6 +210,8 @@ impl<'a> MaterialEvaluator<'a> {
                         contrast,
                         roughness,
                         transform,
+                        offset_x,
+                        offset_y,
                     },
                     uv.as_ref(),
                     &self.tracker,
@@ -233,6 +240,8 @@ impl<'a> MaterialEvaluator<'a> {
                                 contrast,
                                 roughness,
                                 transform: 0,
+                                offset_x,
+                                offset_y,
                             },
                             uv.as_ref(),
                             &self.tracker,
@@ -255,7 +264,10 @@ impl<'a> MaterialEvaluator<'a> {
                     )
                 }) || (param_str(p, &["feature", "mode"]).is_none()
                     && (param_f64(p, &["feature", "mode"], 0.0).round() as i32) == 4);
-                let (dist, col, pos) = eval_voronoi_buffers(size, p, uv.as_ref(), &self.tracker)?;
+                let offset_x = param_f64(p, &["speedX", "speed_x"], 0.0) * self.time;
+                let offset_y = param_f64(p, &["speedY", "speed_y"], 0.0) * self.time;
+                let (dist, col, pos) =
+                    eval_voronoi_buffers(size, p, uv.as_ref(), &self.tracker, offset_x, offset_y)?;
                 let primary = if is_cell_id {
                     let mut id_buf = self.alloc_image()?;
                     for px in 0..(size * size) {
@@ -387,6 +399,8 @@ impl<'a> MaterialEvaluator<'a> {
                             contrast: 1.0,
                             roughness: 0.5,
                             transform: 0,
+                            offset_x: 0.0,
+                            offset_y: 0.0,
                         },
                         uv.as_ref(),
                         &self.tracker,
@@ -516,6 +530,8 @@ impl<'a> MaterialEvaluator<'a> {
                         contrast: 1.0,
                         roughness: 0.5,
                         transform: 0,
+                        offset_x: param_f64(p, &["speedX", "speed_x"], 0.0) * self.time,
+                        offset_y: param_f64(p, &["speedY", "speed_y"], 0.0) * self.time,
                     },
                     uv.as_ref(),
                     &self.tracker,
@@ -1145,14 +1161,54 @@ impl<'a> MaterialEvaluator<'a> {
                 }
             }
             "bump" => {
+                // Zoidium `graph-catalogue.js` Bump: central differences of the height input
+                // (wrapping at tile edges) perturb an optional incoming base normal, scaled by
+                // `strength * distance * size`. Height and normal sockets are independent, and
+                // Distance is a separate parameter rather than an alias of Strength.
                 let height = self
                     .get_input(&node.id, &["height", "in", "a", "bump"])
-                    .cloned()
-                    .unwrap_or(MatBuf::Scalar(0.5));
-                let strength = param_f64(p, &["strength", "distance"], 1.0);
+                    .cloned();
+                let base_normal = self.get_input(&node.id, &["normal"]).cloned();
+                let strength = param_f64(p, &["strength"], 1.0).clamp(0.0, 1.0);
+                let distance = param_f64(p, &["distance"], 0.1).max(0.0);
                 let invert = param_f64(p, &["invert"], 0.0) != 0.0;
-                let normal =
-                    height_to_normal_sobel(&height, size, strength, invert, &self.tracker)?;
+                let scale = if height.is_some() {
+                    strength * distance * (size as f64) * if invert { -0.5 } else { 0.5 }
+                } else {
+                    0.0
+                };
+                let h_at = |x: isize, y: isize| -> f64 {
+                    let wx = x.rem_euclid(size as isize) as usize;
+                    let wy = y.rem_euclid(size as isize) as usize;
+                    height
+                        .as_ref()
+                        .map_or(0.5, |b| b.sample_luma(wx + wy * size))
+                };
+                let mut out = self.alloc_image()?;
+                for y in 0..size {
+                    for x in 0..size {
+                        let px = x + y * size;
+                        let (mut nx, mut ny, nz) = if let Some(ref nb) = base_normal {
+                            let c = nb.sample_rgba(px);
+                            (c[0] * 2.0 - 1.0, c[1] * 2.0 - 1.0, c[2] * 2.0 - 1.0)
+                        } else {
+                            (0.0, 0.0, 1.0)
+                        };
+                        if scale != 0.0 {
+                            let (xi, yi) = (x as isize, y as isize);
+                            nx += (h_at(xi - 1, yi) - h_at(xi + 1, yi)) * scale * nz;
+                            ny += (h_at(xi, yi + 1) - h_at(xi, yi - 1)) * scale * nz;
+                        }
+                        let hyp = (nx * nx + ny * ny + nz * nz).sqrt();
+                        let len = if hyp == 0.0 { 1.0 } else { hyp };
+                        let i = px * 4;
+                        out.data[i] = ((nx / len + 1.0) * 0.5).clamp(0.0, 1.0) as f32;
+                        out.data[i + 1] = ((ny / len + 1.0) * 0.5).clamp(0.0, 1.0) as f32;
+                        out.data[i + 2] = ((nz / len + 1.0) * 0.5).clamp(0.0, 1.0) as f32;
+                        out.data[i + 3] = 1.0;
+                    }
+                }
+                let normal = MatBuf::from_image(out);
                 node_outs.insert("out".to_string(), normal.clone());
                 node_outs.insert("normal".to_string(), normal);
             }
