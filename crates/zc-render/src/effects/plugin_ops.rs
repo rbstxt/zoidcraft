@@ -375,8 +375,10 @@ impl EffectRegistry {
         Ok(())
     }
 
-    /// Key-mask extraction (+ optional separable Gaussian pre-detection blur) + feature overlay
-    /// pipeline for `tracery`.
+    /// Quality-sized Zoidium key-match detection plus feature-overlay pipeline for
+    /// `tracery`. Detection copies into a small RGBA8 target and polls a mapped
+    /// staging buffer without blocking the render thread; fresh detection pass and
+    /// copy are encoded in their own submission before the visible overlay pass.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_tracery(
         &mut self,
@@ -389,56 +391,113 @@ impl EffectRegistry {
         height: u32,
     ) -> Result<(), EffectError> {
         let canonical = self.ensure_pipeline(device, "tracery", false)?;
-        let mask_tex = self.create_temp_target(device, width, height, "zc-tracery-mask");
+        let detect_format = wgpu::TextureFormat::Rgba8Unorm;
+        let quality = tracery_option(params, "detectionQuality", 2).clamp(0, 3) as u32;
+        let (detect_w, detect_h) = tracery_detection_size(quality);
+        let detect_enabled = params.bool_or("detectEnable", true);
+        let detection_needed = detect_enabled || params.bool_or("showMask", false);
 
-        let mut u0 = pack_effect_uniforms("tracery", params, false, false);
-        u0.pass = 0;
-        self.encode_pass(
-            device,
-            encoder,
-            (canonical, false, self.format),
-            &u0,
-            targets.input,
-            &mask_tex.view,
-            None,
-            None,
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-        );
+        let mut detection_rgba: Option<Vec<u8>> = None;
+        let mut detection_view: Option<wgpu::TextureView> = None;
+        let mut detection_parts: Option<(wgpu::Texture, wgpu::Buffer)> = None;
+        let mut detection_can_copy = false;
+        if detection_needed {
+            let _ = self.ensure_pipeline_for_format(device, "tracery", false, detect_format)?;
+            let state = self
+                .tracery_detection
+                .get_or_insert_with(TraceryDetectionState::default);
+            state.ensure(device, detect_w, detect_h);
+            detection_view = state.view.clone();
+            detection_parts = state.copy_parts();
+            if let Some(data) = state.poll_latest(device) {
+                detection_rgba = Some(data.to_vec());
+            }
+            detection_can_copy = !state.busy();
+        }
 
-        // Real pre-detection separable Gaussian blur when blurStrength > 0
-        let blur_px = (u0.extra >> 24) & 0xFF;
-        if blur_px > 0 {
-            let blur_tmp = self.create_temp_target(device, width, height, "zc-tracery-blur");
-            let mut u_bh = u0;
-            u_bh.pass = 2;
+        let u0 = pack_effect_uniforms("tracery", params, false, false);
+        let mut ud = u0;
+        ud.pass = 0;
+        ud.p6[2] = params.float_or("blurStrength", 5.0).clamp(0.0, 8.0);
+        ud.p7 = [detect_w as f32, detect_h as f32, 1.0, 0.0];
+
+        // Record the low-resolution detection pass in the frame's normal encoder so it
+        // remains correctly ordered after any earlier effect in the batch. Copying is skipped
+        // while the tiny staging buffer is mapped; the map itself is armed on a later frame.
+        if let (Some(view), Some((texture, buffer))) =
+            (detection_view.as_ref(), detection_parts.as_ref())
+        {
             self.encode_pass(
                 device,
                 encoder,
-                (canonical, false, self.format),
-                &u_bh,
-                &mask_tex.view,
-                &blur_tmp.view,
+                (canonical, false, detect_format),
+                &ud,
+                targets.input,
+                view,
                 None,
                 None,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             );
-            let mut u_bv = u0;
-            u_bv.pass = 3;
-            self.encode_pass(
-                device,
-                encoder,
-                (canonical, false, self.format),
-                &u_bv,
-                &blur_tmp.view,
-                &mask_tex.view,
-                None,
-                None,
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-            );
-            self.release_temp_target(blur_tmp);
+            if detection_can_copy {
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(detect_w * 4),
+                            rows_per_image: Some(detect_h),
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: detect_w,
+                        height: detect_h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                if let Some(state) = self.tracery_detection.as_mut() {
+                    state.note_copy_issued();
+                }
+            }
         }
 
         let mut overlay_points = collect_manual_tracery_points(params, width, height);
+        if detect_enabled {
+            if let Some(data) = detection_rgba.as_deref() {
+                let threshold_raw = params.float_or("threshold", 50.0);
+                let threshold01 = if threshold_raw > 1.0 {
+                    threshold_raw / 100.0
+                } else {
+                    threshold_raw
+                }
+                .clamp(0.0, 1.0);
+                let strength: Vec<u8> = data.chunks_exact(4).map(|px| px[0]).collect();
+                let regions = tracery_detect_regions(
+                    &strength,
+                    detect_w as usize,
+                    detect_h as usize,
+                    threshold01,
+                    tracery_min_area(detect_w, detect_h),
+                    24,
+                );
+                let label_mode = tracery_option(params, "labelMode", 0);
+                let first_index = overlay_points.len();
+                overlay_points.extend(tracery_points_from_regions(
+                    &regions,
+                    detect_w,
+                    detect_h,
+                    width,
+                    height,
+                    label_mode,
+                    first_index,
+                ));
+            }
+        }
         overlay_points.truncate(TRACERY_MAX_POINTS);
         if self.tracery_data.is_none() {
             self.tracery_data = Some(TraceryDataTexture::new(device));
@@ -455,11 +514,10 @@ impl EffectRegistry {
             &u1,
             targets.input,
             targets.output,
-            Some(&mask_tex.view),
+            detection_view.as_ref(),
             Some(&data_texture.view),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
-        self.release_temp_target(mask_tex);
         Ok(())
     }
 

@@ -191,7 +191,7 @@ pub(crate) fn tracery_label_text(
     }
 }
 
-fn tracery_option(params: &EffectParams, key: &str, default: i32) -> i32 {
+pub(crate) fn tracery_option(params: &EffectParams, key: &str, default: i32) -> i32 {
     if let Some(items) = zc_project::effect_option_items("tracery", key)
         && let Some(EffectParamValue::String(label)) = params.values.get(key)
     {
@@ -458,5 +458,394 @@ pub(crate) fn pack_tracery_overlay_data(
                 ],
             );
         }
+    }
+}
+
+/// Exact Zoidium Tracery detection target size for a quality index.
+pub(crate) fn tracery_detection_size(quality: i32) -> (u32, u32) {
+    match quality.clamp(0, 3) {
+        0 => (64, 36),
+        1 => (128, 72),
+        2 => (192, 108),
+        _ => (320, 180),
+    }
+}
+
+/// Zoidium's minimum connected-component area for a detection target.
+pub(crate) fn tracery_min_area(width: u32, height: u32) -> usize {
+    (((width as f32) * (height as f32) / 4000.0).round() as usize).max(4)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TraceryRegion {
+    pub(crate) min_x: usize,
+    pub(crate) max_x: usize,
+    pub(crate) min_y: usize,
+    pub(crate) max_y: usize,
+    pub(crate) area: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RegionStats {
+    count: usize,
+    min_x: usize,
+    max_x: usize,
+    min_y: usize,
+    max_y: usize,
+}
+
+fn find_region_root(parent: &mut [usize], mut index: usize) -> usize {
+    let mut root = index;
+    while parent[root] != root {
+        root = parent[root];
+    }
+    while parent[index] != root {
+        let next = parent[index];
+        parent[index] = root;
+        index = next;
+    }
+    root
+}
+
+/// Two-pass 4-connected component labeling matching `trDetectRegions` in Zoidium.
+/// Input bytes are row-major match strengths. Returns at most `max_regions`,
+/// largest first, after dropping components smaller than `min_area`.
+pub(crate) fn tracery_detect_regions(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    threshold01: f32,
+    min_area: usize,
+    max_regions: usize,
+) -> Vec<TraceryRegion> {
+    let len = width.saturating_mul(height);
+    if data.len() < len || width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let threshold01 = threshold01.clamp(0.0, 1.0);
+    let min_area = min_area.max(1);
+    let max_regions = max_regions.max(1);
+    let mut labels = vec![0usize; len];
+    let mut parent = vec![0usize; len + 1];
+    let mut next_id = 0usize;
+    parent[0] = 0;
+
+    for y in 0..height {
+        for x in 0..width {
+            let idx = y * width + x;
+            let strength = data[idx];
+            if strength == 0 || f32::from(strength) / 255.0 < threshold01 {
+                continue;
+            }
+            let mut left = if x > 0 { labels[idx - 1] } else { 0 };
+            let mut up = if y > 0 { labels[idx - width] } else { 0 };
+            if left != 0 {
+                left = find_region_root(&mut parent, left);
+            }
+            if up != 0 {
+                up = find_region_root(&mut parent, up);
+            }
+            if left == 0 && up == 0 {
+                next_id += 1;
+                parent[next_id] = next_id;
+                labels[idx] = next_id;
+            } else if left != 0 && up == 0 {
+                labels[idx] = left;
+            } else if left == 0 && up != 0 {
+                labels[idx] = up;
+            } else if left == up {
+                labels[idx] = left;
+            } else {
+                let keep = left.min(up);
+                let merge = left.max(up);
+                parent[merge] = keep;
+                labels[idx] = keep;
+            }
+        }
+    }
+
+    let mut stats = vec![None::<RegionStats>; next_id + 1];
+    for idx in 0..len {
+        let label = labels[idx];
+        if label == 0 {
+            continue;
+        }
+        let root = find_region_root(&mut parent, label);
+        let x = idx % width;
+        let y = idx / width;
+        let entry = stats[root].get_or_insert(RegionStats {
+            count: 0,
+            min_x: width,
+            max_x: 0,
+            min_y: height,
+            max_y: 0,
+        });
+        entry.count += 1;
+        entry.min_x = entry.min_x.min(x);
+        entry.max_x = entry.max_x.max(x);
+        entry.min_y = entry.min_y.min(y);
+        entry.max_y = entry.max_y.max(y);
+    }
+    let mut regions: Vec<TraceryRegion> = stats
+        .into_iter()
+        .flatten()
+        .filter(|s| s.count >= min_area)
+        .map(|s| TraceryRegion {
+            min_x: s.min_x,
+            max_x: s.max_x,
+            min_y: s.min_y,
+            max_y: s.max_y,
+            area: s.count,
+        })
+        .collect();
+    regions.sort_by(|a, b| b.area.cmp(&a.area));
+    regions.truncate(max_regions);
+    regions
+}
+
+/// Converts connected detection cells into Zoidium overlay point geometry in layer pixels.
+pub(crate) fn tracery_points_from_regions(
+    regions: &[TraceryRegion],
+    detect_w: u32,
+    detect_h: u32,
+    frame_w: u32,
+    frame_h: u32,
+    label_mode: i32,
+    first_index: usize,
+) -> Vec<TraceryOverlayPoint> {
+    let frame_wf = frame_w.max(1) as f32;
+    let frame_hf = frame_h.max(1) as f32;
+    let scale = frame_hf / 1080.0;
+    let dw = detect_w.max(1) as f32;
+    let dh = detect_h.max(1) as f32;
+    regions
+        .iter()
+        .enumerate()
+        .map(|(n, region)| {
+            let bw = ((region.max_x - region.min_x + 1) as f32 * (frame_wf / dw)).max(8.0);
+            let bh = ((region.max_y - region.min_y + 1) as f32 * (frame_hf / dh)).max(8.0);
+            let cx = ((region.min_x + region.max_x + 1) as f32 * 0.5 / dw) * frame_wf;
+            let cy = ((region.min_y + region.max_y + 1) as f32 * 0.5 / dh) * frame_hf;
+            let size = bw.max(bh) / scale.max(1e-4);
+            let dx = ((n % 3) as f32 - 1.0) * 180.0;
+            let dy = if n % 2 == 1 { 90.0 } else { -90.0 };
+            let lx = cx + dx * scale;
+            let ly = cy + dy * scale;
+            let index = first_index + n;
+            let label =
+                tracery_label_text(label_mode, index, "", lx, ly, bw, bh, frame_wf, frame_hf);
+            TraceryOverlayPoint {
+                cx,
+                cy,
+                bw,
+                bh,
+                lx,
+                ly,
+                size,
+                label,
+            }
+        })
+        .collect()
+}
+
+/// Nonblocking small-target detection readback state. At most one tiny RGBA8 buffer is
+/// mapped at a time; rendering never waits for it.
+pub(crate) struct TraceryDetectionState {
+    pub(crate) texture: Option<wgpu::Texture>,
+    pub(crate) view: Option<wgpu::TextureView>,
+    buffer: Option<wgpu::Buffer>,
+    width: u32,
+    height: u32,
+    pending: bool,
+    copy_issued: bool,
+    issued_generation: u64,
+    completed_generation: std::sync::Arc<std::sync::Mutex<u64>>,
+    data: Vec<u8>,
+    valid: bool,
+}
+
+impl Default for TraceryDetectionState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TraceryDetectionState {
+    pub(crate) fn new() -> Self {
+        Self {
+            texture: None,
+            view: None,
+            buffer: None,
+            width: 0,
+            height: 0,
+            pending: false,
+            copy_issued: false,
+            issued_generation: 0,
+            completed_generation: std::sync::Arc::new(std::sync::Mutex::new(0)),
+            data: Vec::new(),
+            valid: false,
+        }
+    }
+
+    pub(crate) fn ensure(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        if self.width == width && self.height == height && self.texture.is_some() {
+            return;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("zc-tracery-detection"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let size = u64::from(width) * u64::from(height) * 4;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("zc-tracery-detection-readback"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        self.texture = Some(texture);
+        self.view = Some(view);
+        self.buffer = Some(buffer);
+        self.width = width;
+        self.height = height;
+        self.pending = false;
+        self.copy_issued = false;
+        self.valid = false;
+        self.data = vec![0; size as usize];
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.pending
+    }
+
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    pub(crate) fn copy_parts(&self) -> Option<(wgpu::Texture, wgpu::Buffer)> {
+        Some((
+            self.texture.as_ref()?.clone(),
+            self.buffer.as_ref()?.clone(),
+        ))
+    }
+
+    /// Polls without blocking and harvests a completed map. Returns the newest tightly
+    /// packed RGBA8 detection target when one is available.
+    pub(crate) fn poll_latest(&mut self, device: &wgpu::Device) -> Option<&[u8]> {
+        let _ = device.poll(wgpu::PollType::Poll);
+        if self.pending {
+            let completed = *self
+                .completed_generation
+                .lock()
+                .expect("tracery detection generation lock");
+            if completed >= self.issued_generation {
+                if let Some(buffer) = &self.buffer {
+                    let slice = buffer.slice(..);
+                    {
+                        let mapped = slice.get_mapped_range();
+                        self.data.copy_from_slice(&mapped);
+                    }
+                    buffer.unmap();
+                    self.valid = true;
+                }
+                self.pending = false;
+                self.copy_issued = false;
+            }
+        } else if self.copy_issued {
+            // The copy was encoded with the previous frame's batch and is therefore already
+            // submitted by the time a later frame reaches this point. Arm the map here rather
+            // than blocking or splitting the frame's command ordering with a direct submit.
+            self.begin_map();
+        }
+        self.valid.then_some(self.data.as_slice())
+    }
+
+    pub(crate) fn note_copy_issued(&mut self) {
+        self.copy_issued = true;
+    }
+
+    /// Arms the already-submitted copy for asynchronous mapping.
+    pub(crate) fn begin_map(&mut self) {
+        if self.pending {
+            return;
+        }
+        let Some(buffer) = &self.buffer else {
+            return;
+        };
+        self.issued_generation = self.issued_generation.wrapping_add(1);
+        self.pending = true;
+        let completed = std::sync::Arc::clone(&self.completed_generation);
+        let generation = self.issued_generation;
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |_result| {
+                // Mark completion even after a device loss so detection can retry instead
+                // of leaving the nonblocking state machine permanently busy.
+                *completed.lock().expect("tracery detection generation lock") = generation;
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detection_sizes_and_min_area_match_zoidium() {
+        assert_eq!(tracery_detection_size(0), (64, 36));
+        assert_eq!(tracery_detection_size(1), (128, 72));
+        assert_eq!(tracery_detection_size(2), (192, 108));
+        assert_eq!(tracery_detection_size(3), (320, 180));
+        assert_eq!(tracery_detection_size(99), (320, 180));
+        assert_eq!(tracery_min_area(64, 36), 4);
+        assert_eq!(tracery_min_area(192, 108), 5);
+        assert_eq!(tracery_min_area(320, 180), 14);
+    }
+
+    #[test]
+    fn connected_region_detection_unions_and_sorts_components() {
+        let width = 10usize;
+        let height = 4usize;
+        let mut data = vec![0u8; width * height];
+        let put = |data: &mut [u8], x: usize, y: usize, v: u8| data[y * width + x] = v;
+        // A U-shaped component joins its left and right arms only on the bottom row.
+        for (x, y) in [(0, 0), (5, 0), (0, 1), (5, 1)] {
+            put(&mut data, x, y, 220);
+        }
+        for x in 0..=5 {
+            put(&mut data, x, 2, 220);
+        }
+        // A smaller detached 2x2 component.
+        for y in 0..=1 {
+            for x in 8..=9 {
+                put(&mut data, x, y, 220);
+            }
+        }
+        // Below-threshold cells are ignored even when adjacent to a component.
+        put(&mut data, 1, 0, 120);
+
+        let regions = tracery_detect_regions(&data, width, height, 0.5, 1, 24);
+        assert_eq!(regions.len(), 2);
+        assert_eq!(regions[0].area, 10);
+        assert_eq!((regions[0].min_x, regions[0].max_x), (0, 5));
+        assert_eq!((regions[0].min_y, regions[0].max_y), (0, 2));
+        assert_eq!(regions[1].area, 4);
+        assert_eq!((regions[1].min_x, regions[1].max_x), (8, 9));
+
+        let diagonal = [220, 0, 0, 220];
+        let split = tracery_detect_regions(&diagonal, 2, 2, 0.5, 1, 24);
+        assert_eq!(split.len(), 2, "diagonal cells must not be 4-connected");
     }
 }

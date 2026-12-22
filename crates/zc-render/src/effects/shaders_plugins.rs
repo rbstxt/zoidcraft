@@ -1682,8 +1682,34 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let lo = u.p0.x;
     let hi = max(u.p0.x + u.p0.y, lo + 1e-4);
 
-    // Pass 0: Key mask (r) + luminance (g) + Sobel edge magnitude (b) extraction into t_aux
+    // Pass 0: quality-sized key-color match strength. Zoidium first box-blurs in the
+    // small detection target (up to radius 8), then encodes `1 - distance(key) / 1.5`.
     if (u.pass_idx == 0u) {
+        if (u.p7.z > 0.5) {
+            let detect_texel = vec2<f32>(1.0) / max(u.p7.xy, vec2<f32>(1.0));
+            let blur_radius = clamp(u.p6.z, 0.0, 8.0);
+            var acc_rgb = vec3<f32>(0.0);
+            var tap_count = 0.0;
+            for (var dy: i32 = -8; dy <= 8; dy = dy + 1) {
+                for (var dx: i32 = -8; dx <= 8; dx = dx + 1) {
+                    let fx = f32(dx);
+                    let fy = f32(dy);
+                    if (abs(fx) <= blur_radius && abs(fy) <= blur_radius) {
+                        let suv = clamp(
+                            in_v.v_uv + vec2<f32>(fx, fy) * detect_texel,
+                            vec2<f32>(0.0),
+                            vec2<f32>(1.0),
+                        );
+                        acc_rgb = acc_rgb + unpremultiply(sample_diffuse(suv));
+                        tap_count = tap_count + 1.0;
+                    }
+                }
+            }
+            let avg = acc_rgb / max(tap_count, 1.0);
+            let strength = clamp(1.0 - distance(avg, u.c0.xyz) / 1.5, 0.0, 1.0);
+            return vec4<f32>(strength, strength, strength, 1.0);
+        }
+
         let dist = length(rgb - u.c0.xyz);
         let key_m = 1.0 - smoothstep(lo, hi, dist);
         let lum = luma601(rgb);

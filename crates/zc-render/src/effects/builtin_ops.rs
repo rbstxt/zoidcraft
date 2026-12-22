@@ -185,6 +185,7 @@ pub struct EffectRegistry {
     pub(crate) custom_tick: u64,
     pub(crate) scratch_pool: EffectScratchPool,
     pub(crate) tracery_data: Option<TraceryDataTexture>,
+    pub(crate) tracery_detection: Option<TraceryDetectionState>,
     /// Set by the render engine so effect uniforms join the frame's shared buffer.
     pub(crate) batch_ctx: Option<GpuContext>,
 }
@@ -329,6 +330,7 @@ impl EffectRegistry {
             custom_tick: 0,
             scratch_pool: EffectScratchPool::new(DEFAULT_EFFECT_SCRATCH_MAX_BYTES),
             tracery_data: None,
+            tracery_detection: None,
             batch_ctx: None,
         }
     }
