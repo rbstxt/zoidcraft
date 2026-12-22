@@ -530,12 +530,10 @@ fn speed_offsets_make_fractal_bakes_time_dependent() {
             { "from": "n", "fromPort": "out", "to": "out", "toPort": "color" }
         ]
     });
-    let at_t0 =
-        bake_node_material_with_images_at_time(&graph, 32, &std::collections::HashMap::new(), 0.0)
-            .expect("bake at t=0");
-    let at_t1 =
-        bake_node_material_with_images_at_time(&graph, 32, &std::collections::HashMap::new(), 1.0)
-            .expect("bake at t=1");
+    let at_t0 = bake_node_material_with_images(&graph, 32, &std::collections::HashMap::new(), 0.0)
+        .expect("bake at t=0");
+    let at_t1 = bake_node_material_with_images(&graph, 32, &std::collections::HashMap::new(), 1.0)
+        .expect("bake at t=1");
     let c0 = at_t0.color.as_ref().expect("color at t0");
     let c1 = at_t1.color.as_ref().expect("color at t1");
     assert_ne!(
@@ -553,20 +551,12 @@ fn speed_offsets_make_fractal_bakes_time_dependent() {
             { "from": "n", "fromPort": "out", "to": "out", "toPort": "color" }
         ]
     });
-    let s0 = bake_node_material_with_images_at_time(
-        &static_graph,
-        32,
-        &std::collections::HashMap::new(),
-        0.0,
-    )
-    .expect("static bake at t=0");
-    let s1 = bake_node_material_with_images_at_time(
-        &static_graph,
-        32,
-        &std::collections::HashMap::new(),
-        1.0,
-    )
-    .expect("static bake at t=1");
+    let s0 =
+        bake_node_material_with_images(&static_graph, 32, &std::collections::HashMap::new(), 0.0)
+            .expect("static bake at t=0");
+    let s1 =
+        bake_node_material_with_images(&static_graph, 32, &std::collections::HashMap::new(), 1.0)
+            .expect("static bake at t=1");
     assert_eq!(
         s0.color.as_ref().unwrap().rgba8,
         s1.color.as_ref().unwrap().rgba8,

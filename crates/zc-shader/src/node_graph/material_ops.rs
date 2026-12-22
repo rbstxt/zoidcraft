@@ -417,6 +417,70 @@ pub(super) struct FractalParams {
     pub(super) offset_y: f64,
 }
 
+/// Smoothstep-interpolated lattice sample of one octave added into `slot` — the exact
+/// per-pixel math of [`eval_fractal_buffer`], shared by the serial and row-parallel paths.
+#[allow(clippy::too_many_arguments)]
+fn fractal_accumulate_pixel(
+    slot: &mut f64,
+    px: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+    uv: Option<&MatBuf>,
+    cells_x: usize,
+    cells_y: usize,
+    lattice: &[f64],
+    offset_x: f64,
+    offset_y: f64,
+    transform: u8,
+    amp: f64,
+) {
+    let (u, v) = coords_at(uv, px, size, x, y);
+    let gx = u * (cells_x as f64) + offset_x;
+    let gy = v * (cells_y as f64) + offset_y;
+    let x0 = gx.floor() as i64;
+    let y0 = gy.floor() as i64;
+    let fx = gx - (x0 as f64);
+    let fy = gy - (y0 as f64);
+    let sx = fx * fx * (3.0 - 2.0 * fx);
+    let sy = fy * fy * (3.0 - 2.0 * fy);
+    let ix0 = x0.rem_euclid(cells_x as i64) as usize;
+    let ix1 = (ix0 + 1) % cells_x;
+    let iy0 = y0.rem_euclid(cells_y as i64) as usize;
+    let iy1 = (iy0 + 1) % cells_y;
+    let v00 = lattice[ix0 + iy0 * cells_x];
+    let v10 = lattice[ix1 + iy0 * cells_x];
+    let v01 = lattice[ix0 + iy1 * cells_x];
+    let v11 = lattice[ix1 + iy1 * cells_x];
+    let top = v00 + (v10 - v00) * sx;
+    let bot = v01 + (v11 - v01) * sx;
+    let mut val = top + (bot - top) * sy;
+    if transform == 1 {
+        val = 1.0 - (2.0 * val - 1.0).abs();
+    } else if transform == 2 {
+        val = (2.0 * val - 1.0).abs();
+    }
+    *slot += val * amp;
+}
+
+/// Row-parallel worker count for CPU bakes: worth threads only at sizes where the per-pixel
+/// cost dominates spawn overhead; wasm stays single-threaded.
+#[cfg(not(target_arch = "wasm32"))]
+fn bake_worker_count(size: usize) -> usize {
+    if size < 256 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(8)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn bake_worker_count(_size: usize) -> usize {
+    1
+}
+
 /// Periodic multi-octave fractal lattice noise matching Zoidium `graph-buffers.js:fractalBuffer`.
 pub(super) fn eval_fractal_buffer(
     size: usize,
@@ -455,36 +519,60 @@ pub(super) fn eval_fractal_buffer(
         for v in &mut lattice {
             *v = rng.next_f64();
         }
-        for y in 0..size {
-            for x in 0..size {
-                let px = x + y * size;
-                let (u, v) = coords_at(uv, px, size, x, y);
-                let gx = u * (cells_x as f64) + fp.offset_x;
-                let gy = v * (cells_y as f64) + fp.offset_y;
-                let x0 = gx.floor() as i64;
-                let y0 = gy.floor() as i64;
-                let fx = gx - (x0 as f64);
-                let fy = gy - (y0 as f64);
-                let sx = fx * fx * (3.0 - 2.0 * fx);
-                let sy = fy * fy * (3.0 - 2.0 * fy);
-                let ix0 = x0.rem_euclid(cells_x as i64) as usize;
-                let ix1 = (ix0 + 1) % cells_x;
-                let iy0 = y0.rem_euclid(cells_y as i64) as usize;
-                let iy1 = (iy0 + 1) % cells_y;
-                let v00 = lattice[ix0 + iy0 * cells_x];
-                let v10 = lattice[ix1 + iy0 * cells_x];
-                let v01 = lattice[ix0 + iy1 * cells_x];
-                let v11 = lattice[ix1 + iy1 * cells_x];
-                let top = v00 + (v10 - v00) * sx;
-                let bot = v01 + (v11 - v01) * sx;
-                let mut val = top + (bot - top) * sy;
-                if fp.transform == 1 {
-                    val = 1.0 - (2.0 * val - 1.0).abs();
-                } else if fp.transform == 2 {
-                    val = (2.0 * val - 1.0).abs();
+        // One octave's contribution per pixel; rows are independent, so large bakes split
+        // into row bands across worker threads. Per-pixel accumulation order is unchanged,
+        // keeping the bake bit-for-bit deterministic regardless of the worker count.
+        let workers = bake_worker_count(size);
+        if workers <= 1 {
+            for y in 0..size {
+                for x in 0..size {
+                    let px = x + y * size;
+                    fractal_accumulate_pixel(
+                        &mut values[px],
+                        px,
+                        x,
+                        y,
+                        size,
+                        uv,
+                        cells_x,
+                        cells_y,
+                        &lattice,
+                        fp.offset_x,
+                        fp.offset_y,
+                        fp.transform,
+                        amp,
+                    );
                 }
-                values[px] += val * amp;
             }
+        } else {
+            let band_rows = size.div_ceil(workers);
+            let band_len = band_rows * size;
+            let lattice_ref = &lattice;
+            std::thread::scope(|s| {
+                for (band, chunk) in values.chunks_mut(band_len).enumerate() {
+                    let base = band * band_len;
+                    s.spawn(move || {
+                        for (i, slot) in chunk.iter_mut().enumerate() {
+                            let px = base + i;
+                            fractal_accumulate_pixel(
+                                slot,
+                                px,
+                                px % size,
+                                px / size,
+                                size,
+                                uv,
+                                cells_x,
+                                cells_y,
+                                lattice_ref,
+                                fp.offset_x,
+                                fp.offset_y,
+                                fp.transform,
+                                amp,
+                            );
+                        }
+                    });
+                }
+            });
         }
         total += amp;
         amp *= fp.roughness.clamp(0.05, 0.99);

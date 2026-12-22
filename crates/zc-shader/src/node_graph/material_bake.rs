@@ -49,17 +49,8 @@ pub fn bake_node_material_maps_with_images_at_time(
     Ok(baked)
 }
 
-/// Alias for [`bake_node_material_maps_with_images`].
-pub fn bake_node_material_with_images(
-    graph: &Value,
-    resolution: u32,
-    images: &HashMap<String, (u32, u32, Vec<u8>)>,
-) -> Result<BakedNodeMaterialMaps, String> {
-    bake_node_material_maps_with_images(graph, resolution, images)
-}
-
 /// Alias for [`bake_node_material_maps_with_images_at_time`].
-pub fn bake_node_material_with_images_at_time(
+pub fn bake_node_material_with_images(
     graph: &Value,
     resolution: u32,
     images: &HashMap<String, (u32, u32, Vec<u8>)>,
@@ -350,8 +341,8 @@ mod material_bake_tests {
             ]
         });
 
-        let maps =
-            bake_node_material_with_images(&graph, 32, &images).expect("image bake must succeed");
+        let maps = bake_node_material_with_images(&graph, 32, &images, 0.0)
+            .expect("image bake must succeed");
         let color = maps.color.as_ref().expect("color map");
         let opacity = maps.opacity.as_ref().expect("opacity map");
 
