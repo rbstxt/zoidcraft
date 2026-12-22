@@ -755,7 +755,7 @@ pub(crate) fn collect_disabled_required_plugins(session: &Session) -> Vec<String
     }
     required
         .into_iter()
-        .filter(|id| session.plugins.get(id).is_some() && !session.plugins.is_enabled(id))
+        .filter(|id| !id.is_empty() && id != "unknown" && !session.plugins.is_enabled(id))
         .collect()
 }
 
@@ -2497,6 +2497,10 @@ impl ZoidCraftApp {
     }
 
     pub(crate) fn visible_missing_required_plugins(&mut self) -> Vec<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.shader_packs.pending_startup_scan.is_some() {
+            return Vec::new();
+        }
         let rev = self.session.revision();
         if self.cached_missing_plugins_revision != Some(rev) {
             self.cached_missing_plugins = collect_disabled_required_plugins(&self.session);
@@ -2822,21 +2826,29 @@ impl ZoidCraftApp {
         }
 
         // Non-blocking missing-plugin warning banner anchored at top-center of the viewport
-        // (strictly clamped within `viewport_rect.shrink(8.0)`) with 1-click plugin enablement.
+        // (strictly clamped within `viewport_rect.shrink(8.0)`) with 1-click plugin enablement
+        // or pack import when an imported pack is not installed on this machine.
         if self.pending_eyedropper.is_none() {
             let missing_plugins = self.visible_missing_required_plugins();
             if !missing_plugins.is_empty() {
+                let enableable: Vec<String> = missing_plugins
+                    .iter()
+                    .filter(|id| self.session.plugins.get(id).is_some())
+                    .cloned()
+                    .collect();
+                let not_installed_count = missing_plugins.len().saturating_sub(enableable.len());
                 let plugin_names: Vec<String> = missing_plugins
                     .iter()
                     .map(|id| {
                         self.session
                             .plugins
                             .get(id)
-                            .map_or_else(|| id.clone(), |p| p.name.clone())
+                            .map_or_else(|| format!("{id} (not installed)"), |p| p.name.clone())
                     })
                     .collect();
                 let full_list = plugin_names.join(", ");
                 let mut enable_clicked = false;
+                let mut import_pack_clicked = false;
                 let mut dismiss_clicked = false;
 
                 let (banner_w, clamp_bounds) = self
@@ -2874,10 +2886,16 @@ impl ZoidCraftApp {
                 let text_font = self
                     .theme
                     .font(if narrow { FONT_COMPACT } else { FONT_SMALL });
-                let enable_label = if narrow {
-                    "Enable Plugins"
+                let action_label = if !enableable.is_empty() {
+                    if narrow {
+                        "Enable Plugins"
+                    } else {
+                        "Enable Required Plugins"
+                    }
+                } else if narrow {
+                    "Import Pack..."
                 } else {
-                    "Enable Required Plugins"
+                    "Import Effect Pack..."
                 };
 
                 area.show(ctx, |ui| {
@@ -2910,8 +2928,8 @@ impl ZoidCraftApp {
                                         dismiss_clicked = true;
                                     }
 
-                                    let enable_btn = egui::Button::new(
-                                        egui::RichText::new(enable_label)
+                                    let action_btn = egui::Button::new(
+                                        egui::RichText::new(action_label)
                                             .font(text_font.clone())
                                             .color(TEXT_BRIGHT),
                                     )
@@ -2919,8 +2937,12 @@ impl ZoidCraftApp {
                                     .stroke(enable_stroke)
                                     .corner_radius(CornerRadius::same(2))
                                     .min_size(Vec2::new(0.0, 22.0));
-                                    if ui.add(enable_btn).clicked() {
-                                        enable_clicked = true;
+                                    if ui.add(action_btn).clicked() {
+                                        if !enableable.is_empty() {
+                                            enable_clicked = true;
+                                        } else {
+                                            import_pack_clicked = true;
+                                        }
                                     }
 
                                     let avail_lbl_w = ui.available_width().max(40.0);
@@ -2928,16 +2950,29 @@ impl ZoidCraftApp {
                                         &plugin_names,
                                         narrow,
                                     );
-                                    let tooltip = format!(
-                                        "This project uses features from {} disabled {}:\n{}",
-                                        plugin_names.len(),
-                                        if plugin_names.len() == 1 {
-                                            "plugin"
-                                        } else {
-                                            "plugins"
-                                        },
-                                        full_list
-                                    );
+                                    let tooltip = if not_installed_count > 0 {
+                                        format!(
+                                            "This project references {} missing or disabled {}:\n{}\n\nEmbedded custom shaders still render without modifying the project.",
+                                            plugin_names.len(),
+                                            if plugin_names.len() == 1 {
+                                                "plugin"
+                                            } else {
+                                                "plugins"
+                                            },
+                                            full_list
+                                        )
+                                    } else {
+                                        format!(
+                                            "This project uses features from {} disabled {}:\n{}",
+                                            plugin_names.len(),
+                                            if plugin_names.len() == 1 {
+                                                "plugin"
+                                            } else {
+                                                "plugins"
+                                            },
+                                            full_list
+                                        )
+                                    };
                                     ui.add_sized(
                                         [avail_lbl_w, 20.0],
                                         egui::Label::new(
@@ -2954,7 +2989,9 @@ impl ZoidCraftApp {
                 });
 
                 if enable_clicked {
-                    self.enable_required_plugins(&missing_plugins);
+                    self.enable_required_plugins(&enableable);
+                } else if import_pack_clicked {
+                    self.handle_import_effect_pack_zip();
                 } else if dismiss_clicked {
                     for id in missing_plugins {
                         self.dismissed_missing_plugins.insert(id);
