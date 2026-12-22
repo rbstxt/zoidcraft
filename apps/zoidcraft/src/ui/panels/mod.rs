@@ -100,6 +100,7 @@ use self::plugins_settings::{
 };
 use self::property_rows::show_stopwatch_context_menu;
 use self::sequence_tab::show_sequence_tab;
+pub(crate) use self::shared_widgets::find_project_video_clip;
 use self::shared_widgets::show_inspector_floating_windows;
 use self::state::{clear_inspector_tx_state, commit_inspector_tx_if_open};
 use self::theme_editor::show_theme_editor_window;

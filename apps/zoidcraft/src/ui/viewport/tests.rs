@@ -1,6 +1,7 @@
 //! Viewport unit tests.
 
 use super::*;
+use zc_project::{LayerMask, MaskMode};
 use zc_session::SessionKeyframe;
 
 #[test]
@@ -1102,7 +1103,7 @@ pub(crate) fn headless_shape_plus_pen_tool_click_drag_close_commits_valid_payloa
         panic!("expected Plugin layer kind");
     };
     assert!(
-        zc_render::shape_plus::validate_shape_plus_payload(payload).is_ok(),
+        zc_render::shape_plus::validate_shape_plus_payload(&payload).is_ok(),
         "committed Shape+ payload must pass canonical validator: {payload}"
     );
     let contours = collect_editable_contours_for_clip(&session, &clip_id, 0.0);

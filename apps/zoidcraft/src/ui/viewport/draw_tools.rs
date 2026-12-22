@@ -3109,7 +3109,7 @@ pub(crate) fn handle_and_paint_quick_shape_tool(
         if let Some(pos) = pointer_pos {
             drag.current_source = mapper.screen_to_source(pos);
             if drag.kind == QuickShapeKind::Freehand && pos.distance(drag.last_screen) >= 3.0 {
-                drag.raw_points.push(cur_src);
+                drag.raw_points.push(drag.current_source);
                 drag.last_screen = pos;
             }
         }

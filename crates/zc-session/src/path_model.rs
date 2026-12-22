@@ -100,7 +100,9 @@ fn array_value(numbers: &[f64]) -> PropertyValue {
 
 fn to_vertices(numbers: &[f64]) -> Vec<PathVertex> {
     numbers
-        .chunks_exact(NUMBERS_PER_VERTEX)
+        .as_chunks::<NUMBERS_PER_VERTEX>()
+        .0
+        .iter()
         .take(MAX_SHAPE_PLUS_VERTICES)
         .map(|n| PathVertex {
             point: [n[0], n[1]],
@@ -755,7 +757,7 @@ pub fn visit_shape_paths<'a>(
     }
 }
 
-fn find_item_mut<'a>(items: &'a mut Vec<Value>, id: &str) -> Option<&'a mut Value> {
+fn find_item_mut<'a>(items: &'a mut [Value], id: &str) -> Option<&'a mut Value> {
     let index = items.iter().position(|item| {
         item.get("id").and_then(Value::as_str) == Some(id)
             || item
