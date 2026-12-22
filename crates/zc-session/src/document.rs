@@ -439,6 +439,11 @@ pub struct SessionDocument {
     /// Track-level matte settings (`trackMatte`, `matteType`, `matteInvert`) indexed by `track_id`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub track_matte: BTreeMap<String, BTreeMap<String, Value>>,
+    /// Greatest frame any clip ended at when the length was last extended. The composition
+    /// only grows with content that reaches further than before, so explicitly setting a
+    /// shorter length is not undone by clips that already ended beyond it.
+    #[serde(default)]
+    pub content_end: f64,
 }
 
 pub(crate) fn effect_tree_contains(
@@ -642,15 +647,20 @@ impl SessionDocument {
         Err(SessionError::NotFound(format!("target '{target_id}'")))
     }
 
-    pub(crate) fn recompute_sequence_length_if_extended(&mut self) {
-        let max_end = self
-            .all_tracks()
+    /// Greatest frame any clip ends at, or 0 when the composition is empty.
+    pub(crate) fn content_extent(&self) -> f64 {
+        self.all_tracks()
             .flat_map(|t| t.clips.iter())
             .map(|c| c.start + c.length)
-            .fold(0.0_f64, f64::max);
-        if max_end > self.sequence_length {
+            .fold(0.0_f64, f64::max)
+    }
+
+    pub(crate) fn recompute_sequence_length_if_extended(&mut self) {
+        let max_end = self.content_extent();
+        if max_end > self.sequence_length && max_end > self.content_end {
             self.sequence_length = max_end;
         }
+        self.content_end = max_end;
     }
 }
 

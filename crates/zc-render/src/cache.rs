@@ -519,8 +519,8 @@ impl ScannedSequence {
                     name,
                     start,
                     length,
-                    link: _,
-                    media: _,
+                    link,
+                    media,
                     time_curve,
                     layer,
                     preserved,
@@ -534,6 +534,7 @@ impl ScannedSequence {
                 scan.hash.word(u64::from(track.is_3d));
                 scan.add(time_curve);
                 scan.add(preserved);
+                scan.add(&(*link, media.as_deref()));
                 scan.add(&track.preserved);
                 scan.add(&sequence.track_layer_input_ids.get(&track.id));
                 scan_layer(&mut scan, sequence, layer);
@@ -664,8 +665,9 @@ pub struct FrameFingerprint {
     bounds: Vec<f64>,
     /// `hashes[i]` covers the frames before `bounds[i]`; the last one is open-ended.
     hashes: Vec<u64>,
-    /// Frames sample up to half a frame into their neighbours.
-    motion_blur: bool,
+    /// How many frames away a frame can sample its neighbours, or 0 when nothing
+    /// gathers other frames. Motion blur with a wide shutter reaches up to 4.
+    reach: u32,
 }
 
 impl FrameFingerprint {
@@ -830,7 +832,7 @@ impl FrameFingerprint {
         Self {
             bounds,
             hashes,
-            motion_blur,
+            reach: if motion_blur { 4 } else { 0 },
         }
     }
 
@@ -844,8 +846,14 @@ impl FrameFingerprint {
         let segment = self.segment(frame);
         let mut hash = ContentHash(self.hashes.get(segment).copied().unwrap_or_default());
         hash.f64(frame);
-        if self.motion_blur {
-            for neighbour in [self.segment(frame - 1.0), self.segment(frame + 1.0)] {
+        if self.reach > 0 {
+            // Clip bounds may sit anywhere inside a frame, so the sweep segments the
+            // frame itself belongs to are not enough: every segment a sample can touch
+            // between frame - reach and frame + reach goes in, oldest first.
+            let reach = f64::from(self.reach);
+            let first = self.segment(frame - reach);
+            let last = self.segment(frame + reach);
+            for neighbour in first..=last {
                 if neighbour != segment {
                     hash.word(self.hashes[neighbour]);
                 }
@@ -1355,7 +1363,62 @@ mod tests {
         after.sequence.video_tracks[1].clips[0].layer.opacity = PropertyTrack::number(0.5);
         assert_eq!(
             changed_frames(&before, &after),
-            (149..181).collect::<Vec<_>>()
+            (146..184).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn motion_blur_reads_segments_that_start_and_end_inside_one_frame() {
+        let mut before = Project::new_cm3_default();
+        before.sequence.motion_blur.enabled = true;
+        before.sequence.video_tracks = vec![track(vec![
+            clip(0.0, 10.2, LayerKind::Generator),
+            clip(10.2, 0.3, LayerKind::Generator),
+        ])];
+        before.sequence.length_frames = 300.0;
+        let mut after = before.clone();
+        // The second clip lives entirely inside frame 10 (bounds 10.2 and 10.5): a wide
+        // shutter still samples it, although no neighbour frame's own segment shows it.
+        after.sequence.video_tracks[0].clips[1].layer.opacity = PropertyTrack::number(0.5);
+        let frames = changed_frames(&before, &after);
+        assert!(
+            frames.contains(&10),
+            "frame 10 must notice the clip inside it: {frames:?}"
+        );
+    }
+
+    #[test]
+    fn fingerprinting_two_hundred_clips_stays_interactive() {
+        let mut project = Project::new_cm3_default();
+        let clips = (0..200)
+            .map(|index| clip(index as f64 * 3.0, 2.0, LayerKind::Generator))
+            .collect();
+        project.sequence.video_tracks = vec![track(clips)];
+        project.sequence.length_frames = 600.0;
+        let plugins = PluginRegistry::new();
+
+        // The first build also populates the scan's assets; edits re-run the whole scan,
+        // so measure repeated constructions and take the least noisy one.
+        let mut best = std::time::Duration::MAX;
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let fingerprint = FrameFingerprint::new(&project, None, &plugins);
+            best = best.min(start.elapsed());
+            std::hint::black_box(fingerprint);
+        }
+        // Written straight to the terminal because the harness captures print output:
+        // the measurement must be visible in CI logs even when the test passes.
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "fingerprinting 200 clips takes {best:?} in this build"
+        );
+        // The interactive budget is 1 ms in the release app. CI tests run unoptimized,
+        // where the same scan costs an order of magnitude more; this bound still catches
+        // a scan that turns quadratic in the number of clips.
+        assert!(
+            best < std::time::Duration::from_millis(20),
+            "fingerprinting 200 clips took {best:?}"
         );
     }
 

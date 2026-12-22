@@ -2791,6 +2791,12 @@ impl SessionDocument {
             sequence_control_order.push((key, ctl.id.clone()));
         }
 
+        let content_end = video_tracks
+            .iter()
+            .chain(&audio_tracks)
+            .flat_map(|track| track.clips.iter())
+            .map(|clip| clip.start + clip.length)
+            .fold(0.0_f64, f64::max);
         Self {
             project_name: project_name.to_owned(),
             resolution: seq.resolution,
@@ -2804,6 +2810,7 @@ impl SessionDocument {
             effect_group_children,
             property_metadata,
             track_matte,
+            content_end,
         }
     }
 }
