@@ -298,15 +298,19 @@ impl ProjectRenderEngine {
                 let scrolls = node_material_graph_has_scroll_speeds(&unwrapped);
                 let mut gif_frame_keys: Vec<(String, usize)> = Vec::new();
                 if gif_enabled {
-                    for aid in collect_node_material_image_assets(&unwrapped) {
+                    let mut aids: Vec<String> = collect_image_node_asset_pairs(&unwrapped)
+                        .into_iter()
+                        .map(|(_, aid)| aid)
+                        .collect();
+                    aids.sort();
+                    aids.dedup();
+                    for aid in aids {
                         if let Some(idx) =
                             self.gif_frame_index_at_time(env.project, &aid, bake_time)
                         {
                             gif_frame_keys.push((aid, idx));
                         }
                     }
-                    gif_frame_keys.sort();
-                    gif_frame_keys.dedup();
                 }
                 let mut h = fnv1a_hash64(b"node_material_v6");
                 h = hash_u64(h, u64::from(bake_res));
@@ -1148,9 +1152,39 @@ fn node_material_graph_has_scroll_speeds(graph: &serde_json::Value) -> bool {
     false
 }
 
-/// Deduplicated asset ids referenced by `image`-family nodes of a material graph.
-fn collect_node_material_image_assets(graph: &serde_json::Value) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+/// Image-family node kinds whose pixels enter a bake or bind directly as material maps.
+const IMAGE_NODE_KINDS: &[&str] = &[
+    "image",
+    "imagetexture",
+    "image_texture",
+    "texture",
+    "bitmap",
+    "assettexture",
+];
+
+/// Asset reference keys accepted on image nodes, in priority order.
+const IMAGE_ASSET_KEYS: &[&str] = &[
+    "assetId", "asset_id", "asset", "image", "texture", "src", "media", "file", "url",
+];
+
+fn image_asset_id_in_map(m: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    for k in IMAGE_ASSET_KEYS {
+        if let Some(s) = m.get(*k).and_then(|v| {
+            v.as_str()
+                .or_else(|| v.get("value").and_then(serde_json::Value::as_str))
+        }) && !s.is_empty()
+        {
+            return Some(s.to_owned());
+        }
+    }
+    None
+}
+
+/// `(node_id, asset_id)` for every image-family node of a material graph. The asset
+/// reference is looked up in `params`, `values`, `inputs`, and on the node object itself —
+/// the same resolution the bake path uses, so cache keys never miss an animated input.
+fn collect_image_node_asset_pairs(graph: &serde_json::Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
     let Some(nodes) = graph.get("nodes").and_then(serde_json::Value::as_array) else {
         return out;
     };
@@ -1163,32 +1197,35 @@ fn collect_node_material_image_assets(graph: &serde_json::Value) -> Vec<String> 
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
-        if !matches!(
-            kind_low.as_str(),
-            "image" | "imagetexture" | "image_texture" | "texture" | "bitmap" | "assettexture"
-        ) {
+        if !IMAGE_NODE_KINDS.contains(&kind_low.as_str()) {
             continue;
         }
+        let Some(id) = no.get("id").and_then(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .or_else(|| v.as_i64().map(|x| x.to_string()))
+        }) else {
+            continue;
+        };
         let asset_id = no
             .get("params")
             .and_then(serde_json::Value::as_object)
-            .and_then(|m| {
-                [
-                    "assetId", "asset_id", "asset", "image", "texture", "src", "media", "file",
-                    "url",
-                ]
-                .iter()
-                .find_map(|k| {
-                    m.get(*k).and_then(|v| {
-                        v.as_str()
-                            .or_else(|| v.get("value").and_then(serde_json::Value::as_str))
-                    })
-                })
-            });
+            .and_then(image_asset_id_in_map)
+            .or_else(|| {
+                no.get("values")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(image_asset_id_in_map)
+            })
+            .or_else(|| {
+                no.get("inputs")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(image_asset_id_in_map)
+            })
+            .or_else(|| image_asset_id_in_map(no));
         if let Some(aid) = asset_id
-            && !out.iter().any(|x| x == aid)
+            && !out.iter().any(|(nid, _)| *nid == id)
         {
-            out.push(aid.to_owned());
+            out.push((id, aid));
         }
     }
     out
@@ -1260,7 +1297,8 @@ impl ProjectRenderEngine {
             return (graph.clone(), direct_slots, decoded_images);
         };
 
-        let mut image_node_assets: HashMap<String, String> = HashMap::new();
+        let image_node_assets: HashMap<String, String> =
+            collect_image_node_asset_pairs(graph).into_iter().collect();
         let mut output_node_ids: HashSet<String> = HashSet::new();
         for n in raw_nodes {
             let Some(no) = n.as_object() else {
@@ -1285,45 +1323,6 @@ impl ProjectRenderEngine {
                 "output" | "pbroutput" | "pbr_output" | "materialoutput"
             ) {
                 output_node_ids.insert(id);
-                continue;
-            }
-            if matches!(
-                kind_low.as_str(),
-                "image" | "imagetexture" | "image_texture" | "texture" | "bitmap" | "assettexture"
-            ) {
-                let find_asset_in_map = |m: &serde_json::Map<String, serde_json::Value>| {
-                    for k in [
-                        "assetId", "asset_id", "asset", "image", "texture", "src", "media", "file",
-                        "url",
-                    ] {
-                        if let Some(s) = m.get(k).and_then(|v| {
-                            v.as_str()
-                                .or_else(|| v.get("value").and_then(serde_json::Value::as_str))
-                        }) && !s.is_empty()
-                        {
-                            return Some(s.to_owned());
-                        }
-                    }
-                    None
-                };
-                let asset_id = no
-                    .get("params")
-                    .and_then(serde_json::Value::as_object)
-                    .and_then(find_asset_in_map)
-                    .or_else(|| {
-                        no.get("values")
-                            .and_then(serde_json::Value::as_object)
-                            .and_then(find_asset_in_map)
-                    })
-                    .or_else(|| {
-                        no.get("inputs")
-                            .and_then(serde_json::Value::as_object)
-                            .and_then(find_asset_in_map)
-                    })
-                    .or_else(|| find_asset_in_map(no));
-                if let Some(aid) = asset_id {
-                    image_node_assets.insert(id, aid);
-                }
             }
         }
 
