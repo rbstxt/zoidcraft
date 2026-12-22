@@ -197,6 +197,7 @@ pub(super) struct FormWorkspace {
 impl FormWorkspace {
     /// Fills the static lattice only when its signature changes. Deformation and
     /// animation never invalidate the base grid by themselves.
+    #[cfg(test)]
     pub fn ensure_base(
         &mut self,
         signature: u64,

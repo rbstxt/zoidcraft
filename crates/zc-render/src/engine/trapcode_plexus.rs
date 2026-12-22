@@ -68,6 +68,7 @@ impl PlexusWorkspace {
     /// Indexes are `0 = box`, `1 = sphere`, `2 = cylinder`, `3 = plane`, `4 = ring`.
     /// The static primitive is generated only when its inputs change; animated
     /// displacement starts from this cached base and writes into `points`.
+    #[cfg(test)]
     pub fn set_primitive_points(&mut self, count: u32, shape: u32, size: [f32; 3]) {
         self.set_geometry_points(PlexusGeometrySpec {
             count,
@@ -125,6 +126,10 @@ impl PlexusWorkspace {
     }
 
     fn generate_geometry_points(&mut self, count: u32, inputs: PlexusGeometrySpec<'_>) {
+        if count == 0 {
+            self.points.clear();
+            return;
+        }
         match inputs.geometry_type {
             0 => {
                 let sample = inputs.project.and_then(|project| {
@@ -557,6 +562,7 @@ pub(super) fn displace_plexus_points(
 /// Builds Trapcode Plexus point and beam instances. Primitive points and the
 /// uniform-grid link search reuse `workspace`; the returned instance list is
 /// uploaded through the renderer's GPU-instanced particle path.
+#[cfg(test)]
 pub(super) fn build_trapcode_plexus_instances_ex(
     cfg: &TrapcodePlexusConfig,
     workspace: &mut PlexusWorkspace,

@@ -2775,14 +2775,14 @@ impl ProjectRenderEngine {
                             env.project.assets.get(id).map_or(0, hash_asset_record),
                         );
                     }
-                } else if base_shape == 7 {
-                    if let Some(id) = mask_asset.as_deref().filter(|id| !id.is_empty()) {
-                        base_h = hash_u64(base_h, fnv1a_hash64(id.as_bytes()));
-                        base_h = hash_u64(
-                            base_h,
-                            env.project.assets.get(id).map_or(0, hash_asset_record),
-                        );
-                    }
+                } else if base_shape == 7
+                    && let Some(id) = mask_asset.as_deref().filter(|id| !id.is_empty())
+                {
+                    base_h = hash_u64(base_h, fnv1a_hash64(id.as_bytes()));
+                    base_h = hash_u64(
+                        base_h,
+                        env.project.assets.get(id).map_or(0, hash_asset_record),
+                    );
                 }
 
                 let params = FormDeformParams {

@@ -8,6 +8,7 @@ pub(super) struct TrapcodeImageSample {
 }
 
 /// Deterministic fractional hash shared by Form and Plexus rejection sampling.
+#[allow(clippy::inconsistent_digit_grouping, clippy::excessive_precision)]
 pub(super) fn trapcode_rand(seed: f32) -> f32 {
     ((seed * 12.9898).sin() * 43_758.5453).abs() % 1.0
 }
@@ -86,22 +87,24 @@ fn parse_obj_positions(text: &str) -> Option<Vec<Vec3>> {
         let x = parts.next().and_then(|v| v.parse::<f32>().ok());
         let y = parts.next().and_then(|v| v.parse::<f32>().ok());
         let z = parts.next().and_then(|v| v.parse::<f32>().ok());
-        if let (Some(x), Some(y), Some(z)) = (x, y, z) {
-            if x.is_finite() && y.is_finite() && z.is_finite() {
-                out.push(Vec3::new(x, y, z));
-                if out.len() > 500_000 {
-                    return None;
-                }
+        if let (Some(x), Some(y), Some(z)) = (x, y, z)
+            && x.is_finite()
+            && y.is_finite()
+            && z.is_finite()
+        {
+            out.push(Vec3::new(x, y, z));
+            if out.len() > 500_000 {
+                return None;
             }
         }
     }
     (!out.is_empty()).then_some(out)
 }
 
-fn find_json_position_array<'a>(
-    value: &'a serde_json::Value,
+fn find_json_position_array(
+    value: &serde_json::Value,
     depth: u8,
-) -> Option<&'a Vec<serde_json::Value>> {
+) -> Option<&Vec<serde_json::Value>> {
     if let Some(array) = value
         .get("attributes")
         .and_then(|attributes| attributes.get("position"))
@@ -134,7 +137,7 @@ fn parse_json_positions(text: &str) -> Option<Vec<Vec3>> {
         return None;
     }
     let mut out = Vec::with_capacity(array.len() / 3);
-    for triple in array.chunks_exact(3) {
+    for triple in array.as_chunks::<3>().0 {
         let (Some(x), Some(y), Some(z)) =
             (triple[0].as_f64(), triple[1].as_f64(), triple[2].as_f64())
         else {
