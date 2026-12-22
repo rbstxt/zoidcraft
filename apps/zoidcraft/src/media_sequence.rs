@@ -376,7 +376,7 @@ impl ZoidCraftApp {
                         let total = item.progress.total.max(1);
                         let current = done.saturating_add(1).min(total);
                         if multiple {
-                            ui.label(&item.title);
+                            ui.label(item.title.as_str());
                         }
                         ui.label(format!("Importing sequence {current}/{total}"));
                         ui.add(

@@ -196,9 +196,7 @@ pub fn parse_apng_timing(bytes: &[u8], max_frames: usize) -> Option<ApngTiming> 
                 if len < 4 {
                     return None;
                 }
-                let Some(frame_index) = current_frame else {
-                    return None;
-                };
+                let frame_index = current_frame?;
                 frames[frame_index]
                     .data_ranges
                     .push(data_start.checked_add(4)?..data_end);
@@ -700,10 +698,16 @@ mod sequence_encode {
             if end > png_bytes.len() {
                 return Err("internal PNG frame encoding is truncated".to_owned());
             }
-            if png_bytes.get(pos + 4..pos + 8) == Some(b"IDAT") {
+            if png_bytes
+                .get(pos + 4..pos + 8)
+                .is_some_and(|kind| kind == b"IDAT")
+            {
                 payload.extend_from_slice(&png_bytes[data_start..data_end]);
             }
-            if png_bytes.get(pos + 4..pos + 8) == Some(b"IEND") {
+            if png_bytes
+                .get(pos + 4..pos + 8)
+                .is_some_and(|kind| kind == b"IEND")
+            {
                 break;
             }
             pos = end;
@@ -859,7 +863,7 @@ mod sequence_encode {
         let next_job = std::sync::atomic::AtomicUsize::new(0);
         let cancel_requested = std::sync::atomic::AtomicBool::new(false);
 
-        let mut out = std::thread::scope(|scope| -> Result<Vec<u8>, String> {
+        let out = std::thread::scope(|scope| -> Result<Vec<u8>, String> {
             for _ in 0..worker_count {
                 let result_tx = result_tx.clone();
                 let next_job = &next_job;
@@ -1055,20 +1059,42 @@ mod tests {
         std::fs::write(path, out).expect("write png");
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_test_jpeg(path: &std::path::Path, rgba: &[u8]) {
+        let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
+        for pixel in rgba.chunks_exact(4) {
+            rgb.extend_from_slice(&pixel[..3]);
+        }
+        image::RgbImage::from_raw(2, 2, rgb)
+            .expect("rgb buffer")
+            .save_with_format(path, image::ImageFormat::Jpeg)
+            .expect("write jpeg");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_test_webp(path: &std::path::Path, rgba: &[u8]) {
+        image::RgbaImage::from_raw(2, 2, rgba.to_vec())
+            .expect("rgba buffer")
+            .save_with_format(path, image::ImageFormat::WebP)
+            .expect("write webp");
+    }
+
     fn write_test_apng_frame(
         writer: &mut png::Writer<&mut Vec<u8>>,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
+        position: [u32; 2],
+        size: [u32; 2],
         blend: png::BlendOp,
         dispose: png::DisposeOp,
         rgba: &[u8],
     ) {
-        writer.set_frame_position(x, y).expect("position");
+        writer.reset_frame_position().expect("reset position");
+        writer.reset_frame_dimension().expect("reset dimension");
         writer
-            .set_frame_dimension(width, height)
+            .set_frame_dimension(size[0], size[1])
             .expect("dimension");
+        writer
+            .set_frame_position(position[0], position[1])
+            .expect("position");
         writer.set_blend_op(blend).expect("blend");
         writer.set_dispose_op(dispose).expect("dispose");
         writer.set_frame_delay(1, 30).expect("delay");
@@ -1089,10 +1115,8 @@ mod tests {
             let red = [255, 0, 0, 255].repeat(12);
             write_test_apng_frame(
                 &mut writer,
-                0,
-                0,
-                4,
-                3,
+                [0, 0],
+                [4, 3],
                 png::BlendOp::Source,
                 png::DisposeOp::None,
                 &red,
@@ -1100,10 +1124,8 @@ mod tests {
             let green = [0, 255, 0, 128].repeat(4);
             write_test_apng_frame(
                 &mut writer,
-                1,
-                0,
-                2,
-                2,
+                [1, 0],
+                [2, 2],
                 png::BlendOp::Over,
                 png::DisposeOp::Background,
                 &green,
@@ -1111,10 +1133,8 @@ mod tests {
             let blue = [0, 0, 255, 96].repeat(2);
             write_test_apng_frame(
                 &mut writer,
-                0,
-                1,
-                1,
-                2,
+                [0, 1],
+                [1, 2],
                 png::BlendOp::Over,
                 png::DisposeOp::Previous,
                 &blue,
@@ -1122,10 +1142,8 @@ mod tests {
             let yellow = [255, 255, 0, 255];
             write_test_apng_frame(
                 &mut writer,
-                3,
-                2,
-                1,
-                1,
+                [3, 2],
+                [1, 1],
                 png::BlendOp::Source,
                 png::DisposeOp::None,
                 &yellow,
@@ -1232,33 +1250,59 @@ mod tests {
         let red = [
             255, 0, 0, 128, 255, 0, 0, 128, 255, 0, 0, 128, 255, 0, 0, 128,
         ];
-        let blue = [0, 0, 255, 64, 0, 0, 255, 64, 0, 0, 255, 64, 0, 0, 255, 64];
+        let green = [0, 255, 0, 255].repeat(4);
+        let blue = [0, 0, 255, 64].repeat(4);
+        let yellow = [255, 255, 0, 128].repeat(4);
         let p1 = dir.0.join("frame_0001.png");
-        let p3 = dir.0.join("frame_0003.png");
+        let p2 = dir.0.join("frame_0002.jpg");
+        let p3 = dir.0.join("frame_0003.webp");
+        let p5 = dir.0.join("frame_0005.png");
         write_test_png(&p1, &red);
-        write_test_png(&p3, &blue);
+        write_test_jpeg(&p2, &green);
+        write_test_webp(&p3, &blue);
+        write_test_png(&p5, &yellow);
         let inputs = vec![
             SequenceEncodeInput {
                 path: p1,
                 number: 1,
             },
             SequenceEncodeInput {
+                path: p2,
+                number: 2,
+            },
+            SequenceEncodeInput {
                 path: p3,
                 number: 3,
+            },
+            SequenceEncodeInput {
+                path: p5,
+                number: 5,
             },
         ];
         let apng = encode_numbered_png_sequence(&inputs, 30.0, 1024 * 1024).expect("encode");
         let timing = parse_apng_timing(&apng, MAX_APNG_FRAMES).expect("timing");
-        assert_eq!(timing.frame_end_times.len(), 2);
-        assert!((timing.total_duration_sec - 0.1).abs() < 0.002);
+        assert_eq!(timing.frame_end_times.len(), 4);
+        assert!((timing.total_duration_sec - (5.0 / 30.0)).abs() < 0.002);
         assert_eq!(timing.loop_plays, Some(1));
         assert_eq!(apng_frame_index_at(&timing, 0.0), 0);
-        assert_eq!(apng_frame_index_at(&timing, 0.05), 0);
-        assert_eq!(apng_frame_index_at(&timing, 0.07), 1);
-        assert_eq!(apng_frame_index_at(&timing, 10.0), 1);
+        assert_eq!(apng_frame_index_at(&timing, 0.04), 1);
+        assert_eq!(apng_frame_index_at(&timing, 0.08), 2);
+        assert_eq!(apng_frame_index_at(&timing, 0.12), 2);
+        assert_eq!(apng_frame_index_at(&timing, 0.14), 3);
+        assert_eq!(apng_frame_index_at(&timing, 10.0), 3);
         let first = decode_apng_frame(&apng, 0, 16_384).expect("decode first");
-        let second = decode_apng_frame(&apng, 1, 16_384).expect("decode second");
+        let jpeg_frame = decode_apng_frame(&apng, 1, 16_384).expect("decode jpeg");
+        let webp_frame = decode_apng_frame(&apng, 2, 16_384).expect("decode webp");
+        let last = decode_apng_frame(&apng, 3, 16_384).expect("decode last");
         assert_eq!(first.rgba_straight.as_slice(), red.as_slice());
-        assert_eq!(second.rgba_straight.as_slice(), blue.as_slice());
+        assert_eq!(last.rgba_straight.as_slice(), yellow.as_slice());
+        assert_eq!((jpeg_frame.width, jpeg_frame.height), (2, 2));
+        assert_eq!((webp_frame.width, webp_frame.height), (2, 2));
+        assert!(
+            jpeg_frame
+                .rgba_straight
+                .chunks_exact(4)
+                .all(|px| px[3] == 255)
+        );
     }
 }
