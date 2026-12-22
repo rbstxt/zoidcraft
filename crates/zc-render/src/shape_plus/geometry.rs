@@ -6,16 +6,19 @@ use super::*;
 // 2D Affine Matrix & Path Primitives
 // ---------------------------------------------------------------------------
 
-pub(crate) type Mat2D = [f64; 6];
-pub(crate) const MAT_IDENTITY: Mat2D = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+/// Column-major 2D affine matrix `[a, b, c, d, tx, ty]`.
+pub type Mat2D = [f64; 6];
+pub const MAT_IDENTITY: Mat2D = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 #[inline]
 pub(crate) fn mat_is_identity(m: Mat2D) -> bool {
     m == MAT_IDENTITY
 }
 
+/// Returns `a * b` (`b` is applied first).
+#[must_use]
 #[inline]
-pub(crate) fn mat_mul(a: Mat2D, b: Mat2D) -> Mat2D {
+pub fn mat_mul(a: Mat2D, b: Mat2D) -> Mat2D {
     [
         a[0] * b[0] + a[2] * b[1],
         a[1] * b[0] + a[3] * b[1],
@@ -26,8 +29,10 @@ pub(crate) fn mat_mul(a: Mat2D, b: Mat2D) -> Mat2D {
     ]
 }
 
+/// Inverts `m`, or returns `None` when it collapses to a line or point.
+#[must_use]
 #[inline]
-pub(crate) fn mat_inv(m: Mat2D) -> Option<Mat2D> {
+pub fn mat_inv(m: Mat2D) -> Option<Mat2D> {
     let det = m[0] * m[3] - m[1] * m[2];
     if det.abs() < 1e-12 || !det.is_finite() {
         return None;
@@ -42,16 +47,19 @@ pub(crate) fn mat_inv(m: Mat2D) -> Option<Mat2D> {
     ])
 }
 
+#[must_use]
 #[inline]
-pub(crate) fn mat_transform_pt(p: [f64; 2], m: Mat2D) -> [f64; 2] {
+pub fn mat_transform_pt(p: [f64; 2], m: Mat2D) -> [f64; 2] {
     [
         m[0] * p[0] + m[2] * p[1] + m[4],
         m[1] * p[0] + m[3] * p[1] + m[5],
     ]
 }
 
+/// Transforms a direction (ignores translation).
+#[must_use]
 #[inline]
-pub(crate) fn mat_transform_vec(v: [f64; 2], m: Mat2D) -> [f64; 2] {
+pub fn mat_transform_vec(v: [f64; 2], m: Mat2D) -> [f64; 2] {
     [m[0] * v[0] + m[2] * v[1], m[1] * v[0] + m[3] * v[1]]
 }
 
