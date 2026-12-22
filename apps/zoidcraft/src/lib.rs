@@ -459,13 +459,10 @@ impl eframe::App for ZoidCraftApp {
                 }
             } else {
                 #[cfg(not(target_arch = "wasm32"))]
-                let media_clipboard_consumed = self.try_import_os_clipboard_media(&ctx);
-                #[cfg(target_arch = "wasm32")]
-                let media_clipboard_consumed = false;
+                self.try_import_os_clipboard_media(&ctx);
 
                 // Guard unmodified `C` when Timeline has focus (and Graph Editor is not focused)
                 // so Timeline's razor/cut shortcut is not hijacked by the global Editing Camera toggle.
-                let _ = media_clipboard_consumed;
                 let graph_editor_focused =
                     self.graph_editor.open && self.graph_editor.window_focused;
                 let stashed_timeline_keys = if self.workspace.focused_panel == PanelFocus::Timeline
