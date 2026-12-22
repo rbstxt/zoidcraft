@@ -861,10 +861,12 @@ pub(crate) fn animator_prop_enabled(
     props.contains_key(key) || (key == "fillColor" && props.contains_key("color"))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_text_glyph_instances(
     item: &Value,
     animators: &[&Value],
     frame: f64,
+    clock_offset: f64,
     fps: f64,
     eval_expr: ExprEval<'_>,
     primary_font: Option<&[u8]>,
@@ -901,7 +903,11 @@ pub(crate) fn evaluate_text_glyph_instances(
             .collect();
     }
 
-    let time = if fps > 0.0 { frame / fps } else { 0.0 };
+    let time = if fps > 0.0 {
+        (frame + clock_offset) / fps
+    } else {
+        0.0
+    };
     let n = glyphs.len();
     struct AnimWeights {
         s: Vec<f64>,
@@ -1146,10 +1152,12 @@ pub(crate) fn evaluate_text_glyph_instances(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_text_with_animators(
     item: &Value,
     animators: &[&Value],
     frame: f64,
+    clock_offset: f64,
     fps: f64,
     eval_expr: ExprEval<'_>,
     primary_font: Option<&[u8]>,
@@ -1159,6 +1167,7 @@ pub(crate) fn evaluate_text_with_animators(
         item,
         animators,
         frame,
+        clock_offset,
         fps,
         eval_expr,
         primary_font,
@@ -1377,6 +1386,7 @@ pub(crate) fn repeater_copies(
 
 pub(crate) struct Compiler<'a> {
     pub(crate) frame: f64,
+    pub(crate) clock_offset: f64,
     pub(crate) fps: f64,
     pub(crate) eval_expr: ExprEval<'a>,
     pub(crate) bases: Vec<Vec<ShapePath>>,
@@ -1465,6 +1475,7 @@ impl<'a> Compiler<'a> {
                         item,
                         &anims,
                         self.frame,
+                        self.clock_offset,
                         self.fps,
                         self.eval_expr,
                         primary_font,
@@ -1635,7 +1646,7 @@ impl<'a> Compiler<'a> {
                 "wiggleTransform" => {
                     let wp = WiggleParams {
                         time: if self.fps > 0.0 {
-                            self.frame / self.fps
+                            (self.frame + self.clock_offset) / self.fps
                         } else {
                             0.0
                         },
@@ -1761,7 +1772,7 @@ impl<'a> Compiler<'a> {
                                 .eq_ignore_ascii_case("smooth");
                             let wp = WiggleParams {
                                 time: if self.fps > 0.0 {
-                                    self.frame / self.fps
+                                    (self.frame + self.clock_offset) / self.fps
                                 } else {
                                     0.0
                                 },
@@ -2351,6 +2362,7 @@ pub(crate) fn rasterize_shape_plus_internal(
     height: u32,
     seq_res: [u32; 2],
     frame: f64,
+    clock_offset: f64,
     fps: f64,
     eval_expr: Option<ExprEvalFn<'_>>,
     primary_font: Option<&[u8]>,
@@ -2376,6 +2388,11 @@ pub(crate) fn rasterize_shape_plus_internal(
 
     let mut compiler = Compiler {
         frame: if frame.is_finite() { frame } else { 0.0 },
+        clock_offset: if clock_offset.is_finite() {
+            clock_offset
+        } else {
+            0.0
+        },
         fps: if fps.is_finite() && fps > 0.0 {
             fps
         } else {
@@ -2394,6 +2411,38 @@ pub(crate) fn rasterize_shape_plus_internal(
     let mut fb = vec![[0.0_f32; 4]; w * h];
     execute_render_commands(&render_cmds, display, w, h, &mut fb);
     fb_to_premul_rgba8(&fb)
+}
+
+/// Compiles and rasterizes a full Shape+ JSON payload into a premultiplied RGBA8 buffer
+/// of length `width * height * 4`, with explicit sequence resolution, frame rate, clip clock
+/// offset (`cut[0]`, so wiggle modifiers continue across splits/trims), and optional
+/// TrueType/OpenType primary and fallback font bytes for real glyph outlines.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn rasterize_shape_plus_with_clock(
+    payload: &Value,
+    width: u32,
+    height: u32,
+    seq_res: [u32; 2],
+    frame: f64,
+    clock_offset: f64,
+    fps: f64,
+    eval_expr: Option<ExprEvalFn<'_>>,
+    primary_font: Option<&[u8]>,
+    fallback_font: Option<&[u8]>,
+) -> Vec<u8> {
+    rasterize_shape_plus_internal(
+        payload,
+        width,
+        height,
+        seq_res,
+        frame,
+        clock_offset,
+        fps,
+        eval_expr,
+        primary_font,
+        fallback_font,
+    )
 }
 
 /// Compiles and rasterizes a full Shape+ JSON payload into a premultiplied RGBA8 buffer
@@ -2418,6 +2467,7 @@ pub fn rasterize_shape_plus_ex(
         height,
         seq_res,
         frame,
+        0.0,
         fps,
         eval_expr,
         primary_font,
@@ -2446,6 +2496,6 @@ pub fn rasterize_shape_plus(
         );
     }
     rasterize_shape_plus_internal(
-        payload, width, height, seq_res, frame, fps, eval_expr, None, None,
+        payload, width, height, seq_res, frame, 0.0, fps, eval_expr, None, None,
     )
 }

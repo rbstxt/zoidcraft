@@ -2,7 +2,7 @@ use super::media_tab::layout_single_line_ellipsized;
 use super::objects_2d::{read_clip_track_matte_mode, show_clip_track_matte_rows};
 use super::property_rows::{
     eval_prop_u32, find_clip_cached, lookup_session_prop_ref, normalized_kf_frame,
-    open_expression_window, show_session_number_prop,
+    open_expression_window, show_session_number_prop, show_session_option_prop,
 };
 use super::shared_widgets::humanize_prop_label;
 use super::state::{
@@ -533,7 +533,7 @@ pub(super) fn show_sequence_tab(
                         "motionBlur.samples",
                         samples_lbl,
                         16.0,
-                        ScrubConfig::new(1.0, 64.0, 1.0, 0),
+                        ScrubConfig::new(1.0, 128.0, 1.0, 0),
                         frame,
                         0.0,
                         viewport_rect,
@@ -556,6 +556,38 @@ pub(super) fn show_sequence_tab(
                         theme,
                         actions,
                     );
+                    if session.plugins.is_enabled("camera-plus") {
+                        show_session_option_prop(
+                            ui,
+                            session,
+                            "sequence",
+                            "motionBlur.trackFrame",
+                            "Track Frame",
+                            &["auto", "previous", "next"],
+                            0,
+                            frame,
+                            0.0,
+                            viewport_rect,
+                            state,
+                            theme,
+                            actions,
+                        );
+                        show_session_number_prop(
+                            ui,
+                            session,
+                            "sequence",
+                            "motionBlur.sensitivity",
+                            "Motion Sensitivity",
+                            100.0,
+                            ScrubConfig::new(0.0, 200.0, 1.0, 0),
+                            frame,
+                            0.0,
+                            viewport_rect,
+                            state,
+                            theme,
+                            actions,
+                        );
+                    }
                     state.prop_columns.label_ratio = prev_seq_ratio;
 
                     // Selected visual clip Track Matte controls (video / image / shape / text / scene)

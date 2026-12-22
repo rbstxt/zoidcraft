@@ -2637,6 +2637,7 @@ impl SessionDocument {
                     time_animated,
                     media_length,
                     source_clip_id: None,
+                    cut: vc.cut(),
                     properties,
                     objects_3d,
                     effects,
@@ -2691,6 +2692,7 @@ impl SessionDocument {
                     time_animated,
                     media_length,
                     source_clip_id: None,
+                    cut: ac.cut(),
                     properties,
                     objects_3d: Vec::new(),
                     effects: Vec::new(),
@@ -2760,6 +2762,14 @@ impl SessionDocument {
         sequence_properties.insert(
             "motionBlur.shutter".to_string(),
             property_track_to_session(&seq.motion_blur.shutter),
+        );
+        sequence_properties.insert(
+            "motionBlur.trackFrame".to_string(),
+            property_track_to_session(&seq.motion_blur.track_frame),
+        );
+        sequence_properties.insert(
+            "motionBlur.sensitivity".to_string(),
+            property_track_to_session(&seq.motion_blur.sensitivity),
         );
         let mut sequence_control_order = Vec::with_capacity(seq.controls.len());
         for ctl in &seq.controls {

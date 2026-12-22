@@ -18,9 +18,7 @@ use freeze_expr::{
     FreezeExprState, FreezeTimeExprContext, offset_property_track_expressions_time_origin,
     reverse_session_keyframes,
 };
-pub(crate) use helpers::{
-    clone_layer_masks_shifted, scale_property_track_keyframes, shift_property_track_keyframes,
-};
+pub(crate) use helpers::shift_property_track_keyframes;
 use helpers::{
     collect_sequence_asset_refs, find_video_clip_layer_id_checked, find_video_clip_mut_checked,
     proportional_char_advance_ratio, refresh_sequence_controls_in_document,
@@ -346,15 +344,22 @@ impl Session {
                 "length_frames must be >= 1".to_owned(),
             ));
         }
+        self.sync_document_to_project();
+        let shared_res = self.project.sequence.resolution;
+        let shared_fps = self.project.sequence.fps.max(1);
+        let shared_exact_fps = self.project.sequence.exact_fps;
+        let shared_mb = self.project.sequence.motion_blur.clone();
         let comp_id = parse_uuid_or_new(&self.alloc_uuid_id());
         let v1_id = parse_uuid_or_new(&self.alloc_uuid_id());
         let a1_id = parse_uuid_or_new(&self.alloc_uuid_id());
         let comp = zc_project::Sequence {
             id: comp_id,
             name: trimmed.to_owned(),
-            resolution,
-            fps,
+            resolution: shared_res,
+            fps: shared_fps,
+            exact_fps: shared_exact_fps,
             length_frames: f64::from(length_frames),
+            motion_blur: shared_mb,
             video_tracks: vec![zc_project::VideoTrack {
                 id: v1_id,
                 name: "V1".to_owned(),
@@ -383,8 +388,8 @@ impl Session {
         Ok(json!({
             "comp_id": comp_id.to_string(),
             "name": trimmed,
-            "resolution": resolution,
-            "fps": fps,
+            "resolution": shared_res,
+            "fps": shared_fps,
             "length_frames": length_frames,
         }))
     }
@@ -417,6 +422,7 @@ impl Session {
         &mut self,
         comp_id: Uuid,
     ) -> Result<Value, SessionError> {
+        self.sync_document_to_project();
         let mut cloned = self
             .project
             .compositions
@@ -490,7 +496,7 @@ impl Session {
         // Flush current document edits into active sequence before extracting clips.
         self.sync_document_to_project();
 
-        let (resolution, fps, parent_exact_fps, bg_color, mut child_controls) = {
+        let (resolution, fps, parent_exact_fps, bg_color, motion_blur, mut child_controls) = {
             let seq = self.active_sequence();
             // Validate every requested clip exists and its track is unlocked.
             let mut found = BTreeSet::new();
@@ -524,6 +530,7 @@ impl Session {
                 seq.fps.max(1),
                 seq.exact_fps,
                 seq.background_color,
+                seq.motion_blur.clone(),
                 seq.controls.clone(),
             )
         };
@@ -795,6 +802,7 @@ impl Session {
             exact_fps: parent_exact_fps,
             length_frames: span,
             background_color: bg_color,
+            motion_blur,
             controls: child_controls,
             video_tracks: new_vtracks,
             audio_tracks: new_atracks,

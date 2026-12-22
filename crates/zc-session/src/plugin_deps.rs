@@ -467,6 +467,8 @@ fn collect_plugin_deps_from_sequence(seq: &zc_project::Sequence, deps: &mut BTre
     if !seq.controls.is_empty()
         || track_has_expression(&seq.motion_blur.samples)
         || track_has_expression(&seq.motion_blur.shutter)
+        || track_has_expression(&seq.motion_blur.track_frame)
+        || track_has_expression(&seq.motion_blur.sensitivity)
         || seq.controls.iter().any(|c| track_has_expression(&c.track))
     {
         deps.insert("expressions-plus".to_string());

@@ -48,10 +48,7 @@ impl ProjectRenderEngine {
             }
             MaterialSpec::Video(m) => {
                 let opacity = eval_f32(&m.opacity, env).clamp(0.0, 1.0);
-                let video_time = ((env.frame - f64::from(m.start_offset)
-                    + f64::from(m.media_offset))
-                    / env.fps.max(1.0))
-                .max(0.0);
+                let video_time = eval_video_material_time(m, env);
                 let gif_enabled = env.plugins.is_enabled("gif-support");
                 let video_hint = self.current_render_dims.or_else(|| {
                     (env.sequence_resolution[0] > 0 && env.sequence_resolution[1] > 0)
@@ -1630,4 +1627,42 @@ pub(super) fn apply_pbr_plus_surface_props(
         &["reflectionEnvRotation", "envRotation", "env_rotation"],
         params.env_rotation,
     );
+}
+
+/// Computes media playback time in seconds for a 3D `VideoMaterial` on the owning clip.
+/// Honors the owning clip's `time_curve` (continuing linearly across cut boundaries) and
+/// counts `start_offset` from the clip's original start before any split or start-trim.
+pub(super) fn eval_video_material_time(m: &zc_project::VideoMaterial, env: &EvalEnv<'_>) -> f64 {
+    let fps = env.fps.max(1.0);
+    let wait_frames = f64::from(m.start_offset);
+    let after_wait_local = (env.frame - wait_frames).max(-env.cut[0]);
+    let base_time = env
+        .active_clip_id
+        .and_then(|cid| {
+            env.sequence
+                .video_tracks
+                .iter()
+                .flat_map(|t| t.clips.iter())
+                .find(|c| c.id == cid)
+        })
+        .map(|clip| {
+            let cut = clip.cut();
+            let raw_t = eval_clip_time_curve_raw(&clip.time_curve, after_wait_local, fps, cut);
+            if clip.time_curve.expression.is_some() {
+                let time_env = EvalEnv {
+                    frame: after_wait_local,
+                    abs_frame: env.abs_frame + (after_wait_local - env.frame),
+                    time: raw_t,
+                    fps,
+                    active_property_id: Some(format!("prop:clip:{}:time", clip.id)),
+                    cut,
+                    ..env.clone()
+                };
+                eval_clip_time_with_env(&clip.time_curve, &time_env)
+            } else {
+                raw_t
+            }
+        })
+        .unwrap_or_else(|| (env.clock_frame() - wait_frames).max(0.0) / fps);
+    (base_time + f64::from(m.media_offset) / fps).max(0.0)
 }

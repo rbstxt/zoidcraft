@@ -713,7 +713,7 @@ pub(super) fn collect_optical_flare(
     };
 
     let flicker_mul = if flicker_amount > 1e-4 {
-        let phase = env.time as f32 * flicker_speed * TAU + evolution;
+        let phase = env.clock_time() as f32 * flicker_speed * TAU + evolution;
         let wave = 0.5 + 0.5 * (phase.sin() * 0.65 + (phase * 2.31 + 1.1).sin() * 0.35);
         (1.0 - flicker_amount) + flicker_amount * wave
     } else {

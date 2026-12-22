@@ -262,6 +262,10 @@ pub struct SessionClip {
     pub media_length: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_clip_id: Option<String>,
+    /// `[head, tail]` frames cut from the start and end by splits and trims; see
+    /// [`zc_project::CLIP_CUT_KEY`].
+    #[serde(default)]
+    pub cut: [f64; 2],
     pub properties: BTreeMap<String, SessionProperty>,
     pub objects_3d: Vec<SessionObject3D>,
     pub effects: Vec<SessionEffect>,
@@ -295,6 +299,44 @@ impl SessionClip {
                 ],
             },
         );
+    }
+
+    /// Media seconds per timeline frame for a clip with a linear `time`.
+    pub(crate) fn time_rate(&self) -> f64 {
+        if self.length > 0.0 {
+            (self.time_end - self.time_start) / self.length
+        } else {
+            0.0
+        }
+    }
+
+    /// Removes `frames` from the start (negative extends it) so that every kept frame shows
+    /// what it showed before: keyframes and media time stay at their sequence positions.
+    pub(crate) fn cut_head(&mut self, frames: f64) {
+        if !self.time_animated {
+            self.time_start = (self.time_start + frames * self.time_rate()).max(0.0);
+        }
+        self.start += frames;
+        self.length -= frames;
+        let next_head = self.cut[0] + frames;
+        self.cut[0] = if next_head.abs() < 1e-9 {
+            0.0
+        } else {
+            next_head
+        };
+        self.shift_all_keyframes(-frames);
+        self.sync_time_property();
+    }
+
+    /// Removes `frames` from the end (negative extends it), keeping the rest unchanged.
+    pub(crate) fn cut_tail(&mut self, frames: f64) {
+        if !self.time_animated {
+            self.time_end = (self.time_end - frames * self.time_rate()).max(0.0);
+        }
+        self.length -= frames;
+        let next_tail = (self.cut[1] + frames).max(0.0);
+        self.cut[1] = if next_tail < 1e-9 { 0.0 } else { next_tail };
+        self.sync_time_property();
     }
 
     pub(crate) fn shift_all_keyframes(&mut self, offset: f64) {
@@ -973,6 +1015,8 @@ fn estimate_sequence_bytes(seq: &zc_project::Sequence) -> usize {
         .saturating_add(seq.name.len())
         .saturating_add(estimate_prop_track_bytes(&seq.motion_blur.samples))
         .saturating_add(estimate_prop_track_bytes(&seq.motion_blur.shutter))
+        .saturating_add(estimate_prop_track_bytes(&seq.motion_blur.track_frame))
+        .saturating_add(estimate_prop_track_bytes(&seq.motion_blur.sensitivity))
         .saturating_add(estimate_preserved_bytes(&seq.preserved));
     for m in &seq.markers {
         total = total

@@ -43,6 +43,12 @@ fn test_eval_env<'a>(
         active_effect_id: None,
         active_property_id: None,
         expr_stack,
+        cut: project
+            .sequence
+            .video_tracks
+            .first()
+            .and_then(|t| t.clips.first())
+            .map_or([0.0; 2], VideoClip::cut),
     }
 }
 

@@ -18,35 +18,6 @@ pub(crate) fn shift_property_track_keyframes(track: &mut zc_project::PropertyTra
     }
 }
 
-/// Scales all keyframes and Bezier X handles inside a `PropertyTrack` by `scale`.
-pub(crate) fn scale_property_track_keyframes(track: &mut zc_project::PropertyTrack, scale: f64) {
-    if (scale - 1.0).abs() < 1e-12 {
-        return;
-    }
-    for kf in &mut track.keyframes {
-        kf.frame *= scale;
-        kf.control_points[0][0] *= scale;
-        kf.control_points[1][0] *= scale;
-    }
-    for ch in &mut track.channels {
-        scale_property_track_keyframes(ch, scale);
-    }
-}
-
-/// Clones a `LayerMask` list, optionally shifting all `path` keyframes by `delta`.
-pub(crate) fn clone_layer_masks_shifted(
-    masks: &[zc_project::LayerMask],
-    delta: f64,
-) -> Vec<zc_project::LayerMask> {
-    let mut cloned = masks.to_vec();
-    if delta.abs() >= 1e-12 {
-        for mask in &mut cloned {
-            shift_property_track_keyframes(&mut mask.path, delta);
-        }
-    }
-    cloned
-}
-
 fn layer_references_composition(layer: &zc_project::Layer, comp_id: Uuid) -> bool {
     match &layer.kind {
         zc_project::LayerKind::PrecompRef { composition_id } => *composition_id == comp_id,

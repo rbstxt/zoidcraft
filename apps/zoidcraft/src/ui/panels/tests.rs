@@ -1525,7 +1525,7 @@ fn text_plus_2d_canonical_keys_evaluate_in_renderer_with_legacy_fallback() {
     tp2d_write_vec2(slot1, "charPosition", [0.0, 50.0]);
 
     let evaluated =
-        zc_render::text_plus_2d::evaluate_text_plus_2d_chars(&root, 3, 10.0, 30.0, None);
+        zc_render::text_plus_2d::evaluate_text_plus_2d_chars(&root, 3, 10.0, 0.0, 30.0, None);
     assert_eq!(evaluated.len(), 3);
     assert!(
         !evaluated[0].is_neutral(),
@@ -1551,7 +1551,7 @@ fn text_plus_2d_canonical_keys_evaluate_in_renderer_with_legacy_fallback() {
     tp2d_write_f64(s0, "shakePeriod", 24.0);
     tp2d_write_f64(s0, "shakePhase", 6.0);
     let shake_out =
-        zc_render::text_plus_2d::evaluate_text_plus_2d_chars(&shake_root, 3, 0.0, 30.0, None);
+        zc_render::text_plus_2d::evaluate_text_plus_2d_chars(&shake_root, 3, 0.0, 0.0, 30.0, None);
     assert!((shake_out[0].rotation_rad - 0.5).abs() < 1e-4);
     assert!(shake_out[1].is_neutral());
     assert!((shake_out[2].rotation_rad - 0.5).abs() < 1e-4);

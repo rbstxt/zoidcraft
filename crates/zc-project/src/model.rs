@@ -777,11 +777,17 @@ pub struct MotionBlurSettings {
     #[serde(default = "default_motion_blur_shutter")]
     pub shutter: PropertyTrack,
     /// Camera+ motion blur frame tracking mode (`0=auto, 1=previous, 2=next`).
-    #[serde(default)]
-    pub track_frame: u32,
+    #[serde(
+        default = "default_motion_blur_track_frame",
+        deserialize_with = "deserialize_motion_blur_track_frame"
+    )]
+    pub track_frame: PropertyTrack,
     /// Camera+ motion blur sensitivity (`0..200`, default `100`).
-    #[serde(default = "default_motion_blur_sensitivity")]
-    pub sensitivity: f64,
+    #[serde(
+        default = "default_motion_blur_sensitivity",
+        deserialize_with = "deserialize_motion_blur_sensitivity"
+    )]
+    pub sensitivity: PropertyTrack,
 }
 
 impl Default for MotionBlurSettings {
@@ -790,7 +796,7 @@ impl Default for MotionBlurSettings {
             enabled: false,
             samples: default_motion_blur_samples(),
             shutter: default_motion_blur_shutter(),
-            track_frame: 0,
+            track_frame: default_motion_blur_track_frame(),
             sensitivity: default_motion_blur_sensitivity(),
         }
     }
@@ -1086,6 +1092,61 @@ pub struct VideoClip {
     pub layer: Layer,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preserved: BTreeMap<String, serde_json::Value>,
+}
+
+/// `preserved` key of a clip holding `[head, tail]`: the frames cut from its start and end by
+/// splits and trims. `head` offsets the clip's clocks (expression `frame`, wiggle, shake,
+/// temporal effects, particles, video materials) so they keep counting from the old start;
+/// a negative `head` means the start was extended.
+pub const CLIP_CUT_KEY: &str = "zoidcraftCut";
+
+/// Reads [`CLIP_CUT_KEY`] from a clip's `preserved` map (`[0, 0]` when never cut).
+#[must_use]
+pub fn clip_cut(preserved: &BTreeMap<String, serde_json::Value>) -> [f64; 2] {
+    let at = |i: usize| {
+        preserved
+            .get(CLIP_CUT_KEY)
+            .and_then(|v| v.get(i))
+            .and_then(serde_json::Value::as_f64)
+            .filter(|f| f.is_finite())
+            .unwrap_or(0.0)
+    };
+    [at(0), at(1)]
+}
+
+/// Stores or clears [`CLIP_CUT_KEY`] in a clip's `preserved` map.
+pub fn set_clip_cut(preserved: &mut BTreeMap<String, serde_json::Value>, cut: [f64; 2]) {
+    let head = if cut[0].is_finite() && cut[0].abs() >= 1e-9 {
+        cut[0]
+    } else {
+        0.0
+    };
+    let tail = if cut[1].is_finite() && cut[1] >= 1e-9 {
+        cut[1]
+    } else {
+        0.0
+    };
+    if head == 0.0 && tail == 0.0 {
+        preserved.remove(CLIP_CUT_KEY);
+    } else {
+        preserved.insert(CLIP_CUT_KEY.to_owned(), serde_json::json!([head, tail]));
+    }
+}
+
+impl VideoClip {
+    /// Frames cut from the start and end of this clip (see [`CLIP_CUT_KEY`]).
+    #[must_use]
+    pub fn cut(&self) -> [f64; 2] {
+        clip_cut(&self.preserved)
+    }
+}
+
+impl AudioClip {
+    /// Frames cut from the start and end of this clip (see [`CLIP_CUT_KEY`]).
+    #[must_use]
+    pub fn cut(&self) -> [f64; 2] {
+        clip_cut(&self.preserved)
+    }
 }
 
 /// Timeline clip hosting stereo audio gain/pan parameters.
@@ -2544,8 +2605,50 @@ fn default_motion_blur_shutter() -> PropertyTrack {
     PropertyTrack::number(0.5)
 }
 
-const fn default_motion_blur_sensitivity() -> f64 {
-    100.0
+fn default_motion_blur_track_frame() -> PropertyTrack {
+    PropertyTrack::option(0)
+}
+
+fn default_motion_blur_sensitivity() -> PropertyTrack {
+    PropertyTrack::number(100.0)
+}
+
+fn deserialize_motion_blur_track_frame<'de, D>(deserializer: D) -> Result<PropertyTrack, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum TrackOrScalar {
+        Track(PropertyTrack),
+        Int(u32),
+        Float(f64),
+    }
+    match TrackOrScalar::deserialize(deserializer)? {
+        TrackOrScalar::Track(track) => Ok(track),
+        TrackOrScalar::Int(v) => Ok(PropertyTrack::option(v)),
+        TrackOrScalar::Float(v) => Ok(PropertyTrack::option(if v.is_finite() {
+            v.round().max(0.0) as u32
+        } else {
+            0
+        })),
+    }
+}
+
+fn deserialize_motion_blur_sensitivity<'de, D>(deserializer: D) -> Result<PropertyTrack, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum TrackOrScalar {
+        Track(PropertyTrack),
+        Float(f64),
+    }
+    match TrackOrScalar::deserialize(deserializer)? {
+        TrackOrScalar::Track(track) => Ok(track),
+        TrackOrScalar::Float(v) => Ok(PropertyTrack::number(if v.is_finite() { v } else { 100.0 })),
+    }
 }
 
 const fn default_camera_mb_samples() -> u32 {

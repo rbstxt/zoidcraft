@@ -2325,7 +2325,7 @@ impl ProjectRenderEngine {
         );
         let opacity = eval_obj_f32(obj, &["opacity"], 1.0, env).clamp(0.0, 1.0);
         let seed = eval_obj_i32(obj, &["seed", "randomSeed"], 1, env);
-        let t = env.time as f32;
+        let t = env.clock_time() as f32;
 
         match tc_kind {
             TrapcodeExtendedKind::Particular => {

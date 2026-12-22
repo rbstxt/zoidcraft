@@ -4,11 +4,12 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::model::{
-    AudioClip, AudioClipData, AudioTrack, CameraData, CompatMode, CustomProperty, DrawOp,
-    EffectInstance, EffectKind, Layer, Layer3DProps, LayerKind, LayerMask, Marker, MaskMode,
-    MaterialSpec, Object3D, Object3DKind, PresetShapeKind, PropertyTrack, PropertyValue,
+    AudioClip, AudioClipData, AudioTrack, CLIP_CUT_KEY, CameraData, CompatMode, CustomProperty,
+    DrawOp, EffectInstance, EffectKind, Layer, Layer3DProps, LayerKind, LayerMask, Marker,
+    MaskMode, MaterialSpec, Object3D, Object3DKind, PresetShapeKind, PropertyTrack, PropertyValue,
     SceneBackdrop, Sequence, SequenceControl, SequenceControlKind, Shape2DKind, Shape2DNode,
     StaticBehavior, VideoClip, VideoTrack, cm3_blend_mode_from_index, normalize_blend_mode_token,
+    set_clip_cut,
 };
 
 use super::effects::{parse_custom_properties_from_maps, parse_effect};
@@ -196,24 +197,13 @@ pub(super) fn parse_sequence(
             seq.motion_blur.shutter = parse_property_track(shutter, PropertyValue::Number(0.5));
         }
         if let Some(tf_val) = props.get("motionBlurTrackFrame").filter(|v| !v.is_null()) {
-            let track = parse_property_track(tf_val, PropertyValue::Option(0));
-            let parsed_tf = match track.value {
-                PropertyValue::Option(v) => Some(v),
-                PropertyValue::Number(v) if v.is_finite() => Some(v.round().max(0.0) as u32),
-                PropertyValue::Bool(b) => Some(u32::from(b)),
-                _ => value_as_u32(tf_val),
-            };
-            if let Some(tf) = parsed_tf {
-                seq.motion_blur.track_frame = tf;
-                plugins.insert("camera-plus".to_owned());
-            }
+            seq.motion_blur.track_frame = parse_property_track(tf_val, PropertyValue::Option(0));
+            plugins.insert("camera-plus".to_owned());
         }
         if let Some(sens_val) = props.get("motionBlurSensitivity").filter(|v| !v.is_null()) {
-            let track = parse_property_track(sens_val, PropertyValue::Number(0.0));
-            if let Some(sens) = track.value.as_f64() {
-                seq.motion_blur.sensitivity = sens;
-                plugins.insert("camera-plus".to_owned());
-            }
+            seq.motion_blur.sensitivity =
+                parse_property_track(sens_val, PropertyValue::Number(100.0));
+            plugins.insert("camera-plus".to_owned());
         }
         if let Some(bg_val) = props
             .get("backgroundColor")
@@ -1184,7 +1174,10 @@ pub(crate) fn parse_video_clip(
     let mut preserved = BTreeMap::new();
     if let Some(p) = props {
         for (k, v) in p {
-            if !matches!(k.as_str(), "name" | "media" | "time") {
+            if !matches!(
+                k.as_str(),
+                "name" | "media" | "time" | "zoidiumClockOffset" | "zoidiumClockEnd"
+            ) {
                 preserved.insert(format!("property.{k}"), v.clone());
             }
         }
@@ -1193,12 +1186,15 @@ pub(crate) fn parse_video_clip(
         for (k, v) in o {
             if !matches!(
                 k.as_str(),
-                "start" | "length" | "link" | "properties" | "object"
+                "start" | "length" | "link" | "properties" | "object" | CLIP_CUT_KEY
             ) {
                 preserved.insert(k.clone(), v.clone());
             }
         }
     }
+    let clipped_prefix = if raw_start < 0.0 { -raw_start } else { 0.0 };
+    let cut = parse_pz_clip_cut(obj, props, raw_length, clipped_prefix);
+    set_clip_cut(&mut preserved, cut);
 
     Some(VideoClip {
         id: Uuid::new_v4(),
@@ -1211,6 +1207,73 @@ pub(crate) fn parse_video_clip(
         layer,
         preserved,
     })
+}
+
+/// Decodes Zoidium's `zoidiumClockOffset` / `zoidiumClockEnd` clip clock fields (or legacy
+/// `zoidcraftCut`) into ZoidCraft's `[head, tail]` cut representation.
+fn parse_pz_clip_cut(
+    obj: Option<&Map<String, Value>>,
+    props: Option<&Map<String, Value>>,
+    raw_length: f64,
+    clipped_prefix: f64,
+) -> [f64; 2] {
+    let prop_offset = props
+        .and_then(|p| p.get("zoidiumClockOffset"))
+        .and_then(value_as_f64);
+    let prop_end = props
+        .and_then(|p| p.get("zoidiumClockEnd"))
+        .and_then(value_as_f64);
+
+    let (base_head, base_tail) = if prop_offset.is_some() || prop_end.is_some() {
+        let head = prop_offset.unwrap_or(0.0);
+        let tail = prop_end
+            .filter(|&end| end > 0.0)
+            .map_or(0.0, |end| (end - head - raw_length.max(0.0)).max(0.0));
+        (head, tail)
+    } else if let Some(cut_arr) = obj.and_then(|o| o.get(CLIP_CUT_KEY)) {
+        let at = |i: usize| cut_arr.get(i).and_then(value_as_f64).unwrap_or(0.0);
+        (at(0), at(1).max(0.0))
+    } else {
+        // Fallback for Zoidium audio clips or older files where `zoidiumClockOffset` was saved
+        // only on child expression properties / effects / objects.
+        let nested_offset = obj
+            .and_then(find_nested_zoidium_clock_offset)
+            .unwrap_or(0.0);
+        (nested_offset, 0.0)
+    };
+
+    [base_head + clipped_prefix, base_tail]
+}
+
+fn find_nested_zoidium_clock_offset(map: &Map<String, Value>) -> Option<f64> {
+    if let Some(v) = map.get("zoidiumClockOffset").and_then(value_as_f64)
+        && v.abs() >= 1e-9
+    {
+        return Some(v);
+    }
+    for (k, child) in map {
+        if k == "zoidiumClockOffset" {
+            continue;
+        }
+        match child {
+            Value::Object(m) => {
+                if let Some(found) = find_nested_zoidium_clock_offset(m) {
+                    return Some(found);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    if let Some(m) = item.as_object()
+                        && let Some(found) = find_nested_zoidium_clock_offset(m)
+                    {
+                        return Some(found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 pub(crate) fn parse_audio_clip(
@@ -1301,7 +1364,10 @@ pub(crate) fn parse_audio_clip(
     let mut preserved = BTreeMap::new();
     if let Some(p) = props {
         for (k, v) in p {
-            if !matches!(k.as_str(), "name" | "media" | "time") {
+            if !matches!(
+                k.as_str(),
+                "name" | "media" | "time" | "zoidiumClockOffset" | "zoidiumClockEnd"
+            ) {
                 preserved.insert(format!("property.{k}"), v.clone());
             }
         }
@@ -1310,12 +1376,15 @@ pub(crate) fn parse_audio_clip(
         for (k, v) in o {
             if !matches!(
                 k.as_str(),
-                "start" | "length" | "link" | "properties" | "object"
+                "start" | "length" | "link" | "properties" | "object" | CLIP_CUT_KEY
             ) {
                 preserved.insert(k.clone(), v.clone());
             }
         }
     }
+    let clipped_prefix = if raw_start < 0.0 { -raw_start } else { 0.0 };
+    let cut = parse_pz_clip_cut(obj, props, raw_length, clipped_prefix);
+    set_clip_cut(&mut preserved, cut);
 
     Some(AudioClip {
         id: Uuid::new_v4(),

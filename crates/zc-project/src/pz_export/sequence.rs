@@ -4,9 +4,9 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::model::{
-    AudioClip, AudioTrack, DrawOp, Layer, LayerKind, LayerMask, MaskMode, Object3D, Object3DKind,
-    PresetShapeKind, PropertyTrack, Sequence, SequenceControl, SequenceControlKind, Shape2DKind,
-    Shape2DNode, VideoClip, VideoTrack,
+    AudioClip, AudioTrack, CLIP_CUT_KEY, DrawOp, Layer, LayerKind, LayerMask, MaskMode, Object3D,
+    Object3DKind, PresetShapeKind, PropertyTrack, Sequence, SequenceControl, SequenceControlKind,
+    Shape2DKind, Shape2DNode, VideoClip, VideoTrack,
 };
 
 use super::effects::serialize_effect;
@@ -106,16 +106,34 @@ pub(super) fn serialize_sequence(
         "motionBlurShutter".to_owned(),
         serialize_property_track(&seq.motion_blur.shutter, remap),
     );
-    if seq.motion_blur.track_frame != 0 {
+    let track_frame_non_default = seq.motion_blur.track_frame.animated
+        || seq.motion_blur.track_frame.expression.is_some()
+        || seq.motion_blur.track_frame.keyframes.len() > 1
+        || seq
+            .motion_blur
+            .track_frame
+            .value
+            .as_f64()
+            .is_some_and(|v| v.round() as i64 != 0);
+    if track_frame_non_default {
         props.insert(
             "motionBlurTrackFrame".to_owned(),
-            serialize_property_track(&PropertyTrack::option(seq.motion_blur.track_frame), remap),
+            serialize_property_track(&seq.motion_blur.track_frame, remap),
         );
     }
-    if (seq.motion_blur.sensitivity - 100.0).abs() > 1e-9 {
+    let sensitivity_non_default = seq.motion_blur.sensitivity.animated
+        || seq.motion_blur.sensitivity.expression.is_some()
+        || seq.motion_blur.sensitivity.keyframes.len() > 1
+        || seq
+            .motion_blur
+            .sensitivity
+            .value
+            .as_f64()
+            .is_some_and(|v| (v - 100.0).abs() > 1e-9);
+    if sensitivity_non_default {
         props.insert(
             "motionBlurSensitivity".to_owned(),
-            serialize_property_track(&PropertyTrack::number(seq.motion_blur.sensitivity), remap),
+            serialize_property_track(&seq.motion_blur.sensitivity, remap),
         );
     }
 
@@ -518,7 +536,7 @@ pub(crate) fn serialize_video_clip(
 ) -> Value {
     let mut obj = Map::new();
     for (k, v) in &clip.preserved {
-        if k.starts_with("property.") {
+        if k.starts_with("property.") || k == CLIP_CUT_KEY {
             continue;
         }
         let mut cloned = v.clone();
@@ -535,6 +553,9 @@ pub(crate) fn serialize_video_clip(
     let mut props = Map::new();
     for (k, v) in &clip.preserved {
         if let Some(pk) = k.strip_prefix("property.") {
+            if matches!(pk, "zoidiumClockOffset" | "zoidiumClockEnd") {
+                continue;
+            }
             let mut cloned = v.clone();
             remap_json_value(&mut cloned, remap);
             props.insert(pk.to_owned(), cloned);
@@ -544,16 +565,26 @@ pub(crate) fn serialize_video_clip(
     if let Some(media) = &clip.media {
         props.insert("media".to_owned(), Value::String(remap_str(media, remap)));
     }
-    props.insert(
-        "time".to_owned(),
-        serialize_property_track(&clip.time_curve, remap),
-    );
+    let mut time_val = serialize_property_track(&clip.time_curve, remap);
+    let [head, tail] = clip.cut();
+    let head_opt = (head.is_finite() && head.abs() >= 1e-9).then(|| finite_f64(head));
+    if let Some(head_f) = head_opt {
+        props.insert("zoidiumClockOffset".to_owned(), json!(head_f));
+    }
+    sync_pz_clock_offset(&mut time_val, head_opt);
+    if tail.is_finite() && tail >= 1e-9 {
+        let clock_end = head + clip.length + tail;
+        if clock_end.is_finite() && clock_end > 0.0 {
+            props.insert("zoidiumClockEnd".to_owned(), json!(finite_f64(clock_end)));
+        }
+    }
+    props.insert("time".to_owned(), time_val);
+
+    let mut layer_val = serialize_layer(&clip.layer, seq, comp_str_ids, remap);
+    sync_pz_clock_offset(&mut layer_val, head_opt);
 
     obj.insert("properties".to_owned(), Value::Object(props));
-    obj.insert(
-        "object".to_owned(),
-        serialize_layer(&clip.layer, seq, comp_str_ids, remap),
-    );
+    obj.insert("object".to_owned(), layer_val);
 
     Value::Object(obj)
 }
@@ -561,7 +592,7 @@ pub(crate) fn serialize_video_clip(
 pub(crate) fn serialize_audio_clip(clip: &AudioClip, remap: &BTreeMap<String, String>) -> Value {
     let mut obj = Map::new();
     for (k, v) in &clip.preserved {
-        if k.starts_with("property.") {
+        if k.starts_with("property.") || k == CLIP_CUT_KEY {
             continue;
         }
         let mut cloned = v.clone();
@@ -578,6 +609,9 @@ pub(crate) fn serialize_audio_clip(clip: &AudioClip, remap: &BTreeMap<String, St
     let mut props = Map::new();
     for (k, v) in &clip.preserved {
         if let Some(pk) = k.strip_prefix("property.") {
+            if matches!(pk, "zoidiumClockOffset" | "zoidiumClockEnd") {
+                continue;
+            }
             let mut cloned = v.clone();
             remap_json_value(&mut cloned, remap);
             props.insert(pk.to_owned(), cloned);
@@ -587,10 +621,20 @@ pub(crate) fn serialize_audio_clip(clip: &AudioClip, remap: &BTreeMap<String, St
     if let Some(media) = &clip.media {
         props.insert("media".to_owned(), Value::String(remap_str(media, remap)));
     }
-    props.insert(
-        "time".to_owned(),
-        serialize_property_track(&clip.time_curve, remap),
-    );
+    let mut time_val = serialize_property_track(&clip.time_curve, remap);
+    let [head, tail] = clip.cut();
+    let head_opt = (head.is_finite() && head.abs() >= 1e-9).then(|| finite_f64(head));
+    if let Some(head_f) = head_opt {
+        props.insert("zoidiumClockOffset".to_owned(), json!(head_f));
+    }
+    sync_pz_clock_offset(&mut time_val, head_opt);
+    if tail.is_finite() && tail >= 1e-9 {
+        let clock_end = head + clip.length + tail;
+        if clock_end.is_finite() && clock_end > 0.0 {
+            props.insert("zoidiumClockEnd".to_owned(), json!(finite_f64(clock_end)));
+        }
+    }
+    props.insert("time".to_owned(), time_val);
     obj.insert("properties".to_owned(), Value::Object(props));
 
     let mut audio_obj = Map::new();
@@ -614,9 +658,42 @@ pub(crate) fn serialize_audio_clip(clip: &AudioClip, remap: &BTreeMap<String, St
         serialize_property_track(&clip.audio.pan, remap),
     );
     audio_obj.insert("properties".to_owned(), Value::Object(audio_props));
-    obj.insert("object".to_owned(), Value::Object(audio_obj));
+    let mut audio_val = Value::Object(audio_obj);
+    sync_pz_clock_offset(&mut audio_val, head_opt);
+    obj.insert("object".to_owned(), audio_val);
 
     Value::Object(obj)
+}
+
+/// Stamps or clears Zoidium's `zoidiumClockOffset` on expression-bearing properties and typed
+/// object/effect/material property lists inside a clip's `.pz` JSON (matching `core/clip-keyframe-shift.js`).
+fn sync_pz_clock_offset(val: &mut Value, head: Option<f64>) {
+    match val {
+        Value::Array(items) => {
+            for item in items {
+                sync_pz_clock_offset(item, head);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(head) = head {
+                if map.get("expression").is_some_and(|e| !e.is_null()) {
+                    map.insert("zoidiumClockOffset".to_owned(), json!(head));
+                }
+                let has_type_or_kind = map.contains_key("type") || map.contains_key("kind");
+                if has_type_or_kind
+                    && let Some(props) = map.get_mut("properties").and_then(Value::as_object_mut)
+                {
+                    props.insert("zoidiumClockOffset".to_owned(), json!(head));
+                }
+            } else {
+                map.remove("zoidiumClockOffset");
+            }
+            for child in map.values_mut() {
+                sync_pz_clock_offset(child, head);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn serialize_layer(

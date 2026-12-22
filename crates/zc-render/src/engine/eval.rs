@@ -227,16 +227,19 @@ impl<'a> EngineExprContext<'a> {
             }
             let local_frame = self.env.abs_frame - clip.start;
             let fps = self.env.fps.max(1.0);
+            let cut = clip.cut();
+            let scene_time = eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps, cut);
             let scene_env = EvalEnv {
                 frame: local_frame,
                 abs_frame: self.env.abs_frame,
-                time: local_frame / fps,
+                time: scene_time,
                 fps,
                 active_clip_id: Some(clip.id),
                 active_layer_id: Some(layer.id),
                 active_object_id: None,
                 active_effect_id: None,
                 active_property_id: None,
+                cut,
                 ..self.env.clone()
             };
             let graph = evaluate_scene_graph_3d(objects, Mat4::IDENTITY, &scene_env);
@@ -283,16 +286,19 @@ impl<'a> EngineExprContext<'a> {
         }
         let local_frame = self.env.abs_frame - clip.start;
         let fps = self.env.fps.max(1.0);
+        let cut = clip.cut();
+        let scene_time = eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps, cut);
         let scene_env = EvalEnv {
             frame: local_frame,
             abs_frame: self.env.abs_frame,
-            time: local_frame / fps,
+            time: scene_time,
             fps,
             active_clip_id: Some(clip.id),
             active_layer_id: Some(layer.id),
             active_object_id: None,
             active_effect_id: None,
             active_property_id: None,
+            cut,
             ..self.env.clone()
         };
         let graph = evaluate_scene_graph_3d(objects, Mat4::IDENTITY, &scene_env);
@@ -481,12 +487,25 @@ pub(super) fn sorted_unique_key_frames(track: &PropertyTrack) -> Vec<f64> {
 }
 
 impl ExprContext for EngineExprContext<'_> {
+    // Expressions count frames and key times from where the clip started before any split or
+    // trim, so `wiggle()`, `random()` and formulas on `frame` do not jump at a cut.
     fn frame(&self) -> f64 {
-        self.env.frame
+        self.env.clock_frame()
     }
 
     fn time(&self) -> f64 {
         self.env.time
+    }
+
+    fn property_local_frame(&self, id: &HandleId) -> Option<f64> {
+        if id == &self.self_prop_id {
+            return Some(self.env.clock_frame());
+        }
+        let (_, clip_opt, _, _, _) = self.resolve_property_track(id)?;
+        Some(match clip_opt {
+            Some(c) => (self.env.abs_frame - c.start) + c.cut()[0],
+            None => self.env.abs_frame,
+        })
     }
 
     fn fps(&self) -> f64 {
@@ -661,10 +680,9 @@ impl ExprContext for EngineExprContext<'_> {
             let fps = self.env.fps.max(1.0);
             let target_local_frame =
                 clip_opt.map_or(self.env.abs_frame, |c| self.env.abs_frame - c.start);
+            let cut = clip_opt.map_or([0.0; 2], VideoClip::cut);
             let target_time = if let Some(c) = clip_opt {
-                eval_track_keyframes_only(&c.time_curve, target_local_frame)
-                    .as_f64()
-                    .unwrap_or(target_local_frame / fps)
+                eval_clip_time_curve_raw(&c.time_curve, target_local_frame, fps, cut)
             } else {
                 target_local_frame / fps
             };
@@ -678,6 +696,7 @@ impl ExprContext for EngineExprContext<'_> {
                 active_object_id: obj_id,
                 active_effect_id: fx_id,
                 active_property_id: Some(key.clone()),
+                cut,
                 ..self.env.clone()
             };
             let val = eval_property_track_checked(track, &target_env)?;
@@ -694,11 +713,12 @@ impl ExprContext for EngineExprContext<'_> {
         let sample_frame = seconds * self.env.fps;
         if id == &self.self_prop_id {
             // P7 P0-7: Sample grouped multi-channel tracks cleanly without running expressions.
-            let raw = eval_track_base_only(self.track, sample_frame);
+            let raw = eval_track_base_only(self.track, sample_frame - self.env.cut[0]);
             return Ok(property_value_to_expr(&raw));
         }
-        if let Some((track, _, _, _, _)) = self.resolve_property_track(id) {
-            let raw = eval_track_base_only(track, sample_frame);
+        if let Some((track, clip, _, _, _)) = self.resolve_property_track(id) {
+            let head = clip.map_or(0.0, |c| c.cut()[0]);
+            let raw = eval_track_base_only(track, sample_frame - head);
             return Ok(property_value_to_expr(&raw));
         }
         self.property_value(id)
@@ -708,7 +728,7 @@ impl ExprContext for EngineExprContext<'_> {
         // P7 P0-7: Zoidium differentiates around `frame / fps` with `dt = 0.01` (`inv_2dt = 50`).
         let dt = 0.01;
         let center_t = if id == &self.self_prop_id && self.env.fps > 0.0 {
-            self.env.frame / self.env.fps
+            self.frame() / self.env.fps
         } else {
             at_time
         };
@@ -747,15 +767,16 @@ impl ExprContext for EngineExprContext<'_> {
         index_1based: usize,
     ) -> Result<KeyframeRecord, ExprError> {
         if index_1based >= 1
-            && let Some((track, _, _, _, _)) = self.resolve_property_track(id)
+            && let Some((track, clip, _, _, _)) = self.resolve_property_track(id)
         {
+            let head = clip.map_or(0.0, |c| c.cut()[0]);
             let frames = sorted_unique_key_frames(track);
             if let Some(&kf_frame) = frames.get(index_1based - 1) {
                 let val = eval_track_base_only(track, kf_frame);
                 return Ok(KeyframeRecord {
                     index: index_1based,
                     time: if self.env.fps > 0.0 {
-                        kf_frame / self.env.fps
+                        (kf_frame + head) / self.env.fps
                     } else {
                         0.0
                     },
@@ -1120,6 +1141,7 @@ impl ExprContext for EngineExprContext<'_> {
                 active_effect_id: None,
                 active_property_id: Some(cycle_key.clone()),
                 expr_stack: self.env.expr_stack,
+                cut: [0.0; 2],
             };
             let evaluated = eval_sequence_control_value(ctrl, &ctrl_env);
             self.env.expr_stack.borrow_mut().remove(&cycle_key);
@@ -1207,14 +1229,18 @@ impl ExprContext for EngineExprContext<'_> {
         let py = (1.0 - ndc.y) * res_h * 0.5;
 
         // Apply scene layer's 2D transform in sequence pixels (matching `world.js:154-155`).
+        let layer_local = self.env.abs_frame - clip.start;
+        let layer_cut = clip.cut();
         let layer_env = EvalEnv {
-            frame: self.env.abs_frame - clip.start,
+            frame: layer_local,
             abs_frame: self.env.abs_frame,
+            time: eval_clip_time_curve_raw(&clip.time_curve, layer_local, self.env.fps, layer_cut),
             active_clip_id: Some(clip.id),
             active_layer_id: Some(layer.id),
             active_object_id: None,
             active_effect_id: None,
             active_property_id: None,
+            cut: layer_cut,
             ..self.env.clone()
         };
         let lpos = eval_vec2(&layer.position, &layer_env);
@@ -1248,14 +1274,18 @@ impl ExprContext for EngineExprContext<'_> {
         let res_w = self.env.sequence_resolution[0].max(1) as f32;
         let res_h = self.env.sequence_resolution[1].max(1) as f32;
 
+        let layer_local = self.env.abs_frame - clip.start;
+        let layer_cut = clip.cut();
         let layer_env = EvalEnv {
-            frame: self.env.abs_frame - clip.start,
+            frame: layer_local,
             abs_frame: self.env.abs_frame,
+            time: eval_clip_time_curve_raw(&clip.time_curve, layer_local, self.env.fps, layer_cut),
             active_clip_id: Some(clip.id),
             active_layer_id: Some(layer.id),
             active_object_id: None,
             active_effect_id: None,
             active_property_id: None,
+            cut: layer_cut,
             ..self.env.clone()
         };
         let lpos = eval_vec2(&layer.position, &layer_env);
@@ -1358,6 +1388,7 @@ pub(super) fn evaluate_sequence_controls_into(
             active_effect_id: None,
             active_property_id: Some(cycle_key.clone()),
             expr_stack,
+            cut: [0.0; 2],
         };
         if let Ok(evaluated) = eval_sequence_control_value(ctrl, &env) {
             let mut map = controls.borrow_mut();
@@ -1463,24 +1494,61 @@ pub(super) fn eval_channel_tracks(track: &PropertyTrack, env: &EvalEnv<'_>) -> P
     assemble_channel_value(&track.value, &comps)
 }
 
-/// Evaluates a clip's `time_curve` keyframes at `local_frame`, falling back to linear
-/// playback time `local_frame / fps` when the track is an unconfigured zero placeholder
+/// Evaluates a clip's `time_curve` keyframes at `local_frame`, continuing linear clip `time`
+/// across the frames removed by a split or trim (`cut = [head, tail]`), and falling back to
+/// `(local_frame + cut[0]) / fps` when the track is an unconfigured zero placeholder
 /// (`keyframes.is_empty() && expression.is_none() && value == 0.0`).
-pub(super) fn eval_clip_time_curve_raw(tc: &PropertyTrack, local_frame: f64, fps: f64) -> f64 {
+pub(super) fn eval_clip_time_curve_raw(
+    tc: &PropertyTrack,
+    local_frame: f64,
+    fps: f64,
+    cut: [f64; 2],
+) -> f64 {
+    if let Some(t) = clip_time_across_cut(tc, local_frame, cut) {
+        return t;
+    }
     if tc.keyframes.is_empty()
         && tc.expression.is_none()
         && tc.value.as_f64().is_some_and(|v| v == 0.0)
     {
-        return local_frame / fps.max(1.0);
+        return (local_frame + cut[0]) / fps.max(1.0);
     }
     eval_track_keyframes_only(tc, local_frame)
         .as_f64()
-        .unwrap_or(local_frame / fps.max(1.0))
+        .unwrap_or((local_frame + cut[0]) / fps.max(1.0))
+}
+
+/// Media time of a linear clip `time` outside the clip's endpoints, across the frames a split or
+/// trim removed (`[head, tail]`), clamped at the original source bounds so time effects and video
+/// materials keep reading across the cut.
+pub(super) fn clip_time_across_cut(
+    tc: &PropertyTrack,
+    local_frame: f64,
+    [head, tail]: [f64; 2],
+) -> Option<f64> {
+    let [a, b] = tc.keyframes.as_slice() else {
+        return None;
+    };
+    let linear = !tc.animated && tc.expression.is_none() && !b.is_bezier && b.easing_index <= 1;
+    let head_reach = head.max(0.0);
+    let tail_reach = tail.max(0.0);
+    let before = local_frame < a.frame && head_reach > 0.0;
+    let after = local_frame > b.frame && tail_reach > 0.0;
+    if !linear || !(before || after) || b.frame <= a.frame {
+        return None;
+    }
+    let clamped = local_frame.clamp(a.frame - head_reach, b.frame + tail_reach);
+    let (from, to) = (a.value.as_f64()?, b.value.as_f64()?);
+    Some(from + (to - from) * (clamped - a.frame) / (b.frame - a.frame))
 }
 
 /// Evaluates a clip's `time_curve` with full expression support, preserving linear
-/// `time_env.time` for an unconfigured zero placeholder track.
+/// `time_env.time` for an unconfigured zero placeholder track and continuing linear clip `time`
+/// across cut boundaries.
 pub(super) fn eval_clip_time_with_env(tc: &PropertyTrack, time_env: &EvalEnv<'_>) -> f64 {
+    if let Some(t) = clip_time_across_cut(tc, time_env.frame, time_env.cut) {
+        return t;
+    }
     if tc.keyframes.is_empty()
         && tc.expression.is_none()
         && tc.value.as_f64().is_some_and(|v| v == 0.0)

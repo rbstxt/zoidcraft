@@ -1428,6 +1428,7 @@ pub fn convert_shape_plus_item_to_path(
                 &item_clone,
                 &anim_refs,
                 eval_frame,
+                0.0,
                 30.0,
                 None,
                 primary_font,

@@ -93,8 +93,8 @@ fn round_trips_full_featured_project_with_integrity_and_zero_warnings() {
         enabled: true,
         samples: PropertyTrack::number(12.0),
         shutter: PropertyTrack::number(0.65),
-        track_frame: 1,
-        sensitivity: 125.0,
+        track_frame: PropertyTrack::option(1),
+        sensitivity: PropertyTrack::number(125.0),
     };
     project.sequence.markers.push(crate::model::Marker {
         frame: 45.0,
@@ -632,9 +632,11 @@ fn round_trips_full_featured_project_with_integrity_and_zero_warnings() {
         ]))
     );
     assert!(rp.sequence.motion_blur.enabled);
-    // Note: `pz_import.rs` currently reads `motionBlurTrackFrame` and `motionBlurSensitivity`
-    // via primitive-only `value_as_u32` / `prop_f64`, so wrapped dynamic objects are verified
-    // on raw exported JSON above until `pz_import.rs` unwraps dynamic sequence motion-blur tracks.
+    assert_eq!(
+        rp.sequence.motion_blur.track_frame.value.as_f64(),
+        Some(1.0)
+    );
+    assert!((rp.sequence.motion_blur.sensitivity.value.as_f64().unwrap() - 125.0).abs() < 1e-9);
     assert_eq!(rp.sequence.markers.len(), 1);
     assert_eq!(rp.sequence.markers[0].label, "Beat Drop");
 

@@ -519,7 +519,8 @@ fn queued_export_snapshot_preserves_original_project_across_project_switch_and_c
         snap_a.active_composition_id.as_deref(),
         Some(comp_id_str.as_str())
     );
-    assert!((snap_a.effective_fps() - 48.0).abs() < 1e-6);
+    // Compositions share Main's FPS (60 fps) rather than diverging to 48 fps.
+    assert!((snap_a.effective_fps() - 60.0).abs() < 1e-6);
     assert_eq!(app.session.document().project_name, "Project Beta");
 
     // Enqueue jobs for Project B and verify Remove & Clear Finished clean up snapshots.

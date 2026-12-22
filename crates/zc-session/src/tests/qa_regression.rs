@@ -907,6 +907,7 @@ fn qa6_session_invariants_plugin_auto_enable_set_active_paste_clips_and_validati
         time_animated: false,
         media_length: None,
         source_clip_id: None,
+        cut: [0.0; 2],
         properties: default_clip_properties(TrackKind::Video, "scene", [0.0, 0.0, 0.0, 1.0]),
         objects_3d: Vec::new(),
         effects: Vec::new(),

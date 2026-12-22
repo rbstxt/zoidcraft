@@ -283,17 +283,19 @@ pub(super) fn evaluate_scene_graph_3d_depth<'a>(
                             objects: sib_objs, ..
                         } = &clip.layer.kind
                         {
-                            let sib_local_f = (env.abs_frame - clip.start).max(0.0);
-                            let sib_time_sec =
-                                eval_track_keyframes_only(&clip.time_curve, sib_local_f)
-                                    .as_f64()
-                                    .unwrap_or(sib_local_f / env.fps.max(1.0));
-                            let sib_eval_f = sib_time_sec * env.fps.max(1.0);
+                            let sib_local_f = env.abs_frame - clip.start;
+                            let sib_cut = clip.cut();
+                            let sib_time_sec = eval_clip_time_curve_raw(
+                                &clip.time_curve,
+                                sib_local_f,
+                                env.fps,
+                                sib_cut,
+                            );
                             let sib_env = EvalEnv {
                                 project: env.project,
                                 sequence: env.sequence,
                                 plugins: env.plugins,
-                                frame: sib_eval_f,
+                                frame: sib_local_f,
                                 abs_frame: env.abs_frame,
                                 time: sib_time_sec,
                                 fps: env.fps,
@@ -306,6 +308,7 @@ pub(super) fn evaluate_scene_graph_3d_depth<'a>(
                                 controls: env.controls,
                                 expr_stack: env.expr_stack,
                                 parent_props: &empty_parent_props,
+                                cut: sib_cut,
                             };
                             let sib_graph = evaluate_scene_graph_3d_depth(
                                 sib_objs,
@@ -495,17 +498,15 @@ pub(super) fn evaluate_active_camera_layer(
             let LayerKind::CameraLayer { camera } = &clip.layer.kind else {
                 continue;
             };
-            let local_frame = (eval_frame - clip.start).max(0.0);
-            let clip_time = eval_track_keyframes_only(&clip.time_curve, local_frame)
-                .as_f64()
-                .unwrap_or(local_frame / fps.max(1.0));
-            let mapped_frame = clip_time * fps.max(1.0);
+            let local_frame = eval_frame - clip.start;
+            let cut = clip.cut();
+            let clip_time = eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps, cut);
             let layer_env = EvalEnv {
                 project,
                 sequence,
                 plugins,
-                frame: mapped_frame,
-                abs_frame: base_frame,
+                frame: local_frame,
+                abs_frame: eval_frame,
                 time: clip_time,
                 fps,
                 sequence_resolution: sequence.resolution,
@@ -517,6 +518,7 @@ pub(super) fn evaluate_active_camera_layer(
                 controls,
                 expr_stack,
                 parent_props: &empty_parent_props,
+                cut,
             };
             // Prefer the full CameraLayer 3D object tree if persisted in `sequence.camera_layer_objects`.
             if let Some(cam_objects) = sequence.camera_layer_objects.get(&clip.layer.id)
@@ -607,16 +609,14 @@ pub(super) fn evaluate_active_camera_layer_dof(env: &EvalEnv<'_>) -> Option<DofP
             let LayerKind::CameraLayer { camera } = &clip.layer.kind else {
                 continue;
             };
-            let local_frame = (env.abs_frame - clip.start).max(0.0);
-            let clip_time = eval_track_keyframes_only(&clip.time_curve, local_frame)
-                .as_f64()
-                .unwrap_or(local_frame / fps);
-            let mapped_frame = clip_time * fps;
+            let local_frame = env.abs_frame - clip.start;
+            let cut = clip.cut();
+            let clip_time = eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps, cut);
             let layer_env = EvalEnv {
                 project: env.project,
                 sequence: env.sequence,
                 plugins: env.plugins,
-                frame: mapped_frame,
+                frame: local_frame,
                 abs_frame: env.abs_frame,
                 time: clip_time,
                 fps,
@@ -629,6 +629,7 @@ pub(super) fn evaluate_active_camera_layer_dof(env: &EvalEnv<'_>) -> Option<DofP
                 controls: env.controls,
                 expr_stack: env.expr_stack,
                 parent_props: &empty_parent_props,
+                cut,
             };
             if let Some(cam_objects) = env.sequence.camera_layer_objects.get(&clip.layer.id)
                 && !cam_objects.is_empty()
@@ -675,16 +676,14 @@ pub(super) fn evaluate_active_camera_layer_motion_blur(
             let LayerKind::CameraLayer { camera } = &clip.layer.kind else {
                 continue;
             };
-            let local_frame = (env.abs_frame - clip.start).max(0.0);
-            let clip_time = eval_track_keyframes_only(&clip.time_curve, local_frame)
-                .as_f64()
-                .unwrap_or(local_frame / fps);
-            let mapped_frame = clip_time * fps;
+            let local_frame = env.abs_frame - clip.start;
+            let cut = clip.cut();
+            let clip_time = eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps, cut);
             let layer_env = EvalEnv {
                 project: env.project,
                 sequence: env.sequence,
                 plugins: env.plugins,
-                frame: mapped_frame,
+                frame: local_frame,
                 abs_frame: env.abs_frame,
                 time: clip_time,
                 fps,
@@ -697,6 +696,7 @@ pub(super) fn evaluate_active_camera_layer_motion_blur(
                 controls: env.controls,
                 expr_stack: env.expr_stack,
                 parent_props: &empty_parent_props,
+                cut,
             };
             if let Some(cam_objects) = env.sequence.camera_layer_objects.get(&clip.layer.id)
                 && !cam_objects.is_empty()
@@ -1276,7 +1276,7 @@ pub(super) fn apply_camera_vibrate_to_trs(
         && vib.enabled
     {
         let seed = f64::from(vib.seed);
-        let t = env.frame;
+        let t = env.clock_frame();
         let stepped = vib.regular_pulse
             || preserved
                 .and_then(|p| {
@@ -1415,7 +1415,7 @@ pub(super) fn eval_camera_shake_matrix(cam: &zc_project::CameraData, env: &EvalE
             cam.shake.smooth[3] >= 0.5,
         ],
     };
-    evaluate_camera_shake(env.frame, shake_amp, shake_speed, &shake_params)
+    evaluate_camera_shake(env.clock_frame(), shake_amp, shake_speed, &shake_params)
 }
 
 pub(super) fn build_camera_params_without_vibrate(

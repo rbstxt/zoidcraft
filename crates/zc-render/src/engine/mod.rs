@@ -90,7 +90,7 @@ use crate::scene3d::{
 };
 use crate::shape_plus::{
     EvaluatedMask as ShapePlusMask, eval_prop_f64 as shape_plus_eval_prop_f64, rasterize_masks_aa,
-    rasterize_shape_plus,
+    rasterize_shape_plus_with_clock,
 };
 use crate::text_plus_2d::{
     evaluate_text_plus_2d_chars, parse_character_selection, shake_angle, text_seeded_random,
@@ -431,9 +431,30 @@ struct EvalEnv<'a> {
     active_effect_id: Option<Uuid>,
     active_property_id: Option<String>,
     expr_stack: &'a RefCell<HashSet<String>>,
+    /// Frames cut from the start and end of the active clip (`[head, tail]`). Clocks read
+    /// [`Self::clock_frame`] so a split or start-trim does not restart them.
+    cut: [f64; 2],
 }
 
 impl<'a> EvalEnv<'a> {
+    /// Continuous frame clock counted from the clip's original start before any split or trim.
+    #[inline]
+    pub(super) fn clock_frame(&self) -> f64 {
+        self.frame + self.cut[0]
+    }
+
+    /// Continuous clock in seconds (`clock_frame() / fps`).
+    #[inline]
+    pub(super) fn clock_time(&self) -> f64 {
+        self.clock_frame() / self.fps.max(1.0)
+    }
+
+    /// Earliest clip-local frame reachable across a head cut or trim (`<= 0.0`).
+    #[inline]
+    pub(super) fn history_min_frame(&self) -> f64 {
+        -self.cut[0].max(0.0)
+    }
+
     fn with_frame(&self, frame: f64) -> Self {
         let delta = frame - self.frame;
         let abs_frame = self.abs_frame + delta;
@@ -441,7 +462,7 @@ impl<'a> EvalEnv<'a> {
         Self {
             frame,
             abs_frame,
-            time: abs_frame / fps,
+            time: (self.time + delta / fps).max(0.0),
             ..self.clone()
         }
     }
@@ -497,6 +518,7 @@ impl<'a> EvalEnv<'a> {
             active_effect_id: self.active_effect_id,
             active_property_id: self.active_property_id.clone(),
             expr_stack: self.expr_stack,
+            cut: self.cut,
         }
     }
 }

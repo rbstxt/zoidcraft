@@ -127,7 +127,8 @@ fn sanitize_sequence(sequence: &mut Sequence) {
     }
     sanitize_track(&mut sequence.motion_blur.samples);
     sanitize_track(&mut sequence.motion_blur.shutter);
-    finite(&mut sequence.motion_blur.sensitivity, 100.0);
+    sanitize_track(&mut sequence.motion_blur.track_frame);
+    sanitize_track(&mut sequence.motion_blur.sensitivity);
 
     for marker in &mut sequence.markers {
         finite(&mut marker.frame, 0.0);

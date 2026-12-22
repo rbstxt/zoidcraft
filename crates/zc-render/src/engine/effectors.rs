@@ -506,12 +506,13 @@ pub(super) fn apply_voronoi_to_instance(
 }
 
 pub(super) fn env_at_frame<'a>(env: &EvalEnv<'a>, target_frame: f64) -> EvalEnv<'a> {
-    let clamped = target_frame.max(0.0);
+    // History reaches back into the frames a split or trim removed from the clip start.
+    let clamped = target_frame.max(env.history_min_frame());
     let delta = clamped - env.frame;
     EvalEnv {
         frame: clamped,
         abs_frame: (env.abs_frame + delta).max(0.0),
-        time: clamped / env.fps.max(1.0),
+        time: (env.time + delta / env.fps.max(1.0)).max(0.0),
         ..env.clone()
     }
 }
@@ -585,7 +586,11 @@ pub(super) fn apply_scene_effector_chain(
             SceneEffectorKind::Repeater(mode) => {
                 let rep = parse_repeater_params(e_node.obj, mode, &e_env);
                 if rep.mode == RepeaterMode::Echo {
-                    let frames = repeater_echo_frames(env.frame, rep.count, rep.delay_frames);
+                    let head = env.cut[0];
+                    let frames =
+                        repeater_echo_frames(env.clock_frame(), rep.count, rep.delay_frames)
+                            .into_iter()
+                            .map(|f| f - head);
                     let mut next = Vec::with_capacity(frames.len() * instances.len());
                     let mut echo_frame_cache: HashMap<u64, Vec<DeformedInstance>> = HashMap::new();
                     let target_uuid = eval_graph.nodes[node_idx].obj.id;
@@ -1049,12 +1054,15 @@ pub(super) fn apply_scene_effector_chain(
             SceneEffectorKind::Delay => {
                 let params = parse_delay_params(e_node.obj, &e_env);
                 let window = params.window.clamp(1, 120);
-                if params.strength > 0.0 && env.frame > 0.0 && !upstream_deformers.is_empty() {
+                if params.strength > 0.0
+                    && env.clock_frame() > 0.0
+                    && !upstream_deformers.is_empty()
+                {
                     let target_uuid = eval_graph.nodes[node_idx].obj.id;
                     let mut history_by_inst: Vec<Vec<MeshData>> =
                         vec![Vec::with_capacity(window as usize); instances.len()];
                     for step in 1..=window {
-                        let hf = (env.frame - f64::from(step)).max(0.0);
+                        let hf = (env.frame - f64::from(step)).max(env.history_min_frame());
                         let h_env = env_at_frame(env, hf);
                         let h_graph = evaluate_scene_graph_3d(objects, parent_world, &h_env);
                         let h_world = h_graph
@@ -2989,7 +2997,9 @@ pub(super) fn evaluate_text_plus_3d_for_char(
                 let char_env = if delay.abs() > 1e-6 && total_chars > 1 {
                     let order_rank =
                         text_plus_delay_rank(&delay_order, char_idx, total_chars, seed);
-                    g_env.with_frame(g_env.frame - order_rank * delay)
+                    let delayed =
+                        (g_env.clock_frame() - order_rank * delay).max(0.0) - g_env.cut[0];
+                    g_env.with_frame(delayed)
                 } else {
                     g_env.clone()
                 };
@@ -3120,7 +3130,8 @@ pub(super) fn evaluate_text_plus_3d_for_char(
                         &g_env,
                     );
                     let rank = text_plus_delay_rank(&delay_order, char_idx, total_chars, seed);
-                    let ang = shake_angle(amp, period, env.frame - rank * delay + phase) as f32
+                    let ang = shake_angle(amp, period, env.clock_frame() - rank * delay + phase)
+                        as f32
                         * strength;
                     let axis_vec =
                         lookup_obj_prop_value(g_obj, &["shakeAxis"]).map_or(Vec3::Z, |track| {
@@ -3153,7 +3164,7 @@ pub(super) fn evaluate_text_plus_3d_for_char(
                     let freq = eval_obj_f64(g_obj, &["frequency", "speed"], 4.0, &g_env);
                     let stagger = eval_obj_f64(g_obj, &["stagger", "phaseOffset"], 0.35, &g_env);
                     let period = (env.fps / freq.max(0.01)).max(1.0);
-                    let ph = env.frame + char_idx as f64 * stagger * period;
+                    let ph = env.clock_frame() + char_idx as f64 * stagger * period;
                     let ax = shake_angle(1.0, period, ph);
                     let ay = shake_angle(1.0, period, ph + period * 0.27);
                     let az = shake_angle(1.0, period, ph + period * 0.53);
@@ -3629,6 +3640,7 @@ mod tests {
             active_effect_id: None,
             active_property_id: None,
             expr_stack,
+            cut: [0.0; 2],
         }
     }
 

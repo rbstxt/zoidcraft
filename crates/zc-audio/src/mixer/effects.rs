@@ -98,6 +98,7 @@ pub fn apply_gain_and_pan(sample: [f32; 2], volume: f32, pan: f32) -> [f32; 2] {
 pub(super) struct ParentCompMap {
     pub(super) clip_start: f64,
     pub(super) clip_length: f64,
+    pub(super) clock: f64,
     pub(super) parent_fps: f64,
     pub(super) child_fps: f64,
     pub(super) precomp_offset_frames: f64,
@@ -691,11 +692,14 @@ pub(super) fn sanitize_pan_f64(v: f64) -> f64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn eval_time_track(
     has_keyframes: bool,
     prop: &ScalarTrack,
     expr: Option<&CompiledAudioExpr>,
     local_frame: f64,
+    // Frames cut from the clip start: expression `frame` counts from the old start.
+    clock: f64,
     seq_frame: f64,
     fps: f64,
     controls: &CompiledControls,
@@ -703,12 +707,12 @@ pub(super) fn eval_time_track(
     let raw_time = if has_keyframes {
         prop.evaluate(local_frame)
     } else {
-        prop.evaluate(0.0) + local_frame / fps
+        prop.evaluate(0.0) + (local_frame + clock) / fps
     };
     match expr {
         Some(compiled) => controls.with_resolved(seq_frame, |by_name, by_id| {
             let ctx = AudioExprContext {
-                frame: local_frame,
+                frame: local_frame + clock,
                 time: raw_time,
                 fps,
                 value: raw_time,
@@ -721,10 +725,13 @@ pub(super) fn eval_time_track(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn eval_scalar_expr_track(
     prop: &ScalarTrack,
     expr: Option<&CompiledAudioExpr>,
     local_frame: f64,
+    // Frames cut from the clip start: expression `frame` counts from the old start.
+    clock: f64,
     media_time_sec: f64,
     seq_frame: f64,
     fps: f64,
@@ -734,7 +741,7 @@ pub(super) fn eval_scalar_expr_track(
     match expr {
         Some(compiled) => controls.with_resolved(seq_frame, |by_name, by_id| {
             let ctx = AudioExprContext {
-                frame: local_frame,
+                frame: local_frame + clock,
                 time: media_time_sec,
                 fps,
                 value: base,
@@ -891,6 +898,7 @@ pub(super) fn collect_sequence_audio_clips(
                 asset_id: asset_id.to_owned(),
                 own_start_frame: clip.start,
                 own_length_frames: clip.length,
+                own_clock: clip.cut()[0],
                 own_fps: seq_fps,
                 media_offset_sec: clip_media_offset_sec(clip),
                 depth,
@@ -979,6 +987,7 @@ pub(super) fn collect_sequence_audio_clips(
                     next_chain.push(ParentCompMap {
                         clip_start: vclip.start,
                         clip_length: vclip.length,
+                        clock: vclip.cut()[0],
                         parent_fps: seq_fps,
                         child_fps: sequence_effective_fps(child_seq),
                         precomp_offset_frames: resolve_precomp_offset(seq, layer),
