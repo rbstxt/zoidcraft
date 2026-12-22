@@ -1656,23 +1656,20 @@ pub fn g2_tool_tile(
         ),
         StrokeKind::Inside,
     );
+    let active_fg = focus_contrast_color(palette);
     p.text(
         pos2(rect.center().x, rect.top() + 10.0),
         Align2::CENTER_CENTER,
         glyph,
         FontId::monospace(10.5),
-        COLOR_TEXT_BRIGHT,
+        if active { active_fg } else { COLOR_TEXT_BRIGHT },
     );
     p.text(
         pos2(rect.center().x, rect.bottom() - 2.0),
         Align2::CENTER_BOTTOM,
         label,
         FontId::monospace(8.5),
-        if active {
-            COLOR_TEXT_BRIGHT
-        } else {
-            COLOR_TEXT
-        },
+        if active { active_fg } else { COLOR_TEXT },
     );
     resp.clicked()
 }

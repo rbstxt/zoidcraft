@@ -368,7 +368,7 @@ pub fn cm3_floating_window(
     let mut request_close = false;
 
     let area_resp = Area::new(win_id)
-        .order(Order::Middle)
+        .order(Order::Foreground)
         .fixed_pos(rect_pos)
         .interactable(true)
         .show(ctx, |ui| {

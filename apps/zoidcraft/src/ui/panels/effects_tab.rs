@@ -538,6 +538,7 @@ pub(super) fn show_effects_tab(
                             .collect()
                     };
 
+                    let selected_row_fg = theme.contrast_fg(theme.accent());
                     for (idx, fx) in clip.effects.iter().enumerate() {
                         let row_w = ui.available_width();
                         let (row_rect, row_resp) =
@@ -608,7 +609,9 @@ pub(super) fn show_effects_tab(
                                 ui.painter(),
                                 tri_center,
                                 group_expanded,
-                                if tri_resp.hovered() || selected {
+                                if selected {
+                                    selected_row_fg
+                                } else if tri_resp.hovered() {
                                     TEXT_BRIGHT
                                 } else {
                                     TEXT_MUTED
@@ -720,7 +723,7 @@ pub(super) fn show_effects_tab(
                                 if !enabled || bypassed {
                                     TEXT_DISABLED
                                 } else if selected {
-                                    TEXT_BRIGHT
+                                    selected_row_fg
                                 } else {
                                     TEXT_PRIMARY
                                 },
@@ -961,7 +964,9 @@ pub(super) fn show_effects_tab(
                                         ui.painter(),
                                         tri_c,
                                         !state.collapsed_effect_groups.contains(&child.id),
-                                        if tri_resp.hovered() || child_selected {
+                                        if child_selected {
+                                            selected_row_fg
+                                        } else if tri_resp.hovered() {
                                             TEXT_BRIGHT
                                         } else {
                                             TEXT_MUTED
@@ -989,7 +994,7 @@ pub(super) fn show_effects_tab(
                                 let c_color = if !child.enabled || child_bypassed {
                                     TEXT_DISABLED
                                 } else if child_selected {
-                                    TEXT_BRIGHT
+                                    selected_row_fg
                                 } else {
                                     TEXT_PRIMARY
                                 };
