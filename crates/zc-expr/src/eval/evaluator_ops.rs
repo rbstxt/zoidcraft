@@ -595,7 +595,7 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
         }
     }
 
-    fn property_derivative_time(&self, id: &HandleId) -> f64 {
+    pub(super) fn property_derivative_time(&self, id: &HandleId) -> f64 {
         if self.ctx.this_property_id().as_ref() == Some(id)
             && let Some(pt) = self.posterized_time()
         {
