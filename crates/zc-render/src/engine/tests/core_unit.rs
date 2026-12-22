@@ -1053,6 +1053,71 @@ fn form_grid_counts_match_reference_defaults_and_total_cap() {
 }
 
 #[test]
+fn percent_track_units_are_decided_once_for_fades() {
+    let project = Project::new_cm3_default();
+    let plugins = PluginRegistry::new();
+    let controls = RefCell::new(BTreeMap::new());
+    let props = BTreeMap::new();
+    let stack = RefCell::new(HashSet::new());
+
+    let mut fade = PropertyTrack::number(100.0);
+    fade.animated = true;
+    fade.keyframes = vec![
+        PropertyKeyframe::linear(0.0, PropertyValue::Number(100.0)),
+        PropertyKeyframe::linear(100.0, PropertyValue::Number(0.0)),
+    ];
+    let obj = Object3D::new(
+        "Particular",
+        Object3DKind::Group {
+            reflection_visibility: 0,
+            custom_properties: vec![CustomProperty {
+                name: "opacity".to_owned(),
+                prop_type: None,
+                track: fade,
+                metadata: BTreeMap::new(),
+            }],
+            children: Vec::new(),
+        },
+    );
+
+    for (frame, expected) in [(99.0, 0.01), (99.5, 0.005)] {
+        let env = test_eval_env(
+            &project,
+            &plugins,
+            &controls,
+            &props,
+            &stack,
+            frame,
+            frame / 30.0,
+            30.0,
+        );
+        let actual = eval_obj_percent_or_fraction(&obj, &["opacity"], 1.0, &env);
+        assert!((actual - expected).abs() < 1e-5, "frame {frame}: {actual}");
+    }
+
+    let fraction_obj = Object3D::new(
+        "Particular",
+        Object3DKind::Group {
+            reflection_visibility: 0,
+            custom_properties: vec![CustomProperty {
+                name: "opacity".to_owned(),
+                prop_type: None,
+                track: PropertyTrack::number(0.5),
+                metadata: BTreeMap::new(),
+            }],
+            children: Vec::new(),
+        },
+    );
+    let env = test_eval_env(
+        &project, &plugins, &controls, &props, &stack, 0.0, 0.0, 30.0,
+    );
+    assert_eq!(
+        eval_obj_percent_or_fraction(&fraction_obj, &["opacity"], 1.0, &env),
+        0.5
+    );
+}
+
+#[test]
 fn form_base_shape_accepts_reference_index_and_asset_names() {
     let project = Project::new_cm3_default();
     let plugins = PluginRegistry::new();

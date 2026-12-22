@@ -2266,13 +2266,9 @@ impl ProjectRenderEngine {
             [0.85, 0.92, 1.0],
             env,
         );
-        let raw_opacity = eval_obj_f32(obj, &["opacity"], 100.0, env).max(0.0);
-        let opacity = if raw_opacity > 1.0 {
-            raw_opacity / 100.0
-        } else {
-            raw_opacity
-        }
-        .clamp(0.0, 1.0);
+        let opacity = eval_obj_percent_or_fraction(obj, &["opacity"], 1.0, env)
+            .max(0.0)
+            .clamp(0.0, 1.0);
         let seed = eval_obj_i32(obj, &["seed", "randomSeed"], 1, env);
         let t = env.clock_time() as f32;
 
@@ -2287,14 +2283,9 @@ impl ProjectRenderEngine {
                 let burst_interval = eval_obj_f32(obj, &["burstInterval"], 1.0, env).max(0.05);
                 let lifetime = eval_obj_f32(obj, &["lifetime", "life", "particleLife"], 3.0, env)
                     .clamp(0.05, 60.0);
-                let life_random_raw =
-                    eval_obj_f32(obj, &["lifeRandom", "lifetimeRandom"], 15.0, env);
-                let life_random = if life_random_raw > 1.0 {
-                    life_random_raw / 100.0
-                } else {
-                    life_random_raw
-                }
-                .clamp(0.0, 0.9);
+                let life_random =
+                    eval_obj_percent_or_fraction(obj, &["lifeRandom", "lifetimeRandom"], 0.15, env)
+                        .clamp(0.0, 0.9);
                 let max_particles = if lookup_obj_prop_value(obj, &["count", "number"]).is_some() {
                     eval_obj_u32(obj, &["count", "number"], 64, env).clamp(1, 8192) as usize
                 } else {
@@ -2303,13 +2294,8 @@ impl ProjectRenderEngine {
 
                 let base_size =
                     eval_obj_f32(obj, &["size", "particleSize"], 3.0, env).clamp(0.05, 100.0);
-                let size_random_raw = eval_obj_f32(obj, &["sizeRandom"], 20.0, env);
-                let size_random = if size_random_raw > 1.0 {
-                    size_random_raw / 100.0
-                } else {
-                    size_random_raw
-                }
-                .clamp(0.0, 0.95);
+                let size_random =
+                    eval_obj_percent_or_fraction(obj, &["sizeRandom"], 0.2, env).clamp(0.0, 0.95);
                 let speed = eval_obj_f32(obj, &["velocity", "speed"], 12.0, env);
                 let vel_random_raw =
                     eval_obj_f32(obj, &["velocityRandom", "velocitySpread"], 35.0, env);
@@ -2374,20 +2360,11 @@ impl ProjectRenderEngine {
                 );
                 let mass_base =
                     (eval_obj_f32(obj, &["mass"], 10.0, env).max(0.01) / 10.0).clamp(0.01, 100.0);
-                let mass_random_raw = eval_obj_f32(obj, &["massRandom"], 0.0, env);
-                let mass_random = if mass_random_raw > 1.0 {
-                    mass_random_raw / 100.0
-                } else {
-                    mass_random_raw
-                }
-                .clamp(0.0, 1.0);
-                let air_random_raw = eval_obj_f32(obj, &["airResistanceRandom"], 0.0, env);
-                let air_random = if air_random_raw > 1.0 {
-                    air_random_raw / 100.0
-                } else {
-                    air_random_raw
-                }
-                .clamp(0.0, 1.0);
+                let mass_random =
+                    eval_obj_percent_or_fraction(obj, &["massRandom"], 0.0, env).clamp(0.0, 1.0);
+                let air_random =
+                    eval_obj_percent_or_fraction(obj, &["airResistanceRandom"], 0.0, env)
+                        .clamp(0.0, 1.0);
                 let air_density = eval_obj_f32(obj, &["airDensity"], 1.0, env).max(0.0);
                 let drag = eval_obj_f32(
                     obj,
@@ -2497,7 +2474,7 @@ impl ProjectRenderEngine {
                     if reference_bounce { 0.0 } else { -15.0 },
                     env,
                 );
-                let restitution_raw = eval_obj_f32(
+                let restitution = eval_obj_percent_or_fraction(
                     obj,
                     &[
                         "bounceRestitution",
@@ -2508,12 +2485,7 @@ impl ProjectRenderEngine {
                     ],
                     0.6,
                     env,
-                );
-                let restitution = if restitution_raw > 1.0 {
-                    restitution_raw / 100.0
-                } else {
-                    restitution_raw
-                }
+                )
                 .clamp(0.0, 1.0);
 
                 let init_rot_rad =
@@ -3055,20 +3027,11 @@ impl ProjectRenderEngine {
                     eval_obj_f32(obj, &["thickness", "brushSize", "lineWidth"], 0.75, env)
                         .clamp(0.05, 8.0);
                 let turns = eval_obj_f32(obj, &["turns", "loops", "twist"], 2.0, env).max(0.25);
-                let start_raw = eval_obj_f32(obj, &["start", "startPercent"], 0.0, env);
-                let end_raw = eval_obj_f32(obj, &["end", "endPercent"], 1.0, env);
-                let start_frac = if start_raw > 1.0 {
-                    start_raw / 100.0
-                } else {
-                    start_raw
-                }
-                .clamp(0.0, 0.99);
-                let end_frac = if end_raw > 1.0 {
-                    end_raw / 100.0
-                } else {
-                    end_raw
-                }
-                .clamp(start_frac + 0.01, 1.0);
+                let start_frac =
+                    eval_obj_percent_or_fraction(obj, &["start", "startPercent"], 0.0, env)
+                        .clamp(0.0, 0.99);
+                let end_frac = eval_obj_percent_or_fraction(obj, &["end", "endPercent"], 1.0, env)
+                    .clamp(start_frac + 0.01, 1.0);
                 let taper = eval_obj_bool(obj, &["taper", "taperEnabled"], true, env);
                 let mut h = fnv1a_hash64(b"trapcode_stroke_v1");
                 h = hash_u64(
@@ -4113,6 +4076,45 @@ fn eval_particular_size_over_life(pts: &[(f32, f32)], t: f32) -> f32 {
         }
     }
     pts[pts.len() - 1].1
+}
+
+fn scalar_track_value(value: &PropertyValue) -> Option<f64> {
+    value.as_f64().or_else(|| match value {
+        PropertyValue::Json(json) => json.as_f64(),
+        _ => None,
+    })
+}
+
+fn track_has_percent_magnitude(track: &PropertyTrack) -> bool {
+    scalar_track_value(&track.value).is_some_and(|v| v > 1.0)
+        || track
+            .keyframes
+            .iter()
+            .any(|kf| scalar_track_value(&kf.value).is_some_and(|v| v > 1.0))
+        || track.channels.iter().any(track_has_percent_magnitude)
+}
+
+/// Evaluates a legacy percent-or-fraction scalar with one unit decision for the
+/// whole track. A 100 -> 0 fade therefore remains percent-scaled when the
+/// current interpolated value crosses 1.0; tracks whose values all stay at or
+/// below 1.0 keep the fraction interpretation used by older ZoidCraft projects.
+pub(super) fn eval_obj_percent_or_fraction(
+    obj: &Object3D,
+    keys: &[&str],
+    default_fraction: f32,
+    env: &EvalEnv<'_>,
+) -> f32 {
+    let Some(track) = lookup_obj_prop_value(obj, keys) else {
+        return default_fraction;
+    };
+    let raw = eval_property_track(&track, env)
+        .as_f64()
+        .unwrap_or(f64::from(default_fraction)) as f32;
+    if track_has_percent_magnitude(&track) {
+        raw / 100.0
+    } else {
+        raw
+    }
 }
 
 pub(super) fn parse_form_base_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
