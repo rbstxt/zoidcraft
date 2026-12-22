@@ -579,8 +579,6 @@ impl Scene3DRenderer {
             self.shadow_maps_2d_layer_views = layer_views;
             self.shadow_map_size_2d = target_2d;
             self.shadow_initialized = false;
-            self.shadow_2d_dirty = [false; MAX_SHADOW_MAPS_2D];
-            self.shadow_2d_fingerprints = [None; MAX_SHADOW_MAPS_2D];
         }
 
         if target_point != self.point_shadow_map_size {
@@ -595,8 +593,6 @@ impl Scene3DRenderer {
             self.point_shadow_maps_layer_views = layer_views;
             self.point_shadow_map_size = target_point;
             self.shadow_initialized = false;
-            self.point_shadow_dirty = [false; MAX_POINT_SHADOW_LIGHTS];
-            self.point_shadow_fingerprints = [None; MAX_POINT_SHADOW_LIGHTS];
         }
     }
 
@@ -793,7 +789,23 @@ impl Scene3DRenderer {
 
         let mut encoder = ctx.encoder();
 
-        // 1. Shadow map passes (initialize all array layers on first use; skip empty passes once clean).
+        // 1. Shadow map passes; layers without casters are cleared once and then left alone.
+        // New arrays are cleared as a whole first: on some Metal devices, clearing the unused
+        // layers after a caster pass corrupts the layer that pass just rendered.
+        if !self.shadow_initialized {
+            for view in self
+                .shadow_maps_2d_layer_views
+                .iter()
+                .chain(&self.point_shadow_maps_layer_views)
+            {
+                clear_depth_layer(&mut encoder, view, "zc-render shadow init clear");
+            }
+            self.shadow_2d_dirty = [false; MAX_SHADOW_MAPS_2D];
+            self.shadow_2d_fingerprints = [None; MAX_SHADOW_MAPS_2D];
+            self.point_shadow_dirty = [false; MAX_POINT_SHADOW_LIGHTS];
+            self.point_shadow_fingerprints = [None; MAX_POINT_SHADOW_LIGHTS];
+            self.shadow_initialized = true;
+        }
         {
             let has_shadow_casters = input
                 .meshes
@@ -806,9 +818,7 @@ impl Scene3DRenderer {
             let shadow_bgl = &self.shadow_bgl;
 
             // 1a. 2D shadow array layers (Spot + Directional)
-            let mut active_2d_layers = [false; MAX_SHADOW_MAPS_2D];
             for &(slot, light_view_proj, _) in &shadow_assign.spot_dir_casters {
-                active_2d_layers[slot] = true;
                 if has_shadow_casters {
                     let fingerprint = shadow_pass_fingerprint(
                         input.meshes,
@@ -829,7 +839,7 @@ impl Scene3DRenderer {
                         self.shadow_2d_fingerprints[slot] = Some(fingerprint);
                         self.shadow_2d_dirty[slot] = true;
                     }
-                } else if !self.shadow_initialized || self.shadow_2d_dirty[slot] {
+                } else if self.shadow_2d_dirty[slot] {
                     clear_depth_layer(
                         &mut encoder,
                         &self.shadow_maps_2d_layer_views[slot],
@@ -839,20 +849,9 @@ impl Scene3DRenderer {
                     self.shadow_2d_dirty[slot] = false;
                 }
             }
-            if !self.shadow_initialized {
-                for (slot, view) in self.shadow_maps_2d_layer_views.iter().enumerate() {
-                    if !active_2d_layers[slot] {
-                        clear_depth_layer(&mut encoder, view, "zc-render shadow 2d init clear");
-                        self.shadow_2d_fingerprints[slot] = None;
-                        self.shadow_2d_dirty[slot] = false;
-                    }
-                }
-            }
 
             // 1b. PointLight cube-face shadow array layers (6 faces per active PointLight)
-            let mut active_point_slots = [false; MAX_POINT_SHADOW_LIGHTS];
             for &(pslot, pos, near, far, _) in &shadow_assign.point_casters {
-                active_point_slots[pslot] = true;
                 if has_shadow_casters {
                     let faces = point_light_cube_face_matrices(pos, near, far);
                     let fingerprint = shadow_pass_fingerprint(
@@ -881,7 +880,7 @@ impl Scene3DRenderer {
                         self.point_shadow_fingerprints[pslot] = Some(fingerprint);
                         self.point_shadow_dirty[pslot] = true;
                     }
-                } else if !self.shadow_initialized || self.point_shadow_dirty[pslot] {
+                } else if self.point_shadow_dirty[pslot] {
                     for face_idx in 0..6 {
                         let layer = pslot * 6 + face_idx;
                         clear_depth_layer(
@@ -894,24 +893,6 @@ impl Scene3DRenderer {
                     self.point_shadow_dirty[pslot] = false;
                 }
             }
-            if !self.shadow_initialized {
-                for (pslot, &active) in active_point_slots.iter().enumerate() {
-                    if !active {
-                        for face_idx in 0..6 {
-                            let layer = pslot * 6 + face_idx;
-                            clear_depth_layer(
-                                &mut encoder,
-                                &self.point_shadow_maps_layer_views[layer],
-                                "zc-render shadow point init clear",
-                            );
-                        }
-                        self.point_shadow_fingerprints[pslot] = None;
-                        self.point_shadow_dirty[pslot] = false;
-                    }
-                }
-            }
-
-            self.shadow_initialized = true;
         }
 
         // Build scene uniform buffer shared across all mesh draw calls.
