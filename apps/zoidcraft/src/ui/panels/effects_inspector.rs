@@ -445,7 +445,8 @@ pub(super) fn show_effect_inspector(
                                 &parsed_meta.rename_when,
                                 &num_values,
                                 &str_values,
-                            );
+                            )
+                            .to_owned();
                             let kind_hint = parsed_meta.kind_idx.or_else(|| {
                                 state
                                     .shader_prop_kinds
@@ -467,7 +468,7 @@ pub(super) fn show_effect_inspector(
                                 animated,
                                 meta: parsed_meta,
                                 kind_hint,
-                                label: resolved_label.to_owned(),
+                                label: resolved_label,
                                 own_visible,
                                 group_visible,
                             });
