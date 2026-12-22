@@ -353,7 +353,12 @@ impl ProjectRenderEngine {
             clamped_time,
             target_hint,
             max_dim,
-        )?;
+        );
+        #[cfg(target_arch = "wasm32")]
+        if decoded.is_none() {
+            self.output_is_provisional = true;
+        }
+        let decoded = decoded?;
         if self
             .ctx
             .validate_dimensions(
@@ -389,6 +394,7 @@ impl ProjectRenderEngine {
         };
         #[cfg(target_arch = "wasm32")]
         if !crate::video::web_video_frame_is_exact(base_hash, clamped_time, dec_w, dec_h) {
+            self.output_is_provisional = true;
             return Some(Arc::new(target));
         }
         Some(self.insert_cached_texture(key, target))

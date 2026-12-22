@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Longest time one pass may advance silent playback by, so that waking from sleep does not skip.
+const MAX_TICK_SECONDS: f64 = 1.0;
+
 /// Maximum live audio playback mix window duration in seconds (60s = 2.88M stereo frames at 48 kHz,
 /// well inside `zc-audio`'s 32 Mi sample cap even for multi-hour timelines).
 #[cfg(not(target_arch = "wasm32"))]
@@ -752,112 +755,6 @@ pub(crate) fn sample_live_audio_meter(
     (rms_l, rms_r)
 }
 
-/// Clamps a playback advance from `prev_frame` to `target_frame` so that when frame-dropping
-/// is disabled (`drop_frames == false`) at normal or slow speeds (`|speed| <= 1.0`), playback
-/// never skips over an uncached integer frame bucket in [`PreviewFrameCache`].
-///
-/// Returns `(clamped_frame, was_clamped)`. When every traversed integer bucket is already
-/// cached (e.g., on cached loop replay) or when fast-shuttling (`|speed| > 1.0`), returns
-/// `(target_frame, false)` so playback runs at full real-time speed synchronized with the
-/// master audio clock.
-pub(crate) fn clamp_playback_frame_for_cache(
-    prev_frame: f64,
-    target_frame: f64,
-    speed: f64,
-    seq_len: f64,
-    loop_enabled: bool,
-    mut is_frame_cached: impl FnMut(f64) -> bool,
-) -> (f64, bool) {
-    if !prev_frame.is_finite()
-        || !target_frame.is_finite()
-        || !speed.is_finite()
-        || speed.abs() <= f64::EPSILON
-        || speed.abs() > 1.0 + 1e-6
-        || !seq_len.is_finite()
-        || seq_len <= 1.0
-    {
-        return (target_frame, false);
-    }
-
-    let total = seq_len.max(1.0);
-    let num_buckets = (total.ceil() as i64).max(1);
-    if num_buckets <= 1 {
-        return (target_frame, false);
-    }
-
-    let prev_clamped = prev_frame.clamp(0.0, (total - 1e-9).max(0.0));
-    let target_clamped = target_frame.clamp(0.0, (total - 1e-9).max(0.0));
-    let prev_bucket = (prev_clamped.floor() as i64).clamp(0, num_buckets - 1);
-    let target_bucket = (target_clamped.floor() as i64).clamp(0, num_buckets - 1);
-
-    if speed > 0.0 {
-        let (forward_delta, delta_buckets) = if target_clamped >= prev_clamped {
-            (target_clamped - prev_clamped, target_bucket - prev_bucket)
-        } else if loop_enabled {
-            let wrap_delta = (target_clamped + total) - prev_clamped;
-            if wrap_delta < (prev_clamped - target_clamped) {
-                (
-                    wrap_delta,
-                    (target_bucket - prev_bucket).rem_euclid(num_buckets),
-                )
-            } else {
-                return (target_frame, false);
-            }
-        } else {
-            return (target_frame, false);
-        };
-        if delta_buckets <= 0 {
-            return (target_frame, false);
-        }
-
-        // If we moved at most one bucket at real-time pace (allowing minor vsync jitter),
-        // advance smoothly without re-anchoring the master audio clock.
-        if delta_buckets == 1 && forward_delta <= 1.15 {
-            return (target_frame, false);
-        }
-
-        let steps = delta_buckets.min(num_buckets);
-        for step in 1..=steps {
-            let bucket = (prev_bucket + step).rem_euclid(num_buckets);
-            let bucket_frame = bucket as f64;
-            if !is_frame_cached(bucket_frame) {
-                let was_clamped = (bucket_frame - target_frame).abs() > 1e-9;
-                return (bucket_frame, was_clamped);
-            }
-        }
-        (target_frame, false)
-    } else {
-        let delta_buckets = if target_clamped <= prev_clamped {
-            prev_bucket - target_bucket
-        } else if loop_enabled {
-            let wrap_delta = (prev_clamped + total) - target_clamped;
-            if wrap_delta < (target_clamped - prev_clamped) {
-                (prev_bucket - target_bucket).rem_euclid(num_buckets)
-            } else {
-                return (target_frame, false);
-            }
-        } else {
-            return (target_frame, false);
-        };
-        if delta_buckets <= 1 {
-            return (target_frame, false);
-        }
-
-        // Only clamp strictly intermediate skipped buckets in reverse so we never overshoot
-        // `target_frame` backwards (e.g. target_frame = 9.7 has bucket 9.0 < 9.7).
-        let intermediate_steps = (delta_buckets - 1).min(num_buckets);
-        for step in 1..=intermediate_steps {
-            let bucket = (prev_bucket - step).rem_euclid(num_buckets);
-            let bucket_frame = bucket as f64;
-            if !is_frame_cached(bucket_frame) {
-                let was_clamped = (bucket_frame - target_frame).abs() > 1e-9;
-                return (bucket_frame, was_clamped);
-            }
-        }
-        (target_frame, false)
-    }
-}
-
 impl ZoidCraftApp {
     pub(crate) fn reset_live_audio_output(&mut self) {
         self.audio_clock.pause();
@@ -1048,7 +945,7 @@ impl ZoidCraftApp {
         let dt = now
             .saturating_duration_since(self.last_tick)
             .as_secs_f64()
-            .clamp(0.0, 0.1);
+            .min(MAX_TICK_SECONDS);
         self.last_tick = now;
 
         let fps = self.session.document().fps.max(1.0);
@@ -1171,84 +1068,26 @@ impl ZoidCraftApp {
         }
 
         if is_playing {
-            let prev_frame = self.session.playback.current_frame;
-            let should_cache_step = !self.workspace.player_plus.drop_frames
-                && speed.abs() <= 1.0 + 1e-6
-                && self.renderer.is_some()
-                && !(self.session.plugins.is_enabled("player-plus")
-                    && self.workspace.player_plus.drawing_paused);
-
+            // The audio clock leads; the picture follows and drops frames when it has to.
+            let last_frame = (seq_len - 1.0).max(0.0);
             if self.audio_output.is_some() && self.audio_clock.snapshot().hardware_clock_active {
-                let exact = self.audio_clock.exact_frame();
-                let clock_stopped = !self.audio_clock.is_playing();
-                let (next_frame, was_clamped) =
-                    if should_cache_step && let Some(renderer) = self.renderer.as_ref() {
-                        clamp_playback_frame_for_cache(
-                            prev_frame,
-                            exact,
-                            speed,
-                            seq_len,
-                            loop_enabled,
-                            |f| renderer.is_frame_cached(f),
-                        )
-                    } else {
-                        (exact, false)
-                    };
-
-                if was_clamped {
-                    self.session.playback.current_frame = next_frame;
-                    self.audio_clock.seek_preserving_playback(next_frame);
-                    if clock_stopped {
-                        self.audio_clock.set_speed(speed);
-                    }
-                } else if clock_stopped {
-                    let max_frame = (seq_len - 1.0).max(0.0);
-                    self.session.playback.current_frame = exact.round().clamp(0.0, max_frame);
+                let frame = self.audio_clock.exact_frame();
+                self.session.playback.current_frame = frame;
+                if !self.audio_clock.is_playing() {
+                    self.session.playback.current_frame = frame.round().clamp(0.0, last_frame);
                     self.session.playback.speed = 0.0;
                     self.last_audio_playing = false;
                     self.last_audio_speed = 0.0;
-                } else {
-                    self.session.playback.current_frame = next_frame;
                 }
             } else {
-                let prev_epoch = self.session.playback.epoch_id;
                 self.session.playback.advance(dt, fps, seq_len);
-                let target_frame = self.session.playback.current_frame;
-                let stopped = !self.session.playback.is_playing();
-                let (next_frame, was_clamped) =
-                    if should_cache_step && let Some(renderer) = self.renderer.as_ref() {
-                        clamp_playback_frame_for_cache(
-                            prev_frame,
-                            target_frame,
-                            speed,
-                            seq_len,
-                            loop_enabled,
-                            |f| renderer.is_frame_cached(f),
-                        )
-                    } else {
-                        (target_frame, false)
-                    };
-
-                if was_clamped {
-                    self.session.playback.current_frame = next_frame;
-                    if stopped {
-                        self.session.playback.speed = speed;
-                    }
-                    if self.session.playback.epoch_id != prev_epoch {
-                        self.last_audio_epoch = self.session.playback.epoch_id;
-                    }
-                    self.audio_clock.seek_preserving_playback(next_frame);
-                    if !self.audio_clock.is_playing() {
-                        self.audio_clock.set_speed(speed);
-                    }
-                } else if stopped {
-                    let max_frame = (seq_len - 1.0).max(0.0);
+                if !self.session.playback.is_playing() {
                     self.session.playback.current_frame = self
                         .session
                         .playback
                         .current_frame
                         .round()
-                        .clamp(0.0, max_frame);
+                        .clamp(0.0, last_frame);
                 }
             }
             let (rms_l, rms_r) = self
@@ -1421,88 +1260,8 @@ impl ZoidCraftApp {
 }
 
 #[cfg(test)]
-mod cache_step_tests {
+mod tests {
     use super::*;
-
-    #[test]
-    fn forward_uncached_playback_clamps_to_every_integer_frame_then_runs_realtime_when_cached() {
-        let mut cached: HashSet<i64> = HashSet::new();
-        cached.insert(0);
-
-        // Simulate heavy scene where each uncached render takes 50ms at 60fps (+3.0 frames/tick).
-        let mut frame = 0.0_f64;
-        for expected in 1..=10_i64 {
-            let (next, clamped) =
-                clamp_playback_frame_for_cache(frame, frame + 3.0, 1.0, 60.0, true, |f| {
-                    cached.contains(&(f.floor().max(0.0) as i64))
-                });
-            assert!(clamped, "uncached frame {expected} must clamp advance");
-            assert!(
-                (next - expected as f64).abs() < 1e-9,
-                "expected exact frame {expected}, got {next}"
-            );
-            frame = next;
-            cached.insert(frame.floor() as i64);
-        }
-
-        // Once frames 0..=10 are all cached, advancing by 3.0 frames runs un-clamped at realtime.
-        let (rt_next, rt_clamped) =
-            clamp_playback_frame_for_cache(2.0, 5.25, 1.0, 60.0, true, |f| {
-                cached.contains(&(f.floor().max(0.0) as i64))
-            });
-        assert!(!rt_clamped, "cached span must play at full real-time speed");
-        assert!((rt_next - 5.25).abs() < 1e-9);
-
-        // Minor 60Hz vsync jitter (single bucket step <= 1.15 frames) does not falsely clamp.
-        let (jitter_next, jitter_clamped) =
-            clamp_playback_frame_for_cache(10.0, 11.05, 1.0, 60.0, true, |f| {
-                cached.contains(&(f.floor().max(0.0) as i64))
-            });
-        assert!(!jitter_clamped);
-        assert!((jitter_next - 11.05).abs() < 1e-9);
-    }
-
-    #[test]
-    fn reverse_loop_wrap_and_shuttle_speeds_behave_cleanly() {
-        let mut cached: HashSet<i64> = HashSet::new();
-        cached.insert(10);
-
-        // Reverse 1x over uncached frames steps 10 -> 9 -> 8 without skipping.
-        let (rev1, clamped1) = clamp_playback_frame_for_cache(10.0, 7.0, -1.0, 60.0, true, |f| {
-            cached.contains(&(f.floor().max(0.0) as i64))
-        });
-        assert!(clamped1);
-        assert!((rev1 - 9.0).abs() < 1e-9);
-        cached.insert(9);
-
-        let (rev2, clamped2) = clamp_playback_frame_for_cache(9.0, 6.0, -1.0, 60.0, true, |f| {
-            cached.contains(&(f.floor().max(0.0) as i64))
-        });
-        assert!(clamped2);
-        assert!((rev2 - 8.0).abs() < 1e-9);
-
-        // Forward and reverse loop wraps clamp to the first uncached wrapped bucket.
-        let (fwd_wrap, fwd_wrap_clamped) =
-            clamp_playback_frame_for_cache(58.0, 1.0, 1.0, 60.0, true, |_| false);
-        assert!(fwd_wrap_clamped);
-        assert!((fwd_wrap - 59.0).abs() < 1e-9);
-
-        let (rev_wrap, rev_wrap_clamped) =
-            clamp_playback_frame_for_cache(1.0, 58.0, -1.0, 60.0, true, |_| false);
-        assert!(rev_wrap_clamped);
-        assert!((rev_wrap - 0.0).abs() < 1e-9);
-
-        // Multi-speed shuttle (2x, 4x, -2x) from J/K/L is never throttled to 1 frame/tick.
-        for (prev, target, spd) in [(0.0, 4.0, 2.0), (0.0, 8.0, 4.0), (20.0, 16.0, -2.0)] {
-            let (next, clamped) =
-                clamp_playback_frame_for_cache(prev, target, spd, 60.0, true, |_| false);
-            assert!(
-                !clamped,
-                "shuttle speed {spd}x must not be clamped to 1 frame/tick"
-            );
-            assert!((next - target).abs() < 1e-9);
-        }
-    }
 
     fn make_test_wav_pcm16(sample_rate: u32, frames: usize, sample_i16: i16) -> Vec<u8> {
         let channels: u16 = 2;

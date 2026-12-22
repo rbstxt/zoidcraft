@@ -550,10 +550,6 @@ impl ZoidCraftApp {
             .and_then(|value| value.as_bool());
         if dirty == Some(true) {
             self.force_single_render = true;
-            if let Some(renderer) = self.renderer.as_mut() {
-                renderer.last_render_key = None;
-                renderer.preview_cache.clear();
-            }
         }
         if !self.web.tasks.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(16));

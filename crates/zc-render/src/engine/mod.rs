@@ -554,6 +554,7 @@ pub struct ProjectRenderEngine {
     output_target: Option<RenderTarget>,
     current_render_dims: Option<(u32, u32)>,
     transparent_background: bool,
+    output_is_provisional: bool,
 }
 
 impl ProjectRenderEngine {
@@ -637,6 +638,7 @@ impl ProjectRenderEngine {
             output_target: None,
             current_render_dims: None,
             transparent_background: false,
+            output_is_provisional: false,
         })
     }
 
@@ -662,6 +664,13 @@ impl ProjectRenderEngine {
     #[must_use]
     pub fn output_target(&self) -> Option<&RenderTarget> {
         self.output_target.as_ref()
+    }
+
+    /// Whether the last frame shows a stand-in for video that the browser is still decoding, so
+    /// that it must not be cached.
+    #[must_use]
+    pub fn output_is_provisional(&self) -> bool {
+        self.output_is_provisional
     }
 
     /// Blits the most recently rendered output target directly into `dst` on the GPU.
@@ -778,6 +787,7 @@ impl ProjectRenderEngine {
             .validate_dimensions(width, height, wgpu::TextureFormat::Rgba8Unorm)?;
 
         self.current_render_dims = Some((width, height));
+        self.output_is_provisional = false;
         self.targets.begin_frame();
         self.effects.begin_frame();
         if let Some(prev) = self.output_target.take() {

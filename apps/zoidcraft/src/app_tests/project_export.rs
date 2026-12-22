@@ -1053,84 +1053,6 @@ fn video_extensions_and_drop_classification_support_all_common_containers() {
 }
 
 #[test]
-fn with_live_viewport_project_is_zero_clone_and_restores_on_ok_and_err() {
-    let mut project = Project::new_cm3_default();
-    let root_seq_id = project.sequence.id;
-    let asset_id =
-        project.insert_binary_asset(AssetKind::Av, "big.mp4".to_owned(), vec![0x5a; 4096]);
-    let original_bytes_ptr = project.assets[&asset_id]
-        .bytes
-        .as_ref()
-        .expect("asset bytes")
-        .as_ptr();
-
-    project.sequence.controls.push(zc_project::SequenceControl {
-        id: "ctl-root-gain".to_owned(),
-        name: "RootGain".to_owned(),
-        kind: zc_project::SequenceControlKind::Slider,
-        track: zc_project::PropertyTrack::constant(zc_project::PropertyValue::Number(2.0)),
-        preserved: BTreeMap::new(),
-    });
-
-    let mut child = Project::new_cm3_default().sequence;
-    let child_id = Uuid::new_v4();
-    let child_track_id = Uuid::new_v4();
-    child.id = child_id;
-    child.name = "ChildComp".to_owned();
-    child.controls.clear();
-    child.video_tracks[0].id = child_track_id;
-    child.video_tracks.truncate(1);
-    project.compositions.insert(child_id, child);
-
-    let observed_ok = with_live_viewport_project(&mut project, Some(child_id), |vp| {
-        assert_eq!(vp.sequence.id, child_id);
-        assert_eq!(vp.sequence.video_tracks.len(), 1);
-        assert_eq!(vp.sequence.video_tracks[0].id, child_track_id);
-        assert!(
-            vp.sequence
-                .controls
-                .iter()
-                .any(|c| c.id == "ctl-root-gain" && c.name == "RootGain"),
-            "child render must see root controls as fallbacks"
-        );
-        assert!(vp.compositions.contains_key(&root_seq_id));
-        // Zero-clone guarantee: asset byte buffer address is identical!
-        let inner_ptr = vp.assets[&asset_id]
-            .bytes
-            .as_ref()
-            .expect("asset bytes")
-            .as_ptr();
-        assert_eq!(inner_ptr, original_bytes_ptr);
-        Ok::<usize, &'static str>(42)
-    });
-    assert_eq!(observed_ok, Ok(42));
-    assert_eq!(project.sequence.id, root_seq_id);
-    assert!(project.compositions.contains_key(&child_id));
-    assert!(
-        project.compositions[&child_id].controls.is_empty(),
-        "child controls must be restored without leaked root fallback controls"
-    );
-
-    // Must also restore cleanly on Err!
-    let observed_err = with_live_viewport_project(&mut project, Some(child_id), |vp| {
-        assert_eq!(vp.sequence.id, child_id);
-        Err::<(), &'static str>("simulated render error")
-    });
-    assert_eq!(observed_err, Err("simulated render error"));
-    assert_eq!(project.sequence.id, root_seq_id);
-    assert!(project.compositions.contains_key(&child_id));
-    assert!(project.compositions[&child_id].controls.is_empty());
-    assert_eq!(
-        project.assets[&asset_id]
-            .bytes
-            .as_ref()
-            .expect("asset bytes")
-            .as_ptr(),
-        original_bytes_ptr
-    );
-}
-
-#[test]
 fn autosave_recovery_snapshot_externalizes_large_local_assets_without_mutating_session() {
     let mut session = Session::new();
 
@@ -1196,54 +1118,7 @@ fn autosave_recovery_snapshot_externalizes_large_local_assets_without_mutating_s
         .expect("orig large");
     assert!(!orig_large_local.external);
     assert_eq!(
-        orig_large_local.bytes.as_ref().map(Vec::len),
+        orig_large_local.bytes.as_deref().map(<[u8]>::len),
         Some(AUTOSAVE_EXTERNALIZE_THRESHOLD_BYTES + 1024)
     );
-}
-
-#[test]
-fn cached_project_render_hash_matches_fresh_hash_and_invalidates_on_revision() {
-    let mut app = make_headless_app_for_test();
-    let rev0 = app.session.revision();
-    let fresh0 = zc_render::cache::project_render_hash(&app.session.project, &app.session.plugins);
-    let cached0 = app.cached_project_render_hash();
-    assert_eq!(cached0, fresh0);
-    assert_eq!(app.cached_project_hash_rev, Some(rev0));
-
-    // Second call at same revision returns identical cached hash.
-    assert_eq!(app.cached_project_render_hash(), fresh0);
-
-    // Mutating the project via session command advances revision and invalidates cached hash.
-    app.session
-        .execute(Command::SetResolution {
-            width: 1280,
-            height: 720,
-        })
-        .expect("set resolution");
-    let rev1 = app.session.revision();
-    assert_ne!(rev1, rev0);
-    let fresh1 = zc_render::cache::project_render_hash(&app.session.project, &app.session.plugins);
-    let cached1 = app.cached_project_render_hash();
-    assert_eq!(cached1, fresh1);
-    assert_ne!(cached1, cached0);
-    assert_eq!(app.cached_project_hash_rev, Some(rev1));
-
-    // Toggling a plugin also advances session.revision() and updates cached hash.
-    let plugin_cmd = if app.session.plugins.is_enabled("camera-plus") {
-        Command::DisablePlugin {
-            plugin_id: "camera-plus".to_owned(),
-        }
-    } else {
-        Command::EnablePlugin {
-            plugin_id: "camera-plus".to_owned(),
-        }
-    };
-    app.session.execute(plugin_cmd).expect("toggle camera-plus");
-    let rev2 = app.session.revision();
-    assert_ne!(rev2, rev1);
-    let fresh2 = zc_render::cache::project_render_hash(&app.session.project, &app.session.plugins);
-    let cached2 = app.cached_project_render_hash();
-    assert_eq!(cached2, fresh2);
-    assert_ne!(cached2, cached1);
-    assert_eq!(app.cached_project_hash_rev, Some(rev2));
 }
