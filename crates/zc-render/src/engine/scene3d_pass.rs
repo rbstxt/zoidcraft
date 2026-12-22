@@ -2044,6 +2044,8 @@ impl ProjectRenderEngine {
                                 size: (p.size * world_scale).max(1e-4),
                                 rotation: p.angle,
                                 color: [p.color[0] * a, p.color[1] * a, p.color[2] * a, a],
+                                end_position: [0.0; 3],
+                                params: [0.0; 4],
                             });
                         }
                         if !instances.is_empty() {
@@ -2209,42 +2211,77 @@ impl ProjectRenderEngine {
             [0.85, 0.92, 1.0],
             env,
         );
-        let opacity = eval_obj_f32(obj, &["opacity"], 1.0, env).clamp(0.0, 1.0);
+        let opacity = eval_obj_percent_or_fraction(obj, &["opacity"], 1.0, env)
+            .max(0.0)
+            .clamp(0.0, 1.0);
         let seed = eval_obj_i32(obj, &["seed", "randomSeed"], 1, env);
         let t = env.clock_time() as f32;
 
         match tc_kind {
             TrapcodeExtendedKind::Particular => {
-                // Deterministic stepped Euler simulation (up to 8192 particles) with gravity,
-                // exponential air-resistance drag, 3D divergence-free curl turbulence, floor bounce
-                // restitution, Color over Life & Size over Life curves, and configurable sprite/blend.
-                let rate = eval_obj_f32(obj, &["particlesPerSec", "rate"], 60.0, env).max(0.5);
+                // Deterministic emission events feed a stepped Euler simulation with wind, mass,
+                // drag, turbulence, optional fluid forces, floor bounce, life curves, and sprites.
+                let rate = eval_obj_f32(obj, &["particlesPerSec", "rate"], 60.0, env).max(0.0);
+                let emitter_behavior =
+                    eval_obj_u32(obj, &["emitterBehavior", "behavior"], 0, env).min(2);
+                let burst_count = eval_obj_u32(obj, &["burstCount", "burst"], 0, env).min(8192);
+                let burst_interval = eval_obj_f32(obj, &["burstInterval"], 1.0, env).max(0.05);
                 let lifetime = eval_obj_f32(obj, &["lifetime", "life", "particleLife"], 3.0, env)
                     .clamp(0.05, 60.0);
                 let life_random =
-                    eval_obj_f32(obj, &["lifeRandom", "lifetimeRandom"], 0.15, env).clamp(0.0, 0.9);
-                let pool_count = if lookup_obj_prop_value(obj, &["count", "number"]).is_some() {
-                    eval_obj_u32(obj, &["count", "number"], 64, env).clamp(1, 8192)
+                    eval_obj_percent_or_fraction(obj, &["lifeRandom", "lifetimeRandom"], 0.15, env)
+                        .clamp(0.0, 0.9);
+                let max_particles = if lookup_obj_prop_value(obj, &["count", "number"]).is_some() {
+                    eval_obj_u32(obj, &["count", "number"], 64, env).clamp(1, 8192) as usize
                 } else {
-                    ((rate * lifetime).ceil() as u32).clamp(1, 8192)
+                    8192usize
                 };
 
                 let base_size =
                     eval_obj_f32(obj, &["size", "particleSize"], 3.0, env).clamp(0.05, 100.0);
-                let size_random = eval_obj_f32(obj, &["sizeRandom"], 0.2, env).clamp(0.0, 0.95);
+                let size_random =
+                    eval_obj_percent_or_fraction(obj, &["sizeRandom"], 0.2, env).clamp(0.0, 0.95);
                 let speed = eval_obj_f32(obj, &["velocity", "speed"], 12.0, env);
-                let vel_random =
-                    eval_obj_f32(obj, &["velocityRandom", "velocitySpread"], 0.35, env)
-                        .clamp(0.0, 2.0);
+                let vel_random_raw =
+                    eval_obj_f32(obj, &["velocityRandom", "velocitySpread"], 35.0, env);
+                let vel_random = if vel_random_raw > 2.0 {
+                    vel_random_raw / 100.0
+                } else {
+                    vel_random_raw
+                }
+                .clamp(0.0, 2.0);
+                let direction_spread_raw =
+                    eval_obj_f32(obj, &["directionSpread", "spreadAngle"], 20.0, env);
+                let direction_spread = if direction_spread_raw > 2.0 {
+                    direction_spread_raw / 360.0
+                } else {
+                    direction_spread_raw
+                }
+                .clamp(0.0, 1.0);
+                let velocity_distribution =
+                    eval_obj_f32(obj, &["velocityDistribution"], 0.5, env).clamp(0.0, 1.0);
                 let emitter_dir = eval_obj_vec3(
                     obj,
                     &["direction", "velocityDirection"],
                     Vec3::new(0.0, 0.25, 0.0),
                     env,
                 );
-                let spread = eval_obj_vec3(obj, &["emitterSize", "spread"], Vec3::splat(6.0), env);
+                let emitter_size_scalar = eval_obj_f32(obj, &["emitterSize"], 0.0, env);
+                let spread = if emitter_size_scalar > 0.0 {
+                    Vec3::splat(emitter_size_scalar)
+                } else {
+                    eval_obj_vec3(obj, &["emitterSize", "spread"], Vec3::splat(6.0), env)
+                };
                 let emitter_shape = parse_particular_emitter_shape(obj, env);
 
+                let gravity_direction =
+                    eval_obj_vec3(obj, &["gravityDirection"], Vec3::new(0.0, 1.0, 0.0), env)
+                        .normalize_or_zero();
+                let gravity_direction = if gravity_direction.length_squared() > 1e-8 {
+                    gravity_direction
+                } else {
+                    Vec3::new(0.0, 1.0, 0.0)
+                };
                 let gravity =
                     if lookup_obj_prop_value(obj, &["gravityVec", "acceleration"]).is_some() {
                         eval_obj_vec3(
@@ -2254,22 +2291,41 @@ impl ProjectRenderEngine {
                             env,
                         )
                     } else {
-                        Vec3::new(0.0, eval_obj_f32(obj, &["gravity"], -4.0, env), 0.0)
+                        gravity_direction * eval_obj_f32(obj, &["gravity"], -4.0, env)
                     };
-                let air_resistance = eval_obj_f32(
+                let wind = eval_obj_vec3(
                     obj,
-                    &["airResistance", "drag", "airDrag", "friction"],
-                    0.15,
+                    &["wind", "windVec"],
+                    Vec3::new(
+                        eval_obj_f32(obj, &["windX"], 0.0, env),
+                        eval_obj_f32(obj, &["windY"], 0.0, env),
+                        eval_obj_f32(obj, &["windZ"], 0.0, env),
+                    ),
+                    env,
+                );
+                let mass_base =
+                    (eval_obj_f32(obj, &["mass"], 10.0, env).max(0.01) / 10.0).clamp(0.01, 100.0);
+                let mass_random =
+                    eval_obj_percent_or_fraction(obj, &["massRandom"], 0.0, env).clamp(0.0, 1.0);
+                let air_random =
+                    eval_obj_percent_or_fraction(obj, &["airResistanceRandom"], 0.0, env)
+                        .clamp(0.0, 1.0);
+                let air_density = eval_obj_f32(obj, &["airDensity"], 1.0, env).max(0.0);
+                let drag = eval_obj_f32(
+                    obj,
+                    &["drag", "airResistance", "airDrag", "friction"],
+                    0.0,
                     env,
                 )
                 .clamp(0.0, 20.0);
-                let turb_amp = eval_obj_f32(
+                let turb_amp_raw = eval_obj_f32(
                     obj,
                     &[
                         "turbulence",
                         "turbulenceField",
                         "turbulenceAmplitude",
                         "turbulenceStrength",
+                        "turbulenceAffectPosition",
                         "affectPosition",
                         "curlStrength",
                     ],
@@ -2277,21 +2333,63 @@ impl ProjectRenderEngine {
                     env,
                 )
                 .clamp(0.0, 200.0);
-                let turb_freq = eval_obj_f32(
+                let turb_amp = if lookup_obj_prop_value(obj, &["turbulenceEnabled"]).is_some()
+                    && !eval_obj_bool(obj, &["turbulenceEnabled"], false, env)
+                {
+                    0.0
+                } else {
+                    turb_amp_raw
+                };
+                let turb_scale = eval_obj_f32(
                     obj,
-                    &["turbulenceFrequency", "turbulenceScale", "curlFrequency"],
-                    0.12,
+                    &["turbulenceScale", "turbulenceFrequency", "curlFrequency"],
+                    10.0,
                     env,
                 )
-                .clamp(0.002, 10.0);
+                .clamp(0.01, 10000.0);
                 let turb_speed =
-                    eval_obj_f32(obj, &["turbulenceSpeed", "evolutionSpeed"], 0.75, env)
+                    eval_obj_f32(obj, &["turbulenceSpeed", "evolutionSpeed"], 1.0, env)
                         .clamp(0.0, 20.0);
+
+                let fluid_enabled = eval_obj_bool(obj, &["fluidEnabled"], false, env);
+                let fluid_force_type = eval_obj_u32(obj, &["fluidForceType"], 0, env).min(1);
+                let buoyancy = eval_obj_f32(obj, &["buoyancy"], 5.0, env);
+                let fluid_time_scale = eval_obj_f32(obj, &["fluidTimeScale"], 100.0, env) / 100.0;
+                let fluid_viscosity = eval_obj_f32(obj, &["fluidViscosity"], 0.0, env).max(0.0);
+                let fluid_offset = eval_obj_vec3(obj, &["fluidOffset"], Vec3::ZERO, env);
+                let fluid_center = eval_obj_vec3(
+                    obj,
+                    &["fluidCenter", "spherePosition", "sphericalPosition"],
+                    Vec3::ZERO,
+                    env,
+                ) + fluid_offset;
+                let fluid_radius = eval_obj_f32(
+                    obj,
+                    &["fluidRadius", "sphereRadius", "sphericalRadius"],
+                    100.0,
+                    env,
+                )
+                .max(0.0001);
+                let fluid_cfg = ParticularFluidConfig {
+                    force_type: fluid_force_type,
+                    swirl_enabled: eval_obj_bool(obj, &["fluidSwirlEnabled"], false, env),
+                    swirl_scale: eval_obj_f32(obj, &["fluidSwirlScale"], 100.0, env).max(0.0001),
+                    swirl_strength: eval_obj_f32(obj, &["fluidSwirlStrength"], 100.0, env),
+                    seed: eval_obj_f32(obj, &["fluidSeed"], 0.0, env),
+                    vortex_strength: eval_obj_f32(obj, &["vortexStrength"], 100.0, env),
+                    vortex_core_size: eval_obj_f32(obj, &["vortexCoreSize"], 50.0, env),
+                    vortex_tilt: eval_obj_f32(obj, &["fluidVortexTilt"], 0.0, env),
+                    vortex_rotate: eval_obj_f32(obj, &["fluidVortexRotate"], 0.0, env),
+                    center: fluid_center,
+                    radius: fluid_radius,
+                    time_scale: fluid_time_scale,
+                };
 
                 let has_floor_prop = lookup_obj_prop_value(
                     obj,
                     &[
                         "floorEnabled",
+                        "bounceEnabled",
                         "bounceFloor",
                         "floorBounce",
                         "floorY",
@@ -2302,17 +2400,34 @@ impl ProjectRenderEngine {
                 let floor_enabled = if has_floor_prop {
                     eval_obj_bool(
                         obj,
-                        &["floorEnabled", "bounceFloor", "floorBounce"],
+                        &[
+                            "floorEnabled",
+                            "bounceEnabled",
+                            "bounceFloor",
+                            "floorBounce",
+                        ],
                         lookup_obj_prop_value(obj, &["floorY", "floorLevel"]).is_some(),
                         env,
                     )
                 } else {
                     false
                 };
-                let floor_y = eval_obj_f32(obj, &["floorY", "floorLevel"], -15.0, env);
-                let restitution = eval_obj_f32(
+                let reference_bounce = lookup_obj_prop_value(obj, &["bounceEnabled"]).is_some();
+                let floor_y = eval_obj_f32(
                     obj,
-                    &["bounceRestitution", "restitution", "bounce", "bounciness"],
+                    &["floorY", "floorLevel"],
+                    if reference_bounce { 0.0 } else { -15.0 },
+                    env,
+                );
+                let restitution = eval_obj_percent_or_fraction(
+                    obj,
+                    &[
+                        "bounceRestitution",
+                        "bounceStrength",
+                        "restitution",
+                        "bounce",
+                        "bounciness",
+                    ],
                     0.6,
                     env,
                 )
@@ -2329,10 +2444,10 @@ impl ProjectRenderEngine {
                 let blend = parse_particular_blend_mode(obj, env);
                 let prewarm = eval_obj_f32(obj, &["preRun", "prewarm"], lifetime * 0.6, env)
                     .clamp(0.0, lifetime * 4.0);
-                let sim_t = t + prewarm + (seed.unsigned_abs() % 17) as f32 * 0.07;
+                let sim_t = t + prewarm;
 
-                let max_steps: u32 = if turb_amp > 1e-4 {
-                    if pool_count > 2048 { 12 } else { 20 }
+                let max_steps: u32 = if turb_amp > 1e-4 || fluid_enabled {
+                    if max_particles > 2048 { 16 } else { 24 }
                 } else if floor_enabled {
                     24
                 } else {
@@ -2346,99 +2461,94 @@ impl ProjectRenderEngine {
                     1.0
                 };
                 let seed_f64 = f64::from(seed) + 1.0;
-                let seed_f32 = seed as f32 * 0.618_034;
+                let emitter_origin = eval_obj_vec3(obj, &["emitterPosition"], Vec3::ZERO, env);
+                let mut acceleration = gravity + wind;
+                if fluid_enabled && fluid_force_type == 1 {
+                    acceleration.y += gravity_direction.y * buoyancy * 10.0;
+                }
+                let emission_events = particular_emission_events(
+                    ParticularEmissionConfig {
+                        behavior: emitter_behavior,
+                        rate,
+                        burst_count,
+                        burst_interval,
+                        life: lifetime,
+                        life_random,
+                    },
+                    sim_t,
+                    max_particles,
+                );
 
-                let mut instances = Vec::with_capacity(pool_count as usize);
-                for idx in 0..pool_count {
-                    let phase_jitter = text_seeded_random(seed_f64, idx as i32, 0) as f32
-                        * (lifetime / pool_count as f32);
-                    let base_offset = (idx as f32 / pool_count as f32) * lifetime + phase_jitter;
-                    let shifted = sim_t - base_offset;
-                    if shifted < 0.0 {
+                let mut instances = Vec::with_capacity(emission_events.len());
+                for event in emission_events {
+                    let key = event.key;
+                    let age = sim_t - event.birth;
+                    if age < 0.0 {
                         continue;
                     }
-                    let cycle = (shifted / lifetime).floor() as i32;
-                    let age = shifted - (cycle as f32) * lifetime;
-                    let p_seed = seed_f64 + f64::from(cycle) * 131.0;
-
-                    let u_life = text_seeded_random(p_seed, idx as i32, 1) as f32;
-                    let p_life = (lifetime * (1.0 - life_random * u_life)).max(0.05);
+                    let u_life = text_seeded_random(seed_f64, key, 4) as f32;
+                    let life_scale = 1.0 + (u_life - 0.5) * life_random;
+                    let p_life = (lifetime * life_scale).max(0.05);
                     if age >= p_life {
                         continue;
                     }
                     let life_t = (age / p_life).clamp(0.0, 1.0);
 
-                    let r1 = text_seeded_random(p_seed, idx as i32, 2) as f32 * 2.0 - 1.0;
-                    let r2 = text_seeded_random(p_seed, idx as i32, 3) as f32 * 2.0 - 1.0;
-                    let r3 = text_seeded_random(p_seed, idx as i32, 4) as f32 * 2.0 - 1.0;
-                    let r4 = text_seeded_random(p_seed, idx as i32, 5) as f32;
-                    let r5 = text_seeded_random(p_seed, idx as i32, 6) as f32 * 2.0 - 1.0;
-                    let r6 = text_seeded_random(p_seed, idx as i32, 7) as f32 * 2.0 - 1.0;
-                    let r7 = text_seeded_random(p_seed, idx as i32, 8) as f32 * 2.0 - 1.0;
+                    let jx = (text_seeded_random(seed_f64, key, 1) as f32 - 0.5) * 2.0;
+                    let jy = (text_seeded_random(seed_f64, key, 2) as f32 - 0.5) * 2.0;
+                    let jz = (text_seeded_random(seed_f64, key, 3) as f32 - 0.5) * 2.0;
+                    let r4 = text_seeded_random(seed_f64, key, 5) as f32;
+                    let jitter = Vec3::new(jx, jy, jz);
+                    let mut pos =
+                        emitter_origin + particular_spawn_offset(emitter_shape, jitter, r4, spread);
 
-                    // Spawn position according to emitter shape.
-                    let mut pos = match emitter_shape {
-                        // 1 = Box
-                        1 => Vec3::new(r1 * spread.x, r2 * spread.y, r3 * spread.z) * 0.5,
-                        // 2 = Disk / Circle (XZ plane)
-                        2 => {
-                            let ang = r4 * TAU;
-                            let rad = (r1 * 0.5 + 0.5).sqrt();
-                            Vec3::new(
-                                ang.cos() * rad * spread.x * 0.5,
-                                r2 * spread.y * 0.05,
-                                ang.sin() * rad * spread.z * 0.5,
-                            )
-                        }
-                        // 3 = Grid / Plane
-                        3 => {
-                            let side = (pool_count as f32).sqrt().ceil().max(1.0) as u32;
-                            let gx =
-                                (idx % side) as f32 / (side.saturating_sub(1).max(1)) as f32 - 0.5;
-                            let gz =
-                                (idx / side) as f32 / (side.saturating_sub(1).max(1)) as f32 - 0.5;
-                            Vec3::new(gx * spread.x, r2 * spread.y * 0.05, gz * spread.z)
-                        }
-                        // 0 = Sphere (default)
-                        _ => {
-                            let dir = Vec3::new(r1, r2, r3).normalize_or_zero();
-                            let rad = r4.cbrt();
-                            dir * (spread * 0.55 * rad)
-                        }
-                    };
-
-                    // Initial velocity (radial + directional + random jitter).
-                    let radial_dir = if pos.length_squared() > 1e-6 {
-                        pos.normalize()
+                    let mut vel = if emitter_dir.length_squared() > 1e-8 {
+                        emitter_dir.normalize() * speed
                     } else {
-                        Vec3::new(r5, r6, r7).normalize_or_zero()
+                        jitter.normalize_or_zero() * speed
                     };
-                    let rand_vec = Vec3::new(r5, r6, r7) * (speed.abs() * vel_random);
-                    let mut vel = radial_dir * speed + emitter_dir * speed + rand_vec;
+                    if (velocity_distribution - 0.5).abs() > 1e-6 && vel_random != 0.0 {
+                        let rv = text_seeded_random(seed_f64, key, 31) as f32;
+                        vel *= 1.0
+                            + 2.0
+                                * vel_random
+                                * (rv.powf(((0.5 - velocity_distribution) * 4.0).exp()) - rv);
+                    }
+                    let spread_amount = speed.abs() * (vel_random + direction_spread);
+                    vel += Vec3::new(
+                        text_seeded_random(seed_f64, key, 11) as f32 - 0.5,
+                        text_seeded_random(seed_f64, key, 12) as f32 - 0.5,
+                        text_seeded_random(seed_f64, key, 13) as f32 - 0.5,
+                    ) * spread_amount;
 
-                    // Deterministic stepped Euler integration from birth to `age`.
                     let steps = ((age * 16.0).ceil() as u32).clamp(1, max_steps);
                     let dt = age / (steps as f32);
-                    let drag_mul = if air_resistance > 1e-5 {
-                        (-air_resistance * dt).exp()
-                    } else {
-                        1.0
-                    };
-                    let birth_t = sim_t - age;
+                    let birth_t = event.birth;
+                    let mass_var = 1.0
+                        + (text_seeded_random(seed_f64, key, 17) as f32 - 0.5) * 2.0 * mass_random;
+                    let drag_var = 1.0
+                        + (text_seeded_random(seed_f64, key, 23) as f32 - 0.5) * 2.0 * air_random;
+                    let mass_div = (mass_base * mass_var).max(0.01);
+                    let viscosity = if fluid_enabled { fluid_viscosity } else { 0.0 };
 
                     for s_idx in 0..steps {
                         let cur_t = birth_t + (s_idx as f32 + 0.5) * dt;
-                        vel += gravity * dt;
-                        if turb_amp > 1e-4 {
-                            let curl = particular_curl_turbulence(
-                                pos,
-                                turb_freq,
+                        if turb_amp != 0.0 {
+                            let n = particular_sim_noise(
+                                pos / turb_scale.max(0.0001),
                                 cur_t * turb_speed,
-                                seed_f32,
                             );
-                            vel += curl * (turb_amp * dt);
+                            vel += n * (turb_amp * dt);
                         }
-                        vel *= drag_mul;
+                        if fluid_enabled {
+                            particular_apply_fluid_forces(pos, &mut vel, &fluid_cfg, cur_t, dt);
+                        }
+                        vel += (acceleration / mass_div) * dt;
+                        let visc = drag * air_density * drag_var + viscosity;
+                        if visc > 0.0 {
+                            let damp = (1.0 - (visc / mass_div) * dt * 10.0).max(0.0);
+                            vel *= damp;
+                        }
                         pos += vel * dt;
 
                         if floor_enabled && pos.y < floor_y {
@@ -2454,7 +2564,7 @@ impl ProjectRenderEngine {
 
                     let life_size = eval_particular_size_over_life(&size_curve, life_t);
                     let rand_size_mul =
-                        1.0 - size_random * (text_seeded_random(p_seed, idx as i32, 9) as f32);
+                        1.0 - size_random * (text_seeded_random(seed_f64, key, 9) as f32);
                     let final_size =
                         (life_size * rand_size_mul * size_factor * world_scale).max(1e-4);
                     if life_size <= 1e-4 {
@@ -2469,13 +2579,15 @@ impl ProjectRenderEngine {
 
                     let wp = world.transform_point3(pos);
                     let rot = init_rot_rad
-                        + (text_seeded_random(p_seed, idx as i32, 10) as f32 * TAU)
+                        + (text_seeded_random(seed_f64, key, 10) as f32 * TAU)
                         + spin_rad * age;
                     instances.push(RenderParticleInstance {
                         position: wp.to_array(),
                         size: final_size,
                         rotation: rot,
                         color: [rgba[0] * a, rgba[1] * a, rgba[2] * a, a],
+                        end_position: [0.0; 3],
+                        params: [0.0; 4],
                     });
                 }
 
@@ -2500,51 +2612,98 @@ impl ProjectRenderEngine {
                 }
             }
             TrapcodeExtendedKind::Form => {
-                let nx = eval_obj_u32(obj, &["particlesX", "countX"], 6, env).clamp(1, 24);
-                let ny = eval_obj_u32(obj, &["particlesY", "countY"], 6, env).clamp(1, 24);
-                let nz = eval_obj_u32(obj, &["particlesZ", "countZ"], 4, env).clamp(1, 16);
-                let sz_x = eval_obj_f32(obj, &["sizeX"], 24.0, env).max(1.0);
-                let sz_y = eval_obj_f32(obj, &["sizeY"], 24.0, env).max(1.0);
-                let sz_z = eval_obj_f32(obj, &["sizeZ"], 16.0, env).max(1.0);
+                let raw_nx = eval_obj_u32(obj, &["particlesX", "countX"], 70, env).max(1);
+                let raw_ny = eval_obj_u32(obj, &["particlesY", "countY"], 70, env).max(1);
+                let raw_nz = eval_obj_u32(obj, &["particlesZ", "countZ"], 3, env).max(1);
+                let counts = form_grid_counts(raw_nx, raw_ny, raw_nz);
+                let legacy_size = Vec3::new(
+                    eval_obj_f32(obj, &["sizeX"], 500.0, env).max(1.0),
+                    eval_obj_f32(obj, &["sizeY"], 500.0, env).max(1.0),
+                    eval_obj_f32(obj, &["sizeZ"], 500.0, env).max(1.0),
+                );
+                let base_size = eval_obj_vec3(obj, &["baseFormSize"], legacy_size, env);
+                let size = base_size.to_array();
                 let base_shape = parse_form_base_shape(obj, env);
+                let per_axis = eval_obj_u32(obj, &["baseSizeMode"], 0, env) == 0;
+                let model_asset = eval_obj_str(obj, &["modelAsset", "model", "geometryAsset"], env);
+                let mask_asset =
+                    eval_obj_str(obj, &["maskAsset", "textMaskAsset", "imageLayer"], env);
+                let model_scale = eval_obj_f32(obj, &["modelScale"], 100.0, env);
                 let displace = eval_obj_f32(
                     obj,
                     &["displace", "fractalDisplace", "fractalAmplitude"],
-                    2.5,
+                    0.0,
                     env,
                 );
-                let disperse =
-                    eval_obj_f32(obj, &["disperse", "dispersion"], displace.abs() * 0.12, env);
-                let default_twist = (t * 12.0).sin() * displace.abs().min(8.0) * 3.5;
-                let twist_deg = eval_obj_f32(
-                    obj,
-                    &["twist", "twistDeg", "disperseTwist"],
-                    default_twist,
-                    env,
-                );
+                let disperse = eval_obj_f32(obj, &["disperse", "dispersion"], 0.0, env);
+                let twist_deg =
+                    eval_obj_f32(obj, &["twist", "twistDeg", "disperseTwist"], 0.0, env);
                 let fractal_scale =
-                    eval_obj_f32(obj, &["fractalScale", "noiseScale"], 1.8, env).clamp(0.05, 50.0);
+                    eval_obj_f32(obj, &["fScale", "fractalScale", "noiseScale"], 10.0, env)
+                        .clamp(0.05, 100.0);
                 let fractal_octaves =
-                    eval_obj_u32(obj, &["fractalOctaves", "octaves"], 3, env).clamp(1, 6);
-                let sphere_strength =
-                    eval_obj_f32(obj, &["sphereStrength", "sphericalFieldStrength"], 0.0, env);
-                let sphere_radius =
-                    eval_obj_f32(obj, &["sphereRadius", "sphericalFieldRadius"], 12.0, env)
-                        .max(0.0);
+                    eval_obj_u32(obj, &["complexity", "fractalOctaves", "octaves"], 3, env)
+                        .clamp(1, 8);
+                let sphere_strength = eval_obj_f32(
+                    obj,
+                    &["strength", "sphereStrength", "sphericalFieldStrength"],
+                    0.0,
+                    env,
+                );
+                let sphere_radius = eval_obj_f32(
+                    obj,
+                    &["radius", "sphereRadius", "sphericalFieldRadius"],
+                    100.0,
+                    env,
+                )
+                .max(0.0);
                 let strings_enabled = eval_obj_bool(
                     obj,
-                    &["strings", "stringsEnabled", "enableStrings"],
+                    &[
+                        "stringEnabled",
+                        "strings",
+                        "stringsEnabled",
+                        "enableStrings",
+                    ],
                     false,
                     env,
                 );
-                let node_size =
-                    eval_obj_f32(obj, &["particleSize", "size"], 0.85, env).clamp(0.1, 8.0);
-                let cfg = TrapcodeFormConfig {
-                    nx,
-                    ny,
-                    nz,
-                    size: [sz_x, sz_y, sz_z],
-                    base_shape,
+                let particle_size =
+                    eval_obj_f32(obj, &["particleSize", "size"], 2.0, env).clamp(0.0, 100.0);
+
+                let mut base_h = fnv1a_hash64(b"trapcode_form_base_v1");
+                base_h = hash_u64(
+                    base_h,
+                    u64::from(counts[0])
+                        ^ (u64::from(counts[1]) << 21)
+                        ^ (u64::from(counts[2]) << 42)
+                        ^ (u64::from(base_shape) << 56)
+                        ^ (u64::from(per_axis as u8) << 60),
+                );
+                for component in size {
+                    base_h = hash_u64(base_h, u64::from(component.to_bits()));
+                }
+                if base_shape == 6 {
+                    base_h = hash_u64(base_h, u64::from(model_scale.to_bits()));
+                    if let Some(id) = model_asset.as_deref().filter(|id| !id.is_empty()) {
+                        base_h = hash_u64(base_h, fnv1a_hash64(id.as_bytes()));
+                        base_h = hash_u64(
+                            base_h,
+                            env.project.assets.get(id).map_or(0, hash_asset_record),
+                        );
+                    }
+                } else if base_shape == 7
+                    && let Some(id) = mask_asset.as_deref().filter(|id| !id.is_empty())
+                {
+                    base_h = hash_u64(base_h, fnv1a_hash64(id.as_bytes()));
+                    base_h = hash_u64(
+                        base_h,
+                        env.project.assets.get(id).map_or(0, hash_asset_record),
+                    );
+                }
+
+                let params = FormDeformParams {
+                    size,
                     displace,
                     disperse,
                     twist_deg,
@@ -2552,88 +2711,190 @@ impl ProjectRenderEngine {
                     fractal_octaves,
                     sphere_strength,
                     sphere_radius,
-                    strings_enabled,
-                    node_size,
                     time: t,
                     seed,
                 };
-                let mesh = build_trapcode_form_mesh_ex(&cfg);
-                if !mesh.indices.is_empty() {
-                    let mut h = fnv1a_hash64(b"trapcode_form_ex_v3");
-                    h = hash_u64(
-                        h,
-                        u64::from(nx)
-                            ^ (u64::from(ny) << 12)
-                            ^ (u64::from(nz) << 24)
-                            ^ (u64::from(base_shape) << 36)
-                            ^ (u64::from(fractal_octaves) << 44)
-                            ^ (u64::from(strings_enabled) << 52),
-                    );
-                    h = hash_u64(h, u64::from(sz_x.to_bits()));
-                    h = hash_u64(h, u64::from(sz_y.to_bits()));
-                    h = hash_u64(h, u64::from(sz_z.to_bits()));
+                let strings_key = strings_enabled.then(|| {
+                    let mut h = fnv1a_hash64(b"trapcode_form_strings_v1");
+                    h = hash_u64(h, base_h);
                     h = hash_u64(h, u64::from(displace.to_bits()));
                     h = hash_u64(h, u64::from(disperse.to_bits()));
                     h = hash_u64(h, u64::from(twist_deg.to_bits()));
                     h = hash_u64(h, u64::from(fractal_scale.to_bits()));
+                    h = hash_u64(h, u64::from(fractal_octaves));
                     h = hash_u64(h, u64::from(sphere_strength.to_bits()));
                     h = hash_u64(h, u64::from(sphere_radius.to_bits()));
-                    h = hash_u64(h, u64::from(node_size.to_bits()));
-                    h = hash_f64(h, f64::from(t));
+                    h = hash_u64(h, u64::from(particle_size.to_bits()));
+                    if displace.abs() > 1e-5 {
+                        h = hash_f64(h, f64::from(t));
+                    }
                     h = hash_u64(h, seed as u64);
-                    let key = MeshCacheKey {
+                    MeshCacheKey {
                         object_id: obj.id,
                         content_hash: h,
+                    }
+                });
+                let cached_strings = strings_key.and_then(|key| self.touch_cached_mesh(key));
+                if !self.form_workspaces.contains_key(&obj.id)
+                    && self.form_workspaces.len() >= MAX_FORM_WORKSPACES
+                    && let Some((oldest_id, _)) = self
+                        .form_workspaces
+                        .iter()
+                        .min_by_key(|(_, workspace)| workspace.last_used)
+                        .map(|(id, workspace)| (*id, workspace.last_used))
+                {
+                    self.form_workspaces.remove(&oldest_id);
+                }
+                self.cache_tick = self.cache_tick.wrapping_add(1);
+                let form_tick = self.cache_tick;
+                let (instances, strings_mesh) = {
+                    let workspace = self.form_workspaces.entry(obj.id).or_default();
+                    workspace.last_used = form_tick;
+                    workspace.ensure_base_with_assets(
+                        base_h,
+                        counts,
+                        size,
+                        per_axis,
+                        base_shape,
+                        FormAssetSource {
+                            project: Some(env.project),
+                            model_asset: model_asset.as_deref(),
+                            model_scale,
+                            mask_asset: mask_asset.as_deref(),
+                        },
+                    );
+                    workspace.evaluate_positions(counts, params);
+
+                    let alpha = opacity.clamp(0.0, 1.0);
+                    let sprite_size = (particle_size * world_scale).max(0.0);
+                    let mut instances = Vec::new();
+                    if alpha > 1e-4 && sprite_size > 1e-5 {
+                        instances.reserve(workspace.positions.len());
+                        for (&pos, &lum) in
+                            workspace.positions.iter().zip(workspace.intensities.iter())
+                        {
+                            let rgb = [
+                                (color[0] * lum).clamp(0.0, 1.0),
+                                (color[1] * lum).clamp(0.0, 1.0),
+                                (color[2] * lum).clamp(0.0, 1.0),
+                            ];
+                            instances.push(RenderParticleInstance {
+                                position: world.transform_point3(pos).to_array(),
+                                size: sprite_size,
+                                rotation: 0.0,
+                                color: [rgb[0] * alpha, rgb[1] * alpha, rgb[2] * alpha, alpha],
+                                end_position: [0.0; 3],
+                                params: [0.0; 4],
+                            });
+                        }
+                    }
+                    let strings_mesh = if strings_enabled && cached_strings.is_none() {
+                        build_form_strings_mesh(
+                            &workspace.positions,
+                            &workspace.intensities,
+                            counts,
+                            particle_size,
+                        )
+                    } else {
+                        MeshData::empty()
                     };
-                    let cached = self
-                        .touch_cached_mesh(key)
-                        .unwrap_or_else(|| self.insert_cached_mesh(key, &mesh, "zc-trapcode-form"));
-                    let mat_eval = obj
-                        .material
-                        .as_ref()
-                        .map(|m| self.evaluate_material(Some(m), env))
-                        .unwrap_or_else(|| EvaluatedMaterial {
-                            params: MaterialParams {
-                                shading: ShadingModel::Basic,
-                                base_color: color,
-                                opacity,
-                                blend: if opacity < 0.999 {
-                                    MaterialBlend::Normal
-                                } else {
-                                    MaterialBlend::Opaque
+                    (instances, strings_mesh)
+                };
+
+                if !instances.is_empty() {
+                    let sprite_asset = eval_obj_str(obj, &["texture", "spriteAsset"], env);
+                    let sprite = sprite_asset
+                        .as_deref()
+                        .and_then(|id| self.ensure_image_asset_texture(env.project, id, false))
+                        .or_else(|| self.ensure_particle_sprite_preset_texture("circle_soft"));
+                    let blend = if eval_obj_u32(obj, &["blending", "blendMode"], 0, env) == 1 {
+                        ParticleBlend::Additive
+                    } else {
+                        ParticleBlend::Normal
+                    };
+                    out.particles.push(PreparedParticlesSpec {
+                        instances,
+                        sprite,
+                        blend,
+                    });
+                }
+
+                if strings_enabled {
+                    let cached = if let Some(hit) = cached_strings {
+                        Some(hit)
+                    } else if strings_mesh.indices.is_empty() {
+                        None
+                    } else {
+                        strings_key.map(|key| {
+                            self.insert_cached_mesh(key, &strings_mesh, "zc-trapcode-form-strings")
+                        })
+                    };
+                    if let Some(cached) = cached {
+                        let mat_eval = obj
+                            .material
+                            .as_ref()
+                            .map(|m| self.evaluate_material(Some(m), env))
+                            .unwrap_or_else(|| EvaluatedMaterial {
+                                params: MaterialParams {
+                                    shading: ShadingModel::Basic,
+                                    base_color: color,
+                                    opacity,
+                                    blend: if opacity < 0.999 {
+                                        MaterialBlend::Normal
+                                    } else {
+                                        MaterialBlend::Opaque
+                                    },
+                                    ..Default::default()
                                 },
                                 ..Default::default()
-                            },
-                            ..Default::default()
-                        });
-                    push_prepared_mesh_3d(
-                        out,
-                        obj.id,
-                        &cached,
-                        world,
-                        &mat_eval,
-                        &HashMap::new(),
-                        cast_sh,
-                        recv_sh,
-                        false,
-                    );
+                            });
+                        push_prepared_mesh_3d(
+                            out,
+                            obj.id,
+                            &cached,
+                            world,
+                            &mat_eval,
+                            &HashMap::new(),
+                            cast_sh,
+                            recv_sh,
+                            false,
+                        );
+                    }
                 }
             }
             TrapcodeExtendedKind::Plexus => {
-                let count =
-                    eval_obj_u32(obj, &["count", "points", "vertices"], 24, env).clamp(3, 160);
+                let count = eval_obj_u32(
+                    obj,
+                    &["primitiveCount", "count", "points", "vertices"],
+                    24,
+                    env,
+                )
+                .min(PLEXUS_MAX_POINTS);
                 let radius = eval_obj_f32(obj, &["radius", "size"], 18.0, env).max(1.0);
+                let primitive_size =
+                    eval_obj_vec3(obj, &["primitiveSize"], Vec3::splat(radius * 2.0), env);
                 let primitive_shape = parse_plexus_primitive_shape(obj, env);
+                let geometry_type = parse_plexus_geometry_type(obj, env);
+                let path_turns = eval_obj_f32(obj, &["pathTurns"], 3.0, env).max(0.0);
+                let geometry_offset = eval_obj_vec3(
+                    obj,
+                    &["geometryPosition", "plexusPosition", "position"],
+                    Vec3::ZERO,
+                    env,
+                );
+                let image_asset =
+                    eval_obj_str(obj, &["imageLayer", "layerImage", "imageAsset"], env);
+                let obj_asset = eval_obj_str(obj, &["objFile", "objAsset", "geometryAsset"], env);
                 let max_distance =
-                    eval_obj_f32(obj, &["maxDistance", "distance"], radius * 0.85, env).max(0.5);
-                let max_connections =
-                    eval_obj_u32(obj, &["maxConnections", "connections"], 6, env).clamp(1, 12);
+                    eval_obj_f32(obj, &["maxDistance", "distance"], radius * 0.85, env).max(0.0);
+                let max_connections = eval_obj_u32(obj, &["maxConnections", "connections"], 5, env)
+                    .min(PLEXUS_MAX_CONNECTIONS);
                 let line_width =
                     eval_obj_f32(obj, &["lineWidth", "beamThickness", "thickness"], 0.25, env)
                         .clamp(0.05, 4.0);
                 let point_size = eval_obj_f32(
                     obj,
-                    &["pointSize", "vertexSize"],
+                    &["pointSize", "vertexSize", "size"],
                     (line_width * 2.2).clamp(0.25, 3.0),
                     env,
                 )
@@ -2643,72 +2904,74 @@ impl ProjectRenderEngine {
                 let noise_frequency =
                     eval_obj_f32(obj, &["noiseFrequency", "noiseScale"], 0.08, env)
                         .clamp(0.005, 10.0);
-                let cfg = TrapcodePlexusConfig {
-                    count,
-                    radius,
-                    primitive_shape,
-                    max_distance,
-                    max_connections,
-                    noise_amplitude,
-                    noise_frequency,
-                    point_size,
-                    line_width,
-                    time: t,
-                    seed,
-                };
-                let mesh = build_trapcode_plexus_mesh_ex(&cfg);
-                if !mesh.indices.is_empty() {
-                    let mut h = fnv1a_hash64(b"trapcode_plexus_ex_v3");
-                    h = hash_u64(
-                        h,
-                        u64::from(count)
-                            ^ (u64::from(primitive_shape) << 16)
-                            ^ (u64::from(max_connections) << 24),
-                    );
-                    h = hash_u64(h, u64::from(radius.to_bits()));
-                    h = hash_u64(h, u64::from(max_distance.to_bits()));
-                    h = hash_u64(h, u64::from(noise_amplitude.to_bits()));
-                    h = hash_u64(h, u64::from(noise_frequency.to_bits()));
-                    h = hash_u64(h, u64::from(point_size.to_bits()));
-                    h = hash_u64(h, u64::from(line_width.to_bits()));
-                    h = hash_f64(h, f64::from(t));
-                    h = hash_u64(h, seed as u64);
-                    let key = MeshCacheKey {
-                        object_id: obj.id,
-                        content_hash: h,
+
+                if count > 0 {
+                    let cfg = TrapcodePlexusConfig {
+                        count,
+                        radius,
+                        size: primitive_size.to_array(),
+                        primitive_shape,
+                        max_distance,
+                        max_connections,
+                        noise_amplitude,
+                        noise_frequency,
+                        point_size,
+                        line_width,
+                        time: t,
+                        seed,
                     };
-                    let cached = self.touch_cached_mesh(key).unwrap_or_else(|| {
-                        self.insert_cached_mesh(key, &mesh, "zc-trapcode-plexus")
-                    });
-                    let mat_eval = obj
-                        .material
-                        .as_ref()
-                        .map(|m| self.evaluate_material(Some(m), env))
-                        .unwrap_or_else(|| EvaluatedMaterial {
-                            params: MaterialParams {
-                                shading: ShadingModel::Basic,
-                                base_color: color,
-                                opacity,
-                                blend: if opacity < 0.999 {
-                                    MaterialBlend::Normal
-                                } else {
-                                    MaterialBlend::Opaque
-                                },
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        });
-                    push_prepared_mesh_3d(
-                        out,
-                        obj.id,
-                        &cached,
-                        world,
-                        &mat_eval,
-                        &HashMap::new(),
-                        cast_sh,
-                        recv_sh,
-                        false,
+                    let geometry = PlexusGeometrySpec {
+                        count,
+                        geometry_type,
+                        primitive_shape,
+                        size: primitive_size.to_array(),
+                        path_turns,
+                        offset: geometry_offset.to_array(),
+                        project: Some(env.project),
+                        image_asset: image_asset.as_deref(),
+                        obj_asset: obj_asset.as_deref(),
+                    };
+                    let mut instances = build_trapcode_plexus_instances_with_geometry(
+                        &cfg,
+                        &mut self.plexus_workspace,
+                        geometry,
                     );
+                    let alpha = opacity.clamp(0.0, 1.0);
+                    if alpha > 1e-4 && !instances.is_empty() {
+                        let instance_size_scale = world_scale * 0.02;
+                        for inst in &mut instances {
+                            inst.position = world
+                                .transform_point3(Vec3::from_array(inst.position))
+                                .to_array();
+                            if inst.params[0] > 0.5 {
+                                inst.end_position = world
+                                    .transform_point3(Vec3::from_array(inst.end_position))
+                                    .to_array();
+                            }
+                            inst.size *= instance_size_scale;
+                            if inst.params[0] > 0.5 {
+                                inst.size = inst.size.max(0.008 * world_scale);
+                            }
+                            let rgb = [
+                                (inst.color[0] * color[0]).clamp(0.0, 1.0),
+                                (inst.color[1] * color[1]).clamp(0.0, 1.0),
+                                (inst.color[2] * color[2]).clamp(0.0, 1.0),
+                            ];
+                            let a = (inst.color[3] * alpha).clamp(0.0, 1.0);
+                            inst.color = [rgb[0] * a, rgb[1] * a, rgb[2] * a, a];
+                        }
+                        instances.retain(|inst| inst.color[3] > 1e-4 && inst.size > 1e-6);
+                    } else {
+                        instances.clear();
+                    }
+                    if !instances.is_empty() {
+                        let sprite = self.ensure_particle_sprite_preset_texture("circle_soft");
+                        out.particles.push(PreparedParticlesSpec {
+                            instances,
+                            sprite,
+                            blend: ParticleBlend::Normal,
+                        });
+                    }
                 }
             }
             TrapcodeExtendedKind::Stroke => {
@@ -2722,53 +2985,50 @@ impl ProjectRenderEngine {
                     eval_obj_f32(obj, &["thickness", "brushSize", "lineWidth"], 0.75, env)
                         .clamp(0.05, 8.0);
                 let turns = eval_obj_f32(obj, &["turns", "loops", "twist"], 2.0, env).max(0.25);
-                let start_raw = eval_obj_f32(obj, &["start", "startPercent"], 0.0, env);
-                let end_raw = eval_obj_f32(obj, &["end", "endPercent"], 1.0, env);
-                let start_frac = if start_raw > 1.0 {
-                    start_raw / 100.0
-                } else {
-                    start_raw
-                }
-                .clamp(0.0, 0.99);
-                let end_frac = if end_raw > 1.0 {
-                    end_raw / 100.0
-                } else {
-                    end_raw
-                }
-                .clamp(start_frac + 0.01, 1.0);
+                let start_frac =
+                    eval_obj_percent_or_fraction(obj, &["start", "startPercent"], 0.0, env)
+                        .clamp(0.0, 0.99);
+                let end_frac = eval_obj_percent_or_fraction(obj, &["end", "endPercent"], 1.0, env)
+                    .clamp(start_frac + 0.01, 1.0);
                 let taper = eval_obj_bool(obj, &["taper", "taperEnabled"], true, env);
-                let mesh = build_trapcode_stroke_mesh(
-                    segments,
-                    radial_segments,
-                    radius,
-                    thickness,
-                    turns,
-                    start_frac,
-                    end_frac,
-                    taper,
-                    t,
+                let mut h = fnv1a_hash64(b"trapcode_stroke_v1");
+                h = hash_u64(
+                    h,
+                    u64::from(segments)
+                        ^ (u64::from(radial_segments) << 16)
+                        ^ (u64::from(taper) << 32),
                 );
-                if !mesh.indices.is_empty() {
-                    let mut h = fnv1a_hash64(b"trapcode_stroke_v1");
-                    h = hash_u64(
-                        h,
-                        u64::from(segments)
-                            ^ (u64::from(radial_segments) << 16)
-                            ^ (u64::from(taper) << 32),
+                h = hash_u64(h, u64::from(radius.to_bits()));
+                h = hash_u64(h, u64::from(thickness.to_bits()));
+                h = hash_u64(h, u64::from(turns.to_bits()));
+                h = hash_u64(h, u64::from(start_frac.to_bits()));
+                h = hash_u64(h, u64::from(end_frac.to_bits()));
+                h = hash_f64(h, f64::from(t));
+                let key = MeshCacheKey {
+                    object_id: obj.id,
+                    content_hash: h,
+                };
+                let cached = if let Some(hit) = self.touch_cached_mesh(key) {
+                    Some(hit)
+                } else {
+                    let mesh = build_trapcode_stroke_mesh(
+                        segments,
+                        radial_segments,
+                        radius,
+                        thickness,
+                        turns,
+                        start_frac,
+                        end_frac,
+                        taper,
+                        t,
                     );
-                    h = hash_u64(h, u64::from(radius.to_bits()));
-                    h = hash_u64(h, u64::from(thickness.to_bits()));
-                    h = hash_u64(h, u64::from(turns.to_bits()));
-                    h = hash_u64(h, u64::from(start_frac.to_bits()));
-                    h = hash_u64(h, u64::from(end_frac.to_bits()));
-                    h = hash_f64(h, f64::from(t));
-                    let key = MeshCacheKey {
-                        object_id: obj.id,
-                        content_hash: h,
-                    };
-                    let cached = self.touch_cached_mesh(key).unwrap_or_else(|| {
-                        self.insert_cached_mesh(key, &mesh, "zc-trapcode-stroke")
-                    });
+                    if mesh.indices.is_empty() {
+                        None
+                    } else {
+                        Some(self.insert_cached_mesh(key, &mesh, "zc-trapcode-stroke"))
+                    }
+                };
+                if let Some(cached) = cached {
                     let mat_eval = obj
                         .material
                         .as_ref()
@@ -2817,21 +3077,27 @@ impl ProjectRenderEngine {
                         .clamp(0.05, 20.0);
                 let intensity =
                     eval_obj_f32(obj, &["intensity", "brightness"], 1.0, env).clamp(0.0, 10.0);
-                let mesh =
-                    build_trapcode_lux_mesh(length, cone_angle, radial_segments, core_radius);
-                if !mesh.indices.is_empty() {
-                    let mut h = fnv1a_hash64(b"trapcode_lux_v1");
-                    h = hash_u64(h, u64::from(radial_segments));
-                    h = hash_u64(h, u64::from(length.to_bits()));
-                    h = hash_u64(h, u64::from(cone_angle.to_bits()));
-                    h = hash_u64(h, u64::from(core_radius.to_bits()));
-                    let key = MeshCacheKey {
-                        object_id: obj.id,
-                        content_hash: h,
-                    };
-                    let cached = self
-                        .touch_cached_mesh(key)
-                        .unwrap_or_else(|| self.insert_cached_mesh(key, &mesh, "zc-trapcode-lux"));
+                let mut h = fnv1a_hash64(b"trapcode_lux_v1");
+                h = hash_u64(h, u64::from(radial_segments));
+                h = hash_u64(h, u64::from(length.to_bits()));
+                h = hash_u64(h, u64::from(cone_angle.to_bits()));
+                h = hash_u64(h, u64::from(core_radius.to_bits()));
+                let key = MeshCacheKey {
+                    object_id: obj.id,
+                    content_hash: h,
+                };
+                let cached = if let Some(hit) = self.touch_cached_mesh(key) {
+                    Some(hit)
+                } else {
+                    let mesh =
+                        build_trapcode_lux_mesh(length, cone_angle, radial_segments, core_radius);
+                    if mesh.indices.is_empty() {
+                        None
+                    } else {
+                        Some(self.insert_cached_mesh(key, &mesh, "zc-trapcode-lux"))
+                    }
+                };
+                if let Some(cached) = cached {
                     let mut mat_eval = obj
                         .material
                         .as_ref()
@@ -3686,50 +3952,11 @@ fn resolve_ies_profile(
     cached_ies_profile(cache, key, || ies_preset_profile(&name))
 }
 
-/// Divergence-free 3D curl turbulence vector field for Particular physics.
-fn particular_curl_turbulence(p: Vec3, freq: f32, time: f32, seed: f32) -> Vec3 {
-    let eps = 0.02_f32;
-    let q = p * freq;
-    let sample_psi = |x: f32, y: f32, z: f32| -> Vec3 {
-        let s = seed;
-        let t = time;
-        let px = (y * 1.13 + z * 0.79 + t + s).sin() * (x * 0.67 - z * 1.21 + t * 0.7).cos()
-            + 0.5 * (y * 2.27 - z * 1.73 - t * 1.3 + s * 1.7).sin();
-        let py = (z * 1.07 + x * 0.83 - t * 0.9 + s * 2.3).sin()
-            * (y * 0.71 + x * 1.19 + t * 0.6).cos()
-            + 0.5 * (z * 2.11 + x * 1.89 + t * 1.1 - s * 1.3).cos();
-        let pz = (x * 1.23 - y * 0.91 + t * 0.8 + s * 3.1).sin()
-            * (z * 0.73 - y * 1.09 - t * 0.5).cos()
-            + 0.5 * (x * 1.97 + y * 2.17 - t * 1.2 + s * 0.9).sin();
-        Vec3::new(px, py, pz)
-    };
-    let dx_p = sample_psi(q.x + eps, q.y, q.z);
-    let dx_m = sample_psi(q.x - eps, q.y, q.z);
-    let dy_p = sample_psi(q.x, q.y + eps, q.z);
-    let dy_m = sample_psi(q.x, q.y - eps, q.z);
-    let dz_p = sample_psi(q.x, q.y, q.z + eps);
-    let dz_m = sample_psi(q.x, q.y, q.z - eps);
-    let inv_2e = 0.5 / eps;
-    let dpsi_dy = (dy_p - dy_m) * inv_2e;
-    let dpsi_dz = (dz_p - dz_m) * inv_2e;
-    let dpsi_dx = (dx_p - dx_m) * inv_2e;
-    Vec3::new(
-        dpsi_dy.z - dpsi_dz.y,
-        dpsi_dz.x - dpsi_dx.z,
-        dpsi_dx.y - dpsi_dy.x,
-    )
-}
-
 fn parse_particular_emitter_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
     if let Some(s) = eval_obj_str(obj, &["emitterType", "emitterShape", "shape"], env) {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "1" | "box" | "cube" => return 1,
-            "2" | "disk" | "disc" | "circle" | "ring" => return 2,
-            "3" | "grid" | "plane" => return 3,
-            _ => return 0,
-        }
+        return zc_plugin::trapcode::parse_particular_emitter_type(&s, 0);
     }
-    eval_obj_u32(obj, &["emitterType", "emitterShape", "shape"], 0, env).min(3)
+    eval_obj_u32(obj, &["emitterType", "emitterShape", "shape"], 0, env).min(2)
 }
 
 fn parse_particular_blend_mode(obj: &Object3D, env: &EvalEnv<'_>) -> ParticleBlend {
@@ -3977,31 +4204,66 @@ fn eval_particular_size_over_life(pts: &[(f32, f32)], t: f32) -> f32 {
     pts[pts.len() - 1].1
 }
 
-fn parse_form_base_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
-    if let Some(s) = eval_obj_str(obj, &["baseForm", "baseShape", "formType"], env) {
-        return match s.trim().to_ascii_lowercase().as_str() {
-            "1" | "sphere" | "fibonacci" => 1,
-            "2" | "sphere-grid" | "sphere_grid" | "spheregrid" => 2,
-            "3" | "cylinder" => 3,
-            "4" | "circle" | "rings" => 4,
-            "5" | "plane" | "grid2d" => 5,
-            _ => 0,
-        };
+fn scalar_track_value(value: &PropertyValue) -> Option<f64> {
+    value.as_f64().or_else(|| match value {
+        PropertyValue::Json(json) => json.as_f64(),
+        _ => None,
+    })
+}
+
+fn track_has_percent_magnitude(track: &PropertyTrack) -> bool {
+    scalar_track_value(&track.value).is_some_and(|v| v > 1.0)
+        || track
+            .keyframes
+            .iter()
+            .any(|kf| scalar_track_value(&kf.value).is_some_and(|v| v > 1.0))
+        || track.channels.iter().any(track_has_percent_magnitude)
+}
+
+/// Evaluates a legacy percent-or-fraction scalar with one unit decision for the
+/// whole track. A 100 -> 0 fade therefore remains percent-scaled when the
+/// current interpolated value crosses 1.0; tracks whose values all stay at or
+/// below 1.0 keep the fraction interpretation used by older ZoidCraft projects.
+pub(super) fn eval_obj_percent_or_fraction(
+    obj: &Object3D,
+    keys: &[&str],
+    default_fraction: f32,
+    env: &EvalEnv<'_>,
+) -> f32 {
+    let Some(track) = lookup_obj_prop_value(obj, keys) else {
+        return default_fraction;
+    };
+    let raw = eval_property_track(&track, env)
+        .as_f64()
+        .unwrap_or(f64::from(default_fraction)) as f32;
+    if track_has_percent_magnitude(&track) {
+        raw / 100.0
+    } else {
+        raw
     }
-    eval_obj_u32(obj, &["baseForm", "baseShape", "formType"], 0, env).min(5)
+}
+
+pub(super) fn parse_form_base_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
+    let keys = ["baseFormType", "baseForm", "baseShape", "formType"];
+    if let Some(s) = eval_obj_str(obj, &keys, env) {
+        return zc_plugin::trapcode::parse_form_base_type(&s, 0);
+    }
+    eval_obj_u32(obj, &keys, 0, env).min(7)
+}
+
+fn parse_plexus_geometry_type(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
+    let keys = ["geometryType", "plexusGeometryType", "geometry"];
+    if let Some(s) = eval_obj_str(obj, &keys, env) {
+        return zc_plugin::trapcode::parse_plexus_geometry_type(&s, 3);
+    }
+    eval_obj_u32(obj, &keys, 3, env).min(5)
 }
 
 fn parse_plexus_primitive_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
-    if let Some(s) = eval_obj_str(obj, &["primitiveShape", "shape", "geometryType"], env) {
-        return match s.trim().to_ascii_lowercase().as_str() {
-            "1" | "box" | "cube" => 1,
-            "2" | "cylinder" => 2,
-            "3" | "plane" | "grid" => 3,
-            "4" | "ring" | "torus" | "circle" => 4,
-            _ => 0,
-        };
+    if let Some(s) = eval_obj_str(obj, &["primitiveShape", "primitive", "shape"], env) {
+        return zc_plugin::trapcode::parse_plexus_primitive_shape(&s, 0);
     }
-    eval_obj_u32(obj, &["primitiveShape", "shape", "geometryType"], 0, env).min(4)
+    eval_obj_u32(obj, &["primitiveShape", "primitive", "shape"], 0, env).min(4)
 }
 
 pub(super) fn default_scene_camera(width: u32, height: u32) -> CameraParams {

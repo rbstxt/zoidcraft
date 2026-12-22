@@ -9,6 +9,7 @@ pub mod pack;
 pub mod pack_zip;
 pub mod persistence;
 pub mod registry;
+pub mod trapcode;
 
 pub use catalog::{EXPERIMENTAL_WARNING, builtin_plugins};
 pub use descriptor::{PluginCategory, PluginDescriptor, PluginKind};

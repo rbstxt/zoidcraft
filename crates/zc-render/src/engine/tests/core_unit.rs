@@ -1059,3 +1059,535 @@ fn expression_frame_and_clip_time_continue_across_a_cut() {
         1.0
     );
 }
+
+#[test]
+fn particular_emitter_indexes_match_reference_shapes() {
+    let jitter = Vec3::new(0.6, -0.4, 0.8);
+    let size = Vec3::new(20.0, 10.0, 30.0);
+
+    assert_eq!(
+        particular_spawn_offset(0, jitter, 1.0, size),
+        Vec3::ZERO,
+        "emitter type 0 must be a point"
+    );
+
+    let box_p = particular_spawn_offset(1, jitter, 1.0, size);
+    assert_eq!(box_p, Vec3::new(6.0, -2.0, 12.0));
+
+    let shell_p = particular_spawn_offset(2, jitter, 1.0, size);
+    let same_shell_p = particular_spawn_offset(2, jitter, 0.001, size);
+    assert_eq!(
+        shell_p, same_shell_p,
+        "reference sphere emission is a shell independent of the volume random"
+    );
+    let ellipsoid_radius = (shell_p.x / (size.x * 0.5)).powi(2)
+        + (shell_p.y / (size.y * 0.5)).powi(2)
+        + (shell_p.z / (size.z * 0.5)).powi(2);
+    assert!(
+        (ellipsoid_radius - 1.0).abs() < 1e-4,
+        "sphere emission must stay on the reference emitter ellipsoid"
+    );
+}
+
+#[test]
+fn plexus_primitives_use_reference_indexes_and_saved_count() {
+    let mut workspace = PlexusWorkspace::default();
+
+    workspace.set_primitive_points(8, 0, [10.0, 20.0, 30.0]);
+    assert_eq!(workspace.points.len(), 8);
+    assert_eq!(workspace.points[0], Vec3::new(-5.0, -10.0, -15.0));
+    assert_eq!(workspace.points[7], Vec3::new(5.0, 10.0, 15.0));
+
+    workspace.set_primitive_points(8, 1, [60.0, 60.0, 60.0]);
+    assert_eq!(workspace.points.len(), 8);
+    for &p in &workspace.points {
+        assert!(
+            (p.length() - 30.0).abs() < 1e-4,
+            "primitive index 1 must be the reference Fibonacci sphere shell"
+        );
+    }
+    assert_ne!(
+        workspace.points[0],
+        Vec3::new(-30.0, -30.0, -30.0),
+        "primitive indexes 0 and 1 must not be swapped"
+    );
+
+    workspace.set_primitive_points(PLEXUS_MAX_POINTS + 25, 1, [10.0, 10.0, 10.0]);
+    assert_eq!(workspace.points.len(), PLEXUS_MAX_POINTS as usize);
+}
+
+#[test]
+fn plexus_distance_grid_links_across_cells_and_reuses_buffers() {
+    let mut workspace = PlexusWorkspace::default();
+    workspace.points = vec![
+        Vec3::new(-0.1, 0.0, 0.0),
+        Vec3::new(0.8, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(5.0, 0.0, 0.0),
+    ];
+    workspace.build_distance_edges(1.0, 5);
+    let pairs: Vec<(usize, usize)> = workspace.edges.iter().map(|e| (e.a, e.b)).collect();
+    assert_eq!(pairs, vec![(0, 1), (1, 2)]);
+    assert!(
+        workspace.edges.iter().all(|e| e.distance_squared < 1.0),
+        "distance mode uses the strict reference radius"
+    );
+
+    let storage = workspace.grid_storage_lengths();
+    let edge_capacity = workspace.edges.capacity();
+    workspace.points[2].z = 0.2;
+    workspace.build_distance_edges(1.0, 5);
+    assert_eq!(workspace.grid_storage_lengths(), storage);
+    assert_eq!(workspace.edges.capacity(), edge_capacity);
+}
+
+#[test]
+fn form_grid_counts_match_reference_defaults_and_total_cap() {
+    assert_eq!(form_grid_counts(70, 70, 3), [70, 70, 3]);
+    assert_eq!(form_grid_counts(1, 1, 1000), [1, 1, 1000]);
+
+    let scaled = form_grid_counts(1000, 1000, 1000);
+    let total = scaled[0] as usize * scaled[1] as usize * scaled[2] as usize;
+    assert!(total <= FORM_MAX_POINTS);
+    assert_eq!(scaled[0], scaled[1]);
+    assert_eq!(scaled[1], scaled[2]);
+}
+
+#[test]
+fn percent_track_units_are_decided_once_for_fades() {
+    let project = Project::new_cm3_default();
+    let plugins = PluginRegistry::new();
+    let controls = RefCell::new(BTreeMap::new());
+    let props = BTreeMap::new();
+    let stack = RefCell::new(HashSet::new());
+
+    let mut fade = PropertyTrack::number(100.0);
+    fade.animated = true;
+    fade.keyframes = vec![
+        PropertyKeyframe::linear(0.0, PropertyValue::Number(100.0)),
+        PropertyKeyframe::linear(100.0, PropertyValue::Number(0.0)),
+    ];
+    let obj = Object3D::new(
+        "Particular",
+        Object3DKind::Group {
+            reflection_visibility: 0,
+            custom_properties: vec![CustomProperty {
+                name: "opacity".to_owned(),
+                prop_type: None,
+                track: fade,
+                metadata: BTreeMap::new(),
+            }],
+            children: Vec::new(),
+        },
+    );
+
+    for (frame, expected) in [(99.0, 0.01), (99.5, 0.005)] {
+        let env = test_eval_env(
+            &project,
+            &plugins,
+            &controls,
+            &props,
+            &stack,
+            frame,
+            frame / 30.0,
+            30.0,
+        );
+        let actual = eval_obj_percent_or_fraction(&obj, &["opacity"], 1.0, &env);
+        assert!((actual - expected).abs() < 1e-5, "frame {frame}: {actual}");
+    }
+
+    let fraction_obj = Object3D::new(
+        "Particular",
+        Object3DKind::Group {
+            reflection_visibility: 0,
+            custom_properties: vec![CustomProperty {
+                name: "opacity".to_owned(),
+                prop_type: None,
+                track: PropertyTrack::number(0.5),
+                metadata: BTreeMap::new(),
+            }],
+            children: Vec::new(),
+        },
+    );
+    let env = test_eval_env(
+        &project, &plugins, &controls, &props, &stack, 0.0, 0.0, 30.0,
+    );
+    assert_eq!(
+        eval_obj_percent_or_fraction(&fraction_obj, &["opacity"], 1.0, &env),
+        0.5
+    );
+}
+
+#[test]
+fn form_base_shape_accepts_reference_index_and_asset_names() {
+    let project = Project::new_cm3_default();
+    let plugins = PluginRegistry::new();
+    let controls = RefCell::new(BTreeMap::new());
+    let props = BTreeMap::new();
+    let stack = RefCell::new(HashSet::new());
+    let env = test_eval_env(
+        &project, &plugins, &controls, &props, &stack, 0.0, 0.0, 30.0,
+    );
+
+    let mut obj = Object3D::new(
+        "Form",
+        Object3DKind::Group {
+            reflection_visibility: 0,
+            custom_properties: vec![CustomProperty {
+                name: "baseFormType".to_owned(),
+                prop_type: None,
+                track: PropertyTrack::option(7),
+                metadata: BTreeMap::new(),
+            }],
+            children: Vec::new(),
+        },
+    );
+    assert_eq!(parse_form_base_shape(&obj, &env), 7);
+
+    {
+        let Object3DKind::Group {
+            custom_properties, ..
+        } = &mut obj.kind
+        else {
+            panic!("expected group");
+        };
+        custom_properties[0].track = PropertyTrack::text("text/mask");
+    }
+    assert_eq!(parse_form_base_shape(&obj, &env), 7);
+    {
+        let Object3DKind::Group {
+            custom_properties, ..
+        } = &mut obj.kind
+        else {
+            panic!("expected group");
+        };
+        custom_properties[0].track = PropertyTrack::text("sphere-grid");
+    }
+    assert_eq!(parse_form_base_shape(&obj, &env), 2);
+}
+
+#[test]
+fn form_workspace_rebuilds_base_once_and_reuses_deformed_buffers() {
+    let mut workspace = FormWorkspace::default();
+    let counts = [4, 3, 2];
+    let size = [30.0, 20.0, 10.0];
+    workspace.ensure_base(7, counts, size, false, 0);
+    assert_eq!(workspace.base_rebuilds(), 1);
+    workspace.ensure_base(7, counts, size, false, 0);
+    assert_eq!(workspace.base_rebuilds(), 1);
+
+    let params = FormDeformParams {
+        size,
+        displace: 0.0,
+        disperse: 0.0,
+        twist_deg: 0.0,
+        fractal_scale: 10.0,
+        fractal_octaves: 3,
+        sphere_strength: 0.0,
+        sphere_radius: 100.0,
+        time: 0.0,
+        seed: 1,
+    };
+    workspace.evaluate_positions(counts, params);
+    assert_eq!(workspace.positions.len(), 24);
+    assert_eq!(workspace.positions[0], Vec3::new(-15.0, -10.0, -5.0));
+    assert_eq!(workspace.positions[23], Vec3::new(15.0, 10.0, 5.0));
+    let positions_capacity = workspace.positions.capacity();
+    let intensities_capacity = workspace.intensities.capacity();
+    let first_frame = workspace.positions.clone();
+
+    workspace.evaluate_positions(
+        counts,
+        FormDeformParams {
+            time: 10.0,
+            ..params
+        },
+    );
+    assert_eq!(workspace.positions, first_frame);
+    assert_eq!(workspace.evaluation_runs(), 1);
+    assert_eq!(workspace.positions.capacity(), positions_capacity);
+    assert_eq!(workspace.intensities.capacity(), intensities_capacity);
+    assert_eq!(workspace.base_rebuilds(), 1);
+
+    workspace.ensure_base(8, counts, size, false, 0);
+    assert_eq!(workspace.base_rebuilds(), 2);
+}
+
+#[test]
+fn plexus_primitive_base_is_reused_and_parallel_noise_is_bitwise_serial() {
+    let mut workspace = PlexusWorkspace::default();
+    workspace.set_primitive_points(27, 0, [10.0, 20.0, 30.0]);
+    let first = workspace.points.clone();
+    assert_eq!(workspace.primitive_rebuilds(), 1);
+    workspace.set_primitive_points(27, 0, [10.0, 20.0, 30.0]);
+    assert_eq!(workspace.primitive_rebuilds(), 1);
+    assert_eq!(workspace.points, first);
+    workspace.set_primitive_points(27, 1, [10.0, 20.0, 30.0]);
+    assert_eq!(workspace.primitive_rebuilds(), 2);
+
+    let base: Vec<Vec3> = (0..4096)
+        .map(|i| {
+            let f = i as f32;
+            Vec3::new(
+                (f * 0.17).sin() * 9.0,
+                (f * 0.11).cos() * 7.0,
+                (f * 0.07).sin() * 5.0,
+            )
+        })
+        .collect();
+    let mut parallel = base.clone();
+    displace_plexus_points(&mut parallel, 0.08, 1.4, 2.751, 3.0);
+    let mut serial = base;
+    for point in &mut serial {
+        displace_plexus_point(point, 0.08, 1.4, 2.751, 3.0);
+    }
+    assert_eq!(
+        parallel, serial,
+        "chunked threaded displacement must be bitwise identical to serial evaluation"
+    );
+}
+
+#[test]
+fn plexus_instances_emit_sprite_nodes_and_endpoint_beams() {
+    let mut workspace = PlexusWorkspace::default();
+    let cfg = TrapcodePlexusConfig {
+        count: 8,
+        radius: 5.0,
+        size: [10.0, 10.0, 10.0],
+        primitive_shape: 0,
+        max_distance: 11.0,
+        max_connections: 10,
+        noise_amplitude: 0.0,
+        noise_frequency: 0.08,
+        point_size: 2.0,
+        line_width: 0.5,
+        time: 0.0,
+        seed: 1,
+    };
+    let instances = build_trapcode_plexus_instances_ex(&cfg, &mut workspace);
+    let beam_count = workspace.edges.len();
+    assert!(beam_count > 0);
+    assert_eq!(instances.len(), 8 + beam_count);
+    assert!(
+        instances[..8]
+            .iter()
+            .all(|inst| inst.params[0].abs() < 1e-6)
+    );
+    assert!(instances[8..].iter().all(|inst| {
+        (inst.params[0] - 1.0).abs() < 1e-6
+            && Vec3::from_array(inst.end_position) != Vec3::from_array(inst.position)
+    }));
+}
+
+#[test]
+fn particular_emission_schedules_are_deterministic() {
+    let continuous = ParticularEmissionConfig {
+        behavior: 0,
+        rate: 10.0,
+        burst_count: 0,
+        burst_interval: 1.0,
+        life: 1.0,
+        life_random: 0.0,
+    };
+    let first = particular_emission_events(continuous, 1.05, 8192);
+    assert_eq!(first.len(), 10);
+    assert_eq!(first[0].key, 0);
+    assert!((first[0].birth - 0.1).abs() < 1e-5);
+    assert!((first[9].birth - 1.0).abs() < 1e-5);
+    let later = particular_emission_events(continuous, 1.11, 8192);
+    assert_eq!(later.len(), 10);
+    assert_eq!(later[0].key, 1);
+    assert!((later[0].birth - 0.2).abs() < 1e-5);
+    assert!(particular_emission_events(continuous, 0.05, 8192).is_empty());
+
+    let explode = ParticularEmissionConfig {
+        behavior: 1,
+        rate: 0.0,
+        burst_count: 17,
+        burst_interval: 1.0,
+        life: 0.5,
+        life_random: 0.0,
+    };
+    let exploded = particular_emission_events(explode, 0.25, 8192);
+    assert_eq!(exploded.len(), 17);
+    assert!(exploded.iter().all(|event| event.birth == 0.0));
+    assert!(particular_emission_events(explode, 0.75, 8192).is_empty());
+
+    let burst = ParticularEmissionConfig {
+        behavior: 2,
+        rate: 2.0,
+        burst_count: 2,
+        burst_interval: 1.0,
+        life: 0.4,
+        life_random: 0.0,
+    };
+    let bursted = particular_emission_events(burst, 1.1, 8192);
+    assert_eq!(bursted.len(), 1);
+    assert!((bursted[0].birth - 1.0).abs() < 1e-5);
+}
+
+#[test]
+fn particular_fluid_vortex_and_swirl_are_deterministic() {
+    let cfg = ParticularFluidConfig {
+        force_type: 0,
+        swirl_enabled: false,
+        swirl_scale: 100.0,
+        swirl_strength: 0.0,
+        seed: 0.0,
+        vortex_strength: 100.0,
+        vortex_core_size: 50.0,
+        vortex_tilt: 0.0,
+        vortex_rotate: 0.0,
+        center: Vec3::ZERO,
+        radius: 100.0,
+        time_scale: 1.0,
+    };
+    let mut vel = Vec3::ZERO;
+    particular_apply_fluid_forces(Vec3::new(10.0, 0.0, 0.0), &mut vel, &cfg, 0.0, 0.1);
+    assert!(vel.x.abs() < 1e-5);
+    assert!(
+        (vel.z - 9.0).abs() < 1e-4,
+        "unexpected vortex velocity {vel:?}"
+    );
+    assert!(vel.y.abs() > 0.01);
+
+    let swirl_cfg = ParticularFluidConfig {
+        force_type: 1,
+        swirl_enabled: true,
+        swirl_scale: 20.0,
+        swirl_strength: 4.0,
+        seed: 3.0,
+        vortex_strength: 0.0,
+        vortex_core_size: 50.0,
+        vortex_tilt: 0.0,
+        vortex_rotate: 0.0,
+        center: Vec3::ZERO,
+        radius: 100.0,
+        time_scale: 1.0,
+    };
+    let mut a = Vec3::ZERO;
+    let mut b = Vec3::ZERO;
+    particular_apply_fluid_forces(Vec3::new(3.0, 4.0, 5.0), &mut a, &swirl_cfg, 2.0, 0.1);
+    particular_apply_fluid_forces(Vec3::new(3.0, 4.0, 5.0), &mut b, &swirl_cfg, 2.0, 0.1);
+    assert_eq!(a, b);
+    assert!(a.length() > 0.01);
+}
+
+fn insert_test_geometry_asset(project: &mut Project, id: &str, bytes: &'static [u8]) {
+    project.assets.insert(
+        id.to_owned(),
+        zc_project::AssetRecord {
+            id: id.to_owned(),
+            kind: zc_project::AssetKind::Geometry,
+            source: zc_project::AssetSource::File,
+            filename: format!("{id}.obj"),
+            url: None,
+            external: false,
+            bytes: Some(bytes.into()),
+            missing: false,
+            sha256: String::new(),
+            size: bytes.len() as u64,
+            preserved: Default::default(),
+        },
+    );
+}
+
+#[test]
+fn plexus_geometry_sources_match_reference_procedural_layouts() {
+    let mut workspace = PlexusWorkspace::default();
+    workspace.set_geometry_points(PlexusGeometrySpec {
+        count: 9,
+        geometry_type: 1,
+        size: [100.0, 200.0, 100.0],
+        path_turns: 1.0,
+        offset: [1.0, 2.0, 3.0],
+        ..PlexusGeometrySpec::default()
+    });
+    assert_eq!(workspace.points.len(), 9);
+    assert_eq!(workspace.points[0], Vec3::new(21.0, -98.0, 3.0));
+    assert!(
+        (workspace.points[8].x - 51.0).abs() < 1e-4
+            && (workspace.points[8].y - 102.0).abs() < 1e-4
+            && (workspace.points[8].z - 3.0).abs() < 1e-4
+    );
+
+    workspace.set_geometry_points(PlexusGeometrySpec {
+        count: 8,
+        geometry_type: 4,
+        size: [10.0, 20.0, 30.0],
+        ..PlexusGeometrySpec::default()
+    });
+    assert_eq!(workspace.points.len(), 8);
+    assert_eq!(workspace.points[0], Vec3::new(-5.0, -10.0, -15.0));
+    assert_eq!(workspace.points[7], Vec3::new(5.0, 10.0, 15.0));
+
+    workspace.set_geometry_points(PlexusGeometrySpec {
+        count: 9,
+        geometry_type: 5,
+        size: [100.0, 100.0, 20.0],
+        ..PlexusGeometrySpec::default()
+    });
+    assert_eq!(workspace.points.len(), 9);
+    assert_eq!(workspace.points[0].y, -50.0);
+    assert_eq!(workspace.points[3].y, 0.0);
+    assert_eq!(workspace.points[6].y, 50.0);
+}
+
+#[test]
+fn plexus_obj_geometry_normalizes_bounds_and_uses_prime_stride() {
+    let mut project = Project::new_cm3_default();
+    insert_test_geometry_asset(
+        &mut project,
+        "quad",
+        b"v -1 -1 -1\nv 1 -1 -1\nv -1 1 1\nv 1 1 1\nf 1 2 3\n",
+    );
+    let mut workspace = PlexusWorkspace::default();
+    workspace.set_geometry_points(PlexusGeometrySpec {
+        count: 5,
+        geometry_type: 2,
+        size: [100.0, 200.0, 300.0],
+        project: Some(&project),
+        obj_asset: Some("quad"),
+        ..PlexusGeometrySpec::default()
+    });
+    assert_eq!(workspace.points.len(), 5);
+    assert_eq!(workspace.points[0], Vec3::new(-50.0, -100.0, -150.0));
+    assert_eq!(workspace.points[1], Vec3::new(50.0, 100.0, 150.0));
+    assert_eq!(workspace.points[2], Vec3::new(-50.0, 100.0, 150.0));
+    assert_eq!(workspace.points[3], Vec3::new(50.0, -100.0, -150.0));
+}
+
+#[test]
+fn form_model_and_mask_assets_seed_reference_lattices() {
+    let mut project = Project::new_cm3_default();
+    insert_test_geometry_asset(
+        &mut project,
+        "form-model",
+        b"v -10 -20 -30\nv 10 -20 -30\nv -10 20 30\nv 10 20 30\nf 1 2 3\n",
+    );
+    let mut workspace = FormWorkspace::default();
+    workspace.ensure_base_with_assets(
+        11,
+        [2, 2, 1],
+        [100.0, 100.0, 100.0],
+        false,
+        6,
+        FormAssetSource {
+            project: Some(&project),
+            model_asset: Some("form-model"),
+            model_scale: 50.0,
+            mask_asset: None,
+        },
+    );
+    assert_eq!(workspace.base_point(0), Vec3::new(-5.0, -10.0, -15.0));
+    assert_eq!(workspace.base_point(1), Vec3::new(5.0, 10.0, 15.0));
+
+    let sample = TrapcodeImageSample {
+        width: 1,
+        height: 1,
+        data: vec![255, 0, 0, 255],
+    };
+    let sampled = sample_trapcode_image_positions(3, [100.0, 100.0, 100.0], &sample);
+    assert_eq!(sampled.len(), 3);
+    assert!(sampled.iter().all(|p| *p == Vec3::new(-50.0, 50.0, 50.0)));
+}
