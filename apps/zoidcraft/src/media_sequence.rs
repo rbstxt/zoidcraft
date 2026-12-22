@@ -286,7 +286,7 @@ impl ZoidCraftApp {
                     let count = outputs.len();
                     let mut first_error = None;
                     for output in outputs {
-                        if let Err(err) = self.import_media_bytes(
+                        if let Err(err) = self.import_media_bytes_with_placement(
                             output.filename.clone(),
                             "apng".to_owned(),
                             AssetKind::Image,
