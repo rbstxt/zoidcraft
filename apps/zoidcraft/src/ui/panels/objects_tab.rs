@@ -457,6 +457,7 @@ pub(super) fn build_object_picker_items(session: &Session) -> Vec<FuzzyItem> {
 }
 
 /// Full-height inline fuzzy picker with wrapped descriptions and fresh scroll-to-top per open.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn show_panel_fuzzy_picker(
     ui: &mut Ui,
     panel_rect: Rect,
