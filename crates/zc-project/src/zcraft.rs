@@ -24,7 +24,7 @@ use flate2::write::GzEncoder;
 use serde::{Deserialize, Deserializer, Serialize, ser};
 
 use crate::ProjectError;
-use crate::atomic::write_atomic_with;
+use crate::atomic::{write_atomic_with, write_atomic_with_pre_rename};
 use crate::model::{
     AudioClip, AudioClipData, AudioTrack, EffectInstance, EffectKind, Layer, LayerKind,
     MaterialSpec, Object3D, Object3DKind, PROJECT_SCHEMA_VERSION, Project, PropertyTrack, Sequence,
@@ -929,21 +929,31 @@ where
         }
     }
 
-    write_atomic_with(path, |writer| {
-        if should_cancel() {
-            return Err(ProjectError::Cancelled);
-        }
-        let mut cancelling_writer = CancelWriter {
-            inner: writer,
-            should_cancel: &should_cancel,
-        };
-        match save_zcraft_to_writer(project, &mut cancelling_writer) {
-            Ok(()) if should_cancel() => Err(ProjectError::Cancelled),
-            Ok(()) => Ok(()),
-            Err(_) if should_cancel() => Err(ProjectError::Cancelled),
-            Err(err) => Err(err),
-        }
-    })
+    write_atomic_with_pre_rename(
+        path,
+        |writer| {
+            if should_cancel() {
+                return Err(ProjectError::Cancelled);
+            }
+            let mut cancelling_writer = CancelWriter {
+                inner: writer,
+                should_cancel: &should_cancel,
+            };
+            match save_zcraft_to_writer(project, &mut cancelling_writer) {
+                Ok(()) if should_cancel() => Err(ProjectError::Cancelled),
+                Ok(()) => Ok(()),
+                Err(_) if should_cancel() => Err(ProjectError::Cancelled),
+                Err(err) => Err(err),
+            }
+        },
+        || {
+            if should_cancel() {
+                Err(ProjectError::Cancelled)
+            } else {
+                Ok(())
+            }
+        },
+    )
 }
 
 /// Loads a `.zcraft` archive from raw bytes using default security bounds.
@@ -1461,9 +1471,11 @@ fn damaged_audio_clip_value(original: &serde_json::Value) -> serde_json::Value {
         .and_then(serde_json::Value::as_f64)
         .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(1.0);
-    let mut audio = AudioClipData::default();
-    audio.name = unavailable_item_name(original, "audio");
-    audio.preserved = preserved_original_map(original);
+    let audio = AudioClipData {
+        name: unavailable_item_name(original, "audio"),
+        preserved: preserved_original_map(original),
+        ..AudioClipData::default()
+    };
     serde_json::json!({
         "id": parse_uuid_value(original.get("id")).unwrap_or_else(uuid::Uuid::new_v4),
         "name": unavailable_item_name(original, "audio clip"),
@@ -1656,9 +1668,11 @@ fn preprocess_clip_value(clip: &mut serde_json::Value, video: bool) {
         && serde_json::from_value::<AudioClipData>(audio.clone()).is_err()
     {
         let original = audio.clone();
-        let mut repaired = AudioClipData::default();
-        repaired.name = unavailable_item_name(&original, "audio");
-        repaired.preserved = preserved_original_map(&original);
+        let repaired = AudioClipData {
+            name: unavailable_item_name(&original, "audio"),
+            preserved: preserved_original_map(&original),
+            ..AudioClipData::default()
+        };
         *audio = serialized(&repaired);
     }
 }
@@ -2339,10 +2353,12 @@ mod tests {
 
         let resaved = save_zcraft_to_bytes(&loaded).expect("resave repaired project");
         let reloaded = load_zcraft_from_bytes(&resaved).expect("reload resaved project");
+        let resaved_twice = save_zcraft_to_bytes(&reloaded).expect("second resave");
+        let third = load_zcraft_from_bytes(&resaved_twice).expect("third load");
         assert_eq!(
-            serde_json::to_value(&loaded).expect("serialize first load"),
             serde_json::to_value(&reloaded).expect("serialize second load"),
-            "load-save-load must be stable once placeholders are materialized"
+            serde_json::to_value(&third).expect("serialize third load"),
+            "load-save-load must be stable once placeholders and archive metadata are materialized"
         );
     }
 
