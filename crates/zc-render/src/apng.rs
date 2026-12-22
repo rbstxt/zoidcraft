@@ -1318,7 +1318,9 @@ mod tests {
         assert!(
             jpeg_frame
                 .rgba_straight
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|px| px[3] == 255)
         );
     }
