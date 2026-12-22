@@ -91,6 +91,11 @@ fn download(filename: &str, bytes: &[u8], mime: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Saves a Zoidium theme file through the browser download prompt.
+pub(crate) fn download_theme(file_name: &str, json: &str) -> Result<(), String> {
+    download(file_name, json.as_bytes(), "application/json")
+}
+
 pub(crate) fn download_project(
     project: &Project,
     path: &Path,
@@ -117,6 +122,7 @@ pub(crate) enum FileAction {
     Assign { target_id: String, property: String },
     Relink { asset_id: String },
     ImportSvg { clip_id: Uuid },
+    ImportTheme,
 }
 
 type Completion = Box<dyn FnOnce(&mut ZoidCraftApp)>;
@@ -361,6 +367,11 @@ impl ZoidCraftApp {
             if let Err(err) = result {
                 self.show_toast(format!("Could not import SVG: {err}"));
             }
+            return;
+        }
+        if matches!(action, FileAction::ImportTheme) {
+            let text = String::from_utf8_lossy(&bytes);
+            self.import_theme_text(&text);
             return;
         }
         let digest = sha256_hex(&bytes);

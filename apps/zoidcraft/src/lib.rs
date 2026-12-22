@@ -15,6 +15,7 @@ mod ffmpeg_setup;
 mod media_import;
 mod preferences;
 mod project_io;
+mod theme_files;
 mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 mod update_check;
@@ -360,13 +361,16 @@ impl eframe::App for ZoidCraftApp {
             {
                 if !ctx.egui_wants_keyboard_input() {
                     let in_shader_editor = focused_win_id == "shader_editor";
+                    // The Theme Editor has its own undo history for theme edits.
+                    let in_theme_editor = focused_win_id == ui::panels::THEME_EDITOR_WINDOW_ID;
                     let (undo, redo, save_with_assets, save_no_assets, esc) = ctx.input(|i| {
                         let ctrl = i.modifiers.ctrl || i.modifiers.command;
                         let shift = i.modifiers.shift;
                         let alt = i.modifiers.alt;
                         (
-                            ctrl && !alt && !shift && i.key_pressed(Key::Z),
+                            ctrl && !alt && !shift && !in_theme_editor && i.key_pressed(Key::Z),
                             ctrl && !alt
+                                && !in_theme_editor
                                 && (i.key_pressed(Key::Y) || (shift && i.key_pressed(Key::Z))),
                             ctrl && !alt && !shift && !in_shader_editor && i.key_pressed(Key::S),
                             ctrl && !alt && shift && !in_shader_editor && i.key_pressed(Key::S),
@@ -446,7 +450,7 @@ impl eframe::App for ZoidCraftApp {
                     &mut self.graph_editor,
                     &mut self.viewport,
                     self.workspace.focused_panel,
-                    self.workspace.active_tab,
+                    self.workspace.context_tab(),
                 );
                 if !shortcut_outcome.handled_keys.is_empty()
                     || shortcut_outcome.consumed_clipboard_events
@@ -537,6 +541,7 @@ impl eframe::App for ZoidCraftApp {
             .frame(Frame::NONE.fill(BG_SUNKEN))
             .show(ui, |ui| {
                 let palette = self.theme.palette;
+                self.timeline.clip_type_colors = self.theme.clip_type_colors();
                 self.viewport.transparency_grid = self.workspace.transparency_grid;
                 self.viewport.motion_path_visible = self.workspace.motion_path_visible;
                 self.workspace.graph_open = self.graph_editor.open;
@@ -566,7 +571,7 @@ impl eframe::App for ZoidCraftApp {
                 );
             });
 
-        let settings_visible = self.workspace.active_tab == SideTab::Settings
+        let settings_visible = self.workspace.is_tab_shown(SideTab::Settings)
             && !matches!(
                 self.workspace.maximized_panel,
                 Some(PanelFocus::Viewport | PanelFocus::Timeline)
@@ -695,6 +700,10 @@ impl eframe::App for ZoidCraftApp {
                     }
                 }
                 UiAction::StatusMessage(msg) => self.show_toast(msg),
+                UiAction::ImportThemeFile => self.handle_import_theme_file(),
+                UiAction::ExportThemeFile { file_name, json } => {
+                    self.handle_export_theme_file(&file_name, &json);
+                }
             }
         }
 
@@ -917,6 +926,7 @@ impl ZoidCraftApp {
             preferences.restore_plugins(&mut session.plugins);
             workspace.panels.app_settings = preferences.app_settings;
             workspace.player_plus.preview_quality = preferences.preview_quality;
+            preferences.workspace.apply(&mut workspace);
             preferences.theme
         } else {
             Cm3Theme::default()

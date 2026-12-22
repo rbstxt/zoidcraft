@@ -1,62 +1,109 @@
 name: CI
 
+# work/** branches get fast, parallel Linux checks. main and pull requests also
+# run the whole suite on macOS (both CPUs) and Windows.
 on:
   push:
-    branches: [main]
+    branches: [main, "work/**"]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
   RUST_BACKTRACE: 1
+  LINUX_DEPS: libasound2-dev libwayland-dev libxkbcommon-dev libgtk-3-dev pkg-config
 
 jobs:
   checks:
-    name: Format, Layers & Lint (Ubuntu)
+    name: Format, Layers & Licenses
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux desktop dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libasound2-dev \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libgtk-3-dev \
-            pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Check Engine-First layer boundaries
         run: cargo run --locked -p xtask -- layers
       - name: Check dependency licenses & THIRD_PARTY_LICENSES.md
         run: cargo run --locked -p xtask -- licenses
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-  test:
-    name: Build & Test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15, macos-15-intel, windows-latest]
-    runs-on: ${{ matrix.os }}
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux desktop dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libasound2-dev \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libgtk-3-dev \
-            pkg-config \
-            ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_DEPS
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  wasm:
+    name: WebAssembly check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo check --locked --target wasm32-unknown-unknown --lib -p zoidcraft
+      - run: node --test web/zc_web_runtime.test.js
+
+  test-linux:
+    name: Test Linux (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: render
+            packages: -p zc-render
+          - shard: app
+            packages: -p zoidcraft
+          - shard: rest
+            packages: --workspace --exclude zc-render --exclude zoidcraft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_DEPS ffmpeg
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.shard }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run tests
+        env:
+          ZOIDCRAFT_REQUIRE_GPU: "1"
+        run: cargo test --locked --no-fail-fast ${{ matrix.packages }}
+
+  test-platforms:
+    name: Build & Test (${{ matrix.os }})
+    if: ${{ !startsWith(github.ref, 'refs/heads/work/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
       - name: Install macOS FFmpeg
         if: runner.os == 'macOS'
         run: brew install ffmpeg || true
@@ -68,3 +115,26 @@ jobs:
         run: cargo test --locked --workspace
       - name: Build binaries
         run: cargo build --locked --bin zoidcraft --bin zoidcraft-cli
+
+  mac-binaries:
+    # Optimized arm64 binaries for hands-on testing without compiling locally.
+    name: macOS test binaries
+    if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[app]') }}
+    runs-on: macos-15
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --locked --release --bin zoidcraft --bin zoidcraft-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zoidcraft-macos-arm64
+          path: |
+            target/release/zoidcraft
+            target/release/zoidcraft-cli
+          retention-days: 3

@@ -2,7 +2,10 @@ use super::shared_widgets::{
     paint_crisp_border_2px, paint_crisp_panel_border, paint_small_chevron, panel_top_header,
     section_banner, warning_banner,
 };
+use super::state::WorkspaceRequest;
+use super::theme_editor::THEME_EDITOR_WINDOW_ID;
 use super::*;
+use crate::ui::workspace_layout::EditorLayout;
 
 // ---------------------------------------------------------------------------
 // Tab 7: Restore — Autosave & Project Snapshot Restore
@@ -1278,7 +1281,7 @@ struct ThemeColorPopupState {
 }
 
 /// Theme main color picker without a dead viewport eyedropper button.
-fn show_theme_color_picker(
+pub(super) fn show_theme_color_picker(
     ui: &mut Ui,
     id: Id,
     rgb: &mut Rgb,
@@ -1514,6 +1517,64 @@ fn settings_flat_row_pad(ui: &mut Ui, pad_v: i8, add_content: impl FnOnce(&mut U
     );
 }
 
+/// A Settings row with a truncated label on the left and a fixed-width dropdown on the right.
+#[allow(clippy::too_many_arguments)]
+fn settings_dropdown_row(
+    ui: &mut Ui,
+    label: &str,
+    id: Id,
+    selected_idx: &mut usize,
+    options: &[&str],
+    max_dropdown_w: f32,
+    viewport_rect: Rect,
+    theme: &Cm3Theme,
+) -> bool {
+    let mut changed = false;
+    settings_flat_row_margin(
+        ui,
+        egui::Margin {
+            left: 6,
+            right: 5,
+            top: 6,
+            bottom: 6,
+        },
+        |ui| {
+            let total_w = ui.available_width();
+            let dd_w = max_dropdown_w.min((total_w * 0.52).max(80.0));
+            let label_w = (total_w - dd_w - 8.0).max(48.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(label_w, 26.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(label)
+                                    .font(theme.font(FONT_BODY))
+                                    .color(TEXT_PRIMARY),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    changed = settings_fixed_dropdown(
+                        ui,
+                        id,
+                        selected_idx,
+                        options,
+                        dd_w,
+                        viewport_rect,
+                        theme,
+                    );
+                });
+            });
+        },
+    );
+    changed
+}
+
 /// Fixed-width `fixed_w × 21 px` CM3 Settings dropdown with `14 px` (`FONT_SMALL`) interior text
 /// matching exact Zoidium `07_settings_clean.png` geometry (`222 / 78 / 230 / 119 px`).
 fn settings_fixed_dropdown(
@@ -1676,18 +1737,18 @@ fn settings_fixed_dropdown(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct EditorLayoutPreset {
-    pub(super) name: &'static str,
-    pub(super) description: &'static str,
-    pub(super) inspector_width_ratio: f32,
-    pub(super) viewport_height_ratio: f32,
-    pub(super) objects_split_ratio: f32,
-    pub(super) effects_split_ratio: f32,
-    pub(super) prop_label_ratio: f32,
-    pub(super) objects_list_open: bool,
+pub struct EditorLayoutPreset {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub inspector_width_ratio: f32,
+    pub viewport_height_ratio: f32,
+    pub objects_split_ratio: f32,
+    pub effects_split_ratio: f32,
+    pub prop_label_ratio: f32,
+    pub objects_list_open: bool,
 }
 
-pub(super) const EDITOR_LAYOUT_PRESETS: [EditorLayoutPreset; 4] = [
+pub const EDITOR_LAYOUT_PRESETS: [EditorLayoutPreset; 4] = [
     EditorLayoutPreset {
         name: "Classic",
         description: "Balanced inspector, viewport, and timeline proportions.",
@@ -1739,7 +1800,7 @@ pub(super) const EDITOR_LAYOUT_LABELS: [&str; 4] = [
 
 /// Applies one of the 4 [`EDITOR_LAYOUT_PRESETS`] to `state`, updating concrete split ratios
 /// and panel visibility immediately.
-pub(super) fn apply_editor_layout_preset(
+pub fn apply_editor_layout_preset(
     index: usize,
     state: &mut PanelsState,
 ) -> &'static EditorLayoutPreset {
@@ -1761,30 +1822,6 @@ pub(super) fn show_settings_tab(
     state: &mut PanelsState,
     actions: &mut Vec<PanelAction>,
 ) {
-    // Hydrate persisted editor layout preset once per egui context lifetime.
-    let layout_persist_id = Id::unique("zc_editor_layout_preset");
-    let layout_ratios_id = Id::unique("zc_editor_layout_ratios");
-    let layout_hydrated_id = Id::unique("zc_editor_layout_hydrated");
-    if !ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(layout_hydrated_id).unwrap_or(false))
-    {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(layout_hydrated_id, true));
-        if let Some(saved_idx) = ui
-            .ctx()
-            .data_mut(|d| d.get_persisted::<usize>(layout_persist_id))
-        {
-            let preset = apply_editor_layout_preset(saved_idx, state);
-            ui.ctx().data_mut(|d| {
-                d.insert_persisted(
-                    layout_ratios_id,
-                    (preset.inspector_width_ratio, preset.viewport_height_ratio),
-                );
-            });
-        }
-    }
-
     ScrollArea::vertical()
         .id_salt("settings_tab_scroll")
         .auto_shrink([false, false])
@@ -1794,71 +1831,34 @@ pub(super) fn show_settings_tab(
             // Edge-to-edge 43px #222222 header bar ("Settings")
             panel_top_header(ui, "Settings", theme);
 
-            // 1a. Editor layout control row (single-line ellipsized label + guaranteed gap before dropdown)
-            let mut layout_changed = false;
-            settings_flat_row_margin(
+            // 1a. Editor layout (Zoidium: Clipmaker 3 / CM3 Centered / Video Editor 2 / VE2 Centered / VE2 Centered 2)
+            let layout_labels: Vec<&str> = EditorLayout::ALL.iter().map(|l| l.label()).collect();
+            let mut layout_idx = EditorLayout::ALL
+                .iter()
+                .position(|l| *l == state.current_editor_layout)
+                .unwrap_or(0);
+            if settings_dropdown_row(
                 ui,
-                egui::Margin {
-                    left: 6,
-                    right: 5,
-                    top: 6,
-                    bottom: 6,
-                },
-                |ui| {
-                    let total_w = ui.available_width();
-                    let dd_w = 222.0_f32.min((total_w * 0.52).max(80.0));
-                    let label_w = (total_w - dd_w - 8.0).max(48.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(label_w, 26.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new("Editor layout")
-                                            .font(theme.font(FONT_BODY))
-                                            .color(TEXT_PRIMARY),
-                                    )
-                                    .truncate(),
-                                );
-                            },
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if settings_fixed_dropdown(
-                                ui,
-                                Id::unique("settings_editor_layout"),
-                                &mut state.settings_editor_layout,
-                                &EDITOR_LAYOUT_LABELS,
-                                dd_w,
-                                viewport_rect,
-                                theme,
-                            ) {
-                                layout_changed = true;
-                            }
-                        });
-                    });
-                },
-            );
-            if layout_changed {
-                let preset = apply_editor_layout_preset(state.settings_editor_layout, state);
-                let idx = state.settings_editor_layout;
-                ui.ctx().data_mut(|d| {
-                    d.insert_persisted(layout_persist_id, idx);
-                    d.insert_persisted(
-                        layout_ratios_id,
-                        (preset.inspector_width_ratio, preset.viewport_height_ratio),
-                    );
-                });
+                "Editor layout",
+                Id::unique("settings_editor_layout"),
+                &mut layout_idx,
+                &layout_labels,
+                222.0,
+                viewport_rect,
+                theme,
+            ) {
+                let layout = EditorLayout::ALL[layout_idx];
+                state.current_editor_layout = layout;
+                state
+                    .workspace_requests
+                    .push(WorkspaceRequest::Layout(layout));
                 actions.push(PanelAction::StatusMessage(format!(
-                    "Editor layout applied: {}",
-                    preset.name
+                    "Editor layout: {}",
+                    layout.label()
                 )));
             }
 
             // 1b. Editor layout description row
-            let active_layout = &EDITOR_LAYOUT_PRESETS
-                [state.settings_editor_layout.min(EDITOR_LAYOUT_PRESETS.len() - 1)];
             settings_flat_row_margin(
                 ui,
                 egui::Margin {
@@ -1870,12 +1870,73 @@ pub(super) fn show_settings_tab(
                 |ui| {
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(active_layout.description)
-                                .font(theme.font(FONT_BODY))
-                                .color(TEXT_PRIMARY),
+                            egui::RichText::new(state.current_editor_layout.description())
+                                .font(theme.font(FONT_SMALL))
+                                .color(TEXT_MUTED),
                         )
                         .wrap(),
                     );
+                },
+            );
+
+            // 1c. Panel sizing presets (sidebar width, viewport height, inspector proportions)
+            if settings_dropdown_row(
+                ui,
+                "Panel sizing",
+                Id::unique("settings_panel_sizing"),
+                &mut state.settings_editor_layout,
+                &EDITOR_LAYOUT_LABELS,
+                222.0,
+                viewport_rect,
+                theme,
+            ) {
+                let preset = apply_editor_layout_preset(state.settings_editor_layout, state);
+                state
+                    .workspace_requests
+                    .push(WorkspaceRequest::PanelSizing(state.settings_editor_layout));
+                actions.push(PanelAction::StatusMessage(format!(
+                    "Panel sizing applied: {}",
+                    preset.name
+                )));
+            }
+            let sizing = &EDITOR_LAYOUT_PRESETS
+                [state.settings_editor_layout.min(EDITOR_LAYOUT_PRESETS.len() - 1)];
+            settings_flat_row_margin(
+                ui,
+                egui::Margin {
+                    left: 6,
+                    right: 5,
+                    top: 4,
+                    bottom: 6,
+                },
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(sizing.description)
+                                    .font(theme.font(FONT_SMALL))
+                                    .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if cm3_prop_button(ui, "Reset layout", ButtonVariant::Normal, false, theme)
+                            .on_hover_text(
+                                "Restore Clipmaker 3, Classic sizing and the default sidebar tabs",
+                            )
+                            .clicked()
+                        {
+                            apply_editor_layout_preset(0, state);
+                            state.current_editor_layout = EditorLayout::Clipmaker;
+                            state.workspace_requests.push(WorkspaceRequest::ResetLayout);
+                            actions.push(PanelAction::StatusMessage(
+                                "Layout reset to Clipmaker 3".to_owned(),
+                            ));
+                        }
+                    });
                 },
             );
 
@@ -2184,7 +2245,7 @@ pub(super) fn show_settings_tab(
                 },
             );
 
-            // 6. Color profile (32px total: 119x21 dropdown + 5px gap + 54x21 "Edit..." button)
+            // 6. Color profile: built-in profiles + "My themes", "Edit..." opens the Theme Editor
             settings_flat_row_margin(
                 ui,
                 egui::Margin {
@@ -2195,13 +2256,25 @@ pub(super) fn show_settings_tab(
                 },
                 |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    let mut prof_idx = ThemeProfileChoice::ALL
+                    let mut labels: Vec<String> = ThemeProfileChoice::ALL
                         .iter()
-                        .position(|&p| p == theme.profile)
-                        .unwrap_or(0);
-                    let labels: Vec<&str> =
-                        ThemeProfileChoice::ALL.iter().map(|p| p.label()).collect();
+                        .map(|p| p.label().to_owned())
+                        .collect();
+                    labels.extend(theme.user_themes.iter().map(|t| t.name.clone()));
+                    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                    let mut prof_idx = match theme.selected_user_theme.as_deref() {
+                        Some(id) => theme
+                            .user_themes
+                            .iter()
+                            .position(|t| t.id == id)
+                            .map_or(0, |i| ThemeProfileChoice::ALL.len() + i),
+                        None => ThemeProfileChoice::ALL
+                            .iter()
+                            .position(|&p| p == theme.profile)
+                            .unwrap_or(0),
+                    };
                     let mut prof_changed = false;
+                    let editor_open = state.floating_windows.is_open(THEME_EDITOR_WINDOW_ID);
 
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
@@ -2225,11 +2298,13 @@ pub(super) fn show_settings_tab(
                                 Pos2::new(raw_edit_rect.left().round(), raw_edit_rect.top().round()),
                                 Vec2::new(edit_w, 21.0),
                             );
-                            let edit_resp = edit_resp.on_hover_cursor(CursorIcon::PointingHand);
+                            let edit_resp = edit_resp
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text("Open the Theme Editor");
                             ui.painter().rect_filled(
                                 edit_rect,
                                 CornerRadius::ZERO,
-                                if state.settings_edit_colors || edit_resp.hovered() {
+                                if editor_open || edit_resp.hovered() {
                                     BG_HOVER
                                 } else {
                                     BG_TITLE
@@ -2238,7 +2313,7 @@ pub(super) fn show_settings_tab(
                             paint_crisp_panel_border(
                                 ui.painter(),
                                 edit_rect,
-                                if state.settings_edit_colors || edit_resp.hovered() {
+                                if editor_open || edit_resp.hovered() {
                                     theme.accent()
                                 } else {
                                     BORDER_CONTROL
@@ -2252,50 +2327,42 @@ pub(super) fn show_settings_tab(
                                 theme.value(),
                             );
                             if edit_resp.clicked() {
-                                state.settings_edit_colors = !state.settings_edit_colors;
+                                state.theme_editor.open();
                             }
 
+                            let dd_w = (ui.available_width() - 8.0).clamp(119.0, 180.0);
                             prof_changed = settings_fixed_dropdown(
                                 ui,
                                 Id::unique("settings_theme_profile"),
                                 &mut prof_idx,
-                                &labels,
-                                119.0,
+                                &label_refs,
+                                dd_w,
                                 viewport_rect,
                                 theme,
                             );
                         });
                     });
                     if prof_changed {
-                        theme.set_profile(ThemeProfileChoice::ALL[prof_idx]);
+                        match ThemeProfileChoice::ALL.get(prof_idx) {
+                            Some(profile) => theme.set_profile(*profile),
+                            None => {
+                                if let Some(id) = theme
+                                    .user_themes
+                                    .get(prof_idx - ThemeProfileChoice::ALL.len())
+                                    .map(|t| t.id.clone())
+                                {
+                                    theme.select_user_theme(&id);
+                                }
+                            }
+                        }
                     }
 
-                    // Inline custom color / hue / sat editor revealed ONLY when "Edit..." is toggled
-                    if state.settings_edit_colors {
+                    // Hue / saturation rows for the Custom built-in profile.
+                    if theme.selected_user_theme.is_none()
+                        && theme.profile == ThemeProfileChoice::CustomHueSat
+                    {
                         let mut color_cols = state.prop_columns;
                         color_cols.label_ratio = color_cols.label_ratio.max(0.45);
-                        let mut main_rgb = theme.custom_main_rgb;
-                        let color_changed = cm3_property_row_aligned(
-                            ui,
-                            "Main color",
-                            false,
-                            color_cols,
-                            theme,
-                            |_| {},
-                            |ui| {
-                                show_theme_color_picker(
-                                    ui,
-                                    Id::unique("settings_main_color"),
-                                    &mut main_rgb,
-                                    viewport_rect,
-                                    theme,
-                                )
-                            },
-                        );
-                        if color_changed {
-                            theme.set_custom_main(main_rgb);
-                        }
-
                         let mut hue = f64::from(theme.custom_hue_deg);
                         let hev = cm3_property_row_aligned(
                             ui,
@@ -2359,57 +2426,6 @@ pub(super) fn show_settings_tab(
                         if sev.changed || sev.committed {
                             theme.set_custom_hue_sat(theme.custom_hue_deg, sat as f32);
                         }
-
-                        let slot_specs = [
-                            (0usize, "Focus", theme.palette.focus),
-                            (1usize, "Link", theme.palette.link),
-                            (2usize, "Clip", theme.palette.clip),
-                            (3usize, "Clip Sel", theme.palette.clip_selected),
-                            (4usize, "Sel Box", theme.palette.clip_selection),
-                        ];
-                        for (slot, label, cur_rgb) in slot_specs {
-                            let mut rgb = cur_rgb;
-                            let changed = cm3_property_row_aligned(
-                                ui,
-                                label,
-                                false,
-                                color_cols,
-                                theme,
-                                |_| {},
-                                |ui| {
-                                    show_theme_color_picker(
-                                        ui,
-                                        Id::unique(("settings_slot_color", slot)),
-                                        &mut rgb,
-                                        viewport_rect,
-                                        theme,
-                                    )
-                                },
-                            );
-                            if changed {
-                                theme.set_slot_override(slot, rgb);
-                            }
-                        }
-
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            if ui.small_button("Reset Slots").clicked() {
-                                theme.clear_slot_overrides();
-                            }
-                            if ui.small_button("Copy JSON").clicked() {
-                                let json_str = theme.export_theme_json();
-                                write_system_clipboard(ui.ctx(), &json_str);
-                                state.debug_copied_notice =
-                                    Some("Copied theme JSON to clipboard.".to_owned());
-                            }
-                            if ui.small_button("Paste JSON").clicked()
-                                && let Some(clip_txt) = read_system_clipboard()
-                                && theme.import_theme_json(&clip_txt)
-                            {
-                                state.debug_copied_notice =
-                                    Some("Imported theme JSON from clipboard.".to_owned());
-                            }
-                        });
                     }
                 },
             );

@@ -1,7 +1,10 @@
 use super::*;
+use crate::preferences::WorkspacePreferences;
 use crate::ui::layout::PreviewQuality;
 use crate::ui::panels::AppSettings;
-use crate::ui::theme::EditorFontChoice;
+use crate::ui::panels::SideTab;
+use crate::ui::theme::{EditorFontChoice, ThemeProfileChoice};
+use crate::ui::workspace_layout::{EditorLayout, SidebarSide};
 use zc_color::Rgb;
 
 struct TestPreferencesDir(PathBuf);
@@ -42,9 +45,21 @@ fn preferences_round_trip_and_flush_pending_changes_on_drop() {
     };
     app.workspace.player_plus.preview_quality = PreviewQuality::Quarter;
     app.theme.set_custom_hue_sat(40.0, 125.0);
-    app.theme.set_custom_main(Rgb::from_u8(23, 128, 95));
+    app.theme.edit_user_theme(|theme| {
+        theme.main = Rgb::from_u8(23, 128, 95);
+        theme.overrides[1] = Some(Rgb::from_u8(200, 10, 10));
+        theme
+            .clips
+            .insert("text_2d".to_owned(), Rgb::from_u8(1, 2, 3));
+    });
     app.theme.font_scale = 1.25;
-    app.theme.editor_font = EditorFontChoice::GeistMono;
+    app.theme.editor_font = EditorFontChoice::CommitMono;
+    app.workspace
+        .set_editor_layout(EditorLayout::VideoEditorCentered);
+    app.workspace.apply_panel_sizing(2);
+    app.workspace
+        .sidebar_tabs
+        .transfer(SideTab::Media, EditorLayout::VideoEditorCentered, true);
     let plugins = &mut app.session.plugins;
     assert!(plugins.is_enabled("player-plus"));
     assert!(!plugins.is_enabled("easing-plus"));
@@ -65,6 +80,24 @@ fn preferences_round_trip_and_flush_pending_changes_on_drop() {
     assert_eq!(saved.app_settings, app.workspace.panels.app_settings);
     assert_eq!(saved.preview_quality, PreviewQuality::Quarter);
     assert_eq!(saved.theme, app.theme);
+    assert_eq!(
+        saved.theme.selected_user().map(|theme| theme.name.as_str()),
+        Some("Custom copy")
+    );
+    assert_eq!(
+        saved.workspace,
+        WorkspacePreferences::from_workspace(&app.workspace)
+    );
+    let mut restored = Cm3Workspace::new();
+    saved.workspace.apply(&mut restored);
+    assert_eq!(restored.editor_layout, EditorLayout::VideoEditorCentered);
+    assert_eq!(restored.panels.settings_editor_layout, 2);
+    assert_eq!(
+        restored
+            .sidebar_tabs
+            .side_of(SideTab::Media, EditorLayout::VideoEditorCentered),
+        SidebarSide::Right
+    );
     assert_eq!(
         saved.enabled_plugins,
         enabled_ids.iter().cloned().collect::<Vec<_>>()
@@ -201,4 +234,30 @@ fn update_settings_round_trip_trim_and_affect_fingerprint() {
     app.save_user_preferences(false);
     let loaded_blank = UserPreferences::load(&path).expect("load blank skipped version");
     assert_eq!(loaded_blank.app_settings.skipped_update_version, None);
+}
+
+#[test]
+fn preferences_migrate_custom_main_color_and_legacy_labels() {
+    let dir = TestPreferencesDir::new();
+    let path = dir.path();
+    write_atomic(
+        &path,
+        br#"{"theme":{"profile":"Custom (Main Color)","custom_main_rgb":[0.2,0.4,0.6],"editor_font":"Geist Mono"}}"#,
+    )
+    .unwrap();
+    let prefs = UserPreferences::load(&path).expect("load legacy preferences");
+    let custom = prefs.theme.selected_user().expect("migrated user theme");
+    assert_eq!(custom.name, "Custom");
+    assert_eq!(custom.main, Rgb::new(0.2, 0.4, 0.6));
+    assert_eq!(prefs.theme.editor_font, EditorFontChoice::GeistMono);
+    assert_eq!(prefs.workspace, WorkspacePreferences::default());
+
+    write_atomic(
+        &path,
+        br#"{"theme":{"profile":"Custom (Hue / Sat)","custom_hue_deg":30}}"#,
+    )
+    .unwrap();
+    let prefs = UserPreferences::load(&path).expect("load legacy hue/sat profile");
+    assert_eq!(prefs.theme.profile, ThemeProfileChoice::CustomHueSat);
+    assert!(prefs.theme.selected_user_theme.is_none());
 }

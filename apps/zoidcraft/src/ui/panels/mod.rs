@@ -76,6 +76,7 @@ mod shared_widgets;
 mod state;
 #[cfg(test)]
 mod tests;
+mod theme_editor;
 
 #[allow(unused_imports)]
 pub(crate) use export_tab::{
@@ -85,7 +86,7 @@ pub(crate) use export_tab::{
 pub use state::{
     AppSettings, ExportAudioCodec, ExportCm3Preset, ExportContainer, ExportJobStatus, ExportMode,
     ExportQueueJob, ExportRateControl, ExportSettings, ExportStatus, ExportVideoCodec, PanelAction,
-    PanelsState, ProjectAction, RecoverySnapshotInfo, SideTab,
+    PanelsState, ProjectAction, RecoverySnapshotInfo, SideTab, WorkspaceRequest,
 };
 
 use self::edit_tab::show_edit_tab;
@@ -93,6 +94,7 @@ use self::effects_tab::show_effects_tab;
 use self::export_tab::show_export_tab;
 use self::media_tab::{show_assets_tab, show_media_tab};
 use self::objects_tab::show_objects_tab;
+pub use self::plugins_settings::apply_editor_layout_preset;
 use self::plugins_settings::{
     show_about_tab, show_plugins_tab, show_restore_tab, show_settings_tab,
 };
@@ -100,8 +102,13 @@ use self::property_rows::show_stopwatch_context_menu;
 use self::sequence_tab::show_sequence_tab;
 use self::shared_widgets::show_inspector_floating_windows;
 use self::state::{clear_inspector_tx_state, commit_inspector_tx_if_open};
+use self::theme_editor::show_theme_editor_window;
+pub use self::theme_editor::{THEME_EDITOR_WINDOW_ID, ThemeEditorState};
 
-/// Renders the currently active CM3 / Zoidium side panel inside `panel_rect`.
+/// Renders the currently active CM3 / Zoidium side panel inside `panel_rect` (one sidebar).
+///
+/// With two sidebars, call [`begin_side_panels`], then [`show_side_panel_content`] once per
+/// sidebar, then [`finish_side_panels`], so the per-frame bookkeeping runs once.
 #[allow(clippy::too_many_arguments)]
 pub fn show_side_panel(
     ui: &mut Ui,
@@ -113,6 +120,22 @@ pub fn show_side_panel(
     state: &mut PanelsState,
     actions: &mut Vec<PanelAction>,
 ) {
+    begin_side_panels(session, state);
+    show_side_panel_content(
+        ui,
+        tab,
+        panel_rect,
+        viewport_rect,
+        session,
+        theme,
+        state,
+        actions,
+    );
+    finish_side_panels(ui.ctx(), viewport_rect, session, theme, state, actions);
+}
+
+/// Per-frame setup before any sidebar panel is drawn.
+pub fn begin_side_panels(session: &mut Session, state: &mut PanelsState) {
     state.inspector_tx_owner_seen = false;
     state.inspector_root_indent = false;
     if !session.history.is_in_transaction() {
@@ -130,7 +153,20 @@ pub fn show_side_panel(
             }
         }
     }
+}
 
+/// Draws one sidebar's active tab inside `panel_rect`.
+#[allow(clippy::too_many_arguments)]
+pub fn show_side_panel_content(
+    ui: &mut Ui,
+    tab: SideTab,
+    panel_rect: Rect,
+    viewport_rect: Rect,
+    session: &mut Session,
+    theme: &mut Cm3Theme,
+    state: &mut PanelsState,
+    actions: &mut Vec<PanelAction>,
+) {
     match tab {
         SideTab::Media => show_media_tab(ui, session, theme, state, actions),
         SideTab::Sequence => {
@@ -186,7 +222,18 @@ pub fn show_side_panel(
         SideTab::About => show_about_tab(ui, session, theme),
         SideTab::Settings => show_settings_tab(ui, viewport_rect, session, theme, state, actions),
     }
+}
 
+/// Per-frame teardown after every sidebar panel was drawn: closes orphaned inspector edits and
+/// draws the inspector's floating editors and menus.
+pub fn finish_side_panels(
+    ctx: &egui::Context,
+    viewport_rect: Rect,
+    session: &mut Session,
+    theme: &mut Cm3Theme,
+    state: &mut PanelsState,
+    actions: &mut Vec<PanelAction>,
+) {
     // If an inspector widget owning an open undo transaction was unmounted mid-edit
     // (e.g. collapsed section, tab switch, selection change, or read-only flip), close cleanly.
     if state.inspector_tx_owner.is_some() && !state.inspector_tx_owner_seen {
@@ -194,8 +241,9 @@ pub fn show_side_panel(
     }
 
     // Floating editors spawned from inspectors (Custom Shader GLSL editor, Expression editor)
-    show_inspector_floating_windows(ui.ctx(), viewport_rect, session, theme, state);
+    show_inspector_floating_windows(ctx, viewport_rect, session, theme, state);
+    show_theme_editor_window(ctx, viewport_rect, session, theme, state, actions);
 
     // Right-click stopwatch context menu (Edit Expression / Clear Expression / Toggle Keyframe / Link Control / Graph)
-    show_stopwatch_context_menu(ui.ctx(), viewport_rect, session, theme, state, actions);
+    show_stopwatch_context_menu(ctx, viewport_rect, session, theme, state, actions);
 }

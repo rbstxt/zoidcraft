@@ -7,8 +7,15 @@ use egui::{
     Align2, Color32, CornerRadius, FontFamily, FontId, Margin, Mesh, Painter, Pos2, Rect, Shape,
     Stroke, StrokeKind, TextStyle, Vec2,
 };
+use std::collections::BTreeMap;
 use zc_anim::{EasingKind, eval_easing};
+
 use zc_color::{Hsl, Rgb, Rgba, ThemePalette, ThemeProfile};
+
+pub use super::theme_library::UserTheme;
+use super::theme_library::{
+    export_theme_file, next_theme_id, parse_theme_file, theme_file_name, unique_name,
+};
 
 // ---------------------------------------------------------------------------
 // Fixed Dark Neutral Chrome & Structural Surfaces (Spec 01 §2.1)
@@ -198,7 +205,7 @@ pub fn keyframe_track_color(name: &str) -> (Color32, Color32) {
 // Zoidium Theme Profile Switcher & Live Palette State
 // ---------------------------------------------------------------------------
 
-/// Selectable Zoidium theme profile (Spec 01 §2.6).
+/// Built-in color profile (Zoidium's `Color profile` presets; `Custom` uses hue and saturation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ThemeProfileChoice {
     #[default]
@@ -209,12 +216,11 @@ pub enum ThemeProfileChoice {
     Rose,
     Gray,
     CustomHueSat,
-    CustomMainColor,
 }
 
 impl ThemeProfileChoice {
-    /// All selectable profile choices in UI order.
-    pub const ALL: [Self; 8] = [
+    /// All built-in profiles in UI order.
+    pub const ALL: [Self; 7] = [
         Self::Panzoid,
         Self::Signal,
         Self::Ember,
@@ -222,7 +228,6 @@ impl ThemeProfileChoice {
         Self::Rose,
         Self::Gray,
         Self::CustomHueSat,
-        Self::CustomMainColor,
     ];
 
     /// Display label for Settings dropdowns.
@@ -235,9 +240,33 @@ impl ThemeProfileChoice {
             Self::Moss => "Moss Terminal",
             Self::Rose => "Rose Signal",
             Self::Gray => "Gray",
-            Self::CustomHueSat => "Custom (Hue / Sat)",
-            Self::CustomMainColor => "Custom (Main Color)",
+            Self::CustomHueSat => "Custom",
         }
+    }
+
+    /// Stable preference key (Zoidium's `theme` setting values).
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Panzoid => "panzoid",
+            Self::Signal => "signal",
+            Self::Ember => "ember",
+            Self::Moss => "moss",
+            Self::Rose => "rose",
+            Self::Gray => "gray",
+            Self::CustomHueSat => "custom",
+        }
+    }
+
+    /// Finds a profile by key, label, or a label older versions saved.
+    #[must_use]
+    pub fn from_saved(value: &str) -> Option<Self> {
+        if value == "Custom (Hue / Sat)" {
+            return Some(Self::CustomHueSat);
+        }
+        Self::ALL
+            .into_iter()
+            .find(|profile| profile.key() == value || profile.label() == value)
     }
 
     /// Maps built-in presets to [`zc_color::ThemeProfile`].
@@ -250,32 +279,13 @@ impl ThemeProfileChoice {
             Self::Moss => Some(ThemeProfile::Moss),
             Self::Rose => Some(ThemeProfile::Rose),
             Self::Gray => Some(ThemeProfile::Gray),
-            Self::CustomHueSat | Self::CustomMainColor => None,
+            Self::CustomHueSat => None,
         }
     }
 }
 
-/// Selectable editor UI monospace font (OFL).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum EditorFontChoice {
-    #[default]
-    SourceCodePro,
-    GeistMono,
-}
-
-impl EditorFontChoice {
-    pub const ALL: [Self; 2] = [Self::SourceCodePro, Self::GeistMono];
-
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::SourceCodePro => "Source Code Pro",
-            Self::GeistMono => "Geist Mono",
-        }
-    }
-}
-
-/// Active CM3 / Zoidium UI theme holding the derived 5-color accent palette.
+/// Active CM3 / Zoidium UI theme: a built-in profile or a user theme from "My themes", the
+/// derived 5-color accent palette, and the editor typography.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cm3Theme {
     pub profile: ThemeProfileChoice,
@@ -283,15 +293,15 @@ pub struct Cm3Theme {
     pub custom_hue_deg: f32,
     /// User saturation percentage `[0, 200]` for `CustomHueSat` (`100` = neutral).
     pub custom_sat_percent: f32,
-    /// User main focus color for `CustomMainColor` (Spec 01 §2.6 A).
-    pub custom_main_rgb: Rgb,
-    /// Optional per-slot color overrides `[focus, link, clip, clip_selected, clip_selection]`.
-    pub slot_overrides: [Option<Rgb>; 5],
+    /// "My themes" (Zoidium's named themes).
+    pub user_themes: Vec<UserTheme>,
+    /// Id of the selected user theme; `None` uses `profile`.
+    pub selected_user_theme: Option<String>,
     /// Derived 5-color accent palette.
     pub palette: ThemePalette,
     /// Global UI font scale multiplier (`1.0` = exact CM3 px sizes).
     pub font_scale: f32,
-    /// Selected editor monospace typeface.
+    /// Selected editor typeface.
     pub editor_font: EditorFontChoice,
 }
 
@@ -301,13 +311,23 @@ impl Default for Cm3Theme {
             profile: ThemeProfileChoice::Panzoid,
             custom_hue_deg: 0.0,
             custom_sat_percent: 100.0,
-            custom_main_rgb: ThemePalette::CLASSIC.focus,
-            slot_overrides: [None; 5],
+            user_themes: Vec::new(),
+            selected_user_theme: None,
             palette: ThemePalette::CLASSIC,
             font_scale: 1.0,
             editor_font: EditorFontChoice::SourceCodePro,
         }
     }
+}
+
+/// The parts of [`Cm3Theme`] the Theme Editor's undo history restores.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemeSnapshot {
+    profile: ThemeProfileChoice,
+    custom_hue_deg: f32,
+    custom_sat_percent: f32,
+    user_themes: Vec<UserTheme>,
+    selected_user_theme: Option<String>,
 }
 
 impl Cm3Theme {
@@ -322,117 +342,226 @@ impl Cm3Theme {
         theme
     }
 
-    /// Selects a theme profile and immediately recomputes the 5-color palette.
+    /// Selects a built-in profile and recomputes the palette.
     pub fn set_profile(&mut self, profile: ThemeProfileChoice) {
         self.profile = profile;
+        self.selected_user_theme = None;
+        if let Some(builtin) = profile.builtin_profile() {
+            let (hue, sat) = builtin.parameters();
+            self.custom_hue_deg = hue;
+            self.custom_sat_percent = sat * 100.0;
+        }
         self.recompute_palette();
     }
 
-    /// Sets custom main color (`CustomMainColor`) and derives all 5 CM3 colors via HSL offsets.
-    pub fn set_custom_main(&mut self, main: Rgb) {
-        self.profile = ThemeProfileChoice::CustomMainColor;
-        self.custom_main_rgb = main;
-        self.recompute_palette();
-    }
-
-    /// Sets custom hue/saturation shift (`CustomHueSat`) and derives all 5 CM3 colors.
+    /// Selects the Custom profile with a hue/saturation shift of the Classic palette.
     pub fn set_custom_hue_sat(&mut self, hue_deg: f32, sat_percent: f32) {
         self.profile = ThemeProfileChoice::CustomHueSat;
+        self.selected_user_theme = None;
         self.custom_hue_deg = hue_deg.clamp(-180.0, 180.0);
         self.custom_sat_percent = sat_percent.clamp(0.0, 200.0);
         self.recompute_palette();
     }
 
-    /// Recomputes `self.palette` from the active profile, custom parameters, and per-slot overrides.
-    pub fn recompute_palette(&mut self) {
-        let mut pal = match self.profile {
+    /// Selects the user theme `id` (ignored when it does not exist).
+    pub fn select_user_theme(&mut self, id: &str) {
+        if self.user_themes.iter().any(|theme| theme.id == id) {
+            self.selected_user_theme = Some(id.to_owned());
+            self.recompute_palette();
+        }
+    }
+
+    /// The selected user theme.
+    #[must_use]
+    pub fn selected_user(&self) -> Option<&UserTheme> {
+        let id = self.selected_user_theme.as_deref()?;
+        self.user_themes.iter().find(|theme| theme.id == id)
+    }
+
+    fn selected_user_mut(&mut self) -> Option<&mut UserTheme> {
+        let id = self.selected_user_theme.clone()?;
+        self.user_themes.iter_mut().find(|theme| theme.id == id)
+    }
+
+    /// Name of the selected theme (a user theme's name or the built-in profile label).
+    #[must_use]
+    pub fn selection_name(&self) -> String {
+        self.selected_user().map_or_else(
+            || self.profile.label().to_owned(),
+            |theme| theme.name.clone(),
+        )
+    }
+
+    /// Palette of the built-in profile, ignoring any selected user theme.
+    #[must_use]
+    pub fn builtin_palette(&self) -> ThemePalette {
+        match self.profile {
             // Exact canonical Zoidium / CM3 Classic colors (#384668 accent, #526183 clip).
             ThemeProfileChoice::Panzoid => ThemePalette::CLASSIC,
-            ThemeProfileChoice::Signal => ThemeProfile::Signal.palette(),
-            ThemeProfileChoice::Ember => ThemeProfile::Ember.palette(),
-            ThemeProfileChoice::Moss => ThemeProfile::Moss.palette(),
-            ThemeProfileChoice::Rose => ThemeProfile::Rose.palette(),
-            ThemeProfileChoice::Gray => ThemeProfile::Gray.palette(),
             ThemeProfileChoice::CustomHueSat => {
                 let sat_scale = (self.custom_sat_percent / 100.0).clamp(0.0, 2.0);
                 ThemePalette::derive_profile(self.custom_hue_deg, sat_scale)
             }
-            ThemeProfileChoice::CustomMainColor => {
-                ThemePalette::derive_from_rgb(self.custom_main_rgb)
-            }
+            other => other
+                .builtin_profile()
+                .map_or(ThemePalette::CLASSIC, ThemeProfile::palette),
+        }
+    }
+
+    /// Recomputes `self.palette` from the selected user theme or built-in profile.
+    pub fn recompute_palette(&mut self) {
+        if self.selected_user_theme.is_some() && self.selected_user().is_none() {
+            self.selected_user_theme = None;
+        }
+        self.palette = self
+            .selected_user()
+            .map_or_else(|| self.builtin_palette(), UserTheme::palette);
+    }
+
+    /// Returns the selected user theme, first copying the built-in profile into "My themes"
+    /// when a built-in is selected (Zoidium: editing a preset creates a copy). The flag is
+    /// `true` when a copy was created.
+    pub fn editable_user_theme(&mut self) -> (&mut UserTheme, bool) {
+        let created = if self.selected_user().is_none() {
+            let id = next_theme_id(&self.user_themes);
+            let name = unique_name(
+                &format!("{} copy", self.profile.label()),
+                &self.user_themes,
+                None,
+            );
+            let theme = UserTheme::from_palette(id.clone(), name, &self.builtin_palette());
+            self.user_themes.push(theme);
+            self.selected_user_theme = Some(id);
+            true
+        } else {
+            false
         };
-        if let Some(c) = self.slot_overrides[0] {
-            pal.focus = c;
-        }
-        if let Some(c) = self.slot_overrides[1] {
-            pal.link = c;
-        }
-        if let Some(c) = self.slot_overrides[2] {
-            pal.clip = c;
-        }
-        if let Some(c) = self.slot_overrides[3] {
-            pal.clip_selected = c;
-        }
-        if let Some(c) = self.slot_overrides[4] {
-            pal.clip_selection = c;
-        }
-        self.palette = pal;
+        let theme = self
+            .selected_user_mut()
+            .expect("a user theme is selected after the copy above");
+        (theme, created)
     }
 
-    /// Sets an individual palette slot override (`0=focus, 1=link, 2=clip, 3=clipSelected, 4=clipSelection`).
-    pub fn set_slot_override(&mut self, slot: usize, rgb: Rgb) {
-        if slot < 5 {
-            self.slot_overrides[slot] = Some(rgb);
-            self.recompute_palette();
-        }
+    /// Applies `edit` to the editable user theme and recomputes the palette. Returns `true`
+    /// when a built-in profile was copied first.
+    pub fn edit_user_theme(&mut self, edit: impl FnOnce(&mut UserTheme)) -> bool {
+        let (theme, created) = self.editable_user_theme();
+        edit(theme);
+        self.recompute_palette();
+        created
     }
 
-    /// Clears all per-slot color overrides and restores derived profile colors.
-    pub fn clear_slot_overrides(&mut self) {
-        self.slot_overrides = [None; 5];
+    /// Copies the selected theme (or the built-in palette) into a new user theme and selects it.
+    pub fn duplicate_selected(&mut self) {
+        let id = next_theme_id(&self.user_themes);
+        let name = unique_name(
+            &format!("{} copy", self.selection_name()),
+            &self.user_themes,
+            None,
+        );
+        let copy = match self.selected_user() {
+            Some(theme) => UserTheme {
+                id: id.clone(),
+                name,
+                ..theme.clone()
+            },
+            None => UserTheme::from_palette(id.clone(), name, &self.builtin_palette()),
+        };
+        self.user_themes.push(copy);
+        self.selected_user_theme = Some(id);
         self.recompute_palette();
     }
 
-    /// Exports the active theme palette as a Zoidium-compatible JSON object string.
-    #[must_use]
-    pub fn export_theme_json(&self) -> String {
-        let hex = |rgb: Rgb| {
-            let [r, g, b] = rgb.to_u8();
-            format!("#{r:02x}{g:02x}{b:02x}")
+    /// Renames the selected user theme (made unique among "My themes").
+    pub fn rename_selected(&mut self, name: &str) -> bool {
+        let Some(id) = self.selected_user_theme.clone() else {
+            return false;
         };
-        serde_json::json!({
-            "profile": self.profile.label(),
-            "focus": hex(self.palette.focus),
-            "link": hex(self.palette.link),
-            "clip": hex(self.palette.clip),
-            "clipSelected": hex(self.palette.clip_selected),
-            "clipSelection": hex(self.palette.clip_selection),
-        })
-        .to_string()
+        if name.trim().is_empty() {
+            return false;
+        }
+        let unique = unique_name(name, &self.user_themes, Some(&id));
+        if let Some(theme) = self.selected_user_mut() {
+            theme.name = unique;
+            return true;
+        }
+        false
     }
 
-    /// Imports a Zoidium-compatible theme JSON object (`focus`, `link`, `clip`, `clipSelected`, `clipSelection`).
-    pub fn import_theme_json(&mut self, text: &str) -> bool {
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
+    /// Deletes the selected user theme and falls back to Classic Dark.
+    pub fn delete_selected(&mut self) -> bool {
+        let Some(id) = self.selected_user_theme.take() else {
             return false;
         };
-        let Some(obj) = val.as_object() else {
-            return false;
-        };
-        let keys = ["focus", "link", "clip", "clipSelected", "clipSelection"];
-        let mut any = false;
-        for (slot, k) in keys.iter().enumerate() {
-            if let Some(s) = obj.get(*k).and_then(serde_json::Value::as_str)
-                && let Ok(rgba) = Rgba::from_hex(s.trim())
-            {
-                self.slot_overrides[slot] = Some(Rgb::new(rgba.0[0], rgba.0[1], rgba.0[2]));
-                any = true;
-            }
+        self.user_themes.retain(|theme| theme.id != id);
+        self.profile = ThemeProfileChoice::Panzoid;
+        self.custom_hue_deg = 0.0;
+        self.recompute_palette();
+        true
+    }
+
+    /// Imports a Zoidium theme file into "My themes" and selects it.
+    ///
+    /// # Errors
+    /// Returns the Theme Editor status message when the file is not a valid theme.
+    pub fn import_theme_file(&mut self, text: &str) -> Result<String, String> {
+        let mut theme = parse_theme_file(text)?;
+        theme.id = next_theme_id(&self.user_themes);
+        theme.name = unique_name(&theme.name, &self.user_themes, None);
+        let name = theme.name.clone();
+        self.selected_user_theme = Some(theme.id.clone());
+        self.user_themes.push(theme);
+        self.recompute_palette();
+        Ok(name)
+    }
+
+    /// Exports the selected theme as a Zoidium theme file: `(file name, JSON text)`.
+    #[must_use]
+    pub fn export_theme_file(&self) -> (String, String) {
+        let theme = self.selected_user().cloned().unwrap_or_else(|| {
+            UserTheme::from_palette(
+                next_theme_id(&self.user_themes),
+                self.profile.label().to_owned(),
+                &self.builtin_palette(),
+            )
+        });
+        (theme_file_name(&theme.name), export_theme_file(&theme))
+    }
+
+    /// Custom clip fill for clips of `kind` in the selected user theme.
+    #[must_use]
+    pub fn clip_color_for_kind(&self, kind: &str) -> Option<Rgb> {
+        self.selected_user()?.clip_color(kind)
+    }
+
+    /// Clip colors of the selected user theme keyed by [`clip_type_key`].
+    #[must_use]
+    pub fn clip_type_colors(&self) -> BTreeMap<String, Rgb> {
+        self.selected_user()
+            .map(|theme| theme.clips.clone())
+            .unwrap_or_default()
+    }
+
+    /// Captures the state the Theme Editor's undo history restores.
+    #[must_use]
+    pub fn snapshot(&self) -> ThemeSnapshot {
+        ThemeSnapshot {
+            profile: self.profile,
+            custom_hue_deg: self.custom_hue_deg,
+            custom_sat_percent: self.custom_sat_percent,
+            user_themes: self.user_themes.clone(),
+            selected_user_theme: self.selected_user_theme.clone(),
         }
-        if any {
-            self.recompute_palette();
-        }
-        any
+    }
+
+    /// Restores a [`ThemeSnapshot`].
+    pub fn restore(&mut self, snapshot: &ThemeSnapshot) {
+        self.profile = snapshot.profile;
+        self.custom_hue_deg = snapshot.custom_hue_deg;
+        self.custom_sat_percent = snapshot.custom_sat_percent;
+        self.user_themes = snapshot.user_themes.clone();
+        self.selected_user_theme = snapshot.selected_user_theme.clone();
+        self.recompute_palette();
     }
 
     /// Primary focus & accent (`--zui-accent`, `#384668` in Classic).
@@ -492,7 +621,7 @@ impl Cm3Theme {
     /// Whether custom focus lightness exceeds 60% (light extension chrome hint).
     #[must_use]
     pub fn is_light_chrome(&self) -> bool {
-        self.profile == ThemeProfileChoice::CustomMainColor && self.palette.is_light_chrome()
+        self.selected_user().is_some() && self.palette.is_light_chrome()
     }
 
     /// Returns scaled monospace font size clamped to legible bounds.
@@ -536,115 +665,13 @@ impl Cm3Theme {
     }
 }
 
-/// Embedded Adobe Source Code Pro Regular font bytes (SIL OFL 1.1).
-const SOURCE_CODE_PRO_TTF: &[u8] = include_bytes!("../../assets/fonts/SourceCodePro-Regular.ttf");
-/// Embedded open-source Geist Mono Regular font bytes (SIL OFL 1.1).
-const GEIST_MONO_TTF: &[u8] = include_bytes!("../../assets/fonts/GeistMono-Regular.ttf");
-
-/// Standard OS CJK fallback font candidates probed once at startup via safe `std::fs::read`
-/// so Japanese/Chinese/Korean text renders crisply in egui controls without tofu boxes.
-#[cfg(not(target_arch = "wasm32"))]
-const SYSTEM_CJK_FALLBACK_PATHS: &[&str] = &[
-    // macOS
-    "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-    "/System/Library/Fonts/Hiragino Sans GB.ttc",
-    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-    // Windows
-    r"C:\Windows\Fonts\YuGothR.ttc",
-    r"C:\Windows\Fonts\meiryo.ttc",
-    r"C:\Windows\Fonts\msgothic.ttc",
-    // Linux
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-];
-
-#[cfg(not(target_arch = "wasm32"))]
-fn load_system_cjk_fallback_font() -> Option<std::sync::Arc<egui::FontData>> {
-    static CACHED: std::sync::OnceLock<Option<std::sync::Arc<egui::FontData>>> =
-        std::sync::OnceLock::new();
-    CACHED
-        .get_or_init(|| {
-            for path in SYSTEM_CJK_FALLBACK_PATHS {
-                if let Ok(bytes) = std::fs::read(path)
-                    && !bytes.is_empty()
-                {
-                    let mut font_data = egui::FontData::from_owned(bytes);
-                    font_data.index = 0;
-                    return Some(std::sync::Arc::new(font_data));
-                }
-            }
-            None
-        })
-        .clone()
-}
-
-#[cfg(target_arch = "wasm32")]
-fn load_system_cjk_fallback_font() -> Option<std::sync::Arc<egui::FontData>> {
-    static LOGGED_ONCE: std::sync::Once = std::sync::Once::new();
-    LOGGED_ONCE.call_once(|| {
-        tracing::debug!(
-            "OS CJK system font probing is unavailable on wasm32; using bundled monospace/proportional and egui fallback fonts"
-        );
-    });
-    None
-}
-
-/// Rebuilds `FontDefinitions` with both bundled SIL OFL 1.1 fonts (`"source_code_pro"` and
-/// `"geist_mono"`) registered and the selected `font` placed first in both `Monospace` and
-/// `Proportional` families while preserving egui's built-in fallback fonts and an optional
-/// OS CJK fallback font appended after primary UI fonts.
-pub fn apply_editor_font(ctx: &egui::Context, font: EditorFontChoice) {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "source_code_pro".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(SOURCE_CODE_PRO_TTF)),
-    );
-    fonts.font_data.insert(
-        "geist_mono".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(GEIST_MONO_TTF)),
-    );
-    let has_cjk_fallback = if let Some(cjk_font) = load_system_cjk_fallback_font() {
-        fonts
-            .font_data
-            .insert("system_cjk_fallback".to_owned(), cjk_font);
-        true
-    } else {
-        false
-    };
-    let (primary, secondary) = match font {
-        EditorFontChoice::SourceCodePro => ("source_code_pro", "geist_mono"),
-        EditorFontChoice::GeistMono => ("geist_mono", "source_code_pro"),
-    };
-    for family in [FontFamily::Monospace, FontFamily::Proportional] {
-        let list = fonts.families.entry(family).or_default();
-        list.retain(|name| name != primary && name != secondary && name != "system_cjk_fallback");
-        list.insert(0, secondary.to_owned());
-        list.insert(0, primary.to_owned());
-        if has_cjk_fallback {
-            list.push("system_cjk_fallback".to_owned());
-        }
-    }
-    ctx.set_fonts(fonts);
-    ctx.data_mut(|d| {
-        d.insert_temp(egui::Id::NULL.with("cm3_active_editor_font"), font);
-    });
-}
-
-/// Registers both bundled SIL OFL 1.1 monospace fonts (`Source Code Pro` and `Geist Mono`),
-/// with `Source Code Pro` set as the default primary typeface for both `Monospace` and
-/// `Proportional` families.
-pub fn install_cm3_fonts(ctx: &egui::Context) {
-    apply_editor_font(ctx, EditorFontChoice::SourceCodePro);
-}
+pub use super::fonts::{EditorFontChoice, font_code, install_cm3_fonts, sync_editor_font};
+#[cfg(test)]
+use super::fonts::{apply_editor_font, load_system_cjk_fallback_font};
 
 /// Applies pixel-exact CM3 visuals, spacing, borders, and monospace typography to `ctx`.
 pub fn apply_cm3_style(ctx: &egui::Context, theme: &Cm3Theme) {
-    let active_font =
-        ctx.data(|d| d.get_temp::<EditorFontChoice>(egui::Id::NULL.with("cm3_active_editor_font")));
-    if active_font != Some(theme.editor_font) {
-        apply_editor_font(ctx, theme.editor_font);
-    }
+    sync_editor_font(ctx, theme.editor_font);
 
     let mut style = (*ctx.global_style()).clone();
 
@@ -660,7 +687,7 @@ pub fn apply_cm3_style(ctx: &egui::Context, theme: &Cm3Theme) {
         .insert(TextStyle::Body, font_mono((FONT_BODY * scale).round()));
     style
         .text_styles
-        .insert(TextStyle::Monospace, font_mono((FONT_BODY * scale).round()));
+        .insert(TextStyle::Monospace, font_code((FONT_BODY * scale).round()));
     style
         .text_styles
         .insert(TextStyle::Button, font_mono((FONT_BODY * scale).round()));

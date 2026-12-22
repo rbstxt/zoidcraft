@@ -1960,6 +1960,7 @@ pub(crate) fn audio_waveform_batches_all_columns_into_single_mesh() {
         time_animated: false,
         has_time_keyframes: false,
         is_precomp: false,
+        kind_key: "audio".to_owned(),
     };
     let peaks = AudioWaveformPeaks {
         points_per_sec: 100.0,

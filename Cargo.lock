@@ -4103,6 +4103,7 @@ dependencies = [
  "serde_json",
  "tracing",
  "tracing-subscriber",
+ "ttf-parser",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

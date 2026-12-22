@@ -120,6 +120,80 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
+### Editor fonts (`apps/zoidcraft/assets/fonts/`)
+
+Selectable in Settings → Editor font. All are licensed under the SIL Open Font License, Version 1.1; the full license text is reproduced above under Geist Mono, and each font's license file sits next to it in `apps/zoidcraft/assets/fonts/` (the web build serves them from `fonts/`).
+
+#### Geist (`Geist-Regular.ttf`)
+- Source: https://github.com/vercel/geist-font
+- License: SIL Open Font License, Version 1.1 (`LICENSE-Geist-OFL.txt`)
+- Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)
+
+#### JetBrains Mono (`JetBrainsMono-Regular.ttf`)
+- Source: https://github.com/JetBrains/JetBrainsMono
+- License: SIL Open Font License, Version 1.1 (`LICENSE-JetBrainsMono-OFL.txt`)
+- Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+
+#### IBM Plex Mono / IBM Plex Sans (`IBMPlexMono-Regular.ttf, IBMPlexSans-Regular.ttf`)
+- Source: https://github.com/IBM/plex
+- License: SIL Open Font License, Version 1.1 (`LICENSE-IBMPlex-OFL.txt`)
+- Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
+
+#### Cascadia Mono (`CascadiaMono-Regular.ttf`)
+- Source: https://github.com/microsoft/cascadia-code
+- License: SIL Open Font License, Version 1.1 (`LICENSE-Cascadia-OFL.txt`)
+- Copyright (c) 2019 - Present, Microsoft Corporation, with Reserved Font Name Cascadia Code.
+
+#### Fira Code (`FiraCode-Regular.ttf`)
+- Source: https://github.com/tonsky/FiraCode
+- License: SIL Open Font License, Version 1.1 (`LICENSE-FiraCode-OFL.txt`)
+- Copyright (c) 2014, The Fira Code Project Authors (https://github.com/tonsky/FiraCode)
+
+#### Paper Mono (`PaperMono-Regular.ttf`)
+- Source: https://github.com/paper-design/paper-mono
+- License: SIL Open Font License, Version 1.1 (`LICENSE-PaperMono-OFL.txt`)
+- Copyright 2025 The Paper Mono Project Authors (https://github.com/paper-design/paper-mono)
+
+#### OpenMono (`OpenMono-Regular.ttf`)
+- Source: https://github.com/anomalyco/openmono
+- License: SIL Open Font License, Version 1.1 (`LICENSE-OpenMono-OFL.txt`)
+- Copyright (c) 2015-2026, Renzhi Li (aka. Belleve Invis, belleve@typeof.net). Copyright (c) 2025, Ahmed Hatem (https://github.com/ahatem). Copyright (c) 2026, Anomaly.
+
+#### Inter (`Inter-Regular.ttf`)
+- Source: https://github.com/rsms/inter
+- License: SIL Open Font License, Version 1.1 (`LICENSE-Inter-OFL.txt`)
+- Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+
+#### Source Sans 3 (`SourceSans3-Regular.ttf`)
+- Source: https://github.com/adobe-fonts/source-sans
+- License: SIL Open Font License, Version 1.1 (`LICENSE-SourceSans3-OFL.txt`)
+- Copyright 2010-2024 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
+
+#### Atkinson Hyperlegible Next (`AtkinsonHyperlegibleNext-Regular.ttf`)
+- Source: https://github.com/googlefonts/atkinson-hyperlegible-next
+- License: SIL Open Font License, Version 1.1 (`LICENSE-AtkinsonHyperlegibleNext-OFL.txt`)
+- Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors (https://github.com/googlefonts/atkinson-hyperlegible-next)
+
+#### Google Sans (`GoogleSans-Regular.ttf`)
+- Source: https://github.com/googlefonts/googlesans
+- License: SIL Open Font License, Version 1.1 (`LICENSE-GoogleSans-OFL.txt`)
+- Copyright 2025 The Google Sans Project Authors (github.com/googlefonts/googlesans)
+
+#### Google Sans Flex (`GoogleSansFlex-Regular.ttf`)
+- Source: https://github.com/googlefonts/googlesans-flex
+- License: SIL Open Font License, Version 1.1 (`LICENSE-GoogleSansFlex-OFL.txt`)
+- Copyright 2015 The Google Sans Flex Authors (https://github.com/googlefonts/googlesans-flex)
+- Modified: a static instance (wght 400, opsz 18, wdth 100, ROND 0, slnt 0) of the v5.000 variable font, generated with fontTools. No Reserved Font Name is declared.
+
+#### Google Sans Code (`GoogleSansCode-Variable.ttf`)
+- Source: https://github.com/googlefonts/googlesans-code
+- License: SIL Open Font License, Version 1.1 (`LICENSE-GoogleSansCode-OFL.txt`)
+- Copyright 2025 The Google Sans Code Project Authors (github.com/googlefonts/googlesans-code)
+
+#### Commit Mono (`CommitMono-400-Regular.otf`)
+- Source: https://github.com/eigilnikolajsen/commit-mono
+- License: SIL Open Font License, Version 1.1 (`LICENSE-CommitMono-OFL.txt`)
+- Copyright 2023 Commit Mono authors (https://github.com/eigilnikolajsen/commit-mono)
 ### Hack Regular (`epaint_default_fonts/fonts/Hack-Regular.ttf`)
 
 ```text

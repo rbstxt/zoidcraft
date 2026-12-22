@@ -26,6 +26,15 @@ node web/bundle.mjs "$staging/vendor"
 cp web/zc_web_runtime.js web/_headers "$staging/"
 cp packaging/icons/zoidcraft-256.png "$staging/icons/"
 cp THIRD_PARTY_LICENSES.md "$staging/"
+# Editor fonts the wasm build fetches on demand (Source Code Pro and Geist Mono are embedded).
+mkdir -p "$staging/fonts"
+for font in apps/zoidcraft/assets/fonts/*.ttf apps/zoidcraft/assets/fonts/*.otf; do
+    case "$(basename "$font")" in
+        SourceCodePro-Regular.ttf | GeistMono-Regular.ttf) ;;
+        *) cp "$font" "$staging/fonts/" ;;
+    esac
+done
+cp apps/zoidcraft/assets/fonts/LICENSE-*.txt "$staging/fonts/"
 for module in mp4box mp4-muxer webm-muxer fflate; do
     cp "web/node_modules/$module/LICENSE" "$staging/vendor/$module.LICENSE"
 done

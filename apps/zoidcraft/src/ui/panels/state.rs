@@ -5,6 +5,17 @@ use super::*;
 // Left-Rail Tab Enum (Exact Zoidium 11-Tab Order, Settings After About)
 // ---------------------------------------------------------------------------
 
+/// Workspace change requested by a side panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceRequest {
+    /// Switch to an editor layout.
+    Layout(crate::ui::workspace_layout::EditorLayout),
+    /// Apply a "Panel sizing" preset (index into the Settings presets).
+    PanelSizing(usize),
+    /// Restore Clipmaker 3, Classic sizing and the default sidebar tabs.
+    ResetLayout,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SideTab {
     #[default]
@@ -453,6 +464,13 @@ pub enum PanelAction {
         property: String,
     },
     StatusMessage(String),
+    /// Theme Editor "Import…": pick a Zoidium theme JSON file.
+    ImportThemeFile,
+    /// Theme Editor "Export…": save a Zoidium theme JSON file.
+    ExportThemeFile {
+        file_name: String,
+        json: String,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -560,10 +578,13 @@ pub struct PanelsState {
     pub(super) plugin_filter: String,
     pub(super) assets_filter: String,
     pub(super) shader_prop_kinds: BTreeMap<(String, String), usize>,
-    pub(super) settings_editor_layout: usize,
+    pub settings_editor_layout: usize,
     pub(super) settings_gradient_editor: usize,
     pub(super) settings_default_fps_buf: Option<String>,
-    pub(super) settings_edit_colors: bool,
+    /// Workspace layout changes requested from the Settings tab (applied by `Cm3Workspace`).
+    pub workspace_requests: Vec<WorkspaceRequest>,
+    /// Editor layout the workspace is showing (mirrored for the Settings tab).
+    pub current_editor_layout: crate::ui::workspace_layout::EditorLayout,
     pub(super) seq_control_counter: usize,
     pub(super) new_seq_control_kind: usize,
     pub(super) new_seq_control_min: String,
@@ -597,6 +618,8 @@ pub struct PanelsState {
     pub(super) font_picker_search: String,
     pub(super) shader_editor_just_opened: bool,
     pub(super) debug_copied_notice: Option<String>,
+    /// Theme Editor floating window state.
+    pub theme_editor: super::ThemeEditorState,
     /// Cached asset reference counts keyed by `session.revision()`.
     pub(super) cached_asset_usage: Option<(u64, std::sync::Arc<BTreeMap<String, usize>>)>,
     /// Bounded cache of compiled expressions keyed by `(expressions_plus, trimmed_source)`.
@@ -661,7 +684,8 @@ impl Default for PanelsState {
             settings_editor_layout: 0,
             settings_gradient_editor: 0,
             settings_default_fps_buf: None,
-            settings_edit_colors: false,
+            workspace_requests: Vec::new(),
+            current_editor_layout: crate::ui::workspace_layout::EditorLayout::Clipmaker,
             seq_control_counter: 1,
             new_seq_control_kind: 0,
             new_seq_control_min: String::from("0"),
@@ -693,6 +717,7 @@ impl Default for PanelsState {
             font_picker_search: String::new(),
             shader_editor_just_opened: false,
             debug_copied_notice: None,
+            theme_editor: super::ThemeEditorState::default(),
             cached_asset_usage: None,
             cached_compiled_exprs: BTreeMap::new(),
             cached_expr_controls: None,

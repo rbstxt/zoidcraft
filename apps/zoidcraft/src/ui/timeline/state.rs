@@ -475,6 +475,8 @@ pub struct TimelineViewState {
     pub cached_frame_spans: Vec<(f64, f64)>,
     pub gesture_classifier: GestureClassifier,
     pub clip_clipboard: Vec<ClipSnapshot>,
+    /// Theme clip colors by layer type (`clip_type_key`), set by the host each frame.
+    pub clip_type_colors: BTreeMap<String, Rgb>,
     pub(crate) track_height_accum: f32,
     pub(crate) scrollbar_drag_offset: Option<f32>,
     pub(crate) vscrollbar_drag: Option<(VScrollPane, f32)>,
@@ -531,6 +533,7 @@ impl TimelineViewState {
             cached_frame_spans: Vec::new(),
             gesture_classifier: GestureClassifier::new(),
             clip_clipboard: Vec::new(),
+            clip_type_colors: BTreeMap::new(),
             track_height_accum: 0.0,
             scrollbar_drag_offset: None,
             vscrollbar_drag: None,

@@ -251,6 +251,8 @@ pub(crate) struct ClipPaintInfo {
     pub(crate) time_animated: bool,
     pub(crate) has_time_keyframes: bool,
     pub(crate) is_precomp: bool,
+    /// Theme clip-color key (`clip_type_key`, `audio` on audio tracks).
+    pub(crate) kind_key: String,
 }
 
 /// Lightweight per-frame track painting snapshot (avoids deep-cloning `Vec<SessionTrack>`).
@@ -299,6 +301,11 @@ pub(crate) fn snapshot_track_paint_rows(
                         .get("time")
                         .is_some_and(|p| !p.keyframes.is_empty()),
                     is_precomp: kind == TrackKind::Video && is_precomp_session_clip(session, clip),
+                    kind_key: if kind == TrackKind::Audio {
+                        "audio".to_owned()
+                    } else {
+                        crate::ui::theme_library::clip_type_key(&clip.kind)
+                    },
                 })
                 .collect(),
         })
@@ -909,12 +916,16 @@ pub(crate) fn paint_and_interact_tracks(
             let is_selected = session.selection.clip_ids.contains(&clip.id);
             let is_box_selected = state.box_selected_clips.contains(&clip.id);
 
+            let custom_rgb = state.clip_type_colors.get(&clip.kind_key).copied();
             let bg_rgb = if is_box_selected {
                 palette.clip_selection
             } else if is_selected {
-                palette.clip_selected
+                custom_rgb.map_or(
+                    palette.clip_selected,
+                    crate::ui::theme_library::selected_clip_color,
+                )
             } else {
-                palette.clip
+                custom_rgb.unwrap_or(palette.clip)
             };
             let bg_color = rgb_to_color32(bg_rgb);
             // High-contrast crisp light text on classic medium-blue clip bars (#526183 / #7f94c7),

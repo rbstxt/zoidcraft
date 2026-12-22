@@ -12,7 +12,10 @@ use egui::{
 };
 use zc_session::{Command, Session};
 
-use super::panels::{ExportSettings, PanelAction, PanelsState, SideTab, show_side_panel};
+use super::panels::{
+    ExportSettings, PanelAction, PanelsState, SideTab, WorkspaceRequest,
+    apply_editor_layout_preset, begin_side_panels, finish_side_panels, show_side_panel_content,
+};
 use super::shortcuts::{selected_clip_is_scene3d, toggle_editing_camera_synced};
 use super::theme::{
     AUDIO_PEAK_YELLOW, BG_DROPDOWN_HOVER, BG_INPUT, BG_PANEL, BG_SUNKEN, BG_TITLE, BG_TOOLBAR,
@@ -21,6 +24,7 @@ use super::theme::{
     TEXT_BRIGHT, TEXT_DISABLED, TEXT_MUTED, TEXT_PRIMARY, TEXT_STRONG, TOGGLE_ACTIVE,
     TOOLBAR_ICON_INACTIVE, VOID_BLACK, paint_cm3_icon,
 };
+use super::workspace_layout::{EditorLayout, SidebarSide, SidebarTabs, TabMove};
 
 // ---------------------------------------------------------------------------
 // 0. Pixel-Snapping & Crisp 1px Border Helpers
@@ -925,6 +929,150 @@ pub enum UiAction {
     },
     SingleFrameRender,
     StatusMessage(String),
+    ImportThemeFile,
+    ExportThemeFile {
+        file_name: String,
+        json: String,
+    },
+}
+
+/// Rail and active-tab state of one sidebar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SidebarState {
+    /// Active tab shown in this sidebar.
+    pub active_tab: SideTab,
+    /// Whether the Elevator drawer is expanded (`300 px`) vs collapsed (`60 px`).
+    pub rail_expanded: bool,
+    /// Current animated width of the Elevator rail (`60.0..=300.0`).
+    rail_width_px: f32,
+    /// Roving keyboard-focused tab index inside the Elevator rail.
+    rail_focus_index: usize,
+    /// Drag-hover auto-switch dwell timer `(tab, hover_start_time_sec)`.
+    rail_drag_dwell: Option<(SideTab, f64)>,
+}
+
+impl SidebarState {
+    #[must_use]
+    pub const fn new(active_tab: SideTab) -> Self {
+        Self {
+            active_tab,
+            rail_expanded: false,
+            rail_width_px: 60.0,
+            rail_focus_index: 0,
+            rail_drag_dwell: None,
+        }
+    }
+}
+
+/// Split nodes of the workspace layout tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayoutSplit {
+    /// Left column | rest.
+    Root,
+    /// Viewport (top) / playback + timeline (bottom).
+    Right,
+    /// Center | right sidebar.
+    RightSidebar,
+}
+
+impl LayoutSplit {
+    fn id(self) -> Id {
+        Id::unique(match self {
+            Self::Root => "cm3_root_split",
+            Self::Right => "cm3_right_split",
+            Self::RightSidebar => "cm3_right_sidebar_split",
+        })
+    }
+}
+
+/// Leaf panes and the splits to finish (outermost first).
+type LayoutPlan = (Vec<(LayoutLeaf, Rect)>, Vec<(LayoutSplit, Rect)>);
+
+/// Leaf panes of the workspace layout tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayoutLeaf {
+    LeftColumn,
+    Viewport,
+    Bottom,
+    RightSidebar,
+}
+
+impl LayoutLeaf {
+    fn id(self) -> Id {
+        Id::unique(match self {
+            Self::LeftColumn => "cm3_root_split_p0",
+            Self::Viewport => "cm3_right_split_p0",
+            Self::Bottom => "cm3_right_split_p1",
+            Self::RightSidebar => "cm3_right_sidebar_pane",
+        })
+    }
+}
+
+/// Maps a side-panel action to the host-level [`UiAction`].
+fn map_panel_action(act: PanelAction) -> UiAction {
+    match act {
+        PanelAction::NewProject => UiAction::NewProject,
+        PanelAction::ImportMedia => UiAction::ImportMedia,
+        #[cfg(target_arch = "wasm32")]
+        PanelAction::RelinkWebAsset(id) => UiAction::RelinkWebAsset(id),
+        #[cfg(target_arch = "wasm32")]
+        PanelAction::ImportWebSvg(id) => UiAction::ImportWebSvg(id),
+        PanelAction::StartExport(cfg) => UiAction::StartExport(cfg),
+        PanelAction::AddToExportQueue(cfg) => UiAction::AddToExportQueue(cfg),
+        PanelAction::RunExportQueue => UiAction::RunExportQueue,
+        PanelAction::CancelExport => UiAction::CancelExport,
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::OpenOutputFolder(path) => UiAction::OpenOutputFolder(path),
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::OpenFfmpegSetup => UiAction::OpenFfmpegSetup,
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::BrowseFfmpegBinary => UiAction::BrowseFfmpegBinary,
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::ClearFfmpegBinary => UiAction::ClearFfmpegBinary,
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::ReprobeFfmpeg => UiAction::ReprobeFfmpeg,
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::SaveRecoverySnapshotNow => UiAction::SaveRecoverySnapshotNow,
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::RestoreRecoverySnapshot(path) => UiAction::RestoreRecoverySnapshot(path),
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::DeleteRecoverySnapshot(path) => UiAction::DeleteRecoverySnapshot(path),
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::CheckForUpdates => UiAction::CheckForUpdates,
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::OpenUpdateDetails => UiAction::OpenUpdateDetails,
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::ClearSkippedUpdate => UiAction::ClearSkippedUpdate,
+        PanelAction::EyedropperActivate {
+            target_id,
+            property,
+        } => UiAction::EyedropperActivate {
+            target_id,
+            property,
+        },
+        PanelAction::OpenGraphEditor => UiAction::OpenGraphEditor,
+        PanelAction::PickAssetForProperty {
+            target_id,
+            property,
+            is_lut,
+        } => UiAction::PickAssetForProperty {
+            target_id,
+            property,
+            is_lut,
+        },
+        PanelAction::OpenGraphForProperty {
+            target_id,
+            property,
+        } => UiAction::OpenGraphForProperty {
+            target_id,
+            property,
+        },
+        PanelAction::StatusMessage(msg) => UiAction::StatusMessage(msg),
+        PanelAction::ImportThemeFile => UiAction::ImportThemeFile,
+        PanelAction::ExportThemeFile { file_name, json } => {
+            UiAction::ExportThemeFile { file_name, json }
+        }
+    }
 }
 
 /// Complete CM3 + Zoidium root workspace layout controller.
@@ -935,16 +1083,16 @@ pub struct Cm3Workspace {
     pub right_split: SplitPanelState,
     /// Bottom-right horizontal split: Timeline | Audio Meter (45px fixed strip).
     pub timeline_meter_split: SplitPanelState,
-    /// Active left-rail tab.
-    pub active_tab: SideTab,
-    /// Whether the Elevator sidebar drawer is expanded (`300 px`) vs collapsed (`60 px`).
-    pub rail_expanded: bool,
-    /// Current animated width of the Elevator rail (`60.0..=300.0`).
-    rail_width_px: f32,
-    /// Roving keyboard-focused tab index inside the Elevator rail.
-    rail_focus_index: usize,
-    /// Drag-hover auto-switch dwell timer `(tab, hover_start_time_sec)`.
-    rail_drag_dwell: Option<(SideTab, f64)>,
+    /// Left (`[0]`) and right (`[1]`) sidebar rail and active-tab state.
+    pub bars: [SidebarState; 2],
+    /// Zoidium editor layout (Settings → Editor layout).
+    pub editor_layout: EditorLayout,
+    /// Sidebar tab order and left/right placement.
+    pub sidebar_tabs: SidebarTabs,
+    /// Center | right sidebar split (centered layouts).
+    pub right_sidebar_split: SplitPanelState,
+    /// Sidebar owning `SideInspector` / `ElevatorRail` focus.
+    pub focused_side: SidebarSide,
     /// Currently focused leaf panel (drives `#384668` panel focus border & `` ` `` maximize).
     pub focused_panel: PanelFocus,
     /// If `Some`, that leaf panel is maximized across the entire workspace (`` ` `` shortcut).
@@ -1002,11 +1150,19 @@ impl Cm3Workspace {
                 240.0,
                 44.0,
             ),
-            active_tab: SideTab::Media,
-            rail_expanded: false,
-            rail_width_px: 60.0,
-            rail_focus_index: 0,
-            rail_drag_dwell: None,
+            bars: [
+                SidebarState::new(SideTab::Media),
+                SidebarState::new(SideTab::Objects),
+            ],
+            editor_layout: EditorLayout::Clipmaker,
+            sidebar_tabs: SidebarTabs::default(),
+            right_sidebar_split: SplitPanelState::new(
+                0.70,
+                SplitOrientation::Horizontal,
+                300.0,
+                270.0,
+            ),
+            focused_side: SidebarSide::Left,
             focused_panel: PanelFocus::None,
             maximized_panel: None,
             project_name_buf: "project".to_owned(),
@@ -1039,6 +1195,115 @@ impl Cm3Workspace {
             let t = (window_width - 800.0) / 200.0;
             (270.0 + t * 30.0).round()
         }
+    }
+
+    /// The tab that keyboard shortcuts treat as "current": the focused sidebar's tab, or the
+    /// left sidebar's tab when no sidebar has focus.
+    #[must_use]
+    pub fn context_tab(&self) -> SideTab {
+        let side = if matches!(
+            self.focused_panel,
+            PanelFocus::SideInspector | PanelFocus::ElevatorRail
+        ) && self.editor_layout.has_right_sidebar()
+        {
+            self.focused_side
+        } else {
+            SidebarSide::Left
+        };
+        self.bars[side.index()].active_tab
+    }
+
+    /// Whether `tab` is the active tab of a visible sidebar.
+    #[must_use]
+    pub fn is_tab_shown(&self, tab: SideTab) -> bool {
+        self.bars[0].active_tab == tab
+            || (self.editor_layout.has_right_sidebar() && self.bars[1].active_tab == tab)
+    }
+
+    /// Shows `tab` in the sidebar that holds it.
+    pub fn open_tab(&mut self, tab: SideTab) {
+        let side = self.sidebar_tabs.side_of(tab, self.editor_layout);
+        self.bars[side.index()].active_tab = tab;
+        self.focused_side = side;
+    }
+
+    /// Switches the Zoidium editor layout, narrowing the left column for centered layouts.
+    pub fn set_editor_layout(&mut self, layout: EditorLayout) {
+        if layout == self.editor_layout {
+            return;
+        }
+        let was_centered = self.editor_layout.has_right_sidebar();
+        self.editor_layout = layout;
+        if layout.has_right_sidebar() && !was_centered {
+            self.root_split.ratio = self.root_split.ratio.min(0.24);
+        } else if !layout.has_right_sidebar() && was_centered {
+            self.root_split.ratio = self.root_split.ratio.max(0.31);
+        }
+        if !layout.has_right_sidebar() {
+            // The focused right-sidebar tab stays open in the single sidebar.
+            if self.focused_side == SidebarSide::Right {
+                self.bars[0].active_tab = self.bars[1].active_tab;
+            }
+            self.focused_side = SidebarSide::Left;
+        }
+        self.ensure_active_tabs(true);
+    }
+
+    /// Keeps each visible sidebar's active tab among the tabs it shows.
+    pub fn ensure_active_tabs(&mut self, assets_enabled: bool) {
+        for side in [SidebarSide::Left, SidebarSide::Right] {
+            if side == SidebarSide::Right && !self.editor_layout.has_right_sidebar() {
+                continue;
+            }
+            let tabs = self
+                .sidebar_tabs
+                .tabs(side, self.editor_layout, assets_enabled);
+            let bar = &mut self.bars[side.index()];
+            if !tabs.contains(&bar.active_tab)
+                && let Some(first) = tabs.first()
+            {
+                bar.active_tab = if side == SidebarSide::Left && tabs.contains(&SideTab::Media) {
+                    SideTab::Media
+                } else {
+                    *first
+                };
+            }
+        }
+    }
+
+    /// Applies a "Panel sizing" preset: sidebar width, viewport height and inspector splits.
+    pub fn apply_panel_sizing(&mut self, index: usize) {
+        let preset = *apply_editor_layout_preset(index, &mut self.panels);
+        self.root_split.ratio = if self.editor_layout.has_right_sidebar() {
+            preset.inspector_width_ratio.min(0.24)
+        } else {
+            preset.inspector_width_ratio
+        };
+        self.right_split.ratio = preset.viewport_height_ratio;
+    }
+
+    /// Applies layout changes requested from the Settings tab.
+    fn apply_workspace_requests(&mut self) {
+        for request in std::mem::take(&mut self.panels.workspace_requests) {
+            match request {
+                WorkspaceRequest::Layout(layout) => self.set_editor_layout(layout),
+                WorkspaceRequest::PanelSizing(index) => self.apply_panel_sizing(index),
+                WorkspaceRequest::ResetLayout => {
+                    self.set_editor_layout(EditorLayout::Clipmaker);
+                    self.sidebar_tabs = SidebarTabs::default();
+                    self.right_sidebar_split.ratio = 0.70;
+                    self.apply_panel_sizing(0);
+                    self.ensure_active_tabs(true);
+                }
+            }
+        }
+        self.panels.current_editor_layout = self.editor_layout;
+    }
+
+    /// Replaces the sidebar tab arrangement (e.g. from preferences).
+    pub fn set_sidebar_tabs(&mut self, tabs: SidebarTabs) {
+        self.sidebar_tabs = tabs;
+        self.ensure_active_tabs(true);
     }
 
     fn clicked_in_pane(ui: &Ui, rect: Rect) -> bool {
@@ -1093,14 +1358,32 @@ impl Cm3Workspace {
                     return actions;
                 }
                 PanelFocus::SideInspector => {
-                    self.show_left_lower_pane(
+                    let side = if self.editor_layout.has_right_sidebar() {
+                        self.focused_side
+                    } else {
+                        SidebarSide::Left
+                    };
+                    begin_side_panels(session, &mut self.panels);
+                    let mut panel_actions = Vec::new();
+                    self.show_sidebar_pane(
                         ui,
+                        side,
                         root_rect,
                         root_rect,
                         session,
                         theme,
-                        &mut actions,
+                        &mut panel_actions,
                     );
+                    finish_side_panels(
+                        ui.ctx(),
+                        root_rect,
+                        session,
+                        theme,
+                        &mut self.panels,
+                        &mut panel_actions,
+                    );
+                    actions.extend(panel_actions.into_iter().map(map_panel_action));
+                    self.apply_workspace_requests();
                     return actions;
                 }
                 PanelFocus::None
@@ -1114,23 +1397,149 @@ impl Cm3Workspace {
             }
         }
 
+        let assets_enabled = session.plugins.is_enabled("asset-manager");
+        self.ensure_active_tabs(assets_enabled);
+
         // Keep minimum sidebar width responsive (>= 300px at >= 1000px, scaling smoothly down to 270px at 800x540).
         self.root_split.min_pane_0 = Self::compute_root_min_sidebar_width(root_rect.width());
+        // The root split's second pane also holds the right sidebar in CM3 / VE2 Centered.
+        self.root_split.min_pane_1 = if matches!(
+            self.editor_layout,
+            EditorLayout::ClipmakerCentered | EditorLayout::VideoEditorCentered
+        ) {
+            600.0
+        } else {
+            420.0
+        };
 
-        // Root Horizontal Split: 30% Left Column | 70% Right Workspace
-        let (left_rect, right_rect) = pre_layout_split_panel(
-            ui,
-            Id::unique("cm3_root_split"),
+        self.panels.current_editor_layout = self.editor_layout;
+        let (leaves, splits) = self.plan_layout(ui, root_rect);
+        begin_side_panels(session, &mut self.panels);
+        let mut panel_actions = Vec::new();
+        for (leaf, rect) in leaves {
+            show_split_pane(ui, leaf.id(), rect, |ui, rect| {
+                self.show_layout_leaf(
+                    ui,
+                    leaf,
+                    rect,
+                    root_rect,
+                    session,
+                    theme,
+                    &mut actions,
+                    &mut panel_actions,
+                    &mut draw_viewport,
+                    &mut draw_timeline,
+                );
+            });
+        }
+        // Splitter hitboxes register after every pane, innermost first.
+        for (split, rect) in splits.into_iter().rev() {
+            finish_split_panel(ui, split.id(), rect, self.split_state_mut(split));
+        }
+        finish_side_panels(
+            ui.ctx(),
             root_rect,
-            &mut self.root_split,
+            session,
+            theme,
+            &mut self.panels,
+            &mut panel_actions,
         );
+        actions.extend(panel_actions.into_iter().map(map_panel_action));
+        self.apply_workspace_requests();
 
-        show_split_pane(
-            ui,
-            Id::unique("cm3_root_split_p0"),
-            left_rect,
-            |ui, left_rect| {
-                let left_rect = snap_rect(left_rect);
+        actions
+    }
+
+    /// Splits `root_rect` for the current [`EditorLayout`], applying live splitter drags.
+    /// Returns the leaf panes and the splits to finish (outermost first).
+    fn plan_layout(&mut self, ui: &Ui, root_rect: Rect) -> LayoutPlan {
+        let mut leaves = Vec::with_capacity(4);
+        let mut splits = Vec::with_capacity(3);
+        let mut split = |ws: &mut Self, which: LayoutSplit, rect: Rect| {
+            splits.push((which, rect));
+            pre_layout_split_panel(ui, which.id(), rect, ws.split_state_mut(which))
+        };
+        match self.editor_layout {
+            EditorLayout::Clipmaker => {
+                let (left, rest) = split(self, LayoutSplit::Root, root_rect);
+                let (viewport, bottom) = split(self, LayoutSplit::Right, rest);
+                leaves.extend([
+                    (LayoutLeaf::LeftColumn, left),
+                    (LayoutLeaf::Viewport, viewport),
+                    (LayoutLeaf::Bottom, bottom),
+                ]);
+            }
+            EditorLayout::ClipmakerCentered => {
+                let (left, rest) = split(self, LayoutSplit::Root, root_rect);
+                let (center, right) = split(self, LayoutSplit::RightSidebar, rest);
+                let (viewport, bottom) = split(self, LayoutSplit::Right, center);
+                leaves.extend([
+                    (LayoutLeaf::LeftColumn, left),
+                    (LayoutLeaf::Viewport, viewport),
+                    (LayoutLeaf::Bottom, bottom),
+                    (LayoutLeaf::RightSidebar, right),
+                ]);
+            }
+            EditorLayout::VideoEditor => {
+                let (top, bottom) = split(self, LayoutSplit::Right, root_rect);
+                let (left, viewport) = split(self, LayoutSplit::Root, top);
+                leaves.extend([
+                    (LayoutLeaf::LeftColumn, left),
+                    (LayoutLeaf::Viewport, viewport),
+                    (LayoutLeaf::Bottom, bottom),
+                ]);
+            }
+            EditorLayout::VideoEditorCentered => {
+                let (top, bottom) = split(self, LayoutSplit::Right, root_rect);
+                let (left, rest) = split(self, LayoutSplit::Root, top);
+                let (viewport, right) = split(self, LayoutSplit::RightSidebar, rest);
+                leaves.extend([
+                    (LayoutLeaf::LeftColumn, left),
+                    (LayoutLeaf::Viewport, viewport),
+                    (LayoutLeaf::RightSidebar, right),
+                    (LayoutLeaf::Bottom, bottom),
+                ]);
+            }
+            EditorLayout::VideoEditorCentered2 => {
+                let (main, right) = split(self, LayoutSplit::RightSidebar, root_rect);
+                let (top, bottom) = split(self, LayoutSplit::Right, main);
+                let (left, viewport) = split(self, LayoutSplit::Root, top);
+                leaves.extend([
+                    (LayoutLeaf::LeftColumn, left),
+                    (LayoutLeaf::Viewport, viewport),
+                    (LayoutLeaf::Bottom, bottom),
+                    (LayoutLeaf::RightSidebar, right),
+                ]);
+            }
+        }
+        (leaves, splits)
+    }
+
+    fn split_state_mut(&mut self, split: LayoutSplit) -> &mut SplitPanelState {
+        match split {
+            LayoutSplit::Root => &mut self.root_split,
+            LayoutSplit::Right => &mut self.right_split,
+            LayoutSplit::RightSidebar => &mut self.right_sidebar_split,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_layout_leaf(
+        &mut self,
+        ui: &mut Ui,
+        leaf: LayoutLeaf,
+        rect: Rect,
+        root_rect: Rect,
+        session: &mut Session,
+        theme: &mut Cm3Theme,
+        actions: &mut Vec<UiAction>,
+        panel_actions: &mut Vec<PanelAction>,
+        draw_viewport: &mut impl FnMut(&mut Ui, Rect, bool, &mut Session),
+        draw_timeline: &mut impl FnMut(&mut Ui, Rect, bool, &mut Session),
+    ) {
+        match leaf {
+            LayoutLeaf::LeftColumn => {
+                let left_rect = snap_rect(rect);
                 // Fixed 40px File & History Toolbar at top + 3px black gap + Elevator/Inspector below
                 let toolbar_h = 40.0_f32.min(left_rect.height()).round();
                 let toolbar_rect = snap_rect(Rect::from_min_size(
@@ -1144,125 +1553,109 @@ impl Cm3Workspace {
                     ),
                     left_rect.right_bottom(),
                 ));
+                self.show_file_history_toolbar(ui, toolbar_rect, session, theme, actions);
+                self.show_sidebar_pane(
+                    ui,
+                    SidebarSide::Left,
+                    lower_rect,
+                    root_rect,
+                    session,
+                    theme,
+                    panel_actions,
+                );
+            }
+            LayoutLeaf::Viewport => {
+                self.show_viewport_frame(ui, rect, session, theme, draw_viewport);
+            }
+            LayoutLeaf::Bottom => {
+                self.show_bottom_stack(ui, rect, session, theme, actions, draw_timeline);
+            }
+            LayoutLeaf::RightSidebar => {
+                self.show_sidebar_pane(
+                    ui,
+                    SidebarSide::Right,
+                    rect,
+                    root_rect,
+                    session,
+                    theme,
+                    panel_actions,
+                );
+            }
+        }
+    }
 
-                self.show_file_history_toolbar(ui, toolbar_rect, session, theme, &mut actions);
-                self.show_left_lower_pane(ui, lower_rect, root_rect, session, theme, &mut actions);
-            },
-        );
+    /// 40px Playback Toolbar above the Timeline and the fixed 44px Audio Level Meter strip.
+    fn show_bottom_stack(
+        &mut self,
+        ui: &mut Ui,
+        bottom_rect: Rect,
+        session: &mut Session,
+        theme: &Cm3Theme,
+        actions: &mut Vec<UiAction>,
+        draw_timeline: &mut impl FnMut(&mut Ui, Rect, bool, &mut Session),
+    ) {
+        let bottom_rect = snap_rect(bottom_rect);
+        let pb_h = 40.0_f32.min(bottom_rect.height()).round();
+        let pb_rect = snap_rect(Rect::from_min_size(
+            bottom_rect.left_top(),
+            Vec2::new(bottom_rect.width(), pb_h),
+        ));
+        let tl_row_rect = snap_rect(Rect::from_min_max(
+            Pos2::new(
+                bottom_rect.left(),
+                (pb_rect.bottom() + SPLITTER_SIZE).min(bottom_rect.bottom()),
+            ),
+            bottom_rect.right_bottom(),
+        ));
+
+        self.show_playback_toolbar(ui, pb_rect, session, theme, actions);
+
+        // Fixed 44px Audio Level Meter right strip with non-draggable 3px divider
+        let avail_w = tl_row_rect.width().max(0.0);
+        let meter_w = 44.0_f32.min(avail_w).round();
+        let div_w = SPLITTER_SIZE.min((avail_w - meter_w).max(0.0)).round();
+        let tl_w = (avail_w - meter_w - div_w).max(0.0).round();
+        let tl_rect = snap_rect(Rect::from_min_size(
+            tl_row_rect.left_top(),
+            Vec2::new(tl_w, tl_row_rect.height()),
+        ));
+        let div_rect = snap_rect(Rect::from_min_size(
+            Pos2::new(tl_rect.right(), tl_row_rect.top()),
+            Vec2::new(div_w, tl_row_rect.height()),
+        ));
+        let meter_rect = snap_rect(Rect::from_min_size(
+            Pos2::new(div_rect.right(), tl_row_rect.top()),
+            Vec2::new(meter_w, tl_row_rect.height()),
+        ));
+        ui.painter()
+            .rect_filled(div_rect, CornerRadius::ZERO, VOID_BLACK);
 
         show_split_pane(
             ui,
-            Id::unique("cm3_root_split_p1"),
-            right_rect,
-            |ui, right_rect| {
-                // Vertical Split: 65% Viewport / 35% (40px Playback Toolbar + Timeline/Audio Meter).
-                // The 8px hitbox sits strictly on the viewport/playback-toolbar seam (40+ px above
-                // the timeline ruler) and is registered post-pane so child widgets cannot steal it.
-                let (vp_rect, bottom_rect) = pre_layout_split_panel(
+            Id::unique("cm3_timeline_meter_p0"),
+            tl_rect,
+            |ui, tl_rect| {
+                self.show_timeline_frame(ui, tl_rect, session, theme, draw_timeline);
+            },
+        );
+        show_split_pane(
+            ui,
+            Id::unique("cm3_timeline_meter_p1"),
+            meter_rect,
+            |ui, meter_rect| {
+                if Self::clicked_in_pane(ui, meter_rect) {
+                    self.focused_panel = PanelFocus::AudioMeter;
+                    self.panels.floating_windows.clear_focus();
+                }
+                paint_audio_meter(
                     ui,
-                    Id::unique("cm3_right_split"),
-                    right_rect,
-                    &mut self.right_split,
-                );
-                show_split_pane(
-                    ui,
-                    Id::unique("cm3_right_split_p0"),
-                    vp_rect,
-                    |ui, vp_rect| {
-                        self.show_viewport_frame(ui, vp_rect, session, theme, &mut draw_viewport);
-                    },
-                );
-                show_split_pane(
-                    ui,
-                    Id::unique("cm3_right_split_p1"),
-                    bottom_rect,
-                    |ui, bottom_rect| {
-                        let bottom_rect = snap_rect(bottom_rect);
-                        let pb_h = 40.0_f32.min(bottom_rect.height()).round();
-                        let pb_rect = snap_rect(Rect::from_min_size(
-                            bottom_rect.left_top(),
-                            Vec2::new(bottom_rect.width(), pb_h),
-                        ));
-                        let tl_row_rect = snap_rect(Rect::from_min_max(
-                            Pos2::new(
-                                bottom_rect.left(),
-                                (pb_rect.bottom() + SPLITTER_SIZE).min(bottom_rect.bottom()),
-                            ),
-                            bottom_rect.right_bottom(),
-                        ));
-
-                        self.show_playback_toolbar(ui, pb_rect, session, theme, &mut actions);
-
-                        // Fixed 44px Audio Level Meter right strip with non-draggable 3px divider
-                        let avail_w = tl_row_rect.width().max(0.0);
-                        let meter_w = 44.0_f32.min(avail_w).round();
-                        let div_w = SPLITTER_SIZE.min((avail_w - meter_w).max(0.0)).round();
-                        let tl_w = (avail_w - meter_w - div_w).max(0.0).round();
-                        let tl_rect = snap_rect(Rect::from_min_size(
-                            tl_row_rect.left_top(),
-                            Vec2::new(tl_w, tl_row_rect.height()),
-                        ));
-                        let div_rect = snap_rect(Rect::from_min_size(
-                            Pos2::new(tl_rect.right(), tl_row_rect.top()),
-                            Vec2::new(div_w, tl_row_rect.height()),
-                        ));
-                        let meter_rect = snap_rect(Rect::from_min_size(
-                            Pos2::new(div_rect.right(), tl_row_rect.top()),
-                            Vec2::new(meter_w, tl_row_rect.height()),
-                        ));
-                        ui.painter()
-                            .rect_filled(div_rect, CornerRadius::ZERO, VOID_BLACK);
-
-                        show_split_pane(
-                            ui,
-                            Id::unique("cm3_timeline_meter_p0"),
-                            tl_rect,
-                            |ui, tl_rect| {
-                                self.show_timeline_frame(
-                                    ui,
-                                    tl_rect,
-                                    session,
-                                    theme,
-                                    &mut draw_timeline,
-                                );
-                            },
-                        );
-                        show_split_pane(
-                            ui,
-                            Id::unique("cm3_timeline_meter_p1"),
-                            meter_rect,
-                            |ui, meter_rect| {
-                                if Self::clicked_in_pane(ui, meter_rect) {
-                                    self.focused_panel = PanelFocus::AudioMeter;
-                                    self.panels.floating_windows.clear_focus();
-                                }
-                                paint_audio_meter(
-                                    ui,
-                                    meter_rect,
-                                    self.focused_panel == PanelFocus::AudioMeter,
-                                    &self.audio_meter,
-                                    theme,
-                                );
-                            },
-                        );
-                    },
-                );
-                finish_split_panel(
-                    ui,
-                    Id::unique("cm3_right_split"),
-                    right_rect,
-                    &mut self.right_split,
+                    meter_rect,
+                    self.focused_panel == PanelFocus::AudioMeter,
+                    &self.audio_meter,
+                    theme,
                 );
             },
         );
-        finish_split_panel(
-            ui,
-            Id::unique("cm3_root_split"),
-            root_rect,
-            &mut self.root_split,
-        );
-
-        actions
     }
 
     // -----------------------------------------------------------------------
@@ -1540,47 +1933,75 @@ impl Cm3Workspace {
     // Left Lower Pane: Animated 60px <-> 300px Elevator Rail + Side Inspector
     // -----------------------------------------------------------------------
 
-    fn show_left_lower_pane(
+    /// One sidebar: the 60px Elevator rail (left edge for the left sidebar, right edge for the
+    /// right sidebar; the expanded drawer overlays the inspector) and the active tab's panel.
+    #[allow(clippy::too_many_arguments)]
+    fn show_sidebar_pane(
         &mut self,
         ui: &mut Ui,
+        side: SidebarSide,
         rect: Rect,
         viewport_rect: Rect,
         session: &mut Session,
         theme: &mut Cm3Theme,
-        actions: &mut Vec<UiAction>,
+        panel_actions: &mut Vec<PanelAction>,
     ) {
         let rect = snap_rect(rect);
         let viewport_rect = snap_rect(viewport_rect);
         let assets_enabled = session.plugins.is_enabled("asset-manager");
-        if !assets_enabled && self.active_tab == SideTab::Assets {
-            self.active_tab = SideTab::Media;
-        }
+        let si = side.index();
+        let mirrored = side == SidebarSide::Right;
+        let active_tab = self.bars[si].active_tab;
 
         // Animate rail width: 200ms expand, 50ms collapse (Spec 01 §1.4 & §7)
         let max_rail_w = 300.0_f32.min(viewport_rect.width().max(60.0)).round();
-        let target_w = if self.rail_expanded { max_rail_w } else { 60.0 };
-        let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
-        let duration = if self.rail_expanded { 0.20 } else { 0.05 };
-        let speed = 240.0 / duration;
-        if (self.rail_width_px - target_w).abs() > 0.5 {
-            if self.rail_width_px < target_w {
-                self.rail_width_px = (self.rail_width_px + speed * dt).min(target_w);
+        {
+            let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
+            let bar = &mut self.bars[si];
+            let target_w = if bar.rail_expanded { max_rail_w } else { 60.0 };
+            let duration = if bar.rail_expanded { 0.20 } else { 0.05 };
+            let speed = 240.0 / duration;
+            if (bar.rail_width_px - target_w).abs() > 0.5 {
+                if bar.rail_width_px < target_w {
+                    bar.rail_width_px = (bar.rail_width_px + speed * dt).min(target_w);
+                } else {
+                    bar.rail_width_px = (bar.rail_width_px - speed * dt).max(target_w);
+                }
+                ui.ctx().request_repaint();
             } else {
-                self.rail_width_px = (self.rail_width_px - speed * dt).max(target_w);
+                bar.rail_width_px = target_w;
             }
-            ui.ctx().request_repaint();
-        } else {
-            self.rail_width_px = target_w;
         }
 
-        // Side Inspector always sits flush at left: 60px so expanded drawer overlays without reflowing!
+        // The inspector always sits flush beside the 60px rail so the expanded drawer overlays
+        // it without reflowing.
         let rail_base_w = 60.0_f32.min(rect.width()).round();
-        let inspector_rect = snap_rect(Rect::from_min_max(
-            Pos2::new((rect.left() + rail_base_w).min(rect.right()), rect.top()),
-            rect.right_bottom(),
-        ));
+        let (inspector_rect, rail_base_rect) = if mirrored {
+            let rail_left = (rect.right() - rail_base_w).max(rect.left());
+            (
+                snap_rect(Rect::from_min_max(
+                    rect.left_top(),
+                    Pos2::new(rail_left, rect.bottom()),
+                )),
+                snap_rect(Rect::from_min_max(
+                    Pos2::new(rail_left, rect.top()),
+                    rect.right_bottom(),
+                )),
+            )
+        } else {
+            (
+                snap_rect(Rect::from_min_max(
+                    Pos2::new((rect.left() + rail_base_w).min(rect.right()), rect.top()),
+                    rect.right_bottom(),
+                )),
+                snap_rect(Rect::from_min_size(
+                    rect.left_top(),
+                    Vec2::new(rail_base_w, rect.height()),
+                )),
+            )
+        };
 
-        let is_split_side_tab = match self.active_tab {
+        let is_split_side_tab = match active_tab {
             SideTab::Objects => session
                 .selection
                 .clip_ids
@@ -1609,9 +2030,10 @@ impl Cm3Workspace {
 
         if Self::clicked_in_pane(ui, inspector_rect) {
             self.focused_panel = PanelFocus::SideInspector;
+            self.focused_side = side;
             self.panels.floating_windows.clear_focus();
             if is_split_side_tab {
-                let split_state = match self.active_tab {
+                let split_state = match active_tab {
                     SideTab::Objects => self.panels.objects_split,
                     _ => self.panels.effects_split,
                 };
@@ -1621,6 +2043,8 @@ impl Cm3Workspace {
                 }
             }
         }
+        let side_focused =
+            self.focused_panel == PanelFocus::SideInspector && self.focused_side == side;
 
         ui.painter()
             .rect_filled(inspector_rect, CornerRadius::ZERO, BG_PANEL);
@@ -1631,92 +2055,32 @@ impl Cm3Workspace {
         } else {
             snap_rect(inspector_rect.shrink(1.0))
         };
-        let mut panel_actions = Vec::new();
         ui.scope_builder(
             UiBuilder::new()
                 .max_rect(inspector_inner)
-                .id_salt("side_inspector_content"),
+                .id_salt(if mirrored {
+                    "side_inspector_content_right"
+                } else {
+                    "side_inspector_content"
+                }),
             |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(inspector_inner));
-                show_side_panel(
+                show_side_panel_content(
                     ui,
-                    self.active_tab,
+                    active_tab,
                     inspector_inner,
                     viewport_rect,
                     session,
                     theme,
                     &mut self.panels,
-                    &mut panel_actions,
+                    panel_actions,
                 );
             },
         );
-        for act in panel_actions {
-            actions.push(match act {
-                PanelAction::NewProject => UiAction::NewProject,
-                PanelAction::ImportMedia => UiAction::ImportMedia,
-                #[cfg(target_arch = "wasm32")]
-                PanelAction::RelinkWebAsset(id) => UiAction::RelinkWebAsset(id),
-                #[cfg(target_arch = "wasm32")]
-                PanelAction::ImportWebSvg(id) => UiAction::ImportWebSvg(id),
-                PanelAction::StartExport(cfg) => UiAction::StartExport(cfg),
-                PanelAction::AddToExportQueue(cfg) => UiAction::AddToExportQueue(cfg),
-                PanelAction::RunExportQueue => UiAction::RunExportQueue,
-                PanelAction::CancelExport => UiAction::CancelExport,
-                #[cfg(not(target_arch = "wasm32"))]
-                PanelAction::OpenOutputFolder(path) => UiAction::OpenOutputFolder(path),
-                #[cfg(not(target_arch = "wasm32"))]
-                PanelAction::OpenFfmpegSetup => UiAction::OpenFfmpegSetup,
-                #[cfg(not(target_arch = "wasm32"))]
-                PanelAction::BrowseFfmpegBinary => UiAction::BrowseFfmpegBinary,
-                #[cfg(not(target_arch = "wasm32"))]
-                PanelAction::ClearFfmpegBinary => UiAction::ClearFfmpegBinary,
-                #[cfg(not(target_arch = "wasm32"))]
-                PanelAction::ReprobeFfmpeg => UiAction::ReprobeFfmpeg,
-                #[cfg(not(target_arch = "wasm32"))]
-                PanelAction::SaveRecoverySnapshotNow => UiAction::SaveRecoverySnapshotNow,
-                #[cfg(not(target_arch = "wasm32"))]
-                PanelAction::RestoreRecoverySnapshot(path) => {
-                    UiAction::RestoreRecoverySnapshot(path)
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                PanelAction::DeleteRecoverySnapshot(path) => UiAction::DeleteRecoverySnapshot(path),
-                #[cfg(not(target_arch = "wasm32"))]
-                PanelAction::CheckForUpdates => UiAction::CheckForUpdates,
-                #[cfg(not(target_arch = "wasm32"))]
-                PanelAction::OpenUpdateDetails => UiAction::OpenUpdateDetails,
-                #[cfg(not(target_arch = "wasm32"))]
-                PanelAction::ClearSkippedUpdate => UiAction::ClearSkippedUpdate,
-                PanelAction::EyedropperActivate {
-                    target_id,
-                    property,
-                } => UiAction::EyedropperActivate {
-                    target_id,
-                    property,
-                },
-                PanelAction::OpenGraphEditor => UiAction::OpenGraphEditor,
-                PanelAction::PickAssetForProperty {
-                    target_id,
-                    property,
-                    is_lut,
-                } => UiAction::PickAssetForProperty {
-                    target_id,
-                    property,
-                    is_lut,
-                },
-                PanelAction::OpenGraphForProperty {
-                    target_id,
-                    property,
-                } => UiAction::OpenGraphForProperty {
-                    target_id,
-                    property,
-                },
-                PanelAction::StatusMessage(msg) => UiAction::StatusMessage(msg),
-            });
-        }
 
         if is_split_side_tab {
-            if self.focused_panel == PanelFocus::SideInspector {
-                let split_state = match self.active_tab {
+            if side_focused {
+                let split_state = match active_tab {
                     SideTab::Objects => self.panels.objects_split,
                     _ => self.panels.effects_split,
                 };
@@ -1729,7 +2093,7 @@ impl Cm3Workspace {
                 paint_panel_border(ui.painter(), focused_sub_rect, theme.accent());
             }
         } else {
-            let insp_border = if self.focused_panel == PanelFocus::SideInspector {
+            let insp_border = if side_focused {
                 theme.accent()
             } else {
                 BORDER_PANEL
@@ -1738,21 +2102,23 @@ impl Cm3Workspace {
         }
 
         // Render Elevator Rail: overlay Area when expanded/animating, inline 60px strip when collapsed.
-        if self.rail_width_px > 60.5 {
-            let base_strip = snap_rect(Rect::from_min_size(
-                rect.left_top(),
-                Vec2::new(rail_base_w, rect.height()),
-            ));
+        if self.bars[si].rail_width_px > 60.5 {
             ui.painter()
-                .rect_filled(base_strip, CornerRadius::ZERO, VOID_BLACK);
+                .rect_filled(rail_base_rect, CornerRadius::ZERO, VOID_BLACK);
 
-            let drawer_rect = snap_rect(Rect::from_min_size(
-                rect.left_top(),
-                Vec2::new(self.rail_width_px.min(max_rail_w).round(), rect.height()),
-            ));
+            let drawer_w = self.bars[si].rail_width_px.min(max_rail_w).round();
+            let drawer_rect = snap_rect(if mirrored {
+                Rect::from_min_max(
+                    Pos2::new(rect.right() - drawer_w, rect.top()),
+                    rect.right_bottom(),
+                )
+            } else {
+                Rect::from_min_size(rect.left_top(), Vec2::new(drawer_w, rect.height()))
+            });
 
-            // Collapse expanded drawer on clicks outside rail or Escape.
-            if self.rail_expanded {
+            // Collapse expanded drawer on clicks outside rail or Escape (but not while a tab
+            // context menu is open, so its items stay clickable).
+            if self.bars[si].rail_expanded && !egui::Popup::is_any_open(ui.ctx()) {
                 let wants_kb = ui.ctx().egui_wants_keyboard_input();
                 let should_collapse = ui.ctx().input(|i| {
                     (i.pointer.primary_pressed()
@@ -1762,21 +2128,28 @@ impl Cm3Workspace {
                         || (!wants_kb && i.key_pressed(Key::Escape))
                 });
                 if should_collapse {
-                    self.rail_expanded = false;
+                    self.bars[si].rail_expanded = false;
                 }
             }
 
-            Area::new(Id::unique("cm3_elevator_drawer_overlay"))
+            Area::new(Id::unique("cm3_elevator_drawer_overlay").with(si))
                 .order(Order::Foreground)
                 .fixed_pos(drawer_rect.left_top())
                 .interactable(true)
                 .show(ui.ctx(), |ui| {
-                    // Drawer overlay shadow: 5px 0 10px rgba(0,0,0,0.5)
+                    // Drawer overlay shadow: 5px 0 10px rgba(0,0,0,0.5), cast toward the inspector.
                     for (dx, alpha) in [(2.0, 95), (6.0, 55), (10.0, 22)] {
-                        let sh = Rect::from_min_size(
-                            Pos2::new(drawer_rect.right(), drawer_rect.top()),
-                            Vec2::new(dx, drawer_rect.height()),
-                        );
+                        let sh = if mirrored {
+                            Rect::from_min_size(
+                                Pos2::new(drawer_rect.left() - dx, drawer_rect.top()),
+                                Vec2::new(dx, drawer_rect.height()),
+                            )
+                        } else {
+                            Rect::from_min_size(
+                                Pos2::new(drawer_rect.right(), drawer_rect.top()),
+                                Vec2::new(dx, drawer_rect.height()),
+                            )
+                        };
                         ui.painter().rect_filled(
                             sh,
                             CornerRadius::ZERO,
@@ -1786,19 +2159,15 @@ impl Cm3Workspace {
                     ui.scope_builder(
                         UiBuilder::new()
                             .max_rect(drawer_rect)
-                            .id_salt("cm3_elevator_drawer_content"),
+                            .id_salt(("cm3_elevator_drawer_content", si)),
                         |ui| {
                             ui.set_clip_rect(drawer_rect);
-                            self.show_elevator_rail(ui, drawer_rect, assets_enabled, theme);
+                            self.show_elevator_rail(ui, side, drawer_rect, assets_enabled, theme);
                         },
                     );
                 });
         } else {
-            let rail_rect = snap_rect(Rect::from_min_size(
-                rect.left_top(),
-                Vec2::new(rail_base_w, rect.height()),
-            ));
-            self.show_elevator_rail(ui, rail_rect, assets_enabled, theme);
+            self.show_elevator_rail(ui, side, rail_base_rect, assets_enabled, theme);
         }
     }
 
@@ -1919,18 +2288,23 @@ impl Cm3Workspace {
     fn show_elevator_rail(
         &mut self,
         ui: &mut Ui,
+        side: SidebarSide,
         rail_rect: Rect,
         assets_enabled: bool,
         theme: &Cm3Theme,
     ) {
         let rail_rect = snap_rect(rail_rect);
+        let si = side.index();
+        let mirrored = side == SidebarSide::Right;
+        let layout = self.editor_layout;
         ui.painter()
             .rect_filled(rail_rect, CornerRadius::ZERO, VOID_BLACK);
-        let rail_focused = self.focused_panel == PanelFocus::ElevatorRail;
-        let visible_tabs = Self::visible_side_tabs(assets_enabled);
+        let rail_focused =
+            self.focused_panel == PanelFocus::ElevatorRail && self.focused_side == side;
+        let visible_tabs = self.sidebar_tabs.tabs(side, layout, assets_enabled);
         let tab_count = visible_tabs.len();
-        if tab_count > 0 && self.rail_focus_index >= tab_count {
-            self.rail_focus_index = tab_count - 1;
+        if tab_count > 0 && self.bars[si].rail_focus_index >= tab_count {
+            self.bars[si].rail_focus_index = tab_count - 1;
         }
         let slot_h = Self::compute_elevator_slot_height(rail_rect.height(), tab_count);
         let icon_sz = (slot_h - 16.0).clamp(22.0, 30.0).round();
@@ -1938,6 +2312,14 @@ impl Cm3Workspace {
             (FONT_TAB * (slot_h / 50.0)).clamp(15.0, FONT_TAB)
         } else {
             FONT_TAB
+        };
+        // Icons stay centered in the 60px rail strip; the drawer grows away from the screen edge.
+        let icon_x = |r: Rect| -> f32 {
+            if mirrored {
+                (r.right() - 30.0).round()
+            } else {
+                (r.left() + 30.0).round()
+            }
         };
 
         // Keyboard navigation when rail has focus (Spec 01 §1.4)
@@ -1947,16 +2329,17 @@ impl Cm3Workspace {
             && !self.suppress_shortcuts
             && !ui.ctx().egui_wants_keyboard_input()
         {
+            let bar = &mut self.bars[si];
             ui.input(|i| {
                 if i.key_pressed(Key::ArrowDown) {
-                    self.rail_focus_index = (self.rail_focus_index + 1) % tab_count;
+                    bar.rail_focus_index = (bar.rail_focus_index + 1) % tab_count;
                     rail_key_navigated = true;
                 } else if i.key_pressed(Key::ArrowUp) {
-                    self.rail_focus_index = (self.rail_focus_index + tab_count - 1) % tab_count;
+                    bar.rail_focus_index = (bar.rail_focus_index + tab_count - 1) % tab_count;
                     rail_key_navigated = true;
                 } else if i.key_pressed(Key::Enter) {
-                    self.active_tab = visible_tabs[self.rail_focus_index];
-                    self.rail_expanded = false;
+                    bar.active_tab = visible_tabs[bar.rail_focus_index];
+                    bar.rail_expanded = false;
                 }
             });
         }
@@ -1967,9 +2350,13 @@ impl Cm3Workspace {
             Vec2::new(rail_rect.width(), slot_h.min(rail_rect.height())),
         ));
         let menu_resp = ui
-            .interact(menu_rect, Id::unique("elevator_menu_btn"), Sense::click())
+            .interact(
+                menu_rect,
+                Id::unique("elevator_menu_btn").with(si),
+                Sense::click(),
+            )
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(if self.rail_expanded {
+            .on_hover_text(if self.bars[si].rail_expanded {
                 "collapse sidebar"
             } else {
                 "expand sidebar"
@@ -1988,16 +2375,14 @@ impl Cm3Workspace {
             );
         }
         let menu_icon_rect = Rect::from_center_size(
-            Pos2::new(
-                (menu_rect.left() + 30.0).round(),
-                menu_rect.center().y.round(),
-            ),
+            Pos2::new(icon_x(menu_rect), menu_rect.center().y.round()),
             Vec2::splat(icon_sz),
         );
         paint_cm3_icon(ui.painter(), menu_icon_rect, Cm3Icon::Menu, TEXT_STRONG);
         if menu_resp.clicked() {
-            self.rail_expanded = !self.rail_expanded;
+            self.bars[si].rail_expanded = !self.bars[si].rail_expanded;
             self.focused_panel = PanelFocus::ElevatorRail;
+            self.focused_side = side;
             self.panels.floating_windows.clear_focus();
         }
 
@@ -2017,15 +2402,20 @@ impl Cm3Workspace {
         } else {
             contrast
         };
+        let arrangement = self.sidebar_tabs.clone();
+        let mut menu_request: Option<(SideTab, Option<TabMove>)> = None;
+        let mut clicked_tab: Option<(usize, SideTab)> = None;
+        let active_tab = self.bars[si].active_tab;
+        let focus_index = self.bars[si].rail_focus_index;
 
         ui.scope_builder(
             UiBuilder::new()
                 .max_rect(strip_rect)
-                .id_salt("elevator_tab_strip"),
+                .id_salt(("elevator_tab_strip", si)),
             |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(strip_rect));
                 ScrollArea::vertical()
-                    .id_salt("elevator_tabs_scroll")
+                    .id_salt(("elevator_tabs_scroll", si))
                     .scroll_bar_visibility(
                         egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
                     )
@@ -2033,20 +2423,26 @@ impl Cm3Workspace {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
                         for (idx, tab) in visible_tabs.iter().copied().enumerate() {
-                            let (row_rect, row_resp) = ui.allocate_exact_size(
+                            let (row_rect, _) = ui.allocate_exact_size(
                                 Vec2::new(strip_rect.width(), slot_h),
-                                Sense::click(),
+                                Sense::hover(),
                             );
-                            let draw_row = snap_rect(row_rect);
-                            let row_resp = row_resp
+                            // Stable id so the tab context menu survives the drawer collapsing.
+                            let row_resp = ui
+                                .interact(
+                                    row_rect,
+                                    Id::unique(("cm3_elevator_tab", si, tab.title())),
+                                    Sense::click(),
+                                )
                                 .on_hover_cursor(CursorIcon::PointingHand)
                                 .on_hover_text(tab.title());
+                            let draw_row = snap_rect(row_rect);
 
-                            if rail_key_navigated && rail_focused && self.rail_focus_index == idx {
+                            if rail_key_navigated && rail_focused && focus_index == idx {
                                 row_resp.scroll_to_me(None);
                             }
 
-                            let selected = self.active_tab == tab;
+                            let selected = active_tab == tab;
                             if selected {
                                 ui.painter()
                                     .rect_filled(draw_row, CornerRadius::ZERO, accent);
@@ -2055,7 +2451,7 @@ impl Cm3Workspace {
                                     .rect_filled(draw_row, CornerRadius::ZERO, BG_TITLE);
                             }
 
-                            if rail_focused && self.rail_focus_index == idx {
+                            if rail_focused && focus_index == idx {
                                 ui.painter().rect_stroke(
                                     draw_row,
                                     CornerRadius::ZERO,
@@ -2066,20 +2462,33 @@ impl Cm3Workspace {
 
                             let fg = if selected { selected_fg } else { TEXT_STRONG };
                             let icon_rect = Rect::from_center_size(
-                                Pos2::new(
-                                    (draw_row.left() + 30.0).round(),
-                                    draw_row.center().y.round(),
-                                ),
+                                Pos2::new(icon_x(draw_row), draw_row.center().y.round()),
                                 Vec2::splat(icon_sz),
                             );
                             paint_cm3_icon(ui.painter(), icon_rect, tab.icon(), fg);
 
-                            // Tab label when expanded at left + 62px
+                            // Tab label when expanded, 62px from the rail's screen edge
                             if strip_rect.width() > 64.0 {
-                                let label_x = (draw_row.left() + 62.0).round();
+                                let (label_pos, align) = if mirrored {
+                                    (
+                                        Pos2::new(
+                                            (draw_row.right() - 62.0).round(),
+                                            draw_row.center().y,
+                                        ),
+                                        Align2::RIGHT_CENTER,
+                                    )
+                                } else {
+                                    (
+                                        Pos2::new(
+                                            (draw_row.left() + 62.0).round(),
+                                            draw_row.center().y,
+                                        ),
+                                        Align2::LEFT_CENTER,
+                                    )
+                                };
                                 ui.painter().with_clip_rect(draw_row).text(
-                                    Pos2::new(label_x, draw_row.center().y),
-                                    Align2::LEFT_CENTER,
+                                    label_pos,
+                                    align,
                                     tab.title(),
                                     theme.font(tab_font_sz),
                                     fg,
@@ -2087,19 +2496,36 @@ impl Cm3Workspace {
                             }
 
                             if row_resp.clicked() {
-                                self.active_tab = tab;
-                                self.rail_focus_index = idx;
-                                self.rail_expanded = false;
-                                // Split-pane tabs (Objects, Effects) remain unfocused until a sub-pane is clicked.
-                                self.focused_panel =
-                                    if matches!(tab, SideTab::Objects | SideTab::Effects) {
-                                        PanelFocus::None
-                                    } else {
-                                        PanelFocus::SideInspector
-                                    };
-                                self.split_inspector_focus_bottom = false;
-                                self.panels.floating_windows.clear_focus();
+                                clicked_tab = Some((idx, tab));
                             }
+
+                            // Zoidium sidebar tab context menu: reorder and move between sidebars.
+                            row_resp.context_menu(|ui| {
+                                ui.set_min_width(180.0);
+                                for (mv, label) in [
+                                    (TabMove::Top, "Move to top"),
+                                    (TabMove::Up, "Move up"),
+                                    (TabMove::Down, "Move down"),
+                                    (TabMove::Bottom, "Move to bottom"),
+                                ] {
+                                    let enabled =
+                                        arrangement.can_move(tab, mv, layout, assets_enabled);
+                                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                                        menu_request = Some((tab, Some(mv)));
+                                        ui.close();
+                                    }
+                                }
+                                if layout.has_right_sidebar() {
+                                    ui.separator();
+                                    let enabled =
+                                        arrangement.can_transfer(tab, layout, assets_enabled);
+                                    let label = format!("Move to {} sidebar", side.other().label());
+                                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                                        menu_request = Some((tab, None));
+                                        ui.close();
+                                    }
+                                }
+                            });
 
                             if row_resp.hovered() && has_drag_payload && !selected {
                                 hovered_tab_this_frame = Some(tab);
@@ -2109,22 +2535,54 @@ impl Cm3Workspace {
             },
         );
 
+        if let Some((idx, tab)) = clicked_tab {
+            let bar = &mut self.bars[si];
+            bar.active_tab = tab;
+            bar.rail_focus_index = idx;
+            bar.rail_expanded = false;
+            self.focused_side = side;
+            // Split-pane tabs (Objects, Effects) remain unfocused until a sub-pane is clicked.
+            self.focused_panel = if matches!(tab, SideTab::Objects | SideTab::Effects) {
+                PanelFocus::None
+            } else {
+                PanelFocus::SideInspector
+            };
+            self.split_inspector_focus_bottom = false;
+            self.panels.floating_windows.clear_focus();
+        }
+
+        match menu_request {
+            Some((tab, Some(mv))) => {
+                self.sidebar_tabs.move_tab(tab, mv, layout, assets_enabled);
+            }
+            Some((tab, None)) => {
+                let was_active = self.bars[si].active_tab == tab;
+                self.sidebar_tabs.transfer(tab, layout, assets_enabled);
+                if was_active {
+                    self.open_tab(tab);
+                }
+                self.ensure_active_tabs(assets_enabled);
+            }
+            None => {}
+        }
+
         // 200ms drag-hover auto-switch timer (Spec 01 §1.4)
-        match (hovered_tab_this_frame, self.rail_drag_dwell) {
+        let bar = &mut self.bars[si];
+        match (hovered_tab_this_frame, bar.rail_drag_dwell) {
             (Some(tab), Some((prev_tab, start_t))) if tab == prev_tab => {
                 if now - start_t >= 0.20 {
-                    self.active_tab = tab;
-                    self.rail_drag_dwell = None;
+                    bar.active_tab = tab;
+                    bar.rail_drag_dwell = None;
                 } else {
                     ui.ctx().request_repaint();
                 }
             }
             (Some(tab), _) => {
-                self.rail_drag_dwell = Some((tab, now));
+                bar.rail_drag_dwell = Some((tab, now));
                 ui.ctx().request_repaint();
             }
             (None, _) => {
-                self.rail_drag_dwell = None;
+                bar.rail_drag_dwell = None;
             }
         }
     }
@@ -3154,7 +3612,7 @@ mod tests {
         out.textures_delta.clear();
 
         // Core Mode redirect: if Assets tab was active and asset-manager is disabled, switches away.
-        ws.active_tab = SideTab::Assets;
+        ws.bars[0].active_tab = SideTab::Assets;
         let no_deps = std::collections::BTreeSet::new();
         session
             .plugins
@@ -3175,10 +3633,101 @@ mod tests {
         });
         out2.textures_delta.clear();
         assert_ne!(
-            ws.active_tab,
+            ws.bars[0].active_tab,
             SideTab::Assets,
             "disabling asset-manager must leave the Assets tab"
         );
+    }
+
+    #[test]
+    fn every_editor_layout_renders_with_theme_editor_open() {
+        let ctx = egui::Context::default();
+        let mut session = Session::new();
+        let mut theme = Cm3Theme::default();
+        let root = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        for layout in EditorLayout::ALL {
+            let mut ws = Cm3Workspace::new();
+            ws.set_editor_layout(layout);
+            ws.panels.theme_editor.open();
+            let mut viewport = Rect::NOTHING;
+            let mut timeline = Rect::NOTHING;
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(root),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    let _ = ws.show(
+                        ui,
+                        &mut session,
+                        &mut theme,
+                        |_ui, r, _f, _s| viewport = r,
+                        |_ui, r, _f, _s| timeline = r,
+                    );
+                });
+                out.textures_delta.clear();
+            }
+            assert!(
+                viewport.width() > 300.0 && viewport.height() > 150.0,
+                "{}: viewport {viewport:?}",
+                layout.label()
+            );
+            assert!(
+                timeline.width() > 300.0,
+                "{}: timeline {timeline:?}",
+                layout.label()
+            );
+            if layout.is_video_editor() && layout != EditorLayout::VideoEditorCentered2 {
+                assert!(
+                    timeline.width() > 1100.0,
+                    "{}: timeline spans the window",
+                    layout.label()
+                );
+            }
+            assert!(
+                ws.panels
+                    .floating_windows
+                    .is_open(crate::ui::panels::THEME_EDITOR_WINDOW_ID)
+            );
+            assert_eq!(ws.bars[0].active_tab, SideTab::Media);
+            if layout.has_right_sidebar() {
+                assert_eq!(ws.bars[1].active_tab, SideTab::Objects);
+                assert!(
+                    !ws.sidebar_tabs
+                        .tabs(SidebarSide::Left, layout, true)
+                        .contains(&SideTab::Objects)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settings_requests_switch_layout_and_reset() {
+        let mut ws = Cm3Workspace::new();
+        ws.panels
+            .workspace_requests
+            .push(WorkspaceRequest::Layout(EditorLayout::ClipmakerCentered));
+        ws.apply_workspace_requests();
+        assert_eq!(ws.editor_layout, EditorLayout::ClipmakerCentered);
+        assert!(ws.root_split.ratio <= 0.24);
+        ws.open_tab(SideTab::Effects);
+        assert_eq!(ws.focused_side, SidebarSide::Right);
+        assert!(ws.is_tab_shown(SideTab::Effects));
+
+        ws.panels
+            .workspace_requests
+            .push(WorkspaceRequest::PanelSizing(2));
+        ws.apply_workspace_requests();
+        assert!((ws.right_split.ratio - 0.74).abs() < 1e-6);
+
+        ws.panels
+            .workspace_requests
+            .push(WorkspaceRequest::ResetLayout);
+        ws.apply_workspace_requests();
+        assert_eq!(ws.editor_layout, EditorLayout::Clipmaker);
+        assert_eq!(ws.sidebar_tabs, SidebarTabs::default());
+        assert!((ws.root_split.ratio - 0.31).abs() < 1e-6);
+        assert!(!ws.is_tab_shown(SideTab::Objects) || ws.bars[0].active_tab == SideTab::Objects);
     }
 
     #[test]

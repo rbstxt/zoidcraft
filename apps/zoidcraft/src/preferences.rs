@@ -14,7 +14,102 @@ use zc_session::{Command, Session};
 use crate::ZoidCraftApp;
 use crate::ui::layout::{Cm3Workspace, PreviewQuality};
 use crate::ui::panels::AppSettings;
-use crate::ui::theme::{Cm3Theme, EditorFontChoice, ThemeProfileChoice};
+use crate::ui::theme::{Cm3Theme, EditorFontChoice, ThemeProfileChoice, UserTheme};
+use crate::ui::theme_library::{next_theme_id, parse_stored_themes};
+use crate::ui::workspace_layout::{EditorLayout, SidebarTabs};
+
+/// Editor layout, panel sizing preset and sidebar tab arrangement.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct WorkspacePreferences {
+    pub(crate) editor_layout: EditorLayout,
+    pub(crate) panel_sizing: usize,
+    pub(crate) sidebar_tabs: SidebarTabs,
+}
+
+impl WorkspacePreferences {
+    pub(crate) fn from_workspace(workspace: &Cm3Workspace) -> Self {
+        Self {
+            editor_layout: workspace.editor_layout,
+            panel_sizing: workspace.panels.settings_editor_layout,
+            sidebar_tabs: workspace.sidebar_tabs.clone(),
+        }
+    }
+
+    pub(crate) fn apply(&self, workspace: &mut Cm3Workspace) {
+        workspace.set_editor_layout(self.editor_layout);
+        workspace.apply_panel_sizing(self.panel_sizing);
+        workspace.set_sidebar_tabs(self.sidebar_tabs.clone());
+    }
+
+    fn from_json(value: &Value) -> Self {
+        let titles = |key: &str| -> Vec<String> {
+            serde_json::from_value(value[key].clone()).unwrap_or_default()
+        };
+        Self {
+            editor_layout: value["editor_layout"]
+                .as_str()
+                .and_then(EditorLayout::from_saved)
+                .unwrap_or_default(),
+            panel_sizing: value["panel_sizing"]
+                .as_u64()
+                .map_or(0, |index| (index as usize).min(3)),
+            sidebar_tabs: SidebarTabs::from_saved(&titles("tab_order"), &titles("right_tabs")),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "editor_layout": self.editor_layout.key(),
+            "panel_sizing": self.panel_sizing,
+            "tab_order": self.sidebar_tabs.order_titles(),
+            "right_tabs": self.sidebar_tabs.right_titles(),
+        })
+    }
+}
+
+/// Parses the saved theme, migrating the pre-0.2.8 "Custom (Main Color)" profile into a
+/// "Custom" user theme.
+fn load_theme(saved: &Value) -> Cm3Theme {
+    let defaults = Cm3Theme::default();
+    let profile_value = saved["profile"].as_str().unwrap_or_default();
+    let mut theme = Cm3Theme {
+        profile: ThemeProfileChoice::from_saved(profile_value).unwrap_or_default(),
+        custom_hue_deg: serde_json::from_value::<f32>(saved["custom_hue_deg"].clone())
+            .unwrap_or(defaults.custom_hue_deg)
+            .clamp(-180.0, 180.0),
+        custom_sat_percent: serde_json::from_value::<f32>(saved["custom_sat_percent"].clone())
+            .unwrap_or(defaults.custom_sat_percent)
+            .clamp(0.0, 200.0),
+        user_themes: parse_stored_themes(&saved["user_themes"]),
+        font_scale: serde_json::from_value::<f32>(saved["font_scale"].clone())
+            .unwrap_or(defaults.font_scale)
+            .clamp(0.75, 1.5),
+        editor_font: saved["editor_font"]
+            .as_str()
+            .and_then(EditorFontChoice::from_saved)
+            .unwrap_or_default(),
+        ..defaults
+    };
+    if let Some(id) = saved["selected_user_theme"].as_str() {
+        theme.selected_user_theme = Some(id.to_owned());
+    }
+    if profile_value == "Custom (Main Color)"
+        && let Ok(main) = serde_json::from_value(saved["custom_main_rgb"].clone())
+    {
+        let id = next_theme_id(&theme.user_themes);
+        let mut custom = UserTheme::from_palette(
+            id.clone(),
+            "Custom".to_owned(),
+            &zc_color::ThemePalette::derive_from_rgb(main),
+        );
+        custom.main = main;
+        custom.name = crate::ui::theme_library::unique_name("Custom", &theme.user_themes, None);
+        theme.user_themes.push(custom);
+        theme.selected_user_theme = Some(id);
+    }
+    theme.recompute_palette();
+    theme
+}
 
 #[cfg(target_arch = "wasm32")]
 const STORAGE_KEY: &str = "zoidcraft.preferences.v1";
@@ -56,6 +151,7 @@ pub(crate) struct UserPreferences {
     pub(crate) plugin_configs: BTreeMap<String, Value>,
     pub(crate) preview_quality: PreviewQuality,
     pub(crate) theme: Cm3Theme,
+    pub(crate) workspace: WorkspacePreferences,
 }
 
 impl UserPreferences {
@@ -123,33 +219,8 @@ impl UserPreferences {
             .find(|quality| json["preview_quality"].as_u64() == Some(u64::from(quality.divisor())))
             .unwrap_or_default();
 
-        let saved_theme = &json["theme"];
-        let defaults = Cm3Theme::default();
-        let mut theme = Cm3Theme {
-            profile: ThemeProfileChoice::ALL
-                .into_iter()
-                .find(|profile| saved_theme["profile"].as_str() == Some(profile.label()))
-                .unwrap_or_default(),
-            custom_hue_deg: serde_json::from_value::<f32>(saved_theme["custom_hue_deg"].clone())
-                .unwrap_or(defaults.custom_hue_deg)
-                .clamp(-180.0, 180.0),
-            custom_sat_percent: serde_json::from_value::<f32>(
-                saved_theme["custom_sat_percent"].clone(),
-            )
-            .unwrap_or(defaults.custom_sat_percent)
-            .clamp(0.0, 200.0),
-            custom_main_rgb: serde_json::from_value(saved_theme["custom_main_rgb"].clone())
-                .unwrap_or(defaults.custom_main_rgb),
-            font_scale: serde_json::from_value::<f32>(saved_theme["font_scale"].clone())
-                .unwrap_or(defaults.font_scale)
-                .clamp(0.75, 1.5),
-            editor_font: EditorFontChoice::ALL
-                .into_iter()
-                .find(|font| saved_theme["editor_font"].as_str() == Some(font.label()))
-                .unwrap_or_default(),
-            ..defaults
-        };
-        theme.recompute_palette();
+        let theme = load_theme(&json["theme"]);
+        let workspace = WorkspacePreferences::from_json(&json["workspace"]);
 
         Some(Self {
             app_settings,
@@ -166,6 +237,7 @@ impl UserPreferences {
                 .unwrap_or_default(),
             preview_quality,
             theme,
+            workspace,
         })
     }
 
@@ -201,13 +273,15 @@ impl UserPreferences {
             "plugin_configs": self.plugin_configs,
             "preview_quality": self.preview_quality.divisor(),
             "theme": {
-                "profile": theme.profile.label(),
+                "profile": theme.profile.key(),
                 "custom_hue_deg": theme.custom_hue_deg,
                 "custom_sat_percent": theme.custom_sat_percent,
-                "custom_main_rgb": theme.custom_main_rgb,
+                "user_themes": theme.user_themes.iter().map(UserTheme::to_json).collect::<Vec<_>>(),
+                "selected_user_theme": theme.selected_user_theme,
                 "font_scale": theme.font_scale,
-                "editor_font": theme.editor_font.label(),
+                "editor_font": theme.editor_font.key(),
             },
+            "workspace": self.workspace.to_json(),
         });
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -254,9 +328,24 @@ pub(crate) fn preferences_fingerprint(
         theme.profile,
         theme.custom_hue_deg.to_bits(),
         theme.custom_sat_percent.to_bits(),
-        theme.custom_main_rgb.0.map(f32::to_bits),
         theme.font_scale.to_bits(),
         theme.editor_font,
+        theme.selected_user_theme.as_deref(),
+    )
+        .hash(&mut hasher);
+    for user in &theme.user_themes {
+        (&user.id, &user.name, user.main.to_u8()).hash(&mut hasher);
+        user.overrides
+            .map(|slot| slot.map(zc_color::Rgb::to_u8))
+            .hash(&mut hasher);
+        for (key, color) in &user.clips {
+            (key, color.to_u8()).hash(&mut hasher);
+        }
+    }
+    (
+        workspace.editor_layout,
+        workspace.panels.settings_editor_layout,
+        &workspace.sidebar_tabs,
     )
         .hash(&mut hasher);
     plugins.enabled_ids().hash(&mut hasher);
@@ -296,6 +385,7 @@ impl ZoidCraftApp {
             plugin_configs: plugins.export_settings().plugin_configs,
             preview_quality: self.workspace.player_plus.preview_quality,
             theme: self.theme.clone(),
+            workspace: WorkspacePreferences::from_workspace(&self.workspace),
         };
         let result = preferences.save(path);
         self.last_preferences_write = Some((fingerprint, result.is_ok()));

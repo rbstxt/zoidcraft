@@ -47,3 +47,6 @@ wasm-bindgen-futures = { workspace = true }
 js-sys = { workspace = true }
 web-sys = { workspace = true }
 web-time = { workspace = true }
+
+[dev-dependencies]
+ttf-parser = { workspace = true }

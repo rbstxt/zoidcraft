@@ -818,7 +818,7 @@ fn recovery_banner_anchors_to_bottom_center_of_viewport() {
 fn app_cmd_v_paste_event_attaches_shader_effect_and_consumes_clipboard_events() {
     ui::shortcuts::clear_test_clipboard();
     let mut app = make_headless_app_for_test();
-    app.workspace.active_tab = ui::panels::SideTab::Effects;
+    app.workspace.open_tab(ui::panels::SideTab::Effects);
     app.workspace.focused_panel = PanelFocus::SideInspector;
     let clip_id = app.session.document().video_tracks[0].clips[0].id.clone();
     let _ = app
@@ -851,7 +851,7 @@ fn app_cmd_v_paste_event_attaches_shader_effect_and_consumes_clipboard_events() 
             &mut app.graph_editor,
             &mut app.viewport,
             app.workspace.focused_panel,
-            app.workspace.active_tab,
+            app.workspace.context_tab(),
         );
         assert!(outcome.consumed_clipboard_events);
         assert!(outcome.last_error.is_none());

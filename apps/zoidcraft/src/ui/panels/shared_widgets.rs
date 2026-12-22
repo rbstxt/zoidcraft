@@ -1140,7 +1140,7 @@ pub(super) fn show_inspector_floating_windows(
                         .show(ui, |ui| {
                             ui.add(
                                 TextEdit::multiline(&mut editor.code)
-                                    .font(egui::FontId::monospace(editor.font_px))
+                                    .font(crate::ui::fonts::font_code(editor.font_px))
                                     .text_color(TEXT_BRIGHT)
                                     .desired_width(ui.available_width())
                                     .desired_rows(18)
@@ -1307,7 +1307,7 @@ pub(super) fn show_inspector_floating_windows(
                             ui.add_sized(
                                 Vec2::new(ui.available_width(), editor_h.max(56.0)),
                                 TextEdit::multiline(&mut expr.code)
-                                    .font(egui::FontId::monospace(12.5))
+                                    .font(crate::ui::fonts::font_code(12.5))
                                     .text_color(theme.value())
                                     .code_editor(),
                             );
