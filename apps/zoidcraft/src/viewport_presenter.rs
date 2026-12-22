@@ -110,7 +110,9 @@ pub(crate) struct ViewportGpuPresenter {
     /// Requests before this one belong to another composition.
     oldest_serial: u64,
     pace: RenderPace,
-    latest_render_times: Option<RenderTimeReport>,
+    latest_render_times: Option<(u64, Arc<RenderTimeReport>)>,
+    profile_remeasure_key: Option<u64>,
+    worker_profiling_enabled: bool,
 }
 
 impl ViewportGpuPresenter {
@@ -141,6 +143,8 @@ impl ViewportGpuPresenter {
             oldest_serial: 0,
             pace: RenderPace::default(),
             latest_render_times: None,
+            profile_remeasure_key: None,
+            worker_profiling_enabled: false,
         }
     }
 
@@ -174,8 +178,18 @@ impl ViewportGpuPresenter {
         self.cache.spans()
     }
 
-    pub(crate) fn latest_render_times(&self) -> Option<&RenderTimeReport> {
-        self.latest_render_times.as_ref()
+    /// Report for the shown playhead frame. During playback the most recent paused measurement
+    /// intentionally stays visible because playback frames themselves are not profiled.
+    pub(crate) fn render_time_report_for(
+        &self,
+        target: &PreviewTarget,
+    ) -> Option<Arc<RenderTimeReport>> {
+        let (key, report) = self.latest_render_times.as_ref()?;
+        if target.focus.direction != 0 || *key == self.key(target.focus.frame, target.size) {
+            Some(Arc::clone(report))
+        } else {
+            None
+        }
     }
 
     /// Whether playback can show `frame` without rendering it, at either the paused or the
@@ -293,6 +307,8 @@ impl ViewportGpuPresenter {
             self.shown = None;
             self.oldest_serial = self.serial + 1;
             self.live = None;
+            self.latest_render_times = None;
+            self.profile_remeasure_key = None;
         }
         let identity = Some((target.revision, target.composition));
         if self.fingerprint_of != identity {
@@ -301,6 +317,8 @@ impl ViewportGpuPresenter {
             if fingerprint != self.fingerprint {
                 self.fingerprint = fingerprint;
                 self.live = None;
+                self.latest_render_times = None;
+                self.profile_remeasure_key = None;
                 changed = true;
             }
             self.fingerprint_of = identity;
@@ -321,9 +339,6 @@ impl ViewportGpuPresenter {
             match outcome {
                 Outcome::Frame(rendered) => {
                     let size = [rendered.target.width, rendered.target.height];
-                    if let Some(times) = rendered.render_times.clone() {
-                        self.latest_render_times = Some(times);
-                    }
                     if let Some(millis) = rendered.render_ms {
                         self.pace.record(size, millis);
                     }
@@ -378,12 +393,17 @@ impl ViewportGpuPresenter {
                     .as_ref()
                     .is_none_or(|shown| shown.serial < rendered.serial))
         {
+            let report_key = rendered.key;
+            let render_times = rendered.render_times.clone();
             self.show(Shown {
                 key: rendered.key,
                 frame: rendered.frame,
                 serial: rendered.serial,
                 target: rendered.target,
             });
+            if let Some(times) = render_times {
+                self.latest_render_times = Some((report_key, times));
+            }
         }
     }
 
@@ -485,10 +505,27 @@ impl ViewportGpuPresenter {
         let playing = focus.direction != 0 && !options.drawing_paused;
         let mut plan = Vec::new();
         let mut renders: Vec<(i64, [u32; 2], u64)> = Vec::new();
+        if !options.profile_render_times {
+            self.latest_render_times = None;
+            self.profile_remeasure_key = None;
+        }
 
         let wanted = self.key(focus.frame, target.size);
         let is_shown = self.shown.as_ref().is_some_and(|shown| shown.key == wanted);
-        if !playing && !is_shown && !self.failed.contains_key(&wanted) {
+        if options.profile_render_times
+            && !playing
+            && is_shown
+            && self
+                .latest_render_times
+                .as_ref()
+                .is_none_or(|(key, _)| *key != wanted)
+            && self.profile_remeasure_key != Some(wanted)
+        {
+            self.profile_remeasure_key = Some(wanted);
+            self.requested_key = wanted;
+            self.serial += 1;
+            renders.push((focus.frame, target.size, self.serial));
+        } else if !playing && !is_shown && !self.failed.contains_key(&wanted) {
             if let Some(job) = self.unpack_job(focus.frame, target) {
                 plan.push(job);
             } else {
@@ -561,7 +598,7 @@ impl ViewportGpuPresenter {
                 live: Arc::clone(live.as_ref()?),
                 overrides: render_overrides(session, viewport, target.view, frame, size),
                 serial,
-                profile_times: options.profile_render_times,
+                profile_times: options.profile_render_times && serial != 0,
             })))
         });
         plan.extend(renders.next());
@@ -814,9 +851,18 @@ impl ZoidCraftApp {
         let Some(renderer) = &mut self.renderer else {
             return;
         };
+        if renderer.worker_profiling_enabled != options.profile_render_times {
+            renderer.worker_profiling_enabled = options.profile_render_times;
+            #[cfg(not(target_arch = "wasm32"))]
+            if !options.profile_render_times {
+                renderer
+                    .worker
+                    .run(|engine| engine.set_render_time_profiling(false));
+            }
+        }
         let update_result = renderer.update(&self.session, &self.viewport, target, &options);
         let render_time_report = if self.timeline.render_times_visible {
-            renderer.latest_render_times().cloned()
+            renderer.render_time_report_for(&target)
         } else {
             None
         };

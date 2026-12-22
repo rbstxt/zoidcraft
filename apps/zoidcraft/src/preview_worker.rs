@@ -101,7 +101,7 @@ pub(crate) struct Rendered {
     /// Time from start to finish on the GPU; `None` for frames that were not rendered.
     pub(crate) render_ms: Option<f32>,
     /// Per-track and per-clip cost of this frame when requested.
-    pub(crate) render_times: Option<RenderTimeReport>,
+    pub(crate) render_times: Option<Arc<RenderTimeReport>>,
 }
 
 pub(crate) enum Outcome {
@@ -410,7 +410,7 @@ impl Runner {
                 engine.blit_output_to(&target);
                 let provisional = engine.output_is_provisional();
                 let render_times = if job.profile_times {
-                    engine.take_render_time_report()
+                    engine.take_render_time_report().map(Arc::new)
                 } else {
                     None
                 };

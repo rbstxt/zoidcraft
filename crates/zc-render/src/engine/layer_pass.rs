@@ -464,12 +464,8 @@ impl ProjectRenderEngine {
                     })
                 });
 
-                let cpu_clip_started = (comp_depth == 0
-                    && matches!(
-                        self.active_render_times.as_ref().map(|r| r.measurement),
-                        Some(RenderTimeMeasurement::CpuEncode)
-                    ))
-                .then(RenderInstant::now);
+                let cpu_clip_started = (comp_depth == 0 && self.active_render_times.is_some())
+                    .then(RenderInstant::now);
                 let gpu_clip_query = if comp_depth == 0 {
                     self.start_gpu_render_span(clip.id.to_string(), track.id.to_string())
                 } else {

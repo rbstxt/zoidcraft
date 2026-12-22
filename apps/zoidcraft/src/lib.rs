@@ -987,7 +987,9 @@ pub fn run_desktop() -> eframe::Result {
         let base_descriptor = Arc::clone(&create_new.device_descriptor);
         create_new.device_descriptor = Arc::new(move |adapter| {
             let mut descriptor = base_descriptor(adapter);
-            descriptor.required_features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+            descriptor.required_features |= adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
             descriptor
         });
     }

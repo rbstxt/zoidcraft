@@ -657,6 +657,9 @@ pub struct ProjectRenderEngine {
     output_is_provisional: bool,
     render_time_profiling: bool,
     active_render_times: Option<RenderTimeReport>,
+    render_time_force_cpu: bool,
+    gpu_render_time_active: bool,
+    gpu_render_time_failed: bool,
     timestamp_query_set: Option<wgpu::QuerySet>,
     timestamp_resolve_buffer: Option<wgpu::Buffer>,
     timestamp_readback_buffer: Option<wgpu::Buffer>,
@@ -754,6 +757,9 @@ impl ProjectRenderEngine {
             output_is_provisional: false,
             render_time_profiling: false,
             active_render_times: None,
+            render_time_force_cpu: false,
+            gpu_render_time_active: false,
+            gpu_render_time_failed: false,
             timestamp_query_set: None,
             timestamp_resolve_buffer: None,
             timestamp_readback_buffer: None,
@@ -800,37 +806,50 @@ impl ProjectRenderEngine {
         self.render_time_profiling = enabled;
         if !enabled {
             self.active_render_times = None;
+            self.gpu_render_time_active = false;
+            self.gpu_render_time_failed = false;
+            self.timestamp_query_set = None;
+            self.timestamp_resolve_buffer = None;
+            self.timestamp_readback_buffer = None;
+            self.timestamp_capacity = 0;
+            self.timestamp_next = 0;
+            self.timestamp_spans.clear();
         }
     }
 
-    /// Takes the cost report collected by the most recent render call.
+    /// Takes the cost report collected by the most recent render call. CPU encode times are
+    /// always collected while profiling is on; GPU timestamps replace them only when every
+    /// recorded span read back successfully.
     pub fn take_render_time_report(&mut self) -> Option<RenderTimeReport> {
-        let mut report = self.active_render_times.take()?;
-        if report.measurement == RenderTimeMeasurement::GpuTimestamp {
-            self.read_gpu_render_times(&mut report);
+        let cpu_report = self.active_render_times.take()?;
+        if self.gpu_render_time_active
+            && !self.gpu_render_time_failed
+            && let Some(gpu_report) = self.read_gpu_render_times()
+        {
+            return Some(gpu_report);
         }
-        Some(report)
+        Some(cpu_report)
     }
 
     fn prepare_render_time_measurement(&mut self, project: &Project) {
         self.timestamp_spans.clear();
         self.timestamp_next = 0;
-        let Some(report) = self.active_render_times.as_mut() else {
+        self.gpu_render_time_active = false;
+        self.gpu_render_time_failed = false;
+        if self.active_render_times.is_none() {
             return;
-        };
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        let gpu_timestamps = self
-            .ctx
-            .device
-            .features()
-            .contains(wgpu::Features::TIMESTAMP_QUERY);
+        let gpu_timestamps = {
+            let required =
+                wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+            !self.render_time_force_cpu && self.ctx.device.features().contains(required)
+        };
         #[cfg(target_arch = "wasm32")]
         let gpu_timestamps = false;
         if !gpu_timestamps {
-            report.measurement = RenderTimeMeasurement::CpuEncode;
             return;
         }
-        report.measurement = RenderTimeMeasurement::GpuTimestamp;
         let clip_count = project
             .sequence
             .video_tracks
@@ -843,31 +862,33 @@ impl ProjectRenderEngine {
             .saturating_mul(8)
             .saturating_add(64)
             .clamp(64, wgpu::QUERY_SET_MAX_QUERIES);
-        if needed <= self.timestamp_capacity {
-            return;
+        if needed > self.timestamp_capacity {
+            let byte_len = u64::from(needed) * 8;
+            self.timestamp_query_set =
+                Some(self.ctx.device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("zc-render layer timestamps"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: needed,
+                }));
+            self.timestamp_resolve_buffer =
+                Some(self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("zc-render layer timestamp resolve"),
+                    size: byte_len,
+                    usage: wgpu::BufferUsages::QUERY_RESOLVE
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                }));
+            self.timestamp_readback_buffer =
+                Some(self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("zc-render layer timestamp readback"),
+                    size: byte_len,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }));
+            self.timestamp_capacity = needed;
         }
-        let byte_len = u64::from(needed) * 8;
-        self.timestamp_query_set =
-            Some(self.ctx.device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("zc-render layer timestamps"),
-                ty: wgpu::QueryType::Timestamp,
-                count: needed,
-            }));
-        self.timestamp_resolve_buffer =
-            Some(self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("zc-render layer timestamp resolve"),
-                size: byte_len,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            }));
-        self.timestamp_readback_buffer =
-            Some(self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("zc-render layer timestamp readback"),
-                size: byte_len,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            }));
-        self.timestamp_capacity = needed;
+        self.gpu_render_time_active = true;
     }
 
     fn write_render_timestamp(&mut self, query_index: u32) {
@@ -878,11 +899,11 @@ impl ProjectRenderEngine {
     }
 
     fn start_gpu_render_span(&mut self, clip_id: String, track_id: String) -> Option<u32> {
-        if !matches!(
-            self.active_render_times.as_ref().map(|r| r.measurement),
-            Some(RenderTimeMeasurement::GpuTimestamp)
-        ) || self.timestamp_next + 1 >= self.timestamp_capacity
-        {
+        if !self.gpu_render_time_active {
+            return None;
+        }
+        if self.timestamp_next + 1 >= self.timestamp_capacity {
+            self.gpu_render_time_failed = true;
             return None;
         }
         let start_query = self.timestamp_next;
@@ -901,7 +922,7 @@ impl ProjectRenderEngine {
     }
 
     fn encode_gpu_timestamp_readback(&mut self) {
-        if self.timestamp_next == 0 {
+        if !self.gpu_render_time_active || self.gpu_render_time_failed || self.timestamp_next == 0 {
             return;
         }
         let (Some(query_set), Some(resolve), Some(readback)) = (
@@ -909,6 +930,7 @@ impl ProjectRenderEngine {
             self.timestamp_resolve_buffer.as_ref().cloned(),
             self.timestamp_readback_buffer.as_ref().cloned(),
         ) else {
+            self.gpu_render_time_failed = true;
             return;
         };
         let byte_len = u64::from(self.timestamp_next) * 8;
@@ -918,13 +940,14 @@ impl ProjectRenderEngine {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn read_gpu_render_times(&mut self, report: &mut RenderTimeReport) {
-        let Some(readback) = self.timestamp_readback_buffer.as_ref().cloned() else {
-            return;
-        };
+    fn read_gpu_render_times(&mut self) -> Option<RenderTimeReport> {
+        if self.timestamp_spans.is_empty() {
+            return None;
+        }
+        let readback = self.timestamp_readback_buffer.as_ref().cloned()?;
         let byte_len = u64::from(self.timestamp_next) * 8;
         if byte_len == 0 {
-            return;
+            return None;
         }
         let slice = readback.slice(0..byte_len);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -937,45 +960,52 @@ impl ProjectRenderEngine {
             .poll(wgpu::PollType::wait_indefinitely())
             .is_err()
         {
-            return;
+            return None;
         }
-        match rx.recv() {
-            Ok(Ok(())) => {}
-            _ => return,
+        if !matches!(rx.recv(), Ok(Ok(()))) {
+            return None;
         }
-        {
-            let Ok(data) = slice.get_mapped_range() else {
-                return;
+        let period = self.ctx.queue.get_timestamp_period();
+        let mut parsed = (|| {
+            let data = slice.get_mapped_range().ok()?;
+            let mut report = RenderTimeReport {
+                measurement: RenderTimeMeasurement::GpuTimestamp,
+                tracks: BTreeMap::new(),
+                clips: BTreeMap::new(),
             };
             for span in &self.timestamp_spans {
                 let start_at = span.start_query as usize * 8;
                 let end_at = start_at + 8;
                 if end_at + 8 > data.len() {
-                    continue;
+                    return None;
                 }
-                let start = u64::from_le_bytes(
-                    data[start_at..start_at + 8]
-                        .try_into()
-                        .expect("timestamp start is eight bytes"),
-                );
-                let end = u64::from_le_bytes(
-                    data[end_at..end_at + 8]
-                        .try_into()
-                        .expect("timestamp end is eight bytes"),
-                );
-                if end <= start {
-                    continue;
+                let start = u64::from_le_bytes(data[start_at..start_at + 8].try_into().ok()?);
+                let end = u64::from_le_bytes(data[end_at..end_at + 8].try_into().ok()?);
+                let ticks = end.checked_sub(start)?;
+                let millis = ticks as f32 * period / 1_000_000.0;
+                if !millis.is_finite() || millis < 0.0 {
+                    return None;
                 }
-                let millis = end.wrapping_sub(start) as f32 / 1_000_000.0;
                 *report.clips.entry(span.clip_id.clone()).or_default() += millis;
                 *report.tracks.entry(span.track_id.clone()).or_default() += millis;
             }
-        }
+            Some(report)
+        })();
+        drop(slice);
         readback.unmap();
+        if parsed
+            .as_ref()
+            .is_some_and(|report| report.clips.is_empty())
+        {
+            parsed = None;
+        }
+        parsed
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn read_gpu_render_times(&mut self, _report: &mut RenderTimeReport) {}
+    fn read_gpu_render_times(&mut self) -> Option<RenderTimeReport> {
+        None
+    }
 
     /// Blits the most recently rendered output target directly into `dst` on the GPU.
     pub fn blit_output_to(&mut self, dst: &RenderTarget) -> bool {

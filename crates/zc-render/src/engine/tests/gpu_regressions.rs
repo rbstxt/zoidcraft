@@ -1126,3 +1126,142 @@ fn gpu_qa6_metallic_ibl_glsl_3d_bump_ramp_matcap_generator_char_mat_nodemat_aspe
         "ExpressText+ Voronoi must keep text 100% intact when distance == 0 && scatter == 0"
     );
 }
+
+fn render_time_two_clip_project() -> (Project, [Uuid; 2]) {
+    let mut project = Project::new_cm3_default();
+    project.sequence.resolution = [64, 64];
+    project.sequence.length_frames = 12.0;
+    project.sequence.background_color = [0.0, 0.0, 0.0, 1.0];
+
+    let first_clip = &mut project.sequence.video_tracks[0].clips[0];
+    first_clip.length = 12.0;
+    first_clip.layer = Layer::new("Red", LayerKind::Generator, [64, 64]);
+    first_clip.layer.preserved.insert(
+        "childProperty.color".to_owned(),
+        serde_json::json!([0.8, 0.05, 0.05]),
+    );
+    let first_id = first_clip.id;
+
+    let mut second_clip = project.sequence.video_tracks[0].clips[0].clone();
+    second_clip.id = Uuid::new_v4();
+    second_clip.name = "Blue".to_owned();
+    second_clip.layer = Layer::new("Blue", LayerKind::Generator, [64, 64]);
+    second_clip.layer.preserved.insert(
+        "childProperty.color".to_owned(),
+        serde_json::json!([0.05, 0.15, 0.9]),
+    );
+    let second_id = second_clip.id;
+    let mut second_track = project.sequence.video_tracks[0].clone();
+    second_track.id = Uuid::new_v4();
+    second_track.name = "V2".to_owned();
+    second_track.clips = vec![second_clip];
+    project.sequence.video_tracks.push(second_track);
+
+    (project, [first_id, second_id])
+}
+
+fn render_time_test_engine() -> Option<ProjectRenderEngine> {
+    match ProjectRenderEngine::new_headless() {
+        Ok(engine) => Some(engine),
+        Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => None,
+        Err(err) => panic!("failed to initialize ProjectRenderEngine: {err}"),
+    }
+}
+
+#[test]
+fn gpu_render_time_profiling_reports_two_clips_without_validation_errors() {
+    let Some(mut engine) = render_time_test_engine() else {
+        return;
+    };
+    let (project, clip_ids) = render_time_two_clip_project();
+    let plugins = PluginRegistry::new();
+    let gpu_features =
+        wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+    let expect_gpu = engine.context().device.features().contains(gpu_features);
+
+    engine.set_render_time_profiling(true);
+    let scope = engine
+        .context()
+        .device
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    engine
+        .render_frame_rgba8(&project, &plugins, 0.0, 64, 64)
+        .expect("profiled two-clip render");
+    let report = engine
+        .take_render_time_report()
+        .expect("render-time report");
+    let _ = engine
+        .context()
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+    let err = crate::context::pop_validation_error(scope);
+    assert!(err.is_none(), "render-time GPU validation error: {err:?}");
+
+    for clip_id in clip_ids {
+        let millis = report
+            .clips
+            .get(&clip_id.to_string())
+            .copied()
+            .unwrap_or(f32::NAN);
+        assert!(
+            millis.is_finite() && millis >= 0.0,
+            "clip {clip_id} must have a finite non-negative cost, got {millis}"
+        );
+    }
+    if expect_gpu {
+        assert_eq!(report.measurement, RenderTimeMeasurement::GpuTimestamp);
+    } else {
+        assert_eq!(report.measurement, RenderTimeMeasurement::CpuEncode);
+    }
+}
+
+#[test]
+fn render_time_profiling_can_force_cpu_encode_measurement() {
+    let Some(mut engine) = render_time_test_engine() else {
+        return;
+    };
+    let (project, clip_ids) = render_time_two_clip_project();
+    let plugins = PluginRegistry::new();
+    engine.render_time_force_cpu = true;
+    engine.set_render_time_profiling(true);
+    engine
+        .render_frame_rgba8(&project, &plugins, 0.0, 64, 64)
+        .expect("CPU-profiled render");
+    let report = engine
+        .take_render_time_report()
+        .expect("CPU render-time report");
+    assert_eq!(report.measurement, RenderTimeMeasurement::CpuEncode);
+    assert!(engine.timestamp_query_set.is_none());
+    for clip_id in clip_ids {
+        assert!(
+            report
+                .clips
+                .get(&clip_id.to_string())
+                .is_some_and(|millis| millis.is_finite() && *millis >= 0.0),
+            "clip {clip_id} missing from CPU encode report"
+        );
+    }
+}
+
+#[test]
+fn render_time_profiling_does_not_change_pixels() {
+    let Some(mut engine) = render_time_test_engine() else {
+        return;
+    };
+    let (project, _) = render_time_two_clip_project();
+    let plugins = PluginRegistry::new();
+    let without = engine
+        .render_frame_rgba8(&project, &plugins, 0.0, 64, 64)
+        .expect("unprofiled render");
+    engine.set_render_time_profiling(true);
+    let with = engine
+        .render_frame_rgba8(&project, &plugins, 0.0, 64, 64)
+        .expect("profiled render");
+    let _ = engine
+        .take_render_time_report()
+        .expect("profiled render-time report");
+    assert_eq!(
+        without, with,
+        "render-time measurement must not change rendered pixels"
+    );
+}

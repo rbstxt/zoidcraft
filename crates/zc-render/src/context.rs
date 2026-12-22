@@ -199,7 +199,9 @@ impl GpuContext {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("zc-render headless device"),
-                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+                required_features: adapter.features()
+                    & (wgpu::Features::TIMESTAMP_QUERY
+                        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
                 required_limits: wgpu::Limits {
                     max_buffer_size: adapter_limits.max_buffer_size,
                     max_storage_buffer_binding_size: adapter_limits.max_storage_buffer_binding_size,

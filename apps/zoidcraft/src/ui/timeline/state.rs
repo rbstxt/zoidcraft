@@ -549,7 +549,7 @@ pub struct TimelineViewState {
     /// Whether the optional per-track and per-clip preview cost column is visible.
     pub render_times_visible: bool,
     /// Costs collected for the most recently rendered preview frame.
-    pub render_time_report: Option<RenderTimeReport>,
+    pub render_time_report: Option<std::sync::Arc<RenderTimeReport>>,
     pub drag_state: TimelineDragState,
     pub hover: TimelineHover,
     pub snap_guide_x: Option<f32>,
