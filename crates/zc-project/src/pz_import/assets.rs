@@ -150,8 +150,8 @@ pub(super) fn infer_asset_kind_from_path(path: &str) -> Option<AssetKind> {
         return None;
     }
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "avif" | "tif" | "tiff"
-        | "ico" | "hdr" | "exr" => Some(AssetKind::Image),
+        "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "avif" | "tif"
+        | "tiff" | "ico" | "hdr" | "exr" => Some(AssetKind::Image),
         "ttf" | "otf" | "woff" | "woff2" => Some(AssetKind::Font),
         "mp4" | "webm" | "mov" | "mkv" | "avi" | "m4v" | "mp3" | "wav" | "ogg" | "flac" | "m4a"
         | "aac" | "opus" => Some(AssetKind::Av),

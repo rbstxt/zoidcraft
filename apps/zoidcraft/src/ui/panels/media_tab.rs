@@ -372,9 +372,8 @@ impl AssetCategory {
             AssetKind::Misc => match ext.as_str() {
                 "mp4" | "webm" | "mkv" | "mov" | "avi" | "m4v" => Self::Video,
                 "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus" => Self::Audio,
-                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "svg" => {
-                    Self::Image
-                }
+                "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff"
+                | "svg" => Self::Image,
                 "ttf" | "otf" | "ttc" | "woff" | "woff2" => Self::Font,
                 "obj" | "glb" | "gltf" | "fbx" | "stl" => Self::Model3D,
                 "glsl" | "frag" | "vert" | "wgsl" => Self::Shader,

@@ -1,0 +1,403 @@
+//! Numbered image-sequence detection, import dialog, and background APNG assembly.
+
+use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImageSequenceMember {
+    pub(crate) path: PathBuf,
+    pub(crate) number: u32,
+    input_index: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImageSequenceGroup {
+    prefix: String,
+    members: Vec<ImageSequenceMember>,
+    missing: u64,
+}
+
+impl ImageSequenceGroup {
+    fn output_filename(&self) -> String {
+        let stem = self.prefix.trim_end_matches([' ', '.', '_', '-']).trim();
+        if stem.is_empty() {
+            "Image sequence.apng".to_owned()
+        } else {
+            format!("{stem}.apng")
+        }
+    }
+
+    fn summary(&self) -> String {
+        let first = self.members.first().expect("sequence groups are nonempty");
+        let last = self.members.last().expect("sequence groups are nonempty");
+        let first_name = first
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("first frame");
+        let last_name = last
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("last frame");
+        let mut text = format!(
+            "{} numbered images, {} to {}.",
+            self.members.len(),
+            first_name,
+            last_name
+        );
+        if self.missing > 0 {
+            text.push_str(&format!(
+                " {} {} missing. The image before a gap stays visible.",
+                self.missing,
+                if self.missing == 1 {
+                    "number is"
+                } else {
+                    "numbers are"
+                }
+            ));
+        }
+        text
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ImageSequenceImportState {
+    paths: Vec<PathBuf>,
+    groups: Vec<ImageSequenceGroup>,
+    frame_rate: f64,
+}
+
+impl ImageSequenceImportState {
+    fn remaining_paths(&self) -> Vec<PathBuf> {
+        let used: BTreeSet<usize> = self
+            .groups
+            .iter()
+            .flat_map(|group| group.members.iter().map(|member| member.input_index))
+            .collect();
+        self.paths
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, path)| (!used.contains(&idx)).then(|| path.clone()))
+            .collect()
+    }
+}
+
+pub(crate) struct PendingImageSequenceImport {
+    title: String,
+    rx: Receiver<Result<Vec<ImageSequenceImportOutput>, String>>,
+}
+
+struct ImageSequenceImportOutput {
+    filename: String,
+    bytes: Vec<u8>,
+}
+
+fn numbered_png_parts(filename: &str) -> Option<(String, u32)> {
+    if !filename.to_ascii_lowercase().ends_with(".png") {
+        return None;
+    }
+    let stem = &filename[..filename.len().saturating_sub(4)];
+    let digit_count = stem.bytes().rev().take_while(u8::is_ascii_digit).count();
+    if digit_count == 0 || digit_count > 9 {
+        return None;
+    }
+    let split = stem.len() - digit_count;
+    let number = stem[split..].parse::<u32>().ok()?;
+    Some((stem[..split].to_owned(), number))
+}
+
+/// Finds numbered PNG sequences using Zoidium's rule: unique consecutive numbers, at least two
+/// files, and at least half of the numeric span present (so dates do not become sequences).
+pub(crate) fn find_image_sequence_import(
+    paths: &[PathBuf],
+    frame_rate: f64,
+) -> Option<ImageSequenceImportState> {
+    if paths.len() < 2 {
+        return None;
+    }
+    let mut grouped: BTreeMap<(String, String), (String, Vec<ImageSequenceMember>)> =
+        BTreeMap::new();
+    for (input_index, path) in paths.iter().enumerate() {
+        let Some(filename) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some((prefix, number)) = numbered_png_parts(filename) else {
+            continue;
+        };
+        let parent = path
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let key = (parent, prefix.to_ascii_lowercase());
+        grouped
+            .entry(key)
+            .or_insert_with(|| (prefix.clone(), Vec::new()))
+            .1
+            .push(ImageSequenceMember {
+                path: path.clone(),
+                number,
+                input_index,
+            });
+    }
+
+    let mut groups = Vec::new();
+    for (_, (prefix, mut members)) in grouped {
+        members.sort_by_key(|member| member.number);
+        if members.len() < 2
+            || members
+                .windows(2)
+                .any(|pair| pair[0].number == pair[1].number)
+        {
+            continue;
+        }
+        let first = u64::from(members.first()?.number);
+        let last = u64::from(members.last()?.number);
+        let span = last.saturating_sub(first).saturating_add(1);
+        if span == 0 || (members.len() as u64).saturating_mul(2) < span {
+            continue;
+        }
+        let member_count = members.len() as u64;
+        groups.push(ImageSequenceGroup {
+            prefix,
+            members,
+            missing: span.saturating_sub(member_count),
+        });
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    groups.sort_by_key(ImageSequenceGroup::output_filename);
+    Some(ImageSequenceImportState {
+        paths: paths.to_vec(),
+        groups,
+        frame_rate: frame_rate.clamp(1.0, 240.0),
+    })
+}
+
+impl ZoidCraftApp {
+    pub(crate) fn offer_image_sequence_import(&mut self, paths: Vec<PathBuf>) -> bool {
+        let fps = self.session.document().fps.max(1.0);
+        if let Some(state) = find_image_sequence_import(&paths, fps) {
+            self.image_sequence_import = Some(state);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn spawn_image_sequence_encode(&mut self, state: ImageSequenceImportState) {
+        let remaining_paths = state.remaining_paths();
+        if !remaining_paths.is_empty() {
+            self.import_media_paths_best_effort(remaining_paths);
+        }
+
+        let frame_rate = state.frame_rate.clamp(1.0, 240.0);
+        let group_count = state.groups.len();
+        let title = if group_count == 1 {
+            state.groups[0].output_filename()
+        } else {
+            format!("{group_count} image sequences")
+        };
+        let encode_groups: Vec<(String, Vec<zc_render::apng::SequenceEncodeInput>)> = state
+            .groups
+            .into_iter()
+            .map(|group| {
+                (
+                    group.output_filename(),
+                    group
+                        .members
+                        .iter()
+                        .map(|member| zc_render::apng::SequenceEncodeInput {
+                            path: member.path.clone(),
+                            number: member.number,
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        let remaining_budget = usize::try_from(
+            zc_project::MAX_RETAINED_ASSET_BYTES
+                .saturating_sub(self.existing_embedded_asset_bytes()),
+        )
+        .unwrap_or(usize::MAX);
+        let (tx, rx) = mpsc::channel();
+        let spawn_res = thread::Builder::new()
+            .name("zc-image-sequence-import".to_owned())
+            .spawn(move || {
+                let mut outputs = Vec::with_capacity(encode_groups.len());
+                let mut remaining = remaining_budget;
+                for (filename, inputs) in encode_groups {
+                    match zc_render::apng::encode_numbered_png_sequence(
+                        &inputs, frame_rate, remaining,
+                    ) {
+                        Ok(bytes) => {
+                            remaining = remaining.saturating_sub(bytes.len());
+                            outputs.push(ImageSequenceImportOutput { filename, bytes });
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Err(format!("Failed to import {filename}: {err}")));
+                            return;
+                        }
+                    }
+                }
+                let _ = tx.send(Ok(outputs));
+            });
+        match spawn_res {
+            Ok(_) => {
+                self.pending_image_sequence_imports
+                    .push(PendingImageSequenceImport { title, rx });
+                self.show_toast(format!("Importing {title}..."));
+            }
+            Err(err) => {
+                self.show_toast(format!("Failed to start image sequence import: {err}"));
+            }
+        }
+    }
+
+    pub(crate) fn poll_pending_image_sequence_imports(&mut self, ctx: &egui::Context) {
+        if self.pending_image_sequence_imports.is_empty() {
+            return;
+        }
+        let mut remaining = Vec::with_capacity(self.pending_image_sequence_imports.len());
+        let pending = std::mem::take(&mut self.pending_image_sequence_imports);
+        for item in pending {
+            match item.rx.try_recv() {
+                Ok(Ok(outputs)) => {
+                    let count = outputs.len();
+                    let mut first_error = None;
+                    for output in outputs {
+                        if let Err(err) = self.import_media_bytes(
+                            output.filename.clone(),
+                            "apng".to_owned(),
+                            AssetKind::Image,
+                            output.bytes,
+                            None,
+                        ) {
+                            if first_error.is_none() {
+                                first_error = Some(err);
+                            }
+                        }
+                    }
+                    if let Some(err) = first_error {
+                        self.show_toast(err);
+                    } else {
+                        self.show_toast(if count == 1 {
+                            format!("Imported {}", item.title)
+                        } else {
+                            format!("Imported {count} image sequences")
+                        });
+                    }
+                    self.force_single_render = true;
+                }
+                Ok(Err(err)) => self.show_toast(err),
+                Err(TryRecvError::Disconnected) => {
+                    self.show_toast(format!("Import failed for {}", item.title));
+                }
+                Err(TryRecvError::Empty) => remaining.push(item),
+            }
+        }
+        self.pending_image_sequence_imports = remaining;
+        if !self.pending_image_sequence_imports.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+    }
+
+    pub(crate) fn show_image_sequence_import_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.image_sequence_import.take() else {
+            return;
+        };
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Action {
+            KeepOpen,
+            Cancel,
+            Separate,
+            Sequence,
+        }
+        let mut action = Action::KeepOpen;
+        egui::Window::new("Import Image Sequence")
+            .id(Id::unique("zc_image_sequence_import"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .min_width(420.0)
+            .show(ctx, |ui| {
+                for group in &state.groups {
+                    ui.label(group.summary());
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Frame rate");
+                    ui.add(
+                        egui::DragValue::new(&mut state.frame_rate)
+                            .range(1.0..=240.0)
+                            .speed(0.1)
+                            .max_decimals(3)
+                            .suffix(" fps"),
+                    )
+                    .on_hover_text("Playback rate of the imported image sequence");
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        action = Action::Cancel;
+                    }
+                    if ui
+                        .button("Separate Images")
+                        .on_hover_text("Import every numbered PNG as a separate still image")
+                        .clicked()
+                    {
+                        action = Action::Separate;
+                    }
+                    if ui
+                        .button("Import as Sequence")
+                        .on_hover_text("Join the numbered PNG files into one animated PNG asset")
+                        .clicked()
+                    {
+                        action = Action::Sequence;
+                    }
+                });
+            });
+        match action {
+            Action::KeepOpen => self.image_sequence_import = Some(state),
+            Action::Cancel => {}
+            Action::Separate => self.import_media_paths_best_effort(state.paths),
+            Action::Sequence => self.spawn_image_sequence_encode(state),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequence_detection_groups_numbered_pngs_and_ignores_sparse_numbers() {
+        let paths: Vec<PathBuf> = [
+            "render/frame_0001.png",
+            "render/frame_0002.png",
+            "render/frame_0004.png",
+            "render/date_2024.png",
+            "render/date_2028.png",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        let found = find_image_sequence_import(&paths, 30.0).expect("sequence");
+        assert_eq!(found.groups.len(), 1);
+        assert_eq!(found.groups[0].members.len(), 3);
+        assert_eq!(found.groups[0].missing, 1);
+        assert_eq!(found.groups[0].output_filename(), "frame.apng");
+        assert_eq!(found.remaining_paths().len(), 2);
+    }
+
+    #[test]
+    fn numbered_png_parser_matches_zoidium_shape() {
+        assert_eq!(
+            numbered_png_parts("frame_0001.png"),
+            Some(("frame_".into(), 1))
+        );
+        assert_eq!(numbered_png_parts("123.png"), Some(("".into(), 123)));
+        assert_eq!(numbered_png_parts("frame_1234567890.png"), None);
+        assert_eq!(numbered_png_parts("frame_0001.apng"), None);
+    }
+}

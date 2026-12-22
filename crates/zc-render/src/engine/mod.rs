@@ -339,6 +339,12 @@ struct CachedGifAnimation {
     last_used: u64,
 }
 
+struct CachedApngTiming {
+    content_hash: u64,
+    timing: crate::apng::ApngTiming,
+    last_used: u64,
+}
+
 /// Parses the optional NETSCAPE2.0 / ANIMEXTS1.0 loop count from raw GIF bytes.
 /// Returns `Some(0)` for infinite looping, `Some(n)` for `n` repeats after first play,
 /// or `None` if no application loop extension is present.
@@ -558,6 +564,7 @@ pub struct ProjectRenderEngine {
     texture_cache: HashMap<TextureCacheKey, CachedGpuTexture>,
     texture_cache_bytes: usize,
     gif_cache: HashMap<String, CachedGifAnimation>,
+    apng_timing_cache: HashMap<String, CachedApngTiming>,
     video_pool: crate::video::VideoDecoderPool,
     node_material_cache: HashMap<u64, CachedNodeMaterial>,
     text_char_mesh_cache: HashMap<TextCharMeshCacheKey, CachedTextCharMeshes>,
@@ -643,6 +650,7 @@ impl ProjectRenderEngine {
             texture_cache: HashMap::new(),
             texture_cache_bytes: 0,
             gif_cache: HashMap::new(),
+            apng_timing_cache: HashMap::new(),
             video_pool: crate::video::VideoDecoderPool::new(),
             node_material_cache: HashMap::new(),
             text_char_mesh_cache: HashMap::new(),
@@ -722,6 +730,7 @@ impl ProjectRenderEngine {
         self.texture_cache.clear();
         self.texture_cache_bytes = 0;
         self.gif_cache.clear();
+        self.apng_timing_cache.clear();
         self.video_pool.clear();
         self.node_material_cache.clear();
         self.text_char_mesh_cache.clear();

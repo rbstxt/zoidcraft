@@ -33,9 +33,9 @@ pub(crate) fn classify_dropped_path(path: &Path) -> DroppedFileKind {
     };
     match ext.as_str() {
         "zcraft" | "pz" => DroppedFileKind::Project,
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "wav" | "mp3" | "ogg" | "flac" | "aac"
-        | "mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi" | "obj" | "gltf" | "glb" | "ttf"
-        | "otf" | "cube" => DroppedFileKind::Media,
+        "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif" | "wav" | "mp3" | "ogg" | "flac"
+        | "aac" | "mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi" | "obj" | "gltf" | "glb"
+        | "ttf" | "otf" | "cube" => DroppedFileKind::Media,
         _ => DroppedFileKind::Unsupported,
     }
 }
@@ -441,7 +441,7 @@ pub(crate) fn asset_filename_and_kind(path: &Path) -> (String, String, AssetKind
         .to_ascii_lowercase();
 
     let kind = match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" => AssetKind::Image,
+        "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif" => AssetKind::Image,
         e if is_audio_extension(e) || is_video_extension(e) => AssetKind::Av,
         "obj" | "gltf" | "glb" => AssetKind::Geometry,
         "ttf" | "otf" => AssetKind::Font,
@@ -544,14 +544,15 @@ impl ZoidCraftApp {
                 .add_filter("3D LUT (.cube)", &["cube"])
                 .add_filter(
                     "LUT & Media Assets",
-                    &["cube", "png", "jpg", "jpeg", "webp", "gif"],
+                    &["cube", "png", "apng", "jpg", "jpeg", "webp", "gif"],
                 )
         } else {
             rfd::FileDialog::new().add_filter(
                 "Media & Assets",
                 &[
-                    "png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "mkv", "webm", "m4v", "avi",
-                    "obj", "gltf", "glb", "ttf", "otf", "wav", "mp3", "ogg", "flac", "aac", "cube",
+                    "png", "apng", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "mkv", "webm",
+                    "m4v", "avi", "obj", "gltf", "glb", "ttf", "otf", "wav", "mp3", "ogg", "flac",
+                    "aac", "cube",
                 ],
             )
         };
@@ -910,22 +911,19 @@ impl ZoidCraftApp {
             .add_filter(
                 "Media & Assets",
                 &[
-                    "png", "jpg", "jpeg", "webp", "gif", "wav", "mp3", "ogg", "flac", "aac", "mp4",
-                    "mov", "mkv", "webm", "m4v", "avi", "obj", "gltf", "glb", "ttf", "otf", "cube",
+                    "png", "apng", "jpg", "jpeg", "webp", "gif", "wav", "mp3", "ogg", "flac",
+                    "aac", "mp4", "mov", "mkv", "webm", "m4v", "avi", "obj", "gltf", "glb", "ttf",
+                    "otf", "cube",
                 ],
             )
-            .pick_file();
+            .pick_files();
         self.last_tick = Instant::now();
-        let Some(path) = chosen else {
+        let Some(paths) = chosen else {
             return;
         };
 
-        if is_video_path(&path) {
-            let _ = self.spawn_video_import(path);
-        } else {
-            match self.import_media_from_path(&path) {
-                Ok(msg) | Err(msg) => self.show_toast(msg),
-            }
+        if !self.offer_image_sequence_import(paths.clone()) {
+            self.import_media_paths_best_effort(paths);
         }
     }
 
@@ -972,8 +970,10 @@ impl ZoidCraftApp {
             .begin_transaction(format!("Import {filename}"))
             .is_ok();
 
-        let gif_duration_secs = if ext.eq_ignore_ascii_case("gif") {
+        let animated_duration_secs = if ext.eq_ignore_ascii_case("gif") {
             probe_gif_duration_secs(&bytes)
+        } else if ext.eq_ignore_ascii_case("png") || ext.eq_ignore_ascii_case("apng") {
+            zc_render::apng::probe_apng_duration_secs(&bytes)
         } else {
             None
         };
@@ -1071,7 +1071,7 @@ impl ZoidCraftApp {
                 "video"
             };
             let desired_start = self.session.playback.current_frame.round().max(0.0);
-            let length = gif_duration_secs
+            let length = animated_duration_secs
                 .map(|secs| {
                     (secs * self.session.document().fps.max(1.0))
                         .round()
@@ -1128,6 +1128,57 @@ impl ZoidCraftApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn import_media_paths_best_effort(&mut self, media_paths: Vec<PathBuf>) {
+        if media_paths.is_empty() {
+            return;
+        }
+        let mut imported_count = 0usize;
+        let mut spawned_videos = 0usize;
+        let mut last_video_name = String::new();
+        let mut last_msg = String::new();
+        let mut first_err: Option<String> = None;
+        for path in media_paths {
+            if is_video_path(&path) {
+                last_video_name = self.spawn_video_import(path);
+                spawned_videos += 1;
+            } else {
+                match self.import_media_from_path(&path) {
+                    Ok(msg) => {
+                        imported_count += 1;
+                        last_msg = msg;
+                    }
+                    Err(err) => {
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
+                }
+            }
+        }
+        if spawned_videos > 0 && imported_count == 0 && first_err.is_none() {
+            if spawned_videos == 1 {
+                self.show_toast(format!("Importing {last_video_name}..."));
+            } else {
+                self.show_toast(format!("Importing {spawned_videos} video file(s)..."));
+            }
+        } else if imported_count == 1 && spawned_videos == 0 && first_err.is_none() {
+            self.show_toast(last_msg);
+        } else if imported_count > 0 || spawned_videos > 0 {
+            if let Some(err) = first_err {
+                self.show_toast(format!("Imported {imported_count} file(s); error: {err}"));
+            } else if spawned_videos > 0 {
+                self.show_toast(format!(
+                    "Imported {imported_count} file(s), importing {spawned_videos} video(s)..."
+                ));
+            } else {
+                self.show_toast(format!("Imported {imported_count} media file(s)"));
+            }
+        } else if let Some(err) = first_err {
+            self.show_toast(err);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn handle_dropped_files(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
@@ -1172,49 +1223,8 @@ impl ZoidCraftApp {
         }
 
         if !media_paths.is_empty() {
-            let mut imported_count = 0usize;
-            let mut spawned_videos = 0usize;
-            let mut last_video_name = String::new();
-            let mut last_msg = String::new();
-            let mut first_err: Option<String> = None;
-            for path in media_paths {
-                if is_video_path(&path) {
-                    last_video_name = self.spawn_video_import(path);
-                    spawned_videos += 1;
-                } else {
-                    match self.import_media_from_path(&path) {
-                        Ok(msg) => {
-                            imported_count += 1;
-                            last_msg = msg;
-                        }
-                        Err(err) => {
-                            if first_err.is_none() {
-                                first_err = Some(err);
-                            }
-                        }
-                    }
-                }
-            }
-            if spawned_videos > 0 && imported_count == 0 && first_err.is_none() {
-                if spawned_videos == 1 {
-                    self.show_toast(format!("Importing {last_video_name}..."));
-                } else {
-                    self.show_toast(format!("Importing {spawned_videos} video file(s)..."));
-                }
-            } else if imported_count == 1 && spawned_videos == 0 && first_err.is_none() {
-                self.show_toast(last_msg);
-            } else if imported_count > 0 || spawned_videos > 0 {
-                if let Some(err) = first_err {
-                    self.show_toast(format!("Imported {imported_count} file(s); error: {err}"));
-                } else if spawned_videos > 0 {
-                    self.show_toast(format!(
-                        "Imported {imported_count} file(s), importing {spawned_videos} video(s)..."
-                    ));
-                } else {
-                    self.show_toast(format!("Imported {imported_count} media file(s)"));
-                }
-            } else if let Some(err) = first_err {
-                self.show_toast(err);
+            if !self.offer_image_sequence_import(media_paths.clone()) {
+                self.import_media_paths_best_effort(media_paths);
             }
             return;
         }

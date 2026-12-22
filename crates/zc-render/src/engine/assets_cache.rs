@@ -306,6 +306,100 @@ impl ProjectRenderEngine {
         Some(self.insert_cached_texture(key, target))
     }
 
+    /// Returns the animated frame for GIF or APNG assets, using each format's on-demand
+    /// implementation and the shared bounded GPU texture cache.
+    pub(super) fn ensure_animated_image_frame_texture(
+        &mut self,
+        project: &Project,
+        asset_id: &str,
+        time_secs: f64,
+        premultiply: bool,
+    ) -> Option<Arc<RenderTarget>> {
+        self.ensure_gif_frame_texture(project, asset_id, time_secs, premultiply)
+            .or_else(|| self.ensure_apng_frame_texture(project, asset_id, time_secs, premultiply))
+    }
+
+    /// Samples one frame of an animated PNG. Unlike the legacy GIF path, only compact chunk
+    /// timing is cached per asset; pixel data is decoded one frame at a time and retained only in
+    /// the bounded GPU texture cache, never as an all-frame CPU vector.
+    pub(super) fn ensure_apng_frame_texture(
+        &mut self,
+        project: &Project,
+        asset_id: &str,
+        time_secs: f64,
+        premultiply: bool,
+    ) -> Option<Arc<RenderTarget>> {
+        let record = project.assets.get(asset_id)?;
+        let content_hash = asset_record_effective_hash(record)?;
+        let needs_parse = self
+            .apng_timing_cache
+            .get(asset_id)
+            .is_none_or(|c| c.content_hash != content_hash);
+        if needs_parse {
+            let bytes_cow = load_asset_bytes(record)?;
+            let timing =
+                crate::apng::parse_apng_timing(bytes_cow.as_ref(), crate::apng::MAX_APNG_FRAMES)?;
+            while self.apng_timing_cache.len() >= MAX_CACHED_GIFS {
+                let Some(oldest) = self
+                    .apng_timing_cache
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                self.apng_timing_cache.remove(&oldest);
+            }
+            self.cache_tick = self.cache_tick.wrapping_add(1);
+            let tick = self.cache_tick;
+            self.apng_timing_cache.insert(
+                asset_id.to_owned(),
+                CachedApngTiming {
+                    content_hash,
+                    timing,
+                    last_used: tick,
+                },
+            );
+        }
+
+        let (frame_idx, width, height) = {
+            let entry = self.apng_timing_cache.get_mut(asset_id)?;
+            self.cache_tick = self.cache_tick.wrapping_add(1);
+            entry.last_used = self.cache_tick;
+            let frame_idx = crate::apng::apng_frame_index_at(&entry.timing, time_secs);
+            (frame_idx, entry.timing.width, entry.timing.height)
+        };
+
+        let key = TextureCacheKey {
+            asset_key: format!("apng:{asset_id}#{frame_idx}"),
+            content_hash: hash_u64(content_hash, frame_idx as u64),
+            premultiply,
+        };
+        if let Some(cached) = self.touch_cached_texture(&key) {
+            return Some(cached);
+        }
+
+        let bytes_cow = load_asset_bytes(record)?;
+        let max_dim = self.ctx.device.limits().max_texture_dimension_2d;
+        let decoded =
+            crate::apng::decode_apng_frame(bytes_cow.as_ref(), frame_idx, max_dim).ok()?;
+        if decoded.width != width || decoded.height != height {
+            return None;
+        }
+        let target = if premultiply {
+            let mut pixels = decoded.rgba_straight;
+            crate::video::fast_premultiply_rgba8(&mut pixels);
+            self.ctx
+                .create_rgba8_texture("zc-asset-apng-frame", width, height, &pixels)
+                .ok()?
+        } else {
+            self.ctx
+                .create_rgba8_texture("zc-asset-apng-frame", width, height, &decoded.rgba_straight)
+                .ok()?
+        };
+        Some(self.insert_cached_texture(key, target))
+    }
+
     /// Samples a video asset at `time_secs` if it is a video container; returns `None` for
     /// static images or when video decode is unavailable (caller falls back to image decode).
     pub(super) fn ensure_video_frame_texture(

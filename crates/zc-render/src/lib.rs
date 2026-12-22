@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod apng;
 pub mod cache;
 mod commands;
 pub mod compositor;

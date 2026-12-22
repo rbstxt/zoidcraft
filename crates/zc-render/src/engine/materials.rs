@@ -59,8 +59,12 @@ impl ProjectRenderEngine {
                 });
                 let albedo = m.video.as_deref().and_then(|id| {
                     if gif_enabled
-                        && let Some(gif_tex) =
-                            self.ensure_gif_frame_texture(env.project, id, video_time, false)
+                        && let Some(gif_tex) = self.ensure_animated_image_frame_texture(
+                            env.project,
+                            id,
+                            video_time,
+                            false,
+                        )
                     {
                         return Some(gif_tex);
                     }
