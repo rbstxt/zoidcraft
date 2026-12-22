@@ -925,11 +925,96 @@ impl Default for CameraMotionBlurParams {
     }
 }
 
+/// Zoidium marker-group palette (`plugins/core/marker-groups.js`).
+pub const MARKER_GROUP_COLORS: [&str; 7] = [
+    "#e0724f", "#d9a441", "#8fbf4d", "#4fb3bf", "#5b8def", "#9b7be0", "#d56fa8",
+];
+
+/// Group data copied onto each grouped marker, matching Zoidium's `zoidiumMarkerGroup` field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MarkerGroup {
+    pub name: String,
+    pub color: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn valid_marker_group_color(color: &str) -> bool {
+    let hex = color.strip_prefix('#').unwrap_or(color);
+    hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Normalizes a group record using Zoidium's rules: trim names to 100 chars, lowercase valid
+/// six-digit colors, and fall back to the first palette color.
+#[must_use]
+pub fn normalize_marker_group(name: &str, color: &str, hidden: bool) -> Option<MarkerGroup> {
+    let name: String = name.trim().chars().take(100).collect();
+    if name.is_empty() {
+        return None;
+    }
+    let color = if valid_marker_group_color(color) {
+        format!("#{}", color.trim_start_matches('#').to_ascii_lowercase())
+    } else {
+        MARKER_GROUP_COLORS[0].to_owned()
+    };
+    Some(MarkerGroup {
+        name,
+        color,
+        hidden,
+    })
+}
+
 /// Timeline marker on a sequence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Marker {
     pub frame: f64,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<MarkerGroup>,
+}
+
+/// Canonical groups in first-use order. If copied markers carry stale copies of one group,
+/// the first record wins, exactly as in Zoidium.
+#[must_use]
+pub fn marker_groups(markers: &[Marker]) -> Vec<MarkerGroup> {
+    let mut out: Vec<MarkerGroup> = Vec::new();
+    for group in markers.iter().filter_map(|marker| marker.group.as_ref()) {
+        if !out.iter().any(|known| known.name == group.name) {
+            out.push(group.clone());
+        }
+    }
+    out
+}
+
+/// First unused `Group N` name.
+#[must_use]
+pub fn next_marker_group_name(markers: &[Marker]) -> String {
+    let groups = marker_groups(markers);
+    let mut index = 1usize;
+    while groups
+        .iter()
+        .any(|group| group.name == format!("Group {index}"))
+    {
+        index += 1;
+    }
+    format!("Group {index}")
+}
+
+/// First unused group palette color, or Zoidium's wraparound choice when all are used.
+#[must_use]
+pub fn next_marker_group_color(markers: &[Marker]) -> String {
+    let groups = marker_groups(markers);
+    MARKER_GROUP_COLORS
+        .iter()
+        .find(|color| !groups.iter().any(|group| group.color == **color))
+        .map_or_else(
+            || MARKER_GROUP_COLORS[groups.len() % MARKER_GROUP_COLORS.len()].to_owned(),
+            |color| (*color).to_owned(),
+        )
 }
 
 /// Kind of Expressions+ Sequence Control.

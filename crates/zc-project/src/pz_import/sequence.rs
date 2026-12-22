@@ -9,7 +9,7 @@ use crate::model::{
     MaskMode, MaterialSpec, Object3D, Object3DKind, PresetShapeKind, PropertyTrack, PropertyValue,
     SceneBackdrop, Sequence, SequenceControl, SequenceControlKind, Shape2DKind, Shape2DNode,
     StaticBehavior, VideoClip, VideoTrack, cm3_blend_mode_from_index, normalize_blend_mode_token,
-    set_clip_cut,
+    normalize_marker_group, set_clip_cut,
 };
 
 use super::effects::{parse_custom_properties_from_maps, parse_effect};
@@ -443,7 +443,23 @@ pub(super) fn parse_markers(val: &Value) -> (Vec<Marker>, Vec<Value>) {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map_or(Value::Null, |s| Value::String(s.to_owned()));
-        out.push(Marker { frame, label });
+        let group = kf.get("zoidiumMarkerGroup").and_then(|value| {
+            let name = value.get("name").and_then(Value::as_str)?;
+            let color = value
+                .get("color")
+                .and_then(Value::as_str)
+                .unwrap_or(crate::model::MARKER_GROUP_COLORS[0]);
+            let hidden = value
+                .get("hidden")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            normalize_marker_group(name, color, hidden)
+        });
+        out.push(Marker {
+            frame,
+            label,
+            group,
+        });
         colors.push(color);
     }
     (out, colors)

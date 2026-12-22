@@ -1163,6 +1163,7 @@ impl Session {
         seq.markers.push(zc_project::Marker {
             frame,
             label: name.clone(),
+            group: None,
         });
         colors.push(color.as_ref().map_or(Value::Null, |c| json!(c)));
         write_marker_colors_vec(seq, colors);
@@ -1221,6 +1222,109 @@ impl Session {
             "deleted_index": index,
             "frame": removed.frame,
             "name": removed.label,
+        }))
+    }
+
+    pub(crate) fn exec_assign_marker_group(
+        &mut self,
+        index: usize,
+        group: Option<zc_project::MarkerGroup>,
+    ) -> Result<Value, SessionError> {
+        let seq = self.active_sequence_mut();
+        if index >= seq.markers.len() {
+            return Err(SessionError::NotFound(format!("marker index {index}")));
+        }
+        let normalized = match group {
+            None => None,
+            Some(group) => {
+                let normalized =
+                    zc_project::normalize_marker_group(&group.name, &group.color, group.hidden)
+                        .ok_or_else(|| {
+                            SessionError::InvalidArgument(
+                                "marker group name cannot be empty".to_owned(),
+                            )
+                        })?;
+                Some(
+                    zc_project::marker_groups(&seq.markers)
+                        .into_iter()
+                        .find(|known| known.name == normalized.name)
+                        .unwrap_or(normalized),
+                )
+            }
+        };
+        seq.markers[index].group = normalized.clone();
+        self.doc_already_synced_with_project = true;
+        Ok(json!({
+            "index": index,
+            "group": normalized,
+        }))
+    }
+
+    pub(crate) fn exec_update_marker_group(
+        &mut self,
+        name: String,
+        new_name: Option<String>,
+        color: Option<String>,
+        hidden: Option<bool>,
+    ) -> Result<Value, SessionError> {
+        let seq = self.active_sequence_mut();
+        let groups = zc_project::marker_groups(&seq.markers);
+        let Some(current) = groups.iter().find(|group| group.name == name).cloned() else {
+            return Err(SessionError::NotFound(format!("marker group '{name}'")));
+        };
+        let next = zc_project::normalize_marker_group(
+            new_name.as_deref().unwrap_or(&current.name),
+            color.as_deref().unwrap_or(&current.color),
+            hidden.unwrap_or(current.hidden),
+        )
+        .ok_or_else(|| {
+            SessionError::InvalidArgument("marker group name cannot be empty".to_owned())
+        })?;
+        if next.name != name && groups.iter().any(|group| group.name == next.name) {
+            return Err(SessionError::InvalidOperation(format!(
+                "marker group '{}' already exists",
+                next.name
+            )));
+        }
+        let mut count = 0usize;
+        for marker in &mut seq.markers {
+            if marker
+                .group
+                .as_ref()
+                .is_some_and(|group| group.name == name)
+            {
+                marker.group = Some(next.clone());
+                count += 1;
+            }
+        }
+        self.doc_already_synced_with_project = true;
+        Ok(json!({
+            "name": name,
+            "group": next,
+            "count": count,
+        }))
+    }
+
+    pub(crate) fn exec_remove_marker_group(&mut self, name: String) -> Result<Value, SessionError> {
+        let seq = self.active_sequence_mut();
+        let mut count = 0usize;
+        for marker in &mut seq.markers {
+            if marker
+                .group
+                .as_ref()
+                .is_some_and(|group| group.name == name)
+            {
+                marker.group = None;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return Err(SessionError::NotFound(format!("marker group '{name}'")));
+        }
+        self.doc_already_synced_with_project = true;
+        Ok(json!({
+            "name": name,
+            "count": count,
         }))
     }
 

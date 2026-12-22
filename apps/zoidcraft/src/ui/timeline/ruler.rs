@@ -35,6 +35,14 @@ pub(crate) fn marker_color_at(
         .and_then(|arr| arr.get(index))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    if let Some(group) = seq
+        .markers
+        .get(index)
+        .and_then(|marker| marker.group.as_ref())
+        && let Some(group_color) = parse_marker_hex_color(&group.color)
+    {
+        return (raw, group_color);
+    }
     let color = raw
         .as_deref()
         .and_then(parse_marker_hex_color)
@@ -95,6 +103,9 @@ pub fn hit_test_marker(
     let mut best_dist = 6.5_f32;
     let mut hit = None;
     for (idx, m) in markers.iter().enumerate() {
+        if m.group.as_ref().is_some_and(|group| group.hidden) {
+            continue;
+        }
         let mx = (ruler_rect.left() + (frame_to_px(m.frame, fps, zoom) - scroll_x) as f32).round();
         if mx < ruler_rect.left() - 12.0 || mx > ruler_rect.right() + 12.0 {
             continue;
@@ -111,6 +122,9 @@ pub fn hit_test_marker(
 
     // Pass 2: hit on a visible marker label tag in reverse paint order (topmost drawn wins).
     for (idx, m) in markers.iter().enumerate().rev() {
+        if m.group.as_ref().is_some_and(|group| group.hidden) {
+            continue;
+        }
         let mx = (ruler_rect.left() + (frame_to_px(m.frame, fps, zoom) - scroll_x) as f32).round();
         if mx < ruler_rect.left() - 12.0 || mx > ruler_rect.right() + 12.0 {
             continue;
@@ -1056,6 +1070,15 @@ pub(crate) fn paint_and_interact_ruler(
     };
 
     for (idx, (m_frame, m_label, _, m_color)) in markers_snapshot.iter().enumerate() {
+        if session
+            .active_sequence()
+            .markers
+            .get(idx)
+            .and_then(|marker| marker.group.as_ref())
+            .is_some_and(|group| group.hidden)
+        {
+            continue;
+        }
         let display_frame = match dragging_marker {
             Some((di, pf)) if di == idx => pf,
             _ => *m_frame,

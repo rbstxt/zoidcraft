@@ -755,6 +755,9 @@ pub(crate) fn collect_clip_snap_targets(
         doc.sequence_length,
     ];
     for marker in &session.active_sequence().markers {
+        if marker.group.as_ref().is_some_and(|group| group.hidden) {
+            continue;
+        }
         if marker.frame.is_finite() {
             targets.push(marker.frame);
         }

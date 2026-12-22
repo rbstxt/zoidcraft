@@ -99,6 +99,7 @@ fn round_trips_full_featured_project_with_integrity_and_zero_warnings() {
     project.sequence.markers.push(crate::model::Marker {
         frame: 45.0,
         label: "Beat Drop".to_owned(),
+        group: None,
     });
 
     // Sequence Controls (Expressions+)

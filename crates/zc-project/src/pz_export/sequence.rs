@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::model::{
     AudioClip, AudioTrack, CLIP_CUT_KEY, DrawOp, Layer, LayerKind, LayerMask, MaskMode, Object3D,
     Object3DKind, PresetShapeKind, PropertyTrack, Sequence, SequenceControl, SequenceControlKind,
-    Shape2DKind, Shape2DNode, VideoClip, VideoTrack,
+    Shape2DKind, Shape2DNode, VideoClip, VideoTrack, normalize_marker_group,
 };
 
 use super::effects::serialize_effect;
@@ -19,26 +19,37 @@ use super::tracks::{
 
 pub(super) fn serialize_markers_track(seq: &Sequence) -> Value {
     let marker_colors = seq.preserved.get("markerColors").and_then(Value::as_array);
-    let marker_kfs: Vec<Value> = seq
-        .markers
-        .iter()
-        .enumerate()
-        .map(|(idx, m)| {
-            let mut kf = Map::new();
-            kf.insert("frame".to_owned(), json!(finite_f64(m.frame)));
-            kf.insert("value".to_owned(), Value::String(m.label.clone()));
-            kf.insert("tween".to_owned(), json!(0));
-            if let Some(col) = marker_colors
-                .and_then(|arr| arr.get(idx))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                kf.insert("color".to_owned(), Value::String(col.to_owned()));
-            }
-            Value::Object(kf)
-        })
-        .collect();
+    let marker_kfs: Vec<Value> =
+        seq.markers
+            .iter()
+            .enumerate()
+            .map(|(idx, m)| {
+                let mut kf = Map::new();
+                kf.insert("frame".to_owned(), json!(finite_f64(m.frame)));
+                kf.insert("value".to_owned(), Value::String(m.label.clone()));
+                kf.insert("tween".to_owned(), json!(0));
+                if let Some(col) = marker_colors
+                    .and_then(|arr| arr.get(idx))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    kf.insert("color".to_owned(), Value::String(col.to_owned()));
+                }
+                if let Some(group) = m.group.as_ref().and_then(|group| {
+                    normalize_marker_group(&group.name, &group.color, group.hidden)
+                }) {
+                    let mut group_json = Map::new();
+                    group_json.insert("name".to_owned(), Value::String(group.name));
+                    group_json.insert("color".to_owned(), Value::String(group.color));
+                    if group.hidden {
+                        group_json.insert("hidden".to_owned(), Value::Bool(true));
+                    }
+                    kf.insert("zoidiumMarkerGroup".to_owned(), Value::Object(group_json));
+                }
+                Value::Object(kf)
+            })
+            .collect();
     json!({
         "animated": true,
         "keyframes": marker_kfs
