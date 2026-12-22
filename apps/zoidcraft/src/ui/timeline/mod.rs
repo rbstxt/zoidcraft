@@ -623,12 +623,22 @@ pub fn show_timeline(
         );
     }
 
-    // 10. Playhead cursor: crisp integer-snapped 1 px #b71e1e stem, with 3 px #53c86b green
-    //     preview cache bar painted OVER the stem at the ruler top (matching Zoidium).
+    // 10. Playhead cursor: crisp integer-snapped bright-red stem with a 1 px black halo on
+    //     both sides. The old dark red was almost luminance-identical to unselected Classic
+    //     clips, so it disappeared or read grey whenever the width-dependent layout placed it
+    //     over a clip. The halo keeps the same red readable on bright clips and dark lanes.
     let playhead_screen_x = content_left
         + (frame_to_px(session.playback.current_frame, fps, state.zoom) - state.scroll_x) as f32;
     if playhead_screen_x >= content_left - 0.5 && playhead_screen_x <= body_rect.right() + 0.5 {
         let ph_x_int = playhead_screen_x.round().clamp(content_left, max_content_x);
+        overlay_painter.rect_filled(
+            Rect::from_min_size(
+                pos2(ph_x_int - 1.0, body_rect.top()),
+                vec2(3.0, body_rect.height()),
+            ),
+            CornerRadius::ZERO,
+            COLOR_PLAYHEAD_HALO,
+        );
         overlay_painter.rect_filled(
             Rect::from_min_size(
                 pos2(ph_x_int, body_rect.top()),

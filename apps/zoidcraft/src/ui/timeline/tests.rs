@@ -13,6 +13,28 @@ pub(crate) fn frame_pixel_roundtrip_exact() {
 }
 
 #[test]
+pub(crate) fn playhead_halo_contrasts_with_classic_clip_fills() {
+    fn rgb(color: Color32) -> Rgb {
+        Rgb::from_u8(color.r(), color.g(), color.b())
+    }
+
+    let halo = rgb(COLOR_PLAYHEAD_HALO);
+    for fill in [
+        ThemePalette::CLASSIC.clip,
+        ThemePalette::CLASSIC.clip_selected,
+    ] {
+        assert!(
+            zc_color::contrast_ratio(halo, fill) >= 2.5,
+            "playhead halo must separate the stem from clip fill {fill:?}"
+        );
+    }
+    assert!(
+        zc_color::contrast_ratio(rgb(COLOR_PLAYHEAD), rgb(COLOR_TRACK_LANE_BG)) >= 2.0,
+        "bright playhead stem must remain visible on dark empty lanes"
+    );
+}
+
+#[test]
 pub(crate) fn ruler_interval_is_positive_and_monotonic() {
     let (step_a, px_a) = ruler_interval(0.3);
     let (step_b, px_b) = ruler_interval(1.0);
