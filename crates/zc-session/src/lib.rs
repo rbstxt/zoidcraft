@@ -911,6 +911,62 @@ impl Session {
     /// Executes a typed [`Command`] against this session, recording undo history automatically
     /// for mutating project commands.
     pub fn execute(&mut self, command: Command) -> Result<Value, SessionError> {
+        enum SharedPropagation {
+            Resolution,
+            MotionBlurProperty(String),
+            MotionBlurAll,
+        }
+
+        fn shared_motion_blur_property(property: &str) -> bool {
+            matches!(
+                property,
+                "motionBlur.enabled"
+                    | "motionBlur.samples"
+                    | "motionBlur.shutter"
+                    | "motionBlur.trackFrame"
+                    | "motionBlur.sensitivity"
+            )
+        }
+
+        let shared_propagation = match &command {
+            Command::SetResolution { .. } => Some(SharedPropagation::Resolution),
+            Command::SetPropertyValue {
+                target_id,
+                property,
+                ..
+            }
+            | Command::TogglePropertyAnimated {
+                target_id,
+                property,
+                ..
+            }
+            | Command::SetKeyframe {
+                target_id,
+                property,
+                ..
+            }
+            | Command::DeleteKeyframe {
+                target_id,
+                property,
+                ..
+            }
+            | Command::SetExpression {
+                target_id,
+                property,
+                ..
+            }
+            | Command::ResetProperty {
+                target_id,
+                property,
+                ..
+            } if target_id == "sequence" && shared_motion_blur_property(property) => {
+                Some(SharedPropagation::MotionBlurProperty(property.clone()))
+            }
+            Command::ResetPropertyList { target_id } if target_id == "sequence" => {
+                Some(SharedPropagation::MotionBlurAll)
+            }
+            _ => None,
+        };
         let label = command.id();
         let noop_comp_switch = matches!(
             &command,
@@ -960,6 +1016,16 @@ impl Session {
                 self.sync_target_to_project(&target_id);
             } else {
                 self.sync_document_to_project();
+            }
+            match shared_propagation {
+                Some(SharedPropagation::Resolution) => self.propagate_sequence_resolution(),
+                Some(SharedPropagation::MotionBlurProperty(property)) => {
+                    self.propagate_motion_blur_settings(Some(&property));
+                }
+                Some(SharedPropagation::MotionBlurAll) => {
+                    self.propagate_motion_blur_settings(None);
+                }
+                None => {}
             }
             Ok(result)
         } else {

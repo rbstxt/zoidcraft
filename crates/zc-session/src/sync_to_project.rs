@@ -495,34 +495,37 @@ impl Session {
         for (cid, comp) in new_compositions_to_insert {
             self.project.compositions.insert(cid, comp);
         }
-        self.sync_shared_sequence_settings();
         self.next_id = next_id_counter;
         self.used_ids = used_ids_local;
         self.refresh_plugin_requirements_from_document();
     }
 
-    /// Propagates project-wide sequence settings (`resolution`, `fps`, `exact_fps`, `motion_blur`)
-    /// from the active sequence to Main and every composition so timelines never diverge
-    /// (matching Zoidium `precomp-plus/comps-timeline.js:syncSharedProperties`).
-    pub(crate) fn sync_shared_sequence_settings(&mut self) {
-        let (resolution, fps, exact_fps, motion_blur) = {
-            let active = self.active_sequence();
-            (
-                active.resolution,
-                active.fps,
-                active.exact_fps,
-                active.motion_blur.clone(),
-            )
-        };
+    /// Propagates the active sequence's resolution after an explicit resolution change.
+    /// Unrelated syncs must not rewrite composition-specific settings in older projects.
+    pub(crate) fn propagate_sequence_resolution(&mut self) {
+        let resolution = self.active_sequence().resolution;
         self.project.sequence.resolution = resolution;
-        self.project.sequence.fps = fps;
-        self.project.sequence.exact_fps = exact_fps;
-        self.project.sequence.motion_blur = motion_blur.clone();
         for comp in self.project.compositions.values_mut() {
             comp.resolution = resolution;
-            comp.fps = fps;
-            comp.exact_fps = exact_fps;
-            comp.motion_blur = motion_blur.clone();
+        }
+    }
+
+    /// Propagates one motion blur setting (or every setting with `None`) after that setting
+    /// was explicitly edited on the active sequence.
+    pub(crate) fn propagate_motion_blur_settings(&mut self, property: Option<&str>) {
+        let source = self.active_sequence().motion_blur.clone();
+        let apply = |target: &mut zc_project::MotionBlurSettings| match property {
+            Some("motionBlur.enabled") => target.enabled = source.enabled,
+            Some("motionBlur.samples") => target.samples = source.samples.clone(),
+            Some("motionBlur.shutter") => target.shutter = source.shutter.clone(),
+            Some("motionBlur.trackFrame") => target.track_frame = source.track_frame.clone(),
+            Some("motionBlur.sensitivity") => target.sensitivity = source.sensitivity.clone(),
+            Some(_) => {}
+            None => *target = source.clone(),
+        };
+        apply(&mut self.project.sequence.motion_blur);
+        for comp in self.project.compositions.values_mut() {
+            apply(&mut comp.motion_blur);
         }
     }
 

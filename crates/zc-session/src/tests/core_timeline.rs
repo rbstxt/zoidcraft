@@ -1919,7 +1919,7 @@ fn set_fps_rescales_sequence_and_composition_clocks_together() {
         id: comp_id,
         name: "Nested".to_owned(),
         resolution: [1920, 1080],
-        fps: 30,
+        fps: 24,
         length_frames: 45.0,
         ..zc_project::Sequence::default()
     };
@@ -1943,7 +1943,7 @@ fn set_fps_rescales_sequence_and_composition_clocks_together() {
             length: 12.0,
             link: None,
             media: None,
-            time_curve: zc_project::PropertyTrack::linear_time_curve(12.0, 30),
+            time_curve: zc_project::PropertyTrack::linear_time_curve(12.0, 24),
             layer: comp_layer,
             preserved: BTreeMap::new(),
         }],
@@ -1980,10 +1980,10 @@ fn set_fps_rescales_sequence_and_composition_clocks_together() {
 
     let comp = &session.project.compositions[&comp_id];
     assert_eq!(comp.fps, 60);
-    assert_eq!(comp.length_frames, 90.0);
-    assert_eq!(comp.markers[0].frame, 18.0);
+    assert_eq!(comp.length_frames, 112.5);
+    assert_eq!(comp.markers[0].frame, 22.5);
     let comp_clip = &comp.video_tracks[0].clips[0];
-    assert_eq!((comp_clip.start, comp_clip.length), (6.0, 24.0));
+    assert_eq!((comp_clip.start, comp_clip.length), (7.5, 30.0));
 
     session.execute(Command::Undo).expect("undo fps rescale");
     assert_eq!(session.project.sequence.fps, 30);
@@ -1992,7 +1992,7 @@ fn set_fps_rescales_sequence_and_composition_clocks_together() {
 }
 
 #[test]
-fn sequence_resolution_fps_and_motion_blur_stay_shared_with_compositions() {
+fn sequence_resolution_and_motion_blur_propagate_when_edited() {
     let mut project = zc_project::Project::new_cm3_default();
     let comp_id = zc_project::Uuid::new_v4();
     project.compositions.insert(
@@ -2003,6 +2003,12 @@ fn sequence_resolution_fps_and_motion_blur_stay_shared_with_compositions() {
             resolution: [640, 360],
             fps: 24,
             length_frames: 60.0,
+            motion_blur: zc_project::MotionBlurSettings {
+                samples: zc_project::PropertyTrack::number(4.0),
+                sensitivity: zc_project::PropertyTrack::number(80.0),
+                shutter: zc_project::PropertyTrack::number(0.25),
+                ..zc_project::MotionBlurSettings::default()
+            },
             ..zc_project::Sequence::default()
         },
     );
@@ -2037,4 +2043,44 @@ fn sequence_resolution_fps_and_motion_blur_stay_shared_with_compositions() {
         assert_eq!(seq.motion_blur.samples.value.as_f64(), Some(24.0));
         assert_eq!(seq.motion_blur.sensitivity.value.as_f64(), Some(150.0));
     }
+
+    // Only the edited settings propagate. The composition keeps its own rate and shutter.
+    let comp = &session.project.compositions[&comp_id];
+    assert_eq!(comp.fps, 24);
+    assert_eq!(comp.motion_blur.shutter.value.as_f64(), Some(0.25));
+}
+
+#[test]
+fn unrelated_syncs_preserve_composition_sequence_settings() {
+    let mut project = zc_project::Project::new_cm3_default();
+    let comp_id = zc_project::Uuid::new_v4();
+    project.compositions.insert(
+        comp_id,
+        zc_project::Sequence {
+            id: comp_id,
+            name: "Nested".to_owned(),
+            resolution: [640, 360],
+            fps: 24,
+            length_frames: 60.0,
+            motion_blur: zc_project::MotionBlurSettings {
+                samples: zc_project::PropertyTrack::number(4.0),
+                sensitivity: zc_project::PropertyTrack::number(80.0),
+                ..zc_project::MotionBlurSettings::default()
+            },
+            ..zc_project::Sequence::default()
+        },
+    );
+    let mut session = Session::from_project(project, zc_plugin::PluginRegistry::new());
+
+    session
+        .execute(Command::SetProjectName {
+            name: "Unrelated edit".to_owned(),
+        })
+        .expect("edit an unrelated project field");
+    let saved = session.to_project();
+    let comp = &saved.compositions[&comp_id];
+    assert_eq!(comp.resolution, [640, 360]);
+    assert_eq!(comp.fps, 24);
+    assert_eq!(comp.motion_blur.samples.value.as_f64(), Some(4.0));
+    assert_eq!(comp.motion_blur.sensitivity.value.as_f64(), Some(80.0));
 }
