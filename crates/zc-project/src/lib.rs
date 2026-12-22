@@ -11,6 +11,7 @@ pub mod model;
 pub mod pz_clipboard;
 pub mod pz_export;
 pub mod pz_import;
+mod sanitize;
 pub mod sha256;
 pub mod zcraft;
 
@@ -44,6 +45,7 @@ pub use pz_clipboard::{
 };
 pub use pz_export::{export_pz, export_pz_to_bytes, export_pz_to_writer};
 pub use pz_import::{PzImportResult, import_pz, import_pz_from_bytes};
+pub use sanitize::sanitize_loaded_project;
 pub use sha256::{
     cm3_asset_key, cm3_asset_key_from_bytes, sha256_bytes, sha256_hex, sha256_hex_from_bytes,
 };

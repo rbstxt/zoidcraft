@@ -45,6 +45,7 @@ use serde_json::{Map, Value};
 
 use crate::ProjectError;
 use crate::model::{PROJECT_SCHEMA_VERSION, Project};
+use crate::sanitize::sanitize_loaded_project;
 use crate::sha256::sha256_hex;
 use crate::zcraft::{
     LimitedReader, MAX_ARCHIVE_ENTRIES, MAX_JSON_ENTRY_BYTES, MAX_RETAINED_ASSET_BYTES,
@@ -354,7 +355,7 @@ fn import_pz_from_reader<R: Read>(reader: R) -> Result<PzImportResult, ProjectEr
         &compositions,
     );
 
-    let project = Project {
+    let mut project = Project {
         version: PROJECT_SCHEMA_VERSION,
         name: project_name,
         assets,
@@ -366,6 +367,7 @@ fn import_pz_from_reader<R: Read>(reader: R) -> Result<PzImportResult, ProjectEr
         imported_from_pz_version,
         preserved,
     };
+    sanitize_loaded_project(&mut project);
 
     Ok(PzImportResult { project, warnings })
 }
