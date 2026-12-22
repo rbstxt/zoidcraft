@@ -1280,7 +1280,7 @@ pub(super) fn apply_camera_vibrate_to_trs(
         && vib.enabled
     {
         let seed = f64::from(vib.seed);
-        let t = env.frame + env.cut[0];
+        let t = env.clock_frame();
         let stepped = vib.regular_pulse
             || preserved
                 .and_then(|p| {
@@ -1419,12 +1419,7 @@ pub(super) fn eval_camera_shake_matrix(cam: &zc_project::CameraData, env: &EvalE
             cam.shake.smooth[3] >= 0.5,
         ],
     };
-    evaluate_camera_shake(
-        env.frame + env.cut[0],
-        shake_amp,
-        shake_speed,
-        &shake_params,
-    )
+    evaluate_camera_shake(env.clock_frame(), shake_amp, shake_speed, &shake_params)
 }
 
 pub(super) fn build_camera_params_without_vibrate(

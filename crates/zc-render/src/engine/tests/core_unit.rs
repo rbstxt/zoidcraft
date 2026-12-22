@@ -880,3 +880,46 @@ fn eval_track_keyframes_only_sorted_fast_path_matches_unsorted() {
         );
     }
 }
+
+#[test]
+fn expression_frame_and_clip_time_continue_across_a_cut() {
+    let project = Project::new_cm3_default();
+    let controls = RefCell::new(BTreeMap::new());
+    let props = BTreeMap::new();
+    let stack = RefCell::new(HashSet::new());
+    let plugins = PluginRegistry::new();
+    let mut env = test_eval_env(
+        &project, &plugins, &controls, &props, &stack, 0.0, 0.0, 30.0,
+    );
+    env.cut = [30.0, 15.0];
+
+    let frame_expr = PropertyTrack::number_with_expr(0.0, "frame * 2");
+    assert_eq!(
+        eval_f64(&frame_expr, &env),
+        60.0,
+        "the first frame of the right half of a split at frame 30 is still clock frame 30"
+    );
+
+    // A linear clip time curve on the right half continues into the frames removed by the cut
+    // instead of clamping temporal history to the first visible frame.
+    let mut time_curve = PropertyTrack::linear_time_curve(60.0, 30);
+    time_curve.keyframes[0].value = PropertyValue::Number(1.0);
+    time_curve.keyframes[1].value = PropertyValue::Number(3.0);
+    let history_t = eval_clip_time_curve_raw(&time_curve, -10.0, 30.0, [30.0, 15.0]);
+    assert!(
+        (history_t - (2.0 / 3.0)).abs() < 1e-9,
+        "ten frames before the visible half must sample source time 2/3s, got {history_t}"
+    );
+    let tail_t = eval_clip_time_curve_raw(&time_curve, 70.0, 30.0, [30.0, 15.0]);
+    assert!(
+        (tail_t - (10.0 / 3.0)).abs() < 1e-9,
+        "ten frames after the visible half must continue the same linear source clock, got {tail_t}"
+    );
+
+    // The unconfigured zero placeholder is linear media time counted from the original start.
+    let placeholder = PropertyTrack::number(0.0);
+    assert_eq!(
+        eval_clip_time_curve_raw(&placeholder, 0.0, 30.0, [30.0, 0.0]),
+        1.0
+    );
+}

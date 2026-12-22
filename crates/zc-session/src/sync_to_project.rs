@@ -53,6 +53,7 @@ impl Session {
         let pending_retimes = std::mem::take(&mut self.pending_retimes);
         let mut new_compositions_to_insert: Vec<(zc_project::Uuid, zc_project::Sequence)> =
             Vec::new();
+        let shared_motion_blur = self.project.sequence.motion_blur.clone();
 
         {
             let target_seq: &mut zc_project::Sequence = match active_comp_id {
@@ -85,6 +86,22 @@ impl Session {
             if let Some(p) = self.document.sequence_properties.get("motionBlur.shutter") {
                 target_seq.motion_blur.shutter =
                     session_property_to_track(p, Some(&target_seq.motion_blur.shutter));
+            }
+            if let Some(p) = self
+                .document
+                .sequence_properties
+                .get("motionBlur.trackFrame")
+            {
+                target_seq.motion_blur.track_frame =
+                    session_property_to_track(p, Some(&target_seq.motion_blur.track_frame));
+            }
+            if let Some(p) = self
+                .document
+                .sequence_properties
+                .get("motionBlur.sensitivity")
+            {
+                target_seq.motion_blur.sensitivity =
+                    session_property_to_track(p, Some(&target_seq.motion_blur.sensitivity));
             }
             let mut existing_ctls: Vec<Option<zc_project::SequenceControl>> =
                 target_seq.controls.drain(..).map(Some).collect();
@@ -319,6 +336,7 @@ impl Session {
                                     fps: fps_u32,
                                     length_frames: seq_len,
                                     background_color: seq_bg,
+                                    motion_blur: shared_motion_blur.clone(),
                                     video_tracks: vec![zc_project::VideoTrack {
                                         id: v1_id,
                                         name: "V1".to_owned(),
@@ -480,6 +498,35 @@ impl Session {
         self.next_id = next_id_counter;
         self.used_ids = used_ids_local;
         self.refresh_plugin_requirements_from_document();
+    }
+
+    /// Propagates the active sequence's resolution after an explicit resolution change.
+    /// Unrelated syncs must not rewrite composition-specific settings in older projects.
+    pub(crate) fn propagate_sequence_resolution(&mut self) {
+        let resolution = self.active_sequence().resolution;
+        self.project.sequence.resolution = resolution;
+        for comp in self.project.compositions.values_mut() {
+            comp.resolution = resolution;
+        }
+    }
+
+    /// Propagates one motion blur setting (or every setting with `None`) after that setting
+    /// was explicitly edited on the active sequence.
+    pub(crate) fn propagate_motion_blur_settings(&mut self, property: Option<&str>) {
+        let source = self.active_sequence().motion_blur.clone();
+        let apply = |target: &mut zc_project::MotionBlurSettings| match property {
+            Some("motionBlur.enabled") => target.enabled = source.enabled,
+            Some("motionBlur.samples") => target.samples = source.samples.clone(),
+            Some("motionBlur.shutter") => target.shutter = source.shutter.clone(),
+            Some("motionBlur.trackFrame") => target.track_frame = source.track_frame.clone(),
+            Some("motionBlur.sensitivity") => target.sensitivity = source.sensitivity.clone(),
+            Some(_) => {}
+            None => *target = source.clone(),
+        };
+        apply(&mut self.project.sequence.motion_blur);
+        for comp in self.project.compositions.values_mut() {
+            apply(&mut comp.motion_blur);
+        }
     }
 
     /// Number of clips converted from the document into the project so far (work counter).
