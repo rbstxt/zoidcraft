@@ -536,6 +536,30 @@ pub(crate) enum PendingUnsavedAction {
     CloseWindow,
 }
 
+struct ProjectSaveSnapshot {
+    project: Project,
+    omitted_embedded_count: usize,
+    missing_asset_names: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ProjectSaveCompletion {
+    result: Result<(), zc_project::ProjectError>,
+    omitted_embedded_count: usize,
+    missing_asset_names: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PendingProjectSave {
+    pub rx: Receiver<ProjectSaveCompletion>,
+    pub cancel: Arc<AtomicBool>,
+    pub target_path: PathBuf,
+    pub revision: u64,
+    pub include_assets: bool,
+    pub started_at: Instant,
+    pub stop_requested: bool,
+}
+
 /// Computes the bottom-center anchor point inside the viewport for the non-blocking
 /// crash-recovery banner so it never obscures the top toolbar, sidebar, top-left viewport
 /// HUD, or floating Graph Editor titlebar.
@@ -1393,7 +1417,6 @@ impl ZoidCraftApp {
                 let missing_plugins =
                     plugins.missing_required_plugins(&imported.project.plugin_requirements);
                 self.load_project_into_session(imported.project, None);
-                self.workspace.project_has_disk_backing = true;
                 if !missing_plugins.is_empty() {
                     let missing_labels: Vec<&str> = missing_plugins
                         .iter()
@@ -1535,14 +1558,21 @@ impl ZoidCraftApp {
             chosen
         };
 
-        self.save_project_to_path(&target_path, include_assets)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.start_project_save_to_path(&target_path, include_assets)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.save_project_to_path(&target_path, include_assets)
+        }
     }
 
-    pub(crate) fn save_project_to_path(
+    fn prepare_project_save_snapshot(
         &mut self,
         target_path: &Path,
         include_assets: bool,
-    ) -> bool {
+    ) -> Option<ProjectSaveSnapshot> {
         if self.session.history.is_in_transaction() {
             let _ = self.session.commit_transaction(true);
         }
@@ -1553,10 +1583,20 @@ impl ZoidCraftApp {
                 validate_save_without_assets_target(self.current_file.as_deref(), target_path)
         {
             self.show_toast(msg);
-            return false;
+            return None;
         }
 
         let mut project_to_save = prepare_project_for_zcraft_save(&self.session);
+        let missing_asset_names = if include_assets {
+            project_to_save
+                .assets
+                .values()
+                .filter(|rec| rec.missing)
+                .map(|rec| rec.filename.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut omitted_embedded_count = 0usize;
         if !include_assets {
             for rec in project_to_save.assets.values_mut() {
@@ -1569,12 +1609,67 @@ impl ZoidCraftApp {
                 }
             }
         }
+        Some(ProjectSaveSnapshot {
+            project: project_to_save,
+            omitted_embedded_count,
+            missing_asset_names,
+        })
+    }
+
+    fn saved_project_message(
+        target_path: &Path,
+        include_assets: bool,
+        omitted_embedded_count: usize,
+        missing_asset_names: &[String],
+        newer_edits_remain: bool,
+    ) -> String {
+        let name = target_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project.zcraft");
+        let mut msg = if include_assets {
+            format!("Saved {name}")
+        } else if omitted_embedded_count > 0 {
+            format!(
+                "Saved {name} without assets ({omitted_embedded_count} embedded asset(s) omitted; current project intact)"
+            )
+        } else {
+            format!("Saved {name} (without assets)")
+        };
+        if newer_edits_remain {
+            msg.push_str("; newer edits remain unsaved");
+        }
+        if include_assets && !missing_asset_names.is_empty() {
+            let shown = missing_asset_names
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let extra = missing_asset_names.len().saturating_sub(3);
+            if extra > 0 {
+                msg.push_str(&format!("; missing media recorded: {shown}, +{extra} more"));
+            } else {
+                msg.push_str(&format!("; missing media recorded: {shown}"));
+            }
+        }
+        msg
+    }
+
+    pub(crate) fn save_project_to_path(
+        &mut self,
+        target_path: &Path,
+        include_assets: bool,
+    ) -> bool {
+        let Some(snapshot) = self.prepare_project_save_snapshot(target_path, include_assets) else {
+            return false;
+        };
 
         #[cfg(not(target_arch = "wasm32"))]
-        let result = save_zcraft(&project_to_save, target_path).map_err(|err| err.to_string());
+        let result = save_zcraft(&snapshot.project, target_path).map_err(|err| err.to_string());
         #[cfg(target_arch = "wasm32")]
         let result = web::download_project(
-            &project_to_save,
+            &snapshot.project,
             target_path,
             zc_project::save_zcraft_to_bytes,
         );
@@ -1590,19 +1685,13 @@ impl ZoidCraftApp {
                         clear_web_autosave_snapshot();
                     }
                 }
-                let name = target_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("project.zcraft");
-                let msg = if include_assets {
-                    format!("Saved {name}")
-                } else if omitted_embedded_count > 0 {
-                    format!(
-                        "Saved {name} without assets ({omitted_embedded_count} embedded asset(s) omitted; current project intact)"
-                    )
-                } else {
-                    format!("Saved {name} (without assets)")
-                };
+                let msg = Self::saved_project_message(
+                    target_path,
+                    include_assets,
+                    snapshot.omitted_embedded_count,
+                    &snapshot.missing_asset_names,
+                    false,
+                );
                 self.show_toast(msg);
                 true
             }
@@ -1611,6 +1700,157 @@ impl ZoidCraftApp {
                 false
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_project_save_to_path(&mut self, target_path: &Path, include_assets: bool) -> bool {
+        if self.pending_project_save.is_some() {
+            self.show_toast("A project save is already in progress");
+            return false;
+        }
+        let Some(snapshot) = self.prepare_project_save_snapshot(target_path, include_assets) else {
+            return false;
+        };
+
+        let revision = self.session.revision();
+        let target = target_path.to_path_buf();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let spawn_res = thread::Builder::new()
+            .name("zc-project-save".to_owned())
+            .spawn(move || {
+                let result =
+                    zc_project::save_zcraft_cancellable(&snapshot.project, &target, || {
+                        worker_cancel.load(Ordering::Relaxed)
+                    });
+                let _ = tx.send(ProjectSaveCompletion {
+                    result,
+                    omitted_embedded_count: snapshot.omitted_embedded_count,
+                    missing_asset_names: snapshot.missing_asset_names,
+                });
+            });
+        match spawn_res {
+            Ok(_) => {
+                self.pending_project_save = Some(PendingProjectSave {
+                    rx,
+                    cancel,
+                    target_path: target_path.to_path_buf(),
+                    revision,
+                    include_assets,
+                    started_at: Instant::now(),
+                    stop_requested: false,
+                });
+                true
+            }
+            Err(err) => {
+                self.show_toast(format!("Failed to start project save: {err}"));
+                false
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_pending_project_save(&mut self, ctx: &egui::Context) {
+        let outcome = {
+            let Some(pending) = self.pending_project_save.as_ref() else {
+                return;
+            };
+            if pending.stop_requested || self.session.revision() != pending.revision {
+                pending.cancel.store(true, Ordering::Relaxed);
+            }
+            pending.rx.try_recv()
+        };
+
+        match outcome {
+            Ok(completion) => {
+                let pending = self
+                    .pending_project_save
+                    .take()
+                    .expect("pending save was present while polling");
+                let revision_unchanged = self.session.revision() == pending.revision;
+                match completion.result {
+                    Ok(()) => {
+                        if pending.include_assets {
+                            self.current_file = Some(pending.target_path.clone());
+                            self.workspace.project_has_disk_backing = true;
+                            if revision_unchanged {
+                                self.session.mark_saved();
+                            }
+                        }
+                        let msg = Self::saved_project_message(
+                            &pending.target_path,
+                            pending.include_assets,
+                            completion.omitted_embedded_count,
+                            &completion.missing_asset_names,
+                            pending.include_assets && !revision_unchanged,
+                        );
+                        self.show_toast(msg);
+                        if let Some(action) = self.pending_post_save_action.take() {
+                            if pending.include_assets && revision_unchanged {
+                                self.perform_pending_unsaved_action(action, ctx);
+                            } else {
+                                self.pending_unsaved_dialog = Some(action);
+                            }
+                        }
+                    }
+                    Err(zc_project::ProjectError::Cancelled) => {
+                        let msg = if pending.stop_requested {
+                            "Save stopped before replacing the project file".to_owned()
+                        } else {
+                            "Save cancelled because the project changed".to_owned()
+                        };
+                        self.show_toast(msg);
+                        if let Some(action) = self.pending_post_save_action.take() {
+                            self.pending_unsaved_dialog = Some(action);
+                        }
+                    }
+                    Err(err) => {
+                        self.show_toast(format!("Failed to save project: {err}"));
+                        if let Some(action) = self.pending_post_save_action.take() {
+                            self.pending_unsaved_dialog = Some(action);
+                        }
+                    }
+                }
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.pending_project_save = None;
+                if let Some(action) = self.pending_post_save_action.take() {
+                    self.pending_unsaved_dialog = Some(action);
+                }
+                self.show_toast("Failed to save project: background save worker stopped");
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(150));
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn show_project_save_progress(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_project_save.as_mut() else {
+            return;
+        };
+        if pending.started_at.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        egui::Window::new("Still working")
+            .id(Id::unique("zc_project_save_still_working"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label("Saving the project is taking longer than expected.");
+                ui.horizontal(|ui| {
+                    if ui.button("Keep waiting").clicked() {
+                        pending.started_at = Instant::now();
+                    }
+                    if ui.button("Stop").clicked() {
+                        pending.stop_requested = true;
+                        pending.cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+            });
     }
 
     pub(crate) fn handle_export_pz(&mut self) -> bool {
@@ -1857,6 +2097,28 @@ impl ZoidCraftApp {
         }
     }
 
+    pub(crate) fn perform_pending_unsaved_action(
+        &mut self,
+        pending: PendingUnsavedAction,
+        ctx: &egui::Context,
+    ) {
+        match pending {
+            PendingUnsavedAction::NewProject => self.perform_new_project(),
+            PendingUnsavedAction::OpenProject => self.perform_open_project(),
+            #[cfg(not(target_arch = "wasm32"))]
+            PendingUnsavedAction::OpenDroppedProject(path) => {
+                self.open_project_from_path(&path);
+            }
+            #[cfg(target_arch = "wasm32")]
+            PendingUnsavedAction::OpenDroppedWebProject(file) => self.open_web_project(file),
+            PendingUnsavedAction::CloseWindow => {
+                self.detach_active_export();
+                self.allow_close_now = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
     pub(crate) fn show_unsaved_changes_modal(&mut self, ctx: &egui::Context) {
         let Some(pending) = self.pending_unsaved_dialog.clone() else {
             return;
@@ -2018,24 +2280,20 @@ impl ZoidCraftApp {
                 if self.session.history.is_in_transaction() {
                     let _ = self.session.commit_transaction(true);
                 }
-                if self.handle_save_project(true) {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
                     self.pending_unsaved_dialog = None;
-                    match pending {
-                        PendingUnsavedAction::NewProject => self.perform_new_project(),
-                        PendingUnsavedAction::OpenProject => self.perform_open_project(),
-                        #[cfg(not(target_arch = "wasm32"))]
-                        PendingUnsavedAction::OpenDroppedProject(path) => {
-                            self.open_project_from_path(&path);
-                        }
-                        #[cfg(target_arch = "wasm32")]
-                        PendingUnsavedAction::OpenDroppedWebProject(file) => {
-                            self.open_web_project(file)
-                        }
-                        PendingUnsavedAction::CloseWindow => {
-                            self.detach_active_export();
-                            self.allow_close_now = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
+                    self.pending_post_save_action = Some(pending.clone());
+                    if !self.handle_save_project(true) {
+                        self.pending_post_save_action = None;
+                        self.pending_unsaved_dialog = Some(pending);
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    if self.handle_save_project(true) {
+                        self.pending_unsaved_dialog = None;
+                        self.perform_pending_unsaved_action(pending, ctx);
                     }
                 }
             }
@@ -2044,23 +2302,7 @@ impl ZoidCraftApp {
                     let _ = self.session.cancel_transaction();
                 }
                 self.pending_unsaved_dialog = None;
-                match pending {
-                    PendingUnsavedAction::NewProject => self.perform_new_project(),
-                    PendingUnsavedAction::OpenProject => self.perform_open_project(),
-                    #[cfg(not(target_arch = "wasm32"))]
-                    PendingUnsavedAction::OpenDroppedProject(path) => {
-                        self.open_project_from_path(&path);
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    PendingUnsavedAction::OpenDroppedWebProject(file) => {
-                        self.open_web_project(file)
-                    }
-                    PendingUnsavedAction::CloseWindow => {
-                        self.detach_active_export();
-                        self.allow_close_now = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                }
+                self.perform_pending_unsaved_action(pending, ctx);
             }
             _ => {}
         }

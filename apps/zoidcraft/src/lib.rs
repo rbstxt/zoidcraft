@@ -215,6 +215,12 @@ struct ZoidCraftApp {
     /// In-flight background periodic autosave worker channel returning the saved revision.
     #[cfg(not(target_arch = "wasm32"))]
     pending_autosave: Option<Receiver<Result<u64, String>>>,
+    /// In-flight background explicit project save. Completion is applied on the UI thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_project_save: Option<PendingProjectSave>,
+    /// Destructive action deferred until a background save from the unsaved-changes dialog finishes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_post_save_action: Option<PendingUnsavedAction>,
     /// Optional non-blocking crash-recovery banner offered on launch when a recovery snapshot exists.
     startup_recovery_banner: Option<RecoverySnapshotInfo>,
     /// Whether `egui-winit`'s in-memory clipboard stub has been seeded with `CLIPBOARD_SENTINEL`.
@@ -302,6 +308,8 @@ impl eframe::App for ZoidCraftApp {
         }
 
         // 2. Real-time playback tick, audio peak sync, close guard, drag-drop, and export worker polling.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_pending_project_save(&ctx);
         if ctx.input(|i| i.viewport().close_requested())
             && self.needs_confirmation_before_replace_or_close()
             && !self.allow_close_now
@@ -816,6 +824,8 @@ impl eframe::App for ZoidCraftApp {
         // (The single canonical FPS pill lives in `viewport.rs` and is driven by
         // `self.viewport.show_fps_overlay`.)
         self.show_unsaved_changes_modal(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_project_save_progress(&ctx);
         self.show_status_overlays(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1068,6 +1078,10 @@ impl ZoidCraftApp {
             last_autosave_revision: init_revision,
             #[cfg(not(target_arch = "wasm32"))]
             pending_autosave: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_project_save: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_post_save_action: None,
             startup_recovery_banner,
             #[cfg(not(target_arch = "wasm32"))]
             clipboard_bridge_seeded: false,

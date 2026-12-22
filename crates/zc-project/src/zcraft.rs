@@ -897,6 +897,55 @@ pub fn save_zcraft(project: &Project, path: &Path) -> Result<(), ProjectError> {
     write_atomic_with(path, |writer| save_zcraft_to_writer(project, writer))
 }
 
+/// Atomically writes a `.zcraft` archive while polling `should_cancel` during streaming.
+/// Cancellation discards the temporary file before rename, so any previous project file
+/// remains byte-for-byte untouched.
+pub fn save_zcraft_cancellable<F>(
+    project: &Project,
+    path: &Path,
+    should_cancel: F,
+) -> Result<(), ProjectError>
+where
+    F: Fn() -> bool,
+{
+    struct CancelWriter<'a, W, F> {
+        inner: &'a mut W,
+        should_cancel: &'a F,
+    }
+
+    impl<W: Write, F: Fn() -> bool> Write for CancelWriter<'_, W, F> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if (self.should_cancel)() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "save cancelled"));
+            }
+            self.inner.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if (self.should_cancel)() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "save cancelled"));
+            }
+            self.inner.flush()
+        }
+    }
+
+    write_atomic_with(path, |writer| {
+        if should_cancel() {
+            return Err(ProjectError::Cancelled);
+        }
+        let mut cancelling_writer = CancelWriter {
+            inner: writer,
+            should_cancel: &should_cancel,
+        };
+        match save_zcraft_to_writer(project, &mut cancelling_writer) {
+            Ok(()) if should_cancel() => Err(ProjectError::Cancelled),
+            Ok(()) => Ok(()),
+            Err(_) if should_cancel() => Err(ProjectError::Cancelled),
+            Err(err) => Err(err),
+        }
+    })
+}
+
 /// Loads a `.zcraft` archive from raw bytes using default security bounds.
 pub fn load_zcraft_from_bytes(bytes: &[u8]) -> Result<Project, ProjectError> {
     load_zcraft_from_reader_with_limits(
@@ -1456,10 +1505,10 @@ fn damaged_track_value(original: &serde_json::Value, video: bool) -> serde_json:
     }
 }
 
-fn json_array_mut_or_replaced(
-    obj: &mut serde_json::Map<String, serde_json::Value>,
+fn json_array_mut_or_replaced<'a>(
+    obj: &'a mut serde_json::Map<String, serde_json::Value>,
     key: &str,
-) -> Option<&mut Vec<serde_json::Value>> {
+) -> Option<&'a mut Vec<serde_json::Value>> {
     let wrong_type = obj.get(key).is_some_and(|value| !value.is_array());
     if wrong_type {
         let damaged = obj.remove(key).unwrap_or(serde_json::Value::Null);
@@ -2189,6 +2238,18 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_save_never_replaces_existing_file() {
+        let dir = TestDir::new();
+        let target = dir.0.join("cancelled.zcraft");
+        fs::write(&target, b"original bytes").expect("seed original");
+        let project = Project::new_cm3_default();
+        let err = save_zcraft_cancellable(&project, &target, || true)
+            .expect_err("cancelled save must fail");
+        assert!(matches!(err, ProjectError::Cancelled));
+        assert_eq!(fs::read(&target).expect("read original"), b"original bytes");
+    }
+
+    #[test]
     fn damaged_parts_become_placeholders_and_survive_load_save_load() {
         let project = Project::new_cm3_default();
         let mut document = serde_json::to_value(&project).expect("serialize valid project");
@@ -2283,6 +2344,121 @@ mod tests {
             serde_json::to_value(&reloaded).expect("serialize second load"),
             "load-save-load must be stable once placeholders are materialized"
         );
+    }
+
+    fn deterministic_next(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    fn mutate_json_at_pointer(document: &mut serde_json::Value, case: u64) {
+        const LAYER: &str = "/sequence/video_tracks/0/clips/0/layer";
+        match case % 12 {
+            0 => {
+                if let Some(v) = document.pointer_mut(&format!("{LAYER}/kind/type")) {
+                    *v = serde_json::json!("future_plugin_layer");
+                }
+            }
+            1 => {
+                if let Some(v) = document.pointer_mut(&format!("{LAYER}/kind")) {
+                    *v = serde_json::json!({"type":"text2_d","text":9});
+                }
+            }
+            2 => {
+                if let Some(v) = document.pointer_mut(&format!("{LAYER}/effects")) {
+                    *v = serde_json::json!({"not":"a list"});
+                }
+            }
+            3 => {
+                if let Some(v) = document.pointer_mut("/sequence/video_tracks") {
+                    *v = serde_json::json!({"not":"a list"});
+                }
+            }
+            4 => {
+                if let Some(v) = document.pointer_mut("/sequence/video_tracks/0/clips/0/length") {
+                    *v = serde_json::json!(-25.0);
+                }
+            }
+            5 => {
+                if let Some(v) = document.pointer_mut("/sequence/video_tracks/0/clips/0/start") {
+                    *v = serde_json::json!("bad start");
+                }
+            }
+            6 => {
+                if let Some(v) = document.pointer_mut("/sequence/fps") {
+                    *v = serde_json::json!(0);
+                }
+            }
+            7 => {
+                if let Some(v) = document.pointer_mut("/sequence/exact_fps") {
+                    *v = serde_json::json!(0.0);
+                }
+            }
+            8 => {
+                if let Some(v) = document.pointer_mut("/sequence/video_tracks/0/clips/0/time_curve")
+                {
+                    *v = serde_json::Value::Null;
+                }
+            }
+            9 => {
+                if let Some(v) = document.pointer_mut(&format!("{LAYER}/opacity")) {
+                    *v = serde_json::json!("bad opacity");
+                }
+            }
+            10 => {
+                if let Some(v) = document.pointer_mut("/sequence/video_tracks/0/clips") {
+                    *v = serde_json::json!([null, {"name":"missing almost everything"}]);
+                }
+            }
+            _ => {
+                if let Some(v) = document.pointer_mut("/sequence/video_tracks/0") {
+                    *v = serde_json::json!({"name":"damaged track","clips":"bad"});
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn deterministic_project_mutation_fuzz_never_panics_and_resaves_stably() {
+        let valid = Project::new_cm3_default();
+        let valid_document = serde_json::to_value(&valid).expect("serialize seed project");
+        let mut rng = 0x5a49_c3d2_e1f0_1122_u64;
+
+        for iteration in 0..30_u64 {
+            let mut document = valid_document.clone();
+            let case = deterministic_next(&mut rng);
+            mutate_json_at_pointer(&mut document, case);
+            if iteration % 3 == 2 {
+                // Exercise two simultaneous repairs without making iteration order dependent on HashMap state.
+                mutate_json_at_pointer(&mut document, case / 7 + 1);
+            }
+            let project_json =
+                serde_json::to_vec(&document).expect("mutated document remains JSON");
+            let archive =
+                build_raw_tgz(&[("project.json", tar::EntryType::Regular, &project_json)]);
+            if let Ok(first) = load_zcraft_from_bytes(&archive) {
+                let saved_once = save_zcraft_to_bytes(&first).expect("save mutated load");
+                let second = load_zcraft_from_bytes(&saved_once).expect("reload mutated save");
+                let saved_twice = save_zcraft_to_bytes(&second).expect("resave mutated project");
+                let third = load_zcraft_from_bytes(&saved_twice).expect("third load");
+                assert_eq!(
+                    serde_json::to_value(&second).expect("serialize second"),
+                    serde_json::to_value(&third).expect("serialize third"),
+                    "load-save-load must be stable for mutation iteration {iteration}"
+                );
+            }
+        }
+
+        let valid_archive = save_zcraft_to_bytes(&valid).expect("save valid seed");
+        for iteration in 0..24_usize {
+            let mut corrupted = valid_archive.clone();
+            let pos = (deterministic_next(&mut rng) as usize) % corrupted.len();
+            corrupted[pos] ^= 1 << (iteration % 8);
+            // Must return normally (normally an error); panicking or aborting fails this test.
+            let _ = load_zcraft_from_bytes(&corrupted);
+        }
     }
 
     #[test]
