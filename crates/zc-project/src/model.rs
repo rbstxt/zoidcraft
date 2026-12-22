@@ -476,6 +476,9 @@ pub struct Project {
     /// Required plugin IDs (e.g. `"expressions-plus"`, `"precomp-plus"`).
     #[serde(default)]
     pub plugin_requirements: BTreeSet<String>,
+    /// Plugin versions recorded when the project was last saved (e.g. `"expressions-plus" -> "1.2.0"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_versions: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_from_pz_version: Option<u32>,
     /// Unrecognized fields preserved across save/load round-trips.
@@ -565,6 +568,7 @@ impl Project {
             compositions: BTreeMap::new(),
             composition_ids: BTreeMap::new(),
             plugin_requirements: BTreeSet::new(),
+            plugin_versions: BTreeMap::new(),
             imported_from_pz_version: None,
             preserved: BTreeMap::new(),
         }

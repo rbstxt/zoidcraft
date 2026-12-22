@@ -77,16 +77,16 @@ use crate::context::{
 use crate::effects::{
     EffectParamValue as RegParamValue, EffectParams as RegEffectParams, EffectRegistry,
     EffectTargets, MAX_CUSTOM_PIPELINES, PLUGIN_EFFECT_SHADERS, STANDARD_EFFECT_SHADERS,
-    fnv1a_hash64, lookup_effect_shader,
+    datamosh_sample_plan, fnv1a_hash64, lookup_effect_shader,
 };
 use crate::readback::FrameReadback;
 use crate::scene3d::{
     CameraParams, CompatMode as RenderCompatMode, CullSide, CustomMaterial3DDrawCall,
     DofPassParams, GlslCustomMaterial3DDrawCall, GpuMesh, LightKind as RenderLightKind, LineVertex,
-    MAX_SCENE_LIGHTS, MaterialBlend, MaterialParams, MeshDrawCall, MeshExtraMaps, MeshVertex,
-    OpticalFlareDrawCall, ParticleBlend, ParticleDrawCall,
-    ParticleInstance as RenderParticleInstance, Scene3DExtendedOptions, Scene3DPassInput,
-    Scene3DRenderOptions, Scene3DRenderer, SceneLight, ShadingModel, TextureWrap,
+    MAX_OPTICAL_FLARE_ELEMENTS, MAX_SCENE_LIGHTS, MaterialBlend, MaterialParams, MeshDrawCall,
+    MeshExtraMaps, MeshVertex, OpticalFlareDrawCall, OpticalFlareElement, ParticleBlend,
+    ParticleDrawCall, ParticleInstance as RenderParticleInstance, Scene3DExtendedOptions,
+    Scene3DPassInput, Scene3DRenderOptions, Scene3DRenderer, SceneLight, ShadingModel, TextureWrap,
     build_camera_helper_lines, build_light_helper_lines, mat4_identity, mat4_mul,
     mat4_orthographic_rh, mat4_perspective_rh,
 };
@@ -110,6 +110,10 @@ mod mesh_builders;
 mod raster_2d;
 mod scene3d_graph;
 mod scene3d_pass;
+mod trapcode_assets;
+mod trapcode_form;
+mod trapcode_particular;
+mod trapcode_plexus;
 
 #[cfg(test)]
 mod tests;
@@ -126,6 +130,10 @@ use mesh_builders::*;
 use raster_2d::*;
 use scene3d_graph::*;
 use scene3d_pass::*;
+use trapcode_assets::*;
+use trapcode_form::*;
+use trapcode_particular::*;
+use trapcode_plexus::*;
 
 /// Computes the key passed to the WebCodecs bridge for a project video asset.
 #[cfg(target_arch = "wasm32")]
@@ -171,6 +179,7 @@ const NODE_MATERIAL_CACHE_BYTE_BUDGET: usize = 256 * 1024 * 1024;
 const MAX_CACHED_TEXT_CHAR_MESHES: usize = 512;
 const MAX_CACHED_CUBE_LUTS: usize = 32;
 const MAX_CACHED_NODE_EFFECTS: usize = 32;
+const MAX_FORM_WORKSPACES: usize = 32;
 const MAX_CUBE_LUT_3D_SIZE: u32 = 128;
 const MAX_CUBE_LUT_1D_SIZE: usize = 65_536;
 
@@ -636,10 +645,13 @@ pub struct ProjectRenderEngine {
     video_pool: crate::video::VideoDecoderPool,
     node_material_cache: HashMap<u64, CachedNodeMaterial>,
     node_material_cache_bytes: usize,
+    ies_profile_cache: HashMap<[u8; 32], Arc<crate::scene3d::IesProfile>>,
     text_char_mesh_cache: HashMap<TextCharMeshCacheKey, CachedTextCharMeshes>,
     cube_lut_cache: HashMap<u64, CachedCubeLut>,
     node_effect_cache: HashMap<u64, CachedNodeEffect>,
     voronoi_stage_cache: HashMap<u64, CachedVoronoiStage>,
+    plexus_workspace: PlexusWorkspace,
+    form_workspaces: HashMap<Uuid, FormWorkspace>,
     unit_quad_mesh: Option<Arc<GpuMesh>>,
     readback_staging: Option<(wgpu::Buffer, u64)>,
     registered_custom_3d_materials: HashSet<String>,
@@ -736,10 +748,13 @@ impl ProjectRenderEngine {
             video_pool: crate::video::VideoDecoderPool::new(),
             node_material_cache: HashMap::new(),
             node_material_cache_bytes: 0,
+            ies_profile_cache: HashMap::new(),
             text_char_mesh_cache: HashMap::new(),
             cube_lut_cache: HashMap::new(),
             node_effect_cache: HashMap::new(),
             voronoi_stage_cache: HashMap::new(),
+            plexus_workspace: PlexusWorkspace::default(),
+            form_workspaces: HashMap::new(),
             unit_quad_mesh: None,
             readback_staging: None,
             registered_custom_3d_materials: HashSet::new(),
@@ -1041,6 +1056,7 @@ impl ProjectRenderEngine {
         self.video_pool.clear();
         self.node_material_cache.clear();
         self.node_material_cache_bytes = 0;
+        self.ies_profile_cache.clear();
         self.text_char_mesh_cache.clear();
         self.cube_lut_cache.clear();
         self.node_effect_cache.clear();

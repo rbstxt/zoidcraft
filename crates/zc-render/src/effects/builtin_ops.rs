@@ -184,6 +184,8 @@ pub struct EffectRegistry {
     pub(crate) custom_pipelines: HashMap<u64, CustomPipelineEntry>,
     pub(crate) custom_tick: u64,
     pub(crate) scratch_pool: EffectScratchPool,
+    /// Detection resources keyed by the stable project effect-instance UUID bits.
+    pub(crate) tracery_detection: HashMap<u128, TraceryDetectionState>,
     /// Set by the render engine so effect uniforms join the frame's shared buffer.
     pub(crate) batch_ctx: Option<GpuContext>,
 }
@@ -327,6 +329,7 @@ impl EffectRegistry {
             custom_pipelines: HashMap::new(),
             custom_tick: 0,
             scratch_pool: EffectScratchPool::new(DEFAULT_EFFECT_SCRATCH_MAX_BYTES),
+            tracery_detection: HashMap::new(),
             batch_ctx: None,
         }
     }
@@ -424,6 +427,22 @@ impl EffectRegistry {
         params: &EffectParams,
         targets: &EffectTargets<'_>,
     ) -> Result<bool, EffectError> {
+        self.run_effect_for_instance(device, queue, encoder, effect_id, params, targets, 0)
+    }
+
+    /// Variant of [`Self::run_effect`] that scopes stateful plugin resources to one
+    /// project effect instance. Direct registry users without instance identity use zero.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_effect_for_instance(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        effect_id: &str,
+        params: &EffectParams,
+        targets: &EffectTargets<'_>,
+        instance_key: u128,
+    ) -> Result<bool, EffectError> {
         if lookup_effect_shader(effect_id).is_none() {
             return Err(EffectError::UnknownEffect(effect_id.to_owned()));
         }
@@ -474,7 +493,16 @@ impl EffectRegistry {
                 self.run_jpeg_damage(device, encoder, params, targets, width, height)?
             }
             "datamosh" => self.run_datamosh(device, encoder, params, targets, width, height)?,
-            "tracery" => self.run_tracery(device, encoder, params, targets, width, height)?,
+            "tracery" => self.run_tracery(
+                device,
+                queue,
+                encoder,
+                params,
+                targets,
+                width,
+                height,
+                instance_key,
+            )?,
             "magiclooks" => {
                 if has_magic_looks_chain(params) {
                     self.apply_magic_looks_chain(

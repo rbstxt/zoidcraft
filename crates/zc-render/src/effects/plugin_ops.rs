@@ -2,6 +2,31 @@
 
 use super::*;
 
+/// Zoidium Datamosh temporal sampling plan. Samples lie at `-d, -2d, ...`;
+/// `steps` is the count and `stride` is `d` in whole frames.
+pub(crate) fn datamosh_sample_plan(
+    frame: f64,
+    interval: f64,
+    samples: i32,
+    algorithm: f32,
+    amount: f32,
+    enabled: bool,
+) -> (usize, i64) {
+    if !enabled || amount <= 0.001 {
+        return (0, 1);
+    }
+    let interval_i = interval.round().clamp(2.0, 240.0) as i64;
+    let frame_i = frame.floor().max(0.0) as i64;
+    let age = frame_i - (frame_i.div_euclid(interval_i) * interval_i);
+    let wanted = samples.clamp(1, 15) as i64;
+    let cap = if algorithm > 0.0 { 1 } else { wanted };
+    let steps = cap.min(age);
+    if steps < 1 {
+        return (0, 1);
+    }
+    (steps as usize, (age / steps).max(1))
+}
+
 impl EffectRegistry {
     /// Multi-pass 4-stage 8x8 DCT/IDCT pipeline for `jpegdamage`.
     #[allow(clippy::too_many_arguments)]
@@ -97,7 +122,7 @@ impl EffectRegistry {
         Ok(())
     }
 
-    /// 2-pass multi-scale macroblock SAD motion field + warp pipeline for `datamosh`.
+    /// Multi-pass macroblock SAD motion accumulation and warp pipeline for `datamosh`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_datamosh(
         &mut self,
@@ -108,24 +133,132 @@ impl EffectRegistry {
         width: u32,
         height: u32,
     ) -> Result<(), EffectError> {
+        self.run_datamosh_with_samples(device, encoder, params, targets, width, height, &[])
+    }
+
+    /// Runs Datamosh with ordered temporal samples, nearest first and anchor last.
+    /// Motion matching accumulates each consecutive pairwise displacement, while the
+    /// analytic looks use the anchor directly and deliberately skip motion search.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_datamosh_with_samples(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        params: &EffectParams,
+        targets: &EffectTargets<'_>,
+        width: u32,
+        height: u32,
+        samples: &[&wgpu::TextureView],
+    ) -> Result<(), EffectError> {
         let hdr_fmt = wgpu::TextureFormat::Rgba16Float;
         let canonical = self.ensure_pipeline(device, "datamosh", false)?;
         let _ = self.ensure_pipeline_for_format(device, "datamosh", false, hdr_fmt)?;
 
         let mut u_warp = pack_effect_uniforms("datamosh", params, targets.aux.is_some(), false);
+        let algorithm = u_warp.p1[0];
+        let search = algorithm < 0.5;
+        let bs = u_warp.p0[2].max(2.0);
+        let mv_bs = bs
+            .max((width as f32 / 64.0).ceil())
+            .max((height as f32 / 36.0).ceil())
+            .max(2.0);
+        let gw = ((width as f32) / mv_bs).ceil().clamp(1.0, 1024.0) as u32;
+        let gh = ((height as f32) / mv_bs).ceil().clamp(1.0, 1024.0) as u32;
+
+        if !samples.is_empty() {
+            let anchor_view = samples.last().copied().expect("nonempty samples");
+            let mut motion_a: Option<ScratchTarget> = None;
+            let mut motion_b: Option<ScratchTarget> = None;
+            if search {
+                motion_a = Some(self.create_temp_target_with_format(
+                    device,
+                    gw,
+                    gh,
+                    hdr_fmt,
+                    "zc-dm-motion-a",
+                ));
+                motion_b = Some(self.create_temp_target_with_format(
+                    device,
+                    gw,
+                    gh,
+                    hdr_fmt,
+                    "zc-dm-motion-b",
+                ));
+                for (k, earlier_view) in samples.iter().enumerate() {
+                    let current_view = if k == 0 {
+                        targets.input
+                    } else {
+                        samples[k - 1]
+                    };
+                    let (write_view, read_view) = if k % 2 == 0 {
+                        (
+                            &motion_a.as_ref().expect("motion target a").view,
+                            (k > 0).then(|| &motion_b.as_ref().expect("motion target b").view),
+                        )
+                    } else {
+                        (
+                            &motion_b.as_ref().expect("motion target b").view,
+                            Some(&motion_a.as_ref().expect("motion target a").view),
+                        )
+                    };
+                    let mut u0 = u_warp;
+                    u0.pass = 0;
+                    u0.extra = u32::from(k > 0);
+                    u0.p3[0] = gw as f32;
+                    u0.p3[1] = gh as f32;
+                    u0.p3[2] = mv_bs;
+                    self.encode_pass(
+                        device,
+                        encoder,
+                        (canonical, false, hdr_fmt),
+                        &u0,
+                        current_view,
+                        write_view,
+                        Some(*earlier_view),
+                        read_view,
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    );
+                }
+            }
+
+            let final_motion = if search {
+                if (samples.len() - 1).is_multiple_of(2) {
+                    motion_a.as_ref().map(|t| &t.view)
+                } else {
+                    motion_b.as_ref().map(|t| &t.view)
+                }
+            } else {
+                None
+            };
+            u_warp.flags = 1 | (u32::from(search) << 1);
+            u_warp.pass = 1;
+            u_warp.p3[0] = mv_bs;
+            self.encode_pass(
+                device,
+                encoder,
+                (canonical, false, self.format),
+                &u_warp,
+                targets.input,
+                targets.output,
+                Some(anchor_view),
+                final_motion,
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            );
+            if let Some(t) = motion_a {
+                self.release_temp_target(t);
+            }
+            if let Some(t) = motion_b {
+                self.release_temp_target(t);
+            }
+            return Ok(());
+        }
+
         let mut owned_mv: Option<ScratchTarget> = None;
-
-        // Estimate real macroblock-aligned (8x8 / 16x16) multi-scale motion vectors whenever
-        // a previous/anchor frame (`targets.aux`) is present — for algorithm==0 AND default modes!
-        if targets.aux.is_some() {
-            let bs = u_warp.p0[2].max(2.0);
-            let mv_bs = if bs <= 12.0 { 8.0_f32 } else { 16.0_f32 };
-            let gw = ((width as f32) / mv_bs).ceil().clamp(1.0, 256.0) as u32;
-            let gh = ((height as f32) / mv_bs).ceil().clamp(1.0, 256.0) as u32;
+        if targets.aux.is_some() && search {
             let mv_tex = self.create_temp_target_with_format(device, gw, gh, hdr_fmt, "zc-dm-mv");
-
             let mut u0 = u_warp;
             u0.pass = 0;
+            u0.extra = 0;
             u0.p3[0] = gw as f32;
             u0.p3[1] = gh as f32;
             u0.p3[2] = mv_bs;
@@ -204,8 +337,10 @@ impl EffectRegistry {
 
         let hdr_fmt = wgpu::TextureFormat::Rgba16Float;
         let _ = self.ensure_pipeline_for_format(device, "smartmotionblur", false, hdr_fmt)?;
+        let (flow_w, flow_h) =
+            smart_motion_blur_analysis_size(width, height, base_u.p1[2].round().max(0.0) as u32);
         let flow_tex =
-            self.create_temp_target_with_format(device, width, height, hdr_fmt, "zc-smb-flow");
+            self.create_temp_target_with_format(device, flow_w, flow_h, hdr_fmt, "zc-smb-flow");
 
         // Pass 0: Dynamic multi-scale optical flow estimation -> Rgba16Float (vel_x, vel_y, conf, 1)
         let mut u0 = base_u;
@@ -240,67 +375,206 @@ impl EffectRegistry {
         Ok(())
     }
 
-    /// Key-mask extraction (+ optional separable Gaussian pre-detection blur) + feature overlay
-    /// pipeline for `tracery`.
+    /// Quality-sized Zoidium key-match detection plus feature-overlay pipeline for
+    /// `tracery`. Native builds synchronously flush the frame batch after the tiny
+    /// detection copy and wait for exactly that submission before labelling regions, so
+    /// one project at one frame always produces identical pixels. Browser WebGPU cannot
+    /// block; there alone the per-instance asynchronous path remains a documented
+    /// best-effort preview fallback.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_tracery(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         params: &EffectParams,
         targets: &EffectTargets<'_>,
         width: u32,
         height: u32,
+        instance_key: u128,
     ) -> Result<(), EffectError> {
         let canonical = self.ensure_pipeline(device, "tracery", false)?;
-        let mask_tex = self.create_temp_target(device, width, height, "zc-tracery-mask");
+        let detect_format = wgpu::TextureFormat::Rgba8Unorm;
+        let quality = tracery_option(params, "detectionQuality", 2).clamp(0, 3);
+        let (detect_w, detect_h) = tracery_detection_size(quality);
+        let detect_enabled = params.bool_or("detectEnable", true);
 
-        let mut u0 = pack_effect_uniforms("tracery", params, false, false);
-        u0.pass = 0;
-        self.encode_pass(
-            device,
-            encoder,
-            (canonical, false, self.format),
-            &u0,
-            targets.input,
-            &mask_tex.view,
-            None,
-            None,
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-        );
+        let u0 = pack_effect_uniforms("tracery", params, false, false);
+        let mut ud = u0;
+        ud.pass = 0;
+        ud.p6[2] = params.float_or("blurStrength", 5.0).clamp(0.0, 6.0);
+        ud.p7 = [detect_w as f32, detect_h as f32, 1.0, 0.0];
 
-        // Real pre-detection separable Gaussian blur when blurStrength > 0
-        let blur_px = (u0.extra >> 24) & 0xFF;
-        if blur_px > 0 {
-            let blur_tmp = self.create_temp_target(device, width, height, "zc-tracery-blur");
-            let mut u_bh = u0;
-            u_bh.pass = 2;
+        let mut detection_rgba: Option<Vec<u8>> = None;
+        let mut detection_view: Option<wgpu::TextureView> = None;
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if detect_enabled {
+            let _ = self.ensure_pipeline_for_format(device, "tracery", false, detect_format)?;
+            let (view, texture, buffer) = {
+                let state = self.tracery_detection.entry(instance_key).or_default();
+                state.ensure(device, detect_w, detect_h);
+                let view = state.view.clone().expect("tracery detection view");
+                let (texture, buffer) = state.copy_parts().expect("tracery detection copy");
+                (view, texture, buffer)
+            };
+
             self.encode_pass(
                 device,
                 encoder,
-                (canonical, false, self.format),
-                &u_bh,
-                &mask_tex.view,
-                &blur_tmp.view,
+                (canonical, false, detect_format),
+                &ud,
+                targets.input,
+                &view,
                 None,
                 None,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             );
-            let mut u_bv = u0;
-            u_bv.pass = 3;
-            self.encode_pass(
-                device,
-                encoder,
-                (canonical, false, self.format),
-                &u_bv,
-                &blur_tmp.view,
-                &mask_tex.view,
-                None,
-                None,
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(detect_w * 4),
+                        rows_per_image: Some(detect_h),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: detect_w,
+                    height: detect_h,
+                    depth_or_array_layers: 1,
+                },
             );
-            self.release_temp_target(blur_tmp);
+
+            // Finish everything recorded so far, including this detection pass and copy,
+            // while leaving a fresh encoder in place for the overlay and following effects.
+            // When frame batching is active this goes through the batch so deferred uniform
+            // writes are flushed in the same queue submission.
+            let submission = if let Some(ctx) = self.batch_ctx.clone() {
+                ctx.submit_checked_out_encoder(encoder)
+            } else {
+                let fresh = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("zc-tracery post-detection encoder"),
+                });
+                let finished = std::mem::replace(encoder, fresh);
+                queue.submit([finished.finish()])
+            };
+            let data = {
+                let state = self
+                    .tracery_detection
+                    .get_mut(&instance_key)
+                    .expect("tracery detection state");
+                state.read_blocking(device, submission)?.to_vec()
+            };
+            detection_rgba = Some(data);
+            detection_view = Some(view);
         }
+
+        #[cfg(target_arch = "wasm32")]
+        if detect_enabled {
+            let _ = self.ensure_pipeline_for_format(device, "tracery", false, detect_format)?;
+            let mut copy_parts = None;
+            let mut post_map = None;
+            {
+                let state = self.tracery_detection.entry(instance_key).or_default();
+                state.ensure(device, detect_w, detect_h);
+                detection_view = state.view.clone();
+                detection_rgba = state.poll_latest(device).map(<[u8]>::to_vec);
+                if !state.busy()
+                    && let Some(ctx) = self.batch_ctx.clone()
+                    && let Some(arm) = state.prepare_map_after_submit()
+                {
+                    copy_parts = state.copy_parts();
+                    post_map = Some((ctx, arm));
+                }
+            }
+            if let Some(view) = detection_view.as_ref() {
+                self.encode_pass(
+                    device,
+                    encoder,
+                    (canonical, false, detect_format),
+                    &ud,
+                    targets.input,
+                    view,
+                    None,
+                    None,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                );
+                if let (Some((texture, buffer)), Some((ctx, arm_map))) =
+                    (copy_parts.as_ref(), post_map)
+                {
+                    encoder.copy_texture_to_buffer(
+                        wgpu::TexelCopyTextureInfo {
+                            texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyBufferInfo {
+                            buffer,
+                            layout: wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(detect_w * 4),
+                                rows_per_image: Some(detect_h),
+                            },
+                        },
+                        wgpu::Extent3d {
+                            width: detect_w,
+                            height: detect_h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    // WebGPU rejects a submission using a buffer whose map is already
+                    // pending, so the request is armed only after the copy submission.
+                    ctx.after_next_submit(arm_map);
+                }
+            }
+        }
+
+        let mut overlay_points = collect_manual_tracery_points(params, width, height);
+        if detect_enabled && let Some(data) = detection_rgba.as_deref() {
+            let threshold_raw = params.float_or("threshold", 50.0);
+            let threshold01 = if threshold_raw > 1.0 {
+                threshold_raw / 100.0
+            } else {
+                threshold_raw
+            }
+            .clamp(0.0, 1.0);
+            let strength: Vec<u8> = data.as_chunks::<4>().0.iter().map(|px| px[0]).collect();
+            let regions = tracery_detect_regions(
+                &strength,
+                detect_w as usize,
+                detect_h as usize,
+                threshold01,
+                tracery_min_area(detect_w, detect_h),
+                24,
+            );
+            let label_mode = tracery_option(params, "labelMode", 0);
+            let first_index = overlay_points.len();
+            overlay_points.extend(tracery_points_from_regions(
+                &regions,
+                detect_w,
+                detect_h,
+                width,
+                height,
+                label_mode,
+                first_index,
+            ));
+        }
+        overlay_points.truncate(TRACERY_MAX_POINTS);
+
+        // Point and label data are queue-written before the batched submit. A shared
+        // texture would therefore let a later Tracery run overwrite an earlier overlay in
+        // the same frame, so every run owns its data texture until its pass is encoded.
+        let mut data_texture = TraceryDataTexture::new(device);
+        data_texture.write(queue, params, &overlay_points);
+        let data_view = data_texture.view.clone();
 
         let mut u1 = u0;
         u1.pass = 1;
@@ -311,11 +585,10 @@ impl EffectRegistry {
             &u1,
             targets.input,
             targets.output,
-            Some(&mask_tex.view),
-            None,
+            detection_view.as_ref(),
+            Some(&data_view),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
-        self.release_temp_target(mask_tex);
         Ok(())
     }
 

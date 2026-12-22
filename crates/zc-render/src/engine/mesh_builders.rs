@@ -350,14 +350,19 @@ fn lookup_nested_json<'a>(obj: &'a Object3D, path: &[&str]) -> Option<&'a serde_
             return Some(v);
         }
     }
-    if let Some((&first, rest)) = path.split_first()
-        && let Some(root) = obj.preserved.get(first)
-    {
-        if rest.is_empty() {
-            return Some(root);
-        }
-        if let Some(v) = walk(root, rest) {
-            return Some(v);
+    if let Some((&first, rest)) = path.split_first() {
+        let property_key = format!("property.{first}");
+        let root = obj
+            .preserved
+            .get(first)
+            .or_else(|| obj.preserved.get(&property_key));
+        if let Some(root) = root {
+            if rest.is_empty() {
+                return Some(root);
+            }
+            if let Some(v) = walk(root, rest) {
+                return Some(v);
+            }
         }
     }
     None
@@ -589,6 +594,209 @@ fn summarize_optical_flare_stack(
     }
 }
 
+fn eval_optical_element_color(
+    el: &serde_json::Value,
+    group: &str,
+    key: &str,
+    default: [f32; 3],
+    env: &EvalEnv<'_>,
+) -> [f32; 3] {
+    let Some(val) = el
+        .get("properties")
+        .and_then(|p| p.get(group))
+        .and_then(|g| g.get(key))
+    else {
+        return default;
+    };
+    if let Some(rgba) = parse_json_rgba(val) {
+        return [rgba[0], rgba[1], rgba[2]];
+    }
+    let track = json_to_property_track(
+        val,
+        PropertyValue::Color([
+            f64::from(default[0]),
+            f64::from(default[1]),
+            f64::from(default[2]),
+        ]),
+    );
+    eval_color_rgb(&track, env, default)
+}
+
+fn eval_optical_element_vec2(
+    obj: &Object3D,
+    path: &[&str],
+    default: [f32; 2],
+    env: &EvalEnv<'_>,
+) -> Option<[f32; 2]> {
+    let val = lookup_nested_json(obj, path)?;
+    let track = json_to_property_track(
+        val,
+        PropertyValue::Vec2([f64::from(default[0]), f64::from(default[1])]),
+    );
+    Some(eval_vec2(&track, env))
+}
+
+/// Evaluates the serialized Optical Flares element stack as independent shader elements.
+///
+/// This is the CPU counterpart of Zoidium `plugins/optical-flares/optflares.js:update()`:
+/// it preserves stack order, per-element distance, rotation, aspect ratio, color, opacity,
+/// blend mode, matte, procedural lens texture and solo/enabled visibility instead of folding
+/// the stack into aggregate streak/ring/ghost scalars. ZoidCraft's simplified stack editor
+/// stores normalized `globalParams.distance`/`position`; native Zoidium projects store
+/// percentage distances in `element.distance`.
+pub(super) fn evaluate_optical_flare_elements(
+    obj: &Object3D,
+    env: &EvalEnv<'_>,
+) -> ([OpticalFlareElement; MAX_OPTICAL_FLARE_ELEMENTS], u32) {
+    let mut out = [OpticalFlareElement::default(); MAX_OPTICAL_FLARE_ELEMENTS];
+    let Some(stack) = lookup_nested_json(obj, &["flareSetup", "stack"])
+        .or_else(|| lookup_nested_json(obj, &["stack"]))
+        .and_then(serde_json::Value::as_array)
+    else {
+        return (out, 0);
+    };
+    if stack.is_empty() {
+        return (out, 0);
+    }
+
+    let read_el_num = |el: &serde_json::Value, group: &str, key: &str, default: f32| -> f32 {
+        el.get("properties")
+            .and_then(|p| p.get(group))
+            .and_then(|g| g.get(key))
+            .map_or(default, |v| {
+                let tr = json_to_property_track(v, PropertyValue::Number(f64::from(default)));
+                eval_property_track(&tr, env)
+                    .as_f64()
+                    .map_or(default, |n| n as f32)
+            })
+    };
+
+    let any_solo = stack
+        .iter()
+        .any(|el| read_el_num(el, "element", "solo", 0.0) >= 0.5);
+    let root_offset = eval_nested_f32(obj, &["global", "scaleOffset"], env).unwrap_or(0.0) >= 0.5
+        || eval_nested_f32(obj, &["flareSetup", "scaleOffset"], env).unwrap_or(0.0) >= 0.5;
+    let seed_base = eval_nested_f32(obj, &["global", "globalSeed"], env).unwrap_or(5000.0) * 0.001;
+    let global_color = eval_nested_color_rgb(obj, &["global", "color"], env).unwrap_or([1.0; 3]);
+
+    let count = stack.len().min(MAX_OPTICAL_FLARE_ELEMENTS);
+    let mut last_visible = None::<usize>;
+    for (i, el) in stack.iter().take(count).enumerate() {
+        let element_distance_raw = el
+            .get("properties")
+            .and_then(|p| p.get("element"))
+            .and_then(|g| g.get("distance"))
+            .map(|v| {
+                let tr = json_to_property_track(v, PropertyValue::Number(0.0));
+                eval_property_track(&tr, env)
+                    .as_f64()
+                    .map_or(0.0, |n| n as f32)
+            });
+        let (distance_percent, distance_axis) = if let Some(raw) = element_distance_raw {
+            (raw, raw / 100.0)
+        } else {
+            // ZoidCraft's simplified editor stores axis-normalized positions directly.
+            let axis = read_el_num(el, "globalParams", "position", f32::NAN);
+            let axis = if axis.is_finite() {
+                axis
+            } else {
+                read_el_num(el, "globalParams", "distance", 0.0)
+            };
+            (axis * 100.0, axis)
+        };
+
+        let element_scale_offset = read_el_num(el, "globalParams", "scaleOffset", 0.0) >= 0.5;
+        let element_scale = if element_scale_offset {
+            1.0 / (1.0 + distance_percent.max(0.0) / 100.0)
+        } else {
+            1.0
+        };
+        let offset_factor = if root_offset {
+            1.0 / (1.0 + distance_percent.max(0.0) / 100.0)
+        } else {
+            1.0
+        };
+        let opacity = read_el_num(el, "element", "opacity", 100.0) / 100.0;
+        let size_factor = (read_el_num(el, "globalParams", "scale", 100.0) / 100.0)
+            * element_scale
+            * offset_factor;
+        let etype = el
+            .get("type")
+            .and_then(serde_json::Value::as_u64)
+            .map_or_else(
+                || {
+                    read_el_num(el, "element", "elementType", 0.0)
+                        .round()
+                        .max(0.0) as u32
+                },
+                |v| v as u32,
+            )
+            .min(11);
+        let enabled = read_el_num(el, "element", "enabled", 1.0) >= 0.5;
+        let solod = read_el_num(el, "element", "solo", 0.0) >= 0.5;
+        let zero_contribution = opacity == 0.0 || size_factor == 0.0;
+        let visible = enabled && (!any_solo || solod) && !zero_contribution;
+        if visible {
+            last_visible = Some(i);
+        }
+        let element_color = eval_optical_element_color(el, "globalParams", "color", [1.0; 3], env);
+        out[i] = OpticalFlareElement {
+            element_type: etype,
+            visible,
+            distance: distance_axis,
+            rotation_rad: read_el_num(el, "element", "rotation", 0.0).to_radians(),
+            opacity,
+            scale: size_factor,
+            aspect_ratio: read_el_num(el, "globalParams", "aspectRatio", 1.0).max(0.01),
+            animate: if read_el_num(el, "element", "animate", 1.0) >= 0.5 {
+                1.0
+            } else {
+                0.0
+            },
+            texture_mode: read_el_num(el, "lensTexture", "textureImage", 0.0)
+                .round()
+                .clamp(0.0, 9.0) as u32,
+            illumination_radius: read_el_num(el, "lensTexture", "illuminationRadius", 100.0),
+            falloff: read_el_num(el, "lensTexture", "falloff", 0.5),
+            matte_shape: read_el_num(el, "matteBox", "shape", 0.0)
+                .round()
+                .clamp(0.0, 5.0) as u32,
+            matte_start: read_el_num(el, "matteBox", "startRange", 25.0),
+            matte_fade: read_el_num(el, "matteBox", "fadeAmount", 25.0),
+            blend_mode: read_el_num(el, "globalParams", "blendMode", 0.0)
+                .round()
+                .clamp(0.0, 2.0) as u32,
+            seed: (read_el_num(
+                el,
+                "globalParams",
+                "globalSeed",
+                5000.0 + etype as f32 * 100.0,
+            ) + seed_base)
+                * 0.001,
+            color: [
+                element_color[0] * global_color[0],
+                element_color[1] * global_color[1],
+                element_color[2] * global_color[2],
+            ],
+        };
+    }
+
+    // Match Zoidium's trimmed loop bound: trailing invisible elements cannot contribute,
+    // while order and values of all visible/invisible elements before the last visible one
+    // remain unchanged for blend-mode composition.
+    let shader_count = last_visible.map_or(0, |idx| idx + 1) as u32;
+    (out, shader_count)
+}
+
+pub(super) fn evaluate_optical_flare_center_layout(obj: &Object3D, env: &EvalEnv<'_>) -> [f32; 2] {
+    let resolution_y = env.sequence_resolution[1].max(1) as f32;
+    let offset = eval_optical_element_vec2(obj, &["flareSetup", "centerPosition"], [0.0, 0.0], env)
+        .or_else(|| eval_optical_element_vec2(obj, &["centerPosition"], [0.0, 0.0], env))
+        .unwrap_or([0.0, 0.0]);
+    let scale = 2.0 / resolution_y;
+    [offset[0] * scale, -offset[1] * scale]
+}
+
 pub(super) fn collect_optical_flare(
     obj: &Object3D,
     world: Mat4,
@@ -599,7 +807,6 @@ pub(super) fn collect_optical_flare(
 
     // Resolve color: flat `color`/`flareColor`/`tint` overrides nested Zoidium `flareSetup.color * global.color` & preset.
     let nested_setup_color = eval_nested_color_rgb(obj, &["flareSetup", "color"], env);
-    let nested_global_color = eval_nested_color_rgb(obj, &["global", "color"], env);
     let base_color = if lookup_obj_prop_value(obj, &["color", "flareColor", "tint"]).is_some()
         || obj.preserved.contains_key("color")
         || obj.preserved.contains_key("flareColor")
@@ -607,12 +814,9 @@ pub(super) fn collect_optical_flare(
     {
         eval_obj_color_rgb(obj, &["color", "flareColor", "tint"], preset.color, env)
     } else if let Some(sc) = nested_setup_color {
-        let gc = nested_global_color.unwrap_or([1.0, 1.0, 1.0]);
-        [
-            (sc[0] * gc[0] * preset.color[0].max(0.25)).clamp(0.0, 1.0),
-            (sc[1] * gc[1] * preset.color[1].max(0.25)).clamp(0.0, 1.0),
-            (sc[2] * gc[2] * preset.color[2].max(0.25)).clamp(0.0, 1.0),
-        ]
+        // `flareSetup.color` is the shader tint exactly. Element colors already include
+        // `global.color` during stack evaluation; the preset profile is only a legacy fallback.
+        sc
     } else {
         preset.color
     };
@@ -620,7 +824,7 @@ pub(super) fn collect_optical_flare(
     let brightness = if lookup_obj_prop_value(obj, &["brightness", "intensity"]).is_some() {
         eval_obj_f32(obj, &["brightness", "intensity"], preset.brightness, env)
     } else if let Some(pct) = eval_nested_f32(obj, &["flareSetup", "brightness"], env) {
-        (pct / 100.0) * preset.brightness
+        pct / 100.0
     } else {
         preset.brightness
     }
@@ -630,7 +834,7 @@ pub(super) fn collect_optical_flare(
         eval_obj_f32(obj, &["scale", "size"], preset.scale, env)
     } else if let Some(setup_pct) = eval_nested_f32(obj, &["flareSetup", "scale"], env) {
         let global_pct = eval_nested_f32(obj, &["global", "scale"], env).unwrap_or(100.0);
-        (setup_pct / 100.0) * (global_pct / 100.0) * preset.scale
+        (setup_pct / 100.0) * (global_pct / 100.0)
     } else {
         preset.scale
     }
@@ -712,14 +916,7 @@ pub(super) fn collect_optical_flare(
             .to_radians()
     };
 
-    let flicker_mul = if flicker_amount > 1e-4 {
-        let phase = env.clock_time() as f32 * flicker_speed * TAU + evolution;
-        let wave = 0.5 + 0.5 * (phase.sin() * 0.65 + (phase * 2.31 + 1.1).sin() * 0.35);
-        (1.0 - flicker_amount) + flicker_amount * wave
-    } else {
-        1.0
-    };
-    let brightness = (brightness * flicker_mul).clamp(0.0, 10.0);
+    let brightness = brightness.clamp(0.0, 10.0);
 
     let rotation_rad = if obj.preserved.contains_key("property.rotation")
         || obj.preserved.contains_key("rotation")
@@ -731,7 +928,19 @@ pub(super) fn collect_optical_flare(
         eval_nested_f32(obj, &["flareSetup", "rotationOffset"], env)
             .unwrap_or(0.0)
             .to_radians()
-    } + evolution * 0.1;
+    };
+
+    let (elements, element_count) = evaluate_optical_flare_elements(obj, env);
+    let global_aspect_ratio = aspect_ratio;
+    let color_mode = eval_nested_f32(obj, &["flareSetup", "colorMode"], env)
+        .unwrap_or(0.0)
+        .round()
+        .clamp(0.0, 2.0) as u32;
+    let gpu_quality = if eval_nested_f32(obj, &["flareSetup", "gpu"], env).unwrap_or(1.0) >= 0.5 {
+        1.0
+    } else {
+        0.0
+    };
 
     CollectedOpticalFlare {
         world_pos,
@@ -744,6 +953,16 @@ pub(super) fn collect_optical_flare(
         ring_intensity,
         occlusion_enabled,
         rotation_rad,
+        center_layout: evaluate_optical_flare_center_layout(obj, env),
+        global_aspect_ratio,
+        evolution_rad: evolution,
+        time_seconds: env.clock_time() as f32,
+        flicker_amount,
+        flicker_speed,
+        gpu_quality,
+        color_mode,
+        element_count,
+        elements,
     }
 }
 
@@ -841,7 +1060,7 @@ pub(super) fn detect_trapcode_kind(obj: &Object3D) -> Option<TrapcodeKind> {
 }
 
 /// Deterministic 3D lattice hash matching Zoidium `form-grid.js` (`formHash3`).
-fn form_hash3(ix: i32, iy: i32, iz: i32, seed: f32) -> f32 {
+pub(super) fn form_hash3(ix: i32, iy: i32, iz: i32, seed: f32) -> f32 {
     let n = ix as f32 * 127.1 + iy as f32 * 311.7 + iz as f32 * 74.7 + seed * 19.19;
     (n.sin() * 43_758.547).fract().abs()
 }
@@ -876,7 +1095,7 @@ fn form_smooth_noise(x: f32, y: f32, z: f32, seed: f32) -> f32 {
 }
 
 /// Multi-octave 3D fBm matching Zoidium `form-grid.js:74-108`.
-fn form_fbm(x: f32, y: f32, z: f32, octaves: u32, evolution: f32, seed: f32) -> f32 {
+pub(super) fn form_fbm(x: f32, y: f32, z: f32, octaves: u32, evolution: f32, seed: f32) -> f32 {
     let mut amp = 1.0_f32;
     let mut freq = 1.0_f32;
     let mut sum = 0.0_f32;
@@ -897,32 +1116,8 @@ fn form_fbm(x: f32, y: f32, z: f32, octaves: u32, evolution: f32, seed: f32) -> 
     if norm > 1e-6 { sum / norm } else { 0.0 }
 }
 
-/// Extended Trapcode Form configuration matching Zoidium `form-defs.js` / `form-fields.js`.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
-pub(super) struct TrapcodeFormConfig {
-    pub nx: u32,
-    pub ny: u32,
-    pub nz: u32,
-    pub size: [f32; 3],
-    /// `0 = box-grid`, `1 = sphere`, `2 = sphere-grid`, `3 = cylinder`, `4 = circle`, `5 = plane`.
-    pub base_shape: u32,
-    pub displace: f32,
-    pub disperse: f32,
-    /// Twist angle in degrees along Y (`form-fields.js:459`).
-    pub twist_deg: f32,
-    pub fractal_scale: f32,
-    pub fractal_octaves: u32,
-    pub sphere_strength: f32,
-    pub sphere_radius: f32,
-    pub strings_enabled: bool,
-    pub node_size: f32,
-    pub time: f32,
-    pub seed: i32,
-}
-
 #[allow(clippy::too_many_arguments)]
-fn push_crossed_beam(
+pub(super) fn push_crossed_beam(
     vertices: &mut Vec<Vertex3D>,
     colors: &mut Vec<[f32; 4]>,
     indices: &mut Vec<u32>,
@@ -960,506 +1155,6 @@ fn push_crossed_beam(
             base_v + 3,
         ]);
     }
-}
-
-/// Builds a Trapcode Form 3D particle lattice with multi-octave fBm fractal field,
-/// dispersion, Y-axis twist, optional spherical field, optional lattice strings, and
-/// smooth octahedral particle nodes with per-vertex shading colors.
-pub(super) fn build_trapcode_form_mesh_ex(cfg: &TrapcodeFormConfig) -> MeshData {
-    let nx = cfg.nx.clamp(1, 24);
-    let ny = cfg.ny.clamp(1, 24);
-    let nz = cfg.nz.clamp(1, 16);
-    let total_nodes = (nx as usize) * (ny as usize) * (nz as usize);
-    if total_nodes == 0 {
-        return MeshData::empty();
-    }
-
-    let node_r = (cfg.node_size * 0.55).clamp(0.05, 6.0);
-    let unit_node = build_octahedron(node_r, 0);
-    let seed_f = cfg.seed as f32 * 0.713;
-    let f_scale = (cfg.fractal_scale * 0.055).max(0.002);
-    let evol = cfg.time * 0.85;
-    let twist_rad = cfg.twist_deg.to_radians();
-    let max_span = cfg.size[0].max(cfg.size[1]).max(cfg.size[2]).max(1.0);
-    let golden_angle = PI * (1.0 + 5.0_f32.sqrt());
-
-    let mut positions = Vec::with_capacity(total_nodes);
-    let mut node_colors = Vec::with_capacity(total_nodes);
-
-    for iz in 0..nz {
-        let fz = if nz <= 1 {
-            0.0
-        } else {
-            (iz as f32 / (nz - 1) as f32) - 0.5
-        };
-        for iy in 0..ny {
-            let fy = if ny <= 1 {
-                0.0
-            } else {
-                (iy as f32 / (ny - 1) as f32) - 0.5
-            };
-            for ix in 0..nx {
-                let fx = if nx <= 1 {
-                    0.0
-                } else {
-                    (ix as f32 / (nx - 1) as f32) - 0.5
-                };
-                let idx = (iz * nx * ny + iy * nx + ix) as usize;
-                let mut p = match cfg.base_shape {
-                    // 1 = Fibonacci sphere shell (`form-grid.js:143-155`)
-                    1 => {
-                        let phi = (1.0 - (2.0 * (idx as f32 + 0.5)) / (total_nodes as f32))
-                            .clamp(-1.0, 1.0)
-                            .acos();
-                        let theta = golden_angle * (idx as f32);
-                        Vec3::new(
-                            phi.sin() * theta.cos() * cfg.size[0] * 0.5,
-                            phi.cos() * cfg.size[1] * 0.5,
-                            phi.sin() * theta.sin() * cfg.size[2] * 0.5,
-                        )
-                    }
-                    // 2 = Sphere grid (`form-grid.js:157-169`)
-                    2 => {
-                        let u = if nx > 1 {
-                            ix as f32 / (nx - 1) as f32
-                        } else {
-                            0.5
-                        };
-                        let v = if ny > 1 {
-                            iy as f32 / (ny - 1) as f32
-                        } else {
-                            0.5
-                        };
-                        let w = if nz > 1 {
-                            iz as f32 / (nz - 1) as f32
-                        } else {
-                            0.5
-                        };
-                        let phi = v * PI;
-                        let theta = u * TAU;
-                        let shell = 0.6 + 0.4 * w;
-                        Vec3::new(
-                            phi.sin() * theta.cos() * cfg.size[0] * 0.5 * shell,
-                            phi.cos() * cfg.size[1] * 0.5 * shell,
-                            phi.sin() * theta.sin() * cfg.size[2] * 0.5 * shell,
-                        )
-                    }
-                    // 3 = Cylinder (`form-grid.js:171-178`)
-                    3 => {
-                        let ang = (ix as f32 / nx.max(1) as f32) * TAU;
-                        Vec3::new(
-                            ang.cos() * cfg.size[0] * 0.5,
-                            fy * cfg.size[1],
-                            ang.sin() * cfg.size[2] * 0.5,
-                        )
-                    }
-                    // 4 = Circle rings (`form-grid.js:180-188`)
-                    4 => {
-                        let ang = (iy as f32 / ny.max(1) as f32) * TAU;
-                        let ring = if nx > 1 {
-                            ix as f32 / (nx - 1) as f32
-                        } else {
-                            1.0
-                        };
-                        Vec3::new(
-                            ang.cos() * cfg.size[0] * 0.5 * ring,
-                            ang.sin() * cfg.size[1] * 0.5 * ring,
-                            fz * cfg.size[2],
-                        )
-                    }
-                    // 5 = Plane (`form-grid.js:190-193`)
-                    5 => Vec3::new(fx * cfg.size[0], fy * cfg.size[1], 0.0),
-                    // 0 = Box grid (`form-grid.js:132-141`)
-                    _ => Vec3::new(fx * cfg.size[0], fy * cfg.size[1], fz * cfg.size[2]),
-                };
-
-                // Seeded per-particle disperse jitter (`form-fields.js:334-338`).
-                if cfg.disperse.abs() > 1e-5 {
-                    let r1 = form_hash3(idx as i32, 0, cfg.seed, seed_f) - 0.5;
-                    let r2 = form_hash3(idx as i32, 1, cfg.seed, seed_f) - 0.5;
-                    let r3 = form_hash3(idx as i32, 2, cfg.seed, seed_f) - 0.5;
-                    p += Vec3::new(r1, r2, r3) * cfg.disperse;
-                }
-
-                // Multi-octave 3D fBm fractal displacement (`form-fields.js:340-391`).
-                let mut disp_mag = 0.0_f32;
-                if cfg.displace.abs() > 1e-5 {
-                    let nx0 = p.x * f_scale;
-                    let ny0 = p.y * f_scale;
-                    let nz0 = p.z * f_scale;
-                    let dx = form_fbm(nx0, ny0, nz0, cfg.fractal_octaves, evol, seed_f);
-                    let dy = form_fbm(
-                        nx0 + 31.7,
-                        ny0 + 17.3,
-                        nz0 + 11.1,
-                        cfg.fractal_octaves,
-                        evol,
-                        seed_f + 3.1,
-                    );
-                    let dz = form_fbm(
-                        nx0 + 57.3,
-                        ny0 + 43.7,
-                        nz0 + 23.9,
-                        cfg.fractal_octaves,
-                        evol,
-                        seed_f + 6.7,
-                    );
-                    let delta = Vec3::new(dx, dy, dz) * cfg.displace;
-                    disp_mag = (dx.abs() + dy.abs() + dz.abs()) / 3.0;
-                    p += delta;
-                }
-
-                // Twist around Y axis (`form-fields.js:454-466`).
-                if twist_rad.abs() > 1e-5 {
-                    let ang = (p.y / max_span) * twist_rad;
-                    let (sa, ca) = ang.sin_cos();
-                    let tx = p.x * ca - p.z * sa;
-                    let tz = p.x * sa + p.z * ca;
-                    p.x = tx;
-                    p.z = tz;
-                }
-
-                // Spherical field radial push (`form-fields.js:261-306`).
-                if cfg.sphere_strength.abs() > 1e-5 && cfg.sphere_radius > 1e-4 {
-                    let dist = p.length();
-                    let sr = cfg.sphere_radius;
-                    let influence = if dist <= sr {
-                        1.0
-                    } else {
-                        (1.0 - (dist - sr) / (sr * 0.5).max(1e-4)).clamp(0.0, 1.0)
-                    };
-                    if influence > 0.0 {
-                        let dir = if dist > 1e-4 { p / dist } else { Vec3::Y };
-                        p += dir * (cfg.sphere_strength * influence * sr);
-                    }
-                }
-
-                // Subtle luminance & depth gradient so nodes read with rich 3D depth.
-                let depth_shade = (0.72 + 0.28 * (fz + 0.5)).clamp(0.65, 1.0);
-                let crest = (0.85 + 0.25 * disp_mag).clamp(0.75, 1.0);
-                let lum = (depth_shade * crest).clamp(0.65, 1.0);
-                positions.push(p);
-                node_colors.push([lum, lum, (lum * 1.04).min(1.0), 1.0]);
-            }
-        }
-    }
-
-    let mut vertices = Vec::with_capacity(total_nodes * unit_node.vertices.len());
-    let mut colors = Vec::with_capacity(total_nodes * unit_node.vertices.len());
-    let mut indices = Vec::with_capacity(total_nodes * unit_node.indices.len());
-
-    for (pos, col) in positions.iter().zip(node_colors.iter()) {
-        let base_v = vertices.len() as u32;
-        for v in &unit_node.vertices {
-            let mut nv = *v;
-            nv.position[0] += pos.x;
-            nv.position[1] += pos.y;
-            nv.position[2] += pos.z;
-            vertices.push(nv);
-            colors.push(*col);
-        }
-        for &idx in &unit_node.indices {
-            indices.push(base_v + idx);
-        }
-    }
-
-    // Optional Form lattice strings connecting neighboring particles (`form-fields.js:58-121`).
-    if cfg.strings_enabled && total_nodes > 1 {
-        let string_w = (node_r * 0.22).clamp(0.03, 0.4);
-        let id = |x: u32, y: u32, z: u32| -> usize { (z * nx * ny + y * nx + x) as usize };
-        for iz in 0..nz {
-            for iy in 0..ny {
-                for ix in 0..nx {
-                    let a_idx = id(ix, iy, iz);
-                    let pa = positions[a_idx];
-                    let ca = [
-                        node_colors[a_idx][0] * 0.85,
-                        node_colors[a_idx][1] * 0.85,
-                        node_colors[a_idx][2] * 0.9,
-                        0.85,
-                    ];
-                    if ix + 1 < nx {
-                        let b_idx = id(ix + 1, iy, iz);
-                        push_crossed_beam(
-                            &mut vertices,
-                            &mut colors,
-                            &mut indices,
-                            pa,
-                            positions[b_idx],
-                            string_w,
-                            ca,
-                            node_colors[b_idx],
-                        );
-                    }
-                    if iy + 1 < ny {
-                        let b_idx = id(ix, iy + 1, iz);
-                        push_crossed_beam(
-                            &mut vertices,
-                            &mut colors,
-                            &mut indices,
-                            pa,
-                            positions[b_idx],
-                            string_w,
-                            ca,
-                            node_colors[b_idx],
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    MeshData::with_colors(vertices, indices, colors)
-}
-
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code)]
-pub(super) fn build_trapcode_form_mesh(
-    nx: u32,
-    ny: u32,
-    nz: u32,
-    size: [f32; 3],
-    displace: f32,
-    node_size: f32,
-    time: f32,
-    seed: i32,
-) -> MeshData {
-    build_trapcode_form_mesh_ex(&TrapcodeFormConfig {
-        nx,
-        ny,
-        nz,
-        size,
-        base_shape: 0,
-        displace,
-        disperse: displace.abs() * 0.12,
-        twist_deg: (time * 12.0).sin() * displace.abs().min(8.0) * 3.5,
-        fractal_scale: 1.8,
-        fractal_octaves: 3,
-        sphere_strength: 0.0,
-        sphere_radius: 0.0,
-        strings_enabled: false,
-        node_size,
-        time,
-        seed,
-    })
-}
-
-/// Extended Trapcode Plexus configuration matching Zoidium `plexus-object.js` / `plexus-config.js`.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
-pub(super) struct TrapcodePlexusConfig {
-    pub count: u32,
-    pub radius: f32,
-    /// `0 = sphere-shell`, `1 = box`, `2 = cylinder`, `3 = plane`, `4 = ring`.
-    pub primitive_shape: u32,
-    pub max_distance: f32,
-    pub max_connections: u32,
-    pub noise_amplitude: f32,
-    pub noise_frequency: f32,
-    pub point_size: f32,
-    pub line_width: f32,
-    pub time: f32,
-    pub seed: i32,
-}
-
-/// Builds a Trapcode Plexus 3D proximity network with animated fBm noise, vertex point nodes,
-/// nearest-neighbor connection capping (`max_connections`), and distance-attenuated 3D beams.
-pub(super) fn build_trapcode_plexus_mesh_ex(cfg: &TrapcodePlexusConfig) -> MeshData {
-    let n = cfg.count.clamp(1, 160) as usize;
-    let radius = cfg.radius.max(0.5);
-    let max_dist = cfg.max_distance.max(0.01);
-    let max_conns = cfg.max_connections.clamp(1, 12) as usize;
-    let beam_r = cfg.line_width.clamp(0.04, 4.0);
-    let node_r = cfg.point_size.clamp(0.08, 6.0);
-    let seed_f = cfg.seed as f32 * 0.917;
-    let golden_angle = PI * (1.0 + 5.0_f32.sqrt());
-    let noise_freq = cfg.noise_frequency.max(0.005);
-    let evol = cfg.time * 0.7;
-
-    let mut pts = Vec::with_capacity(n);
-    for i in 0..n {
-        let s = f64::from(cfg.seed) + 1.0;
-        let rx = text_seeded_random(s, i as i32, 0) as f32 * 2.0 - 1.0;
-        let ry = text_seeded_random(s, i as i32, 1) as f32 * 2.0 - 1.0;
-        let rz = text_seeded_random(s, i as i32, 2) as f32 * 2.0 - 1.0;
-        let base_p = match cfg.primitive_shape {
-            1 => Vec3::new(rx * radius, ry * radius, rz * radius),
-            2 => {
-                let rings = ((n as f32 / 3.0).sqrt().round() as usize).max(1);
-                let per_ring = n.div_ceil(rings).max(1);
-                let ring = i / per_ring;
-                let seg = i % per_ring;
-                let ang = (seg as f32 / per_ring as f32) * TAU;
-                let y = if rings > 1 {
-                    (ring as f32 / (rings - 1) as f32 - 0.5) * radius * 2.0
-                } else {
-                    0.0
-                };
-                Vec3::new(ang.cos() * radius, y, ang.sin() * radius)
-            }
-            3 => {
-                let cols = (n as f32).sqrt().round().max(1.0) as usize;
-                let rows = n.div_ceil(cols).max(1);
-                let cx = i % cols;
-                let cy = i / cols;
-                Vec3::new(
-                    if cols > 1 {
-                        (cx as f32 / (cols - 1) as f32 - 0.5) * radius * 2.0
-                    } else {
-                        0.0
-                    },
-                    0.0,
-                    if rows > 1 {
-                        (cy as f32 / (rows - 1) as f32 - 0.5) * radius * 2.0
-                    } else {
-                        0.0
-                    },
-                )
-            }
-            4 => {
-                let ang = (i as f32 / n as f32) * TAU;
-                let r_ring = radius * (0.68 + 0.32 * (0.5 + 0.5 * rx));
-                Vec3::new(ang.cos() * r_ring, ry * radius * 0.12, ang.sin() * r_ring)
-            }
-            // 0 = Fibonacci sphere with volumetric radial jitter (`plexus-object.js:251-263`)
-            _ => {
-                let phi = (1.0 - (2.0 * (i as f32 + 0.5)) / (n as f32))
-                    .clamp(-1.0, 1.0)
-                    .acos();
-                let theta = golden_angle * (i as f32);
-                let radial = radius * (0.68 + 0.36 * (0.5 + 0.5 * rx));
-                Vec3::new(
-                    phi.sin() * theta.cos() * radial,
-                    phi.cos() * radial,
-                    phi.sin() * theta.sin() * radial,
-                )
-            }
-        };
-
-        let noise_disp = if cfg.noise_amplitude.abs() > 1e-5 {
-            let nx = form_fbm(
-                base_p.x * noise_freq,
-                base_p.y * noise_freq,
-                base_p.z * noise_freq,
-                2,
-                evol,
-                seed_f,
-            );
-            let ny = form_fbm(
-                base_p.x * noise_freq + 19.3,
-                base_p.y * noise_freq + 7.1,
-                base_p.z * noise_freq + 13.7,
-                2,
-                evol,
-                seed_f + 4.3,
-            );
-            let nz = form_fbm(
-                base_p.x * noise_freq + 37.9,
-                base_p.y * noise_freq + 29.3,
-                base_p.z * noise_freq + 5.9,
-                2,
-                evol,
-                seed_f + 8.9,
-            );
-            Vec3::new(nx, ny, nz) * cfg.noise_amplitude
-        } else {
-            Vec3::ZERO
-        };
-
-        pts.push(base_p + noise_disp);
-    }
-
-    let unit_node = build_octahedron(node_r, 0);
-    let mut vertices = Vec::with_capacity(n * unit_node.vertices.len());
-    let mut colors = Vec::with_capacity(n * unit_node.vertices.len());
-    let mut indices = Vec::with_capacity(n * unit_node.indices.len());
-
-    // 1. Emit bright octahedral vertex point nodes at every Plexus vertex.
-    for &pt in &pts {
-        let base_v = vertices.len() as u32;
-        for v in &unit_node.vertices {
-            let mut nv = *v;
-            nv.position[0] += pt.x;
-            nv.position[1] += pt.y;
-            nv.position[2] += pt.z;
-            vertices.push(nv);
-            colors.push([1.0, 1.0, 1.0, 1.0]);
-        }
-        for &idx in &unit_node.indices {
-            indices.push(base_v + idx);
-        }
-    }
-
-    // 2. Connect each vertex to at most `max_connections` nearest neighbors within `max_distance`.
-    let max_d2 = max_dist * max_dist;
-    let mut conn_counts = vec![0usize; n];
-    let mut neighbors: Vec<(f32, usize)> = Vec::new();
-    for i in 0..n {
-        if conn_counts[i] >= max_conns {
-            continue;
-        }
-        neighbors.clear();
-        for j in (i + 1)..n {
-            if conn_counts[j] >= max_conns {
-                continue;
-            }
-            let d2 = (pts[j] - pts[i]).length_squared();
-            if d2 > 1e-6 && d2 <= max_d2 {
-                neighbors.push((d2, j));
-            }
-        }
-        neighbors.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for &(d2, j) in &neighbors {
-            if conn_counts[i] >= max_conns {
-                break;
-            }
-            if conn_counts[j] >= max_conns {
-                continue;
-            }
-            conn_counts[i] += 1;
-            conn_counts[j] += 1;
-            let dist_frac = (d2.sqrt() / max_dist).clamp(0.0, 1.0);
-            let falloff = (1.0 - dist_frac * 0.62).clamp(0.38, 1.0);
-            let w = beam_r * (0.65 + 0.35 * falloff);
-            let beam_col = [falloff, falloff, (falloff * 1.05).min(1.0), 1.0];
-            push_crossed_beam(
-                &mut vertices,
-                &mut colors,
-                &mut indices,
-                pts[i],
-                pts[j],
-                w,
-                beam_col,
-                beam_col,
-            );
-        }
-    }
-
-    MeshData::with_colors(vertices, indices, colors)
-}
-
-#[allow(dead_code)]
-pub(super) fn build_trapcode_plexus_mesh(
-    count: u32,
-    radius: f32,
-    max_dist: f32,
-    beam_r: f32,
-    time: f32,
-    seed: i32,
-) -> MeshData {
-    build_trapcode_plexus_mesh_ex(&TrapcodePlexusConfig {
-        count,
-        radius,
-        primitive_shape: 0,
-        max_distance: max_dist,
-        max_connections: 6,
-        noise_amplitude: radius * 0.14,
-        noise_frequency: 0.08,
-        point_size: (beam_r * 2.2).clamp(0.25, 3.0),
-        line_width: beam_r,
-        time,
-        seed,
-    })
 }
 
 /// Builds a swept tapered 3D Stroke / Ribbon tube along an animated 3D spline path

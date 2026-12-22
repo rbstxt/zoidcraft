@@ -158,6 +158,7 @@ pub(crate) fn collect_active_sequence_audio_clips(
         compositions: session.project.compositions.clone(),
         composition_ids: session.project.composition_ids.clone(),
         plugin_requirements: BTreeSet::new(),
+        plugin_versions: BTreeMap::new(),
         imported_from_pz_version: session.project.imported_from_pz_version,
         preserved: BTreeMap::new(),
     };

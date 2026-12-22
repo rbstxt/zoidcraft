@@ -31,6 +31,7 @@ pub(crate) const SCENE3D_WGSL: &str = r#"
 const PI: f32 = 3.14159265359;
 const RECIPROCAL_PI: f32 = 0.31830988618;
 const RECIPROCAL_PI2: f32 = 0.15915494309;
+const IES_ATLAS_ROWS: f32 = 512.0;
 
 struct LightGpu {
     color_intensity: vec4<f32>,
@@ -76,6 +77,11 @@ struct ObjectUniforms {
 @group(0) @binding(1) var shadow_maps_2d: texture_depth_2d_array;
 @group(0) @binding(2) var point_shadow_maps: texture_depth_2d_array;
 @group(0) @binding(3) var shadow_sampler: sampler_comparison;
+@group(0) @binding(4) var ies_atlas: texture_2d<f32>;
+@group(0) @binding(5) var ies_sampler: sampler;
+@group(0) @binding(6) var ltc1_tex: texture_2d<f32>;
+@group(0) @binding(7) var ltc2_tex: texture_2d<f32>;
+@group(0) @binding(8) var ltc_sampler: sampler;
 
 @group(1) @binding(0) var<uniform> u_obj: ObjectUniforms;
 @group(1) @binding(1) var albedo_tex: texture_2d<f32>;
@@ -425,6 +431,86 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     );
 }
 
+
+// Linearly Transformed Cosine rectangular-light evaluation, ported from
+// Three.js r91 / Heitz-Dupuy-Hill-Neubelt. The LUT x coordinate uses
+// sqrt(roughness), matching the r91 tables bundled by Zoidium.
+fn ltc_uv(n: vec3<f32>, v: vec3<f32>, roughness: f32) -> vec2<f32> {
+    let lut_scale = 63.0 / 64.0;
+    let lut_bias = 0.5 / 64.0;
+    let theta = acos(clamp(dot(n, v), -1.0, 1.0));
+    return vec2<f32>(
+        sqrt(clamp(roughness, 0.0, 1.0)),
+        clamp(theta / (0.5 * PI), 0.0, 1.0),
+    ) * lut_scale + vec2<f32>(lut_bias, lut_bias);
+}
+
+fn ltc_clipped_sphere_form_factor(f: vec3<f32>) -> f32 {
+    let l = length(f);
+    return max((l * l + f.z) / (l + 1.0), 0.0);
+}
+
+fn ltc_edge_vector_form_factor(v1: vec3<f32>, v2: vec3<f32>) -> vec3<f32> {
+    let x = dot(v1, v2);
+    let y = abs(x);
+    let a = 0.86267 + (0.49788 + 0.01436 * y) * y;
+    let b = 3.45068 + (4.18814 + y) * y;
+    let vv = a / b;
+    let theta_sintheta = select(
+        0.5 * inverseSqrt(max(1.0 - x * x, 1e-7)) - vv,
+        vv,
+        x > 0.0,
+    );
+    return cross(v1, v2) * theta_sintheta;
+}
+
+fn ltc_evaluate(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    p: vec3<f32>,
+    m_inv: mat3x3<f32>,
+    r0: vec3<f32>,
+    r1: vec3<f32>,
+    r2: vec3<f32>,
+    r3: vec3<f32>,
+) -> f32 {
+    // Bail on the emitting plane's back side; rectCoords are counterclockwise.
+    let light_normal = cross(r1 - r0, r3 - r0);
+    if (dot(light_normal, p - r0) < 0.0) {
+        return 0.0;
+    }
+
+    var t1 = v - n * dot(v, n);
+    if (dot(t1, t1) < 1e-8) {
+        let tangent_seed = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9);
+        t1 = cross(tangent_seed, n);
+    }
+    t1 = normalize(t1);
+    let t2 = -cross(n, t1);
+    let basis = mat3x3<f32>(t1, t2, n);
+    let mat = m_inv * transpose(basis);
+
+    var c0 = normalize(mat * (r0 - p));
+    var c1 = normalize(mat * (r1 - p));
+    var c2 = normalize(mat * (r2 - p));
+    var c3 = normalize(mat * (r3 - p));
+
+    var vector_form_factor = vec3<f32>(0.0);
+    vector_form_factor = vector_form_factor + ltc_edge_vector_form_factor(c0, c1);
+    vector_form_factor = vector_form_factor + ltc_edge_vector_form_factor(c1, c2);
+    vector_form_factor = vector_form_factor + ltc_edge_vector_form_factor(c2, c3);
+    vector_form_factor = vector_form_factor + ltc_edge_vector_form_factor(c3, c0);
+    return ltc_clipped_sphere_form_factor(vector_form_factor);
+}
+
+fn ltc_identity() -> mat3x3<f32> {
+    return mat3x3<f32>(
+        vec3<f32>(1.0, 0.0, 0.0),
+        vec3<f32>(0.0, 1.0, 0.0),
+        vec3<f32>(0.0, 0.0, 1.0),
+    );
+}
+
 fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     let len = length(v);
     return select(fallback, v / len, len > 1e-6);
@@ -692,8 +778,10 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
         var vis = 1.0;
         let shadow_slot = light.cos_inner_decay_penumbra.w;
 
-        if (kind == 6u) {
-            // Rectangular Area Light (representative-point diffuse & Karis specular with solid-angle normalization).
+        if (kind == 6u || kind == 8u) {
+            // Rectangular Area / Portal Light: exact Linearly Transformed Cosine
+            // integration over the oriented rectangle. Portal lights use the same
+            // emitter integral as Zoidium; their sky/sun color is resolved upstream.
             let light_pos = light.position_distance.xyz;
             let n_l = safe_normalize(light.direction_cos_outer.xyz, vec3<f32>(0.0, -1.0, 0.0));
             let u_raw = light.ground_kind.xyz;
@@ -702,58 +790,52 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
             let v_l = safe_normalize(cross(n_l, u_l), vec3<f32>(0.0, 1.0, 0.0));
             let hw = max(light.direction_cos_outer.w, 0.05);
             let hh = max(light.cos_inner_decay_penumbra.x, 0.05);
+            let half_width = u_l * hw;
+            let half_height = v_l * hh;
 
-            let to_p = fin.world_pos - light_pos;
-            let cu = clamp(dot(to_p, u_l), -hw, hw);
-            let cv = clamp(dot(to_p, v_l), -hh, hh);
-            let closest_diff = light_pos + u_l * cu + v_l * cv;
-            let to_closest = closest_diff - fin.world_pos;
-            let dist_diff = max(length(to_closest), 0.05);
-            l_dir = to_closest / dist_diff;
+            // Counterclockwise rectangle, identical to Three.js r91.
+            let r0 = light_pos - half_width - half_height;
+            let r1 = light_pos + half_width - half_height;
+            let r2 = light_pos + half_width + half_height;
+            let r3 = light_pos - half_width + half_height;
 
-            let emit_cos = clamp(dot(-l_dir, n_l), 0.0, 1.0);
-            let area = 4.0 * hw * hh;
-            let solid_norm = area / (area + 0.25 * dist_diff * dist_diff);
-            atten = emit_cos * solid_norm;
-
-            let cutoff_dist = light.position_distance.w;
-            let decay = max(light.cos_inner_decay_penumbra.y, 0.0);
-            if (cutoff_dist > 0.0 && decay > 0.0) {
-                let ratio = clamp(1.0 - dist_diff / cutoff_dist, 0.0, 1.0);
-                atten = atten * select(pow(ratio, decay), 0.0, ratio <= 0.0);
+            var rect_vis = 1.0;
+            let center_dir = safe_normalize(light_pos - fin.world_pos, n_l);
+            let n_dot_center = max(dot(n, center_dir), 0.0);
+            if (n_dot_center > 0.0 && shadow_slot >= 0.0 && shadow_slot < 4.0) {
+                rect_vis = sample_shadow_2d_pcf(u32(shadow_slot + 0.5), fin.world_pos, n_dot_center);
             }
-            if (atten <= 0.0) {
+            if (rect_vis <= 0.0) {
                 continue;
             }
 
-            // Karis specular representative point: intersect reflection ray with area rectangle plane.
-            let r_ray = safe_normalize(reflect(-v_dir, n), n);
-            let r_dot_nl = dot(r_ray, n_l);
-            var spec_pt = closest_diff;
-            if (abs(r_dot_nl) > 1e-4) {
-                let t_hit = dot(light_pos - fin.world_pos, n_l) / r_dot_nl;
-                if (t_hit > 0.0) {
-                    let hit_p = fin.world_pos + r_ray * t_hit - light_pos;
-                    let su = clamp(dot(hit_p, u_l), -hw, hw);
-                    let sv = clamp(dot(hit_p, v_l), -hh, hh);
-                    spec_pt = light_pos + u_l * su + v_l * sv;
-                }
+            let diffuse_ltc = ltc_evaluate(n, v_dir, fin.world_pos, ltc_identity(), r0, r1, r2, r3);
+            if (diffuse_ltc > 0.0) {
+                direct_diff_acc = direct_diff_acc + l_color * diffuse_albedo * (diffuse_ltc * rect_vis);
+                direct_metal_irradiance_acc = direct_metal_irradiance_acc + l_color * (diffuse_ltc * rect_vis);
             }
-            let to_spec = spec_pt - fin.world_pos;
-            let dist_spec = max(length(to_spec), 0.05);
-            spec_l_dir = to_spec / dist_spec;
-            let r_eff = sqrt(hw * hh);
-            area_alpha_boost = clamp(r_eff / (2.0 * dist_spec), 0.0, 0.75);
-            let base_alpha = roughness * roughness;
-            let eff_alpha = clamp(base_alpha + area_alpha_boost, 0.04, 1.0);
-            area_spec_norm = (base_alpha / eff_alpha) * (base_alpha / eff_alpha);
 
-            let n_dot_l_sh = max(dot(n, l_dir), 0.0);
-            if (n_dot_l_sh > 0.0 && shadow_slot >= 0.0 && shadow_slot < 4.0) {
-                vis = sample_shadow_2d_pcf(u32(shadow_slot + 0.5), fin.world_pos, n_dot_l_sh);
+            if (shading_mode == 1u || shading_mode == 2u) {
+                let uv = ltc_uv(n, v_dir, roughness);
+                let t1 = textureSample(ltc1_tex, ltc_sampler, uv);
+                let t2 = textureSample(ltc2_tex, ltc_sampler, uv);
+                let m_inv = mat3x3<f32>(
+                    vec3<f32>(t1.x, 0.0, t1.y),
+                    vec3<f32>(0.0, 1.0, 0.0),
+                    vec3<f32>(t1.z, 0.0, t1.w),
+                );
+                let specular_ltc = ltc_evaluate(n, v_dir, fin.world_pos, m_inv, r0, r1, r2, r3);
+                let specular_color = select(specular_c, f0, shading_mode == 1u);
+                // LTC Fresnel approximation by Stephen Hill.
+                let fresnel = specular_color * t2.x + (vec3<f32>(1.0) - specular_color) * t2.y;
+                direct_spec_acc = direct_spec_acc + l_color * fresnel * (specular_ltc * rect_vis);
             }
+            continue;
         } else if (kind == 7u) {
-            // IES Photometric Light: 6-band vertical candela profile along actual light orientation.
+            // IES Photometric Light: sample the light's 128x64 slice of the shared
+            // photometric atlas. This is Zoidium's angular mapping exactly: vertical
+            // is the angle away from the beam forward axis, horizontal is measured
+            // around a deterministic up/right frame and wraps over 360 degrees.
             let to_light = light.position_distance.xyz - fin.world_pos;
             let dist = max(length(to_light), 1e-4);
             l_dir = to_light / dist;
@@ -767,31 +849,22 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
             }
 
             let ies_fwd = safe_normalize(light.direction_cos_outer.xyz, vec3<f32>(0.0, -1.0, 0.0));
-            let cos_theta = clamp(dot(-l_dir, ies_fwd), -1.0, 1.0);
-            let angle_rad = acos(cos_theta);
-            let norm_t = clamp(angle_rad / (PI * 0.5), 0.0, 1.0);
-            let seg_f = norm_t * 5.0;
-            let c0 = light.direction_cos_outer.w;
-            let c1 = light.ground_kind.x;
-            let c2 = light.ground_kind.y;
-            let c3 = light.ground_kind.z;
-            let c4 = light.cos_inner_decay_penumbra.x;
-            let c5 = light.cos_inner_decay_penumbra.z;
-            var candela = c5;
-            if (seg_f < 1.0) {
-                candela = mix(c0, c1, seg_f);
-            } else if (seg_f < 2.0) {
-                candela = mix(c1, c2, seg_f - 1.0);
-            } else if (seg_f < 3.0) {
-                candela = mix(c2, c3, seg_f - 2.0);
-            } else if (seg_f < 4.0) {
-                candela = mix(c3, c4, seg_f - 3.0);
-            } else {
-                candela = mix(c4, c5, seg_f - 4.0);
+            let ray = -l_dir;
+            var up = vec3<f32>(0.0, 1.0, 0.0);
+            if (abs(ies_fwd.y) > 0.99) {
+                up = vec3<f32>(0.0, 0.0, 1.0);
             }
-            // Smoothly fade beyond 90 degrees horizon.
-            let back_fade = 1.0 - smoothstep(PI * 0.5, PI * 0.65, angle_rad);
-            atten = atten * max(candela, 0.0) * back_fade;
+            let right = safe_normalize(cross(ies_fwd, up), vec3<f32>(1.0, 0.0, 0.0));
+            up = safe_normalize(cross(right, ies_fwd), vec3<f32>(0.0, 1.0, 0.0));
+            let vertical = acos(clamp(dot(ray, ies_fwd), -1.0, 1.0)) / PI;
+            let horizontal = fract(atan2(dot(ray, up), dot(ray, right)) * RECIPROCAL_PI2 + 1.0);
+            let slot = clamp(light.cos_inner_decay_penumbra.x, 0.0, 7.0);
+            let ies_uv = vec2<f32>(
+                (vertical * 127.0 + 0.5) / 128.0,
+                (slot * 64.0 + horizontal * 63.0 + 0.5) / IES_ATLAS_ROWS,
+            );
+            let candela = textureSampleLevel(ies_atlas, ies_sampler, ies_uv, 0.0).r;
+            atten = atten * candela;
             if (atten <= 0.0) {
                 continue;
             }
@@ -800,49 +873,6 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
             if (n_dot_l_sh > 0.0 && shadow_slot >= 0.0 && shadow_slot < 4.0) {
                 vis = sample_shadow_2d_pcf(u32(shadow_slot + 0.5), fin.world_pos, n_dot_l_sh);
             }
-        } else if (kind == 8u) {
-            // Portal Light: oriented hemispherical sky/fill illumination along portal forward normal with rectangular falloff.
-            let light_pos = light.position_distance.xyz;
-            let n_p = safe_normalize(light.direction_cos_outer.xyz, vec3<f32>(0.0, 0.0, -1.0));
-            let u_raw = light.ground_kind.xyz;
-            let u_p = safe_normalize(u_raw - n_p * dot(u_raw, n_p), vec3<f32>(1.0, 0.0, 0.0));
-            let v_p = safe_normalize(cross(n_p, u_p), vec3<f32>(0.0, 1.0, 0.0));
-            let hw = max(light.direction_cos_outer.w, 0.05);
-            let hh = max(light.cos_inner_decay_penumbra.x, 0.05);
-
-            let to_p = fin.world_pos - light_pos;
-            let cu = clamp(dot(to_p, u_p), -hw, hw);
-            let cv = clamp(dot(to_p, v_p), -hh, hh);
-            let closest = light_pos + u_p * cu + v_p * cv;
-            let to_portal = closest - fin.world_pos;
-            let dist = max(length(to_portal), 0.1);
-            l_dir = to_portal / dist;
-
-            let front_dist = dot(to_p, n_p);
-            let span = max(hw, hh);
-            let forward_mask = smoothstep(-0.25 * span, 0.25 * span, front_dist);
-            let emit_cos = clamp(dot(-l_dir, n_p) * 0.75 + 0.25, 0.0, 1.0);
-            let area = 4.0 * hw * hh;
-            let rect_falloff = area / (area + 0.18 * dist * dist);
-            var portal_atten = forward_mask * emit_cos * rect_falloff;
-
-            let cutoff_dist = light.position_distance.w;
-            let decay = max(light.cos_inner_decay_penumbra.y, 0.0);
-            if (cutoff_dist > 0.0 && decay > 0.0) {
-                let ratio = clamp(1.0 - dist / cutoff_dist, 0.0, 1.0);
-                portal_atten = portal_atten * select(pow(ratio, decay), 0.0, ratio <= 0.0);
-            }
-            if (portal_atten <= 0.0) {
-                continue;
-            }
-            let wrap_ndl = clamp((dot(n, l_dir) + 0.35) / 1.35, 0.0, 1.0);
-            indirect_diff_acc = indirect_diff_acc + diffuse_albedo * l_color * (portal_atten * wrap_ndl);
-            if (shading_mode == 1u) {
-                let refl_align = clamp(dot(refl_raw, l_dir) * 0.5 + 0.5, 0.0, 1.0);
-                let env_brdf = brdf_specular_ggx_env(n_dot_v, f0, max(roughness, 0.25));
-                indirect_spec_acc = indirect_spec_acc + l_color * (portal_atten * refl_align * 0.35) * env_brdf;
-            }
-            continue;
         } else if (kind == 3u) {
             // Directional: rays travel along direction_cos_outer.xyz
             l_dir = safe_normalize(-light.direction_cos_outer.xyz, vec3<f32>(0.0, 1.0, 0.0));
@@ -1051,12 +1081,15 @@ struct InstanceIn {
     @location(1) inst_size: f32,
     @location(2) inst_rot: f32,
     @location(3) inst_color: vec4<f32>,
+    @location(4) inst_end_pos: vec3<f32>,
+    @location(5) inst_params: vec4<f32>,
 };
 
 struct VertexOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) beam_mode: f32,
 };
 
 @vertex
@@ -1085,22 +1118,79 @@ fn vs_main(@builtin(vertex_index) vid: u32, inst: InstanceIn) -> VertexOut {
     let res = max(u_part.resolution_flags.xy, vec2<f32>(1.0));
     let point_px = inst.inst_size * res.x * 50.0 / dist;
 
-    // Negate rotation so +angle spins visually clockwise, matching CM3 fragment UV rotation by -vAngle.
     let local = corners[vid];
-    let c = cos(-inst.inst_rot);
-    let s = sin(-inst.inst_rot);
-    let rotated = vec2<f32>(local.x * c - local.y * s, local.x * s + local.y * c);
-    let ndc_offset = rotated * (point_px * 2.0 / res);
-
     var out: VertexOut;
-    out.clip_pos = vec4<f32>(
-        clip_center.x + ndc_offset.x * clip_center.w,
-        clip_center.y + ndc_offset.y * clip_center.w,
-        clip_center.z,
-        clip_center.w,
-    );
-    out.uv = uvs[vid];
+    if (inst.inst_params.x > 0.5) {
+        let end_mv = u_part.view * vec4<f32>(inst.inst_end_pos, 1.0);
+        let end_clip_raw = u_part.proj * end_mv;
+
+        // Clip the beam segment against the homogeneous near plane before the
+        // perspective divide. Dividing by a negative w for an endpoint behind
+        // the camera otherwise mirrors the line across the screen.
+        var a_clip = clip_center;
+        var b_clip = end_clip_raw;
+        let a_clipped = a_clip.z < 0.0;
+        let b_clipped = b_clip.z < 0.0;
+        var beam_visible = true;
+        if (a_clipped && b_clipped) {
+            beam_visible = false;
+        } else if (a_clipped) {
+            let t = -a_clip.z / (b_clip.z - a_clip.z);
+            a_clip = mix(a_clip, b_clip, vec4<f32>(t));
+        } else if (b_clipped) {
+            let t = -b_clip.z / (a_clip.z - b_clip.z);
+            b_clip = mix(b_clip, a_clip, vec4<f32>(t));
+        }
+
+        if (!beam_visible) {
+            out.clip_pos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+            out.uv = vec2<f32>(0.0);
+        } else {
+            let a_ndc = a_clip.xy / max(a_clip.w, 1e-5);
+            let b_ndc = b_clip.xy / max(b_clip.w, 1e-5);
+            var line_dir = b_ndc - a_ndc;
+            let line_len = length(line_dir);
+            if (line_len > 1e-6) {
+                line_dir = line_dir / line_len;
+            } else {
+                line_dir = vec2<f32>(1.0, 0.0);
+            }
+            let line_normal = vec2<f32>(-line_dir.y, line_dir.x);
+            let use_end = local.x > 0.0;
+            var base_clip = a_clip;
+            var base_mv = mv_pos;
+            var base_ndc = a_ndc;
+            if (use_end) {
+                base_clip = b_clip;
+                base_mv = end_mv;
+                base_ndc = b_ndc;
+            }
+            let base_dist = max(length(base_mv.xyz), 1e-4);
+            let width_px = inst.inst_size * res.x * 50.0 / base_dist;
+            let beam_offset = line_normal * local.y * (width_px * 2.0 / res);
+            out.clip_pos = vec4<f32>(
+                (base_ndc + beam_offset) * base_clip.w,
+                base_clip.z,
+                base_clip.w,
+            );
+            out.uv = vec2<f32>(local.x + 0.5, local.y + 0.5);
+        }
+    } else {
+        // Negate rotation so +angle spins visually clockwise, matching CM3 fragment UV rotation by -vAngle.
+        let c = cos(-inst.inst_rot);
+        let s = sin(-inst.inst_rot);
+        let rotated = vec2<f32>(local.x * c - local.y * s, local.x * s + local.y * c);
+        let ndc_offset = rotated * (point_px * 2.0 / res);
+        out.clip_pos = vec4<f32>(
+            clip_center.x + ndc_offset.x * clip_center.w,
+            clip_center.y + ndc_offset.y * clip_center.w,
+            clip_center.z,
+            clip_center.w,
+        );
+        out.uv = uvs[vid];
+    }
     out.color = inst.inst_color;
+    out.beam_mode = inst.inst_params.x;
     return out;
 }
 
@@ -1111,6 +1201,9 @@ fn fs_main(fin: VertexOut) -> @location(0) vec4<f32> {
     // if already premultiplied (default upload path), multiply directly with premultiplied fin.color.
     let straight_sprite = u_part.resolution_flags.z > 0.5;
     let tex = select(raw_tex, vec4<f32>(raw_tex.rgb * raw_tex.a, raw_tex.a), straight_sprite);
+    if (fin.beam_mode > 0.5) {
+        return fin.color;
+    }
     return tex * fin.color;
 }
 "#;
@@ -1384,13 +1477,21 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
 
 pub(crate) const OPTICAL_FLARE_WGSL: &str = r#"
 const PI: f32 = 3.14159265359;
+const MAX_OPTICAL_FLARE_ELEMENTS: u32 = 24u;
 
 struct OpticalFlareUniforms {
     pos_depth_aspect: vec4<f32>,
     resolution_inv: vec4<f32>,
     color_brightness: vec4<f32>,
-    shape_params: vec4<f32>,
-    counts_occlusion: vec4<f32>,
+    center_aspect_rotation: vec4<f32>,
+    scale_evolution_time: vec4<f32>,
+    flicker_mode_count: vec4<f32>,
+    occlusion_legacy: vec4<f32>,
+    elements_a: array<vec4<f32>, 24>,
+    elements_b: array<vec4<f32>, 24>,
+    elements_c: array<vec4<f32>, 24>,
+    elements_d: array<vec4<f32>, 24>,
+    elements_color: array<vec4<f32>, 24>,
 };
 
 @group(0) @binding(0) var<uniform> u_flare: OpticalFlareUniforms;
@@ -1407,10 +1508,6 @@ fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32
     return vec4<f32>(pos[vid], 0.0, 1.0);
 }
 
-fn sq(x: f32) -> f32 {
-    return x * x;
-}
-
 fn hash11(p_in: f32) -> f32 {
     var p = fract(p_in * 0.1031);
     p = p * (p + 33.33);
@@ -1418,14 +1515,91 @@ fn hash11(p_in: f32) -> f32 {
     return fract(p);
 }
 
+fn vnoise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f0 = fract(p);
+    let f = f0 * f0 * (vec2<f32>(3.0) - 2.0 * f0);
+    let a = hash11(i.x + i.y * 57.0);
+    let b = hash11(i.x + 1.0 + i.y * 57.0);
+    let c = hash11(i.x + (i.y + 1.0) * 57.0);
+    let d = hash11(i.x + 1.0 + (i.y + 1.0) * 57.0);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
 fn poly_dist(p: vec2<f32>, sides: f32) -> f32 {
     let l = length(p);
-    if (l < 1e-5) {
+    if (l < 0.00001) {
         return 0.0;
     }
     let ang = atan2(p.y, p.x);
     let seg = 2.0 * PI / sides;
     return cos(floor(0.5 + ang / seg) * seg - ang) * l;
+}
+
+fn matte_shape_dist(shape: i32, p: vec2<f32>) -> f32 {
+    if (shape == 1) {
+        return length(p);
+    }
+    if (shape == 2) {
+        return max(abs(p.x), abs(p.y));
+    }
+    if (shape == 3) {
+        return poly_dist(p, 6.0);
+    }
+    if (shape == 4) {
+        return poly_dist(p, 3.0);
+    }
+    if (shape == 5) {
+        let l = length(p);
+        if (l < 0.00001) {
+            return 0.0;
+        }
+        let ang = atan2(p.y, p.x);
+        let spike = pow(abs(cos(2.5 * ang)), 2.0);
+        return poly_dist(p, 5.0) * (1.0 + 1.6 * spike);
+    }
+    return 1000000.0;
+}
+
+fn lens_texture(mode: i32, q: vec2<f32>, falloff: f32, illumination: f32) -> vec3<f32> {
+    let ill = max(illumination, 0.01);
+    let r = length(q) / ill;
+    if (mode == 0) {
+        return vec3<f32>(1.0);
+    }
+    if (mode == 1) {
+        return vec3<f32>(smoothstep(1.0, 0.0, r));
+    }
+    if (mode == 2) {
+        return vec3<f32>(smoothstep(1.0, 0.1, poly_dist(q, 6.0) / ill));
+    }
+    if (mode == 3) {
+        return vec3<f32>(exp(-pow((r - 0.75) * (5.0 * max(falloff, 0.05)), 2.0)));
+    }
+    if (mode == 4) {
+        let st = vec2<f32>(q.x / ill * 0.25, q.y / ill * 3.0);
+        return vec3<f32>(exp(-st.x * st.x * 2.0) * exp(-st.y * st.y * 2.0));
+    }
+    if (mode == 5) {
+        if (length(q) < 0.00001) {
+            return vec3<f32>(1.0);
+        }
+        let ang = atan2(q.y, q.x);
+        let spikes = pow(abs(cos(ang * 5.0)), 8.0);
+        return vec3<f32>((spikes + 0.25) * exp(-r * 2.0));
+    }
+    if (mode == 6) {
+        var dots = 0.0;
+        for (var k = 0; k < 5; k = k + 1) {
+            let fk = f32(k);
+            let o = vec2<f32>(sin(fk * 2.4) * 0.7, cos(fk * 1.7) * 0.7);
+            dots = dots + exp(-pow(length(q - o) * 4.0, 2.0));
+        }
+        return vec3<f32>(dots);
+    }
+    // Custom image modes 7-9 are treated as neutral until image bindings are added;
+    // procedural modes 0-6 are exact Zoidium ports.
+    return vec3<f32>(1.0);
 }
 
 fn depth_vis_tap(uv: vec2<f32>, src_depth: f32) -> f32 {
@@ -1438,11 +1612,11 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
     let inv_res = u_flare.resolution_inv.zw;
     let src_ndc = u_flare.pos_depth_aspect.xy;
     let src_depth = u_flare.pos_depth_aspect.z;
-    let aspect = max(u_flare.pos_depth_aspect.w, 1e-4);
+    let aspect = max(u_flare.pos_depth_aspect.w, 0.0001);
 
-    // 9-tap soft weighted depth occlusion disk around the flare center (unconditional
-    // for uniform control flow; uses textureSampleLevel on non-filtering float depth
-    // binding for 100% WebGL2 / Linux Mesa OpenGL/GLES safety).
+    // 9-tap soft weighted depth-occlusion disk around the flare source. Sampling is
+    // unconditional for uniform control flow and uses textureSampleLevel on the
+    // non-filtering float binding for OpenGL/GLES backend safety.
     let src_uv = vec2<f32>(src_ndc.x * 0.5 + 0.5, 0.5 - src_ndc.y * 0.5);
     let r_in = inv_res * 1.5;
     let r_out = inv_res * 2.5;
@@ -1462,7 +1636,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
     let edge = max(abs(src_ndc.x), abs(src_ndc.y));
     let edge_fade = 1.0 - smoothstep(1.0, 1.35, edge);
     let in_frustum = src_depth >= 0.0 && src_depth <= 1.0 && edge_fade > 0.001;
-    let occ_enabled = u_flare.counts_occlusion.z > 0.5;
+    let occ_enabled = u_flare.occlusion_legacy.x > 0.5;
     let raw_vis = select(1.0, vis_weighted, occ_enabled);
     let occlusion_vis = select(0.0, raw_vis * edge_fade, in_frustum);
     if (occlusion_vis <= 0.001) {
@@ -1474,150 +1648,252 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
         1.0 - frag_pos.y * inv_res.y * 2.0,
     );
     let p = vec2<f32>(frag_ndc.x * aspect, frag_ndc.y);
-    let src = vec2<f32>(src_ndc.x * aspect, src_ndc.y);
-    let scale = max(u_flare.shape_params.x, 0.01);
-    let anamorphic = u_flare.shape_params.y;
-    let ring_intensity = u_flare.shape_params.z;
-    let rot_rad = u_flare.shape_params.w;
-    let ghost_count = u32(clamp(u_flare.counts_occlusion.x + 0.5, 0.0, 8.0));
-    let ray_count = u_flare.counts_occlusion.y;
-    let dispersion = clamp(u_flare.counts_occlusion.w, 0.0, 2.0);
-    let base_col = u_flare.color_brightness.rgb;
-    let brightness = u_flare.color_brightness.w;
+    let source = vec2<f32>(src_ndc.x * aspect, src_ndc.y);
+    let center = u_flare.center_aspect_rotation.xy;
+    var axis = center - source;
+    var axis_len = length(axis);
+    let legacy_compat = u_flare.occlusion_legacy.y < 0.0;
+    if (axis_len < 0.000001) {
+        axis = select(vec2<f32>(0.7071, -0.7071), vec2<f32>(1.0, 0.0), legacy_compat);
+        axis_len = 0.0;
+    }
+    // Source and centre coincide: non-glow elements fade out instead of stacking
+    // into a white blob (Zoidium `optflares-shaders.js`). The synthesized legacy
+    // compatibility stack keeps ZoidCraft's historical always-visible streaks.
+    let zoidium_axis_fade = smoothstep(0.0, 0.02, axis_len);
+    let axis_fade = select(zoidium_axis_fade, 1.0, legacy_compat);
+    let base_angle = atan2(axis.y, axis.x) + u_flare.center_aspect_rotation.w;
+    let dir = vec2<f32>(cos(base_angle), sin(base_angle));
+    let base_size = 0.3 * max(u_flare.scale_evolution_time.x, 0.001);
+    let quality = mix(1.0, 2.0, clamp(u_flare.scale_evolution_time.w, 0.0, 1.0));
+    let time = u_flare.scale_evolution_time.z;
+    let global_aspect = max(u_flare.center_aspect_rotation.z, 0.01);
+    let evolution = u_flare.scale_evolution_time.y;
+    let element_count = u_flare.flicker_mode_count.w;
 
-    let d = p - src;
-    let cr = cos(rot_rad);
-    let sr = sin(rot_rad);
-    let d_rot = vec2<f32>(cr * d.x + sr * d.y, -sr * d.x + cr * d.y);
-    let base_size = 0.32 * scale;
-    let q = d_rot / base_size;
-    let r = length(q);
+    var col = vec3<f32>(0.0);
+    for (var i = 0u; i < MAX_OPTICAL_FLARE_ELEMENTS; i = i + 1u) {
+        if (f32(i) >= element_count) {
+            break;
+        }
+        let a = u_flare.elements_a[i];
+        let b = u_flare.elements_b[i];
+        let cdata = u_flare.elements_c[i];
+        let ddata = u_flare.elements_d[i];
+        if (ddata.w < 0.5) {
+            continue;
+        }
 
-    // 1. Bright core glow with hot center bloom (Zoidium `optflares-shaders.js` etype 0).
-    let core_hot = exp(-r * r * 90.0) * 1.55;
-    let core_mid = exp(-r * r * 14.0) * 0.72;
-    let core_halo = exp(-r * r * 3.0) * 0.52;
-    let hot_tint = mix(base_col, vec3<f32>(1.0, 0.99, 0.97), clamp(exp(-r * r * 45.0) * 0.55, 0.0, 0.55));
-    var col = hot_tint * core_hot + base_col * (core_mid + core_halo);
+        let seed = a.z;
+        let opacity = a.w;
+        let elem_aspect = max(a.y, 0.01);
+        let rotation = b.x + evolution;
+        let animate = b.z;
+        let distance = b.y;
+        let tex_mode = i32(b.w + 0.5);
+        let matte_shape = i32(ddata.x + 0.5);
+        let blend = i32(ddata.y + 0.5);
+        let etype = i32(ddata.z + 0.5);
 
-    // 2. Multi-harmonic shimmer, glint cross, spike ball & sparkle burst (Zoidium etypes 4, 5, 6, 7).
-    if (ray_count >= 1.0 && r > 1e-5) {
-        let ang = atan2(q.y, q.x);
-        let half_rays = max(ray_count * 0.5, 1.0);
-        let r1 = pow(abs(cos(ang * half_rays)), 24.0);
-        let r2 = pow(abs(cos(ang * ray_count + 0.35)), 48.0) * 0.52;
-        let r3 = pow(abs(cos(ang * (ray_count * 1.5 + 3.0) + 1.1)), 64.0) * 0.32;
-        let ray_sum = r1 + r2 + r3;
-        let ray_env = exp(-r * (1.35 + 0.22 * abs(sin(ang * 3.0 + rot_rad))));
-        let glint_w = select(0.0, 1.0, ray_count >= 4.0);
-        let glint = (pow(abs(cos(2.0 * ang)), 84.0) + pow(abs(cos(4.0 * ang + 0.6)), 140.0) * 0.45) * exp(-r * 1.1) * 0.65 * glint_w;
-        let disp_shift = 0.08 * dispersion;
-        let rays_rgb = vec3<f32>(
-            ray_sum * exp(-r * max(1.35 - disp_shift, 0.5)),
-            ray_sum * ray_env,
-            ray_sum * exp(-r * (1.35 + disp_shift)),
-        );
-        col = col + base_col * (rays_rgb * 1.05 + vec3<f32>(glint));
+        let anchor = source + dir * (axis_len * distance);
+        let dr = p - anchor;
+        let ca = cos(rotation);
+        let sa = sin(rotation);
+        let rot = vec2<f32>(ca * dr.x + sa * dr.y, -sa * dr.x + ca * dr.y);
+        let size = max(base_size * a.x, 0.001);
+        let q = vec2<f32>(rot.x / (size * elem_aspect * global_aspect), rot.y / size);
+        var c = vec3<f32>(0.0);
+        let ecol = u_flare.elements_color[i].rgb;
 
-        if (ray_count >= 14.0 && r < 2.2) {
-            var sp = vec3<f32>(0.0);
-            for (var s_idx: i32 = 0; s_idx < 14; s_idx = s_idx + 1) {
-                let fs = f32(s_idx);
-                let h1 = hash11(5.7 + fs * 1.37);
-                let h2 = hash11(11.3 + fs * 2.71);
-                let h3 = hash11(19.1 + fs * 3.93);
-                let rad_s = sqrt(h1) * 1.55;
-                let pa = h2 * 6.2831853 + rot_rad * 0.5;
-                let p2 = vec2<f32>(cos(pa), sin(pa)) * rad_s;
-                let d2 = (q - p2) / (0.03 + 0.08 * h3);
+        if (etype == 0) {
+            // Glow.
+            let r = length(q);
+            let core = exp(-r * r * 90.0);
+            let mid = exp(-r * r * 14.0);
+            let halo = exp(-r * r * 3.0);
+            c = ecol * (core * 1.5 + mid * 0.7 + halo * 0.55);
+        } else if (etype == 1) {
+            // Multi Iris: seven independently jittered ghosts distributed around this
+            // element's own axis distance.
+            for (var j = 0; j < 7; j = j + 1) {
+                let fj = f32(j);
+                let t = distance + (fj - 3.0) * 0.13 * (0.7 + 0.6 * hash11(seed + fj * 3.7));
+                let a2 = source + dir * (axis_len * t);
+                let d2 = p - a2;
+                let r2 = vec2<f32>(ca * d2.x + sa * d2.y, -sa * d2.x + ca * d2.y);
+                let sc = max(size * (0.09 + 0.36 * exp(-fj * 0.24)), 0.001);
+                let q2 = r2 / sc;
+                let rr = length(q2);
+                let pd = poly_dist(q2, 6.0);
+                let core2 = exp(-rr * rr * 16.0);
+                let edge2 = exp(-pow((pd - 0.92) * 6.0, 2.0)) * 0.4;
+                let halo2 = exp(-rr * rr * 2.0) * 0.34;
+                let mc = mix(vec3<f32>(1.0), ecol, 0.65) * (0.75 + 0.25 * hash11(seed + fj * 5.1));
+                c = c + mc * (core2 * 1.8 + edge2 + halo2);
+            }
+        } else if (etype == 2) {
+            // Iris.
+            let pd = poly_dist(q, 6.0);
+            let soft = smoothstep(1.55, 0.35, pd);
+            let rim = exp(-pow((pd - 1.0) * 4.0, 2.0)) * 0.35;
+            c = ecol * (soft * 0.32 + rim * 0.18);
+        } else if (etype == 3) {
+            // Anamorphic streak, independently rotated around its own anchor.
+            let streak_angle = base_angle + rotation;
+            let cs = cos(streak_angle);
+            let ss = sin(streak_angle);
+            let sqv = vec2<f32>(cs * dr.x + ss * dr.y, -ss * dr.x + cs * dr.y);
+            let qs = vec2<f32>(sqv.x / (size * elem_aspect * global_aspect), sqv.y / size);
+            let core = exp(-qs.y * qs.y * 70.0) * exp(-qs.x * qs.x * 1.05);
+            let halo = exp(-qs.y * qs.y * 10.0) * exp(-qs.x * qs.x * 0.45);
+            let hot = exp(-(qs.x * qs.x + qs.y * qs.y) * 50.0);
+            c = ecol * (core * 1.7 + halo * 0.55 + hot * 1.2);
+        } else if (etype == 4) {
+            // Shimmer.
+            let r = length(q);
+            if (r > 0.00001) {
+                let ang = atan2(q.y, q.x);
+                let a1 = pow(abs(cos(ang * 13.0 + seed * 17.0)), 26.0 / quality);
+                let a2 = pow(abs(cos(ang * 27.0 - seed * 23.0)), 42.0 / quality);
+                let a3 = pow(abs(cos(ang * 41.0 + seed * 31.0)), 64.0 / quality);
+                let rays = (a1 + a2 * 0.7 + a3 * 0.5) * exp(-r * 1.35);
+                let core = exp(-r * r * 30.0) * 0.9 + exp(-r * r * 4.0) * 0.35;
+                c = ecol * (rays * 1.6 + core);
+            }
+        } else if (etype == 5) {
+            // Glint.
+            let r = length(q);
+            if (r > 0.00001) {
+                let ang = atan2(q.y, q.x);
+                let long_rays = pow(abs(cos(2.0 * ang + seed * 6.0)), 90.0 / quality);
+                let short_rays = pow(abs(cos(4.0 * ang + seed * 6.0 + 0.6)), 150.0 / quality);
+                let rays = (long_rays + short_rays * 0.55) * exp(-r * 1.1);
+                let core = exp(-r * r * 55.0) * 1.2 + exp(-r * r * 10.0) * 0.45;
+                c = ecol * (rays * 1.8 + core);
+            }
+        } else if (etype == 6) {
+            // Spike Ball.
+            let r = length(q);
+            if (r > 0.00001) {
+                let ang = atan2(q.y, q.x);
+                let s1 = pow(abs(cos(ang * 11.0 + seed * 13.0)), 60.0 / quality);
+                let s2 = pow(abs(cos(ang * 19.0 - seed * 7.0 + 1.7)), 85.0 / quality);
+                let s3 = pow(abs(cos(ang * 29.0 + seed * 29.0 + 3.1)), 110.0 / quality);
+                let rays = (s1 + s2 * 0.7 + s3 * 0.45) * exp(-r * (1.1 + 0.5 * abs(sin(ang * 7.0 + seed * 11.0))));
+                let core = exp(-r * r * 40.0) * 0.9 + exp(-r * r * 6.0) * 0.3;
+                c = ecol * (rays * 1.7 + core);
+            }
+        } else if (etype == 7) {
+            // Sparkle field.
+            for (var j = 0; j < 36; j = j + 1) {
+                let fj = f32(j);
+                let h1 = hash11(seed * 0.37 + fj * 1.37);
+                let h2 = hash11(seed * 0.71 + fj * 2.71);
+                let h3 = hash11(seed * 0.53 + fj * 3.93);
+                let rad = sqrt(h1) * 1.6;
+                let pa = h2 * 6.2831;
+                let p2 = vec2<f32>(cos(pa), sin(pa)) * rad;
+                let d2 = (q - p2) / (0.025 + 0.085 * h3);
                 let dd = dot(d2, d2);
-                let c1 = exp(-abs(d2.x) * 2.6) * exp(-abs(d2.y) * 0.55);
-                let c2 = exp(-abs(d2.y) * 2.6) * exp(-abs(d2.x) * 0.55);
-                let tw = 0.55 + 0.45 * sin(rot_rad * 4.0 + h2 * 18.0);
-                sp = sp + base_col * (exp(-dd * 1.4) * (0.35 + 0.45 * tw) + (c1 + c2) * 0.16 * tw);
+                var tw = 0.8;
+                if (animate > 0.5) {
+                    tw = 0.45 + 0.55 * sin(time * (1.0 + 3.0 * h3) + h2 * 20.0);
+                }
+                let cross1 = exp(-abs(d2.x) * 2.5) * exp(-abs(d2.y) * 0.5);
+                let cross2 = exp(-abs(d2.y) * 2.5) * exp(-abs(d2.x) * 0.5);
+                c = c + ecol * (exp(-dd * 1.4) * (0.35 + 0.5 * tw) + (cross1 + cross2) * 0.18 * tw);
             }
-            col = col + sp * 0.65;
-        }
-    }
-
-    // 3. Anamorphic streak with hot spot and chromatic dispersion (Zoidium etype 3).
-    if (anamorphic > 0.001) {
-        let stretch = mix(3.2, 4.4, clamp((anamorphic - 0.5) * 0.8, 0.0, 1.0));
-        let qs = vec2<f32>(d_rot.x / (base_size * stretch), d_rot.y / (base_size * 0.34));
-        let qs_r = vec2<f32>(qs.x * 0.96, qs.y);
-        let qs_b = vec2<f32>(qs.x * 1.04, qs.y);
-        let core_r = exp(-sq(qs_r.y) * 52.0) * exp(-sq(qs_r.x) * 1.05);
-        let core_g = exp(-sq(qs.y) * 56.0) * exp(-sq(qs.x) * 1.05);
-        let core_b = exp(-sq(qs_b.y) * 52.0) * exp(-sq(qs_b.x) * 1.05);
-        let streak_halo = exp(-sq(qs.y) * 9.0) * exp(-sq(qs.x) * 0.40);
-        let streak_hot = exp(-(sq(qs.x) + sq(qs.y)) * 45.0) * 0.75;
-        let warmth = clamp(base_col.r - base_col.b, 0.0, 1.0);
-        let blue_coat = mix(0.35, 0.08, warmth);
-        let streak_tint = mix(base_col, vec3<f32>(0.45, 0.74, 1.0), blue_coat);
-        col = col + streak_tint * (vec3<f32>(core_r, core_g, core_b) * 1.35 + vec3<f32>(streak_halo * 0.44 + streak_hot)) * anamorphic;
-    }
-
-    // 4. Chromatic halo ring + secondary iridescent hoop (Zoidium etypes 8 & 9).
-    if (ring_intensity > 0.001) {
-        let rr = exp(-sq((r - 0.784) * 24.0));
-        let gg = exp(-sq((r - 0.800) * 26.0));
-        let bb = exp(-sq((r - 0.816) * 24.0));
-        let ring_glow = exp(-sq((r - 0.800) * 6.0)) * 0.22;
-        col = col + (base_col * (gg * 1.15 + ring_glow) + vec3<f32>(rr, gg, bb) * 0.34) * ring_intensity;
-
-        if (ring_intensity > 0.45 && r > 1e-5) {
-            let ang_h = atan2(q.y, q.x);
-            let rainbow = vec3<f32>(0.55) + vec3<f32>(0.45) * cos(vec3<f32>(ang_h, ang_h + 2.094, ang_h + 4.188) + vec3<f32>(rot_rad));
-            let band_outer = exp(-sq((r - 0.58) * 11.0));
-            let band_inner = exp(-sq((r - 0.50) * 14.0)) * 0.5;
-            let hoop_w = smoothstep(0.45, 0.95, ring_intensity) * 0.55;
-            let hoop_tint = mix(base_col, rainbow, 0.65);
-            col = col + hoop_tint * (band_outer + band_inner) * hoop_w;
-        }
-    }
-
-    // 5. Chromatic iris polygon ghosts & multi-iris bokeh orbs along the screen-center axis (Zoidium etypes 1, 2, 11).
-    let axis = -src;
-    let axis_len = length(axis);
-    let axis_fade = smoothstep(0.0, 0.025, axis_len);
-    if (ghost_count > 0u && axis_fade > 0.001) {
-        let axis_dir = axis / max(axis_len, 1e-5);
-        for (var i: u32 = 0u; i < ghost_count; i = i + 1u) {
-            let fi = f32(i);
-            let frac = (fi + 0.5) / f32(ghost_count);
-            let t = 0.38 + frac * 2.05;
-            let anchor = src + axis_dir * (axis_len * t);
-            let h_sz = hash11(51.0 + fi * 3.7);
-            let h_hue = hash11(73.0 + fi * 5.1);
-            let g_size = base_size * (0.24 + 0.46 * h_sz);
-            let gd = (p - anchor) / max(g_size, 1e-4);
-            let gr = length(gd);
-            let chroma_shift = mix(vec3<f32>(0.78, 0.90, 1.12), vec3<f32>(1.12, 0.92, 0.78), h_hue);
-            let ghost_tint = mix(vec3<f32>(1.0), base_col, 0.62) * chroma_shift;
-
-            if ((i & 1u) == 0u) {
-                let pd_r = poly_dist(gd * 0.955, 6.0);
-                let pd_g = poly_dist(gd, 6.0);
-                let pd_b = poly_dist(gd * 1.045, 6.0);
-                let g_r = smoothstep(1.06, 0.42, pd_r) * 0.24 + exp(-sq((pd_r - 0.94) * 6.5)) * 0.17;
-                let g_g = smoothstep(1.06, 0.42, pd_g) * 0.24 + exp(-sq((pd_g - 0.94) * 6.5)) * 0.17;
-                let g_b = smoothstep(1.06, 0.42, pd_b) * 0.24 + exp(-sq((pd_b - 0.94) * 6.5)) * 0.17;
-                col = col + vec3<f32>(g_r, g_g, g_b) * ghost_tint * axis_fade;
-            } else {
-                let core2 = exp(-gr * gr * 14.0) * 0.34;
-                let disc2 = smoothstep(1.02, 0.76, gr) * 0.20;
-                let rim_r = exp(-sq((gr * 0.96 - 0.90) * 9.0)) * 0.18;
-                let rim_g = exp(-sq((gr - 0.90) * 9.0)) * 0.18;
-                let rim_b = exp(-sq((gr * 1.04 - 0.90) * 9.0)) * 0.18;
-                let orb = vec3<f32>(core2 + disc2 + rim_r, core2 + disc2 + rim_g, core2 + disc2 + rim_b);
-                col = col + orb * ghost_tint * axis_fade;
+            c = c * 1.5;
+        } else if (etype == 8) {
+            // Chromatic ring.
+            let r = length(q);
+            let rr = exp(-pow((r - 0.786) * 24.0, 2.0));
+            let gg = exp(-pow((r - 0.8) * 26.0, 2.0));
+            let bb = exp(-pow((r - 0.814) * 24.0, 2.0));
+            let ring_glow = exp(-pow((r - 0.8) * 6.0, 2.0)) * 0.22;
+            c = ecol * (gg * 1.35 + ring_glow) + vec3<f32>(rr, gg, bb) * 0.24;
+        } else if (etype == 9) {
+            // Iridescent hoop.
+            let r = length(q);
+            var ang = 0.0;
+            if (r > 0.00001) {
+                ang = atan2(q.y, q.x);
             }
+            let rainbow = vec3<f32>(0.55) + vec3<f32>(0.45) * cos(vec3<f32>(ang, ang + 2.09, ang + 4.18) + vec3<f32>(time * 0.4 * animate));
+            let band = exp(-pow((r - 0.88) * 6.0, 2.0));
+            let inner = exp(-pow((r - 0.79) * 10.0, 2.0)) * 0.55;
+            let bright = 0.85 + 0.15 * sin(ang * 3.0 + seed);
+            c = rainbow * (band + inner) * bright * 1.25;
+        } else if (etype == 10) {
+            // Caustic aperture disc.
+            let r = length(q);
+            if (r < 1.2) {
+                var ang = 0.0;
+                if (r > 0.00001) {
+                    ang = atan2(q.y, q.x);
+                }
+                let disc = smoothstep(1.05, 0.9, r);
+                let star = pow(abs(cos(2.0 * ang + seed * 3.0)), 6.0);
+                let blades = pow(abs(cos(3.0 * ang - seed * 2.0 + 0.7)), 10.0);
+                let pattern = 0.34 + 0.26 * star + 0.12 * blades;
+                let rim = exp(-pow((r - 0.92) * 9.0, 2.0)) * 0.5;
+                c = ecol * (disc * pattern + rim);
+            }
+        } else {
+            // Lens Orbs.
+            for (var j = 0; j < 10; j = j + 1) {
+                let fj = f32(j);
+                let h1 = hash11(seed * 0.43 + fj * 1.71);
+                let h2 = hash11(seed * 0.67 + fj * 2.33);
+                let h3 = hash11(seed * 0.91 + fj * 3.17);
+                let rad = sqrt(h1) * 1.15;
+                let pa = h2 * 6.2831;
+                let p2 = vec2<f32>(cos(pa), sin(pa)) * rad;
+                let orb_r = 0.28 + 0.5 * h3;
+                let d2 = length(q - p2) / orb_r;
+                let bokeh = smoothstep(1.0, 0.8, d2) * (0.3 + 0.35 * h2);
+                let orb_rim = exp(-pow((d2 - 0.92) * 9.0, 2.0)) * 0.14;
+                c = c + ecol * (bokeh + orb_rim);
+            }
+            c = c * 1.3;
+        }
+
+        c = c * lens_texture(tex_mode, q, cdata.y, cdata.x * 0.01);
+        if (matte_shape > 0) {
+            let md = matte_shape_dist(matte_shape, q);
+            let start = cdata.z * 0.01;
+            let fade = max(cdata.w, 0.001) * 0.01;
+            c = c * (1.0 - smoothstep(start, start + fade, md));
+        }
+        if (etype != 0) {
+            c = c * axis_fade;
+        }
+        c = c * opacity;
+
+        if (blend == 0) {
+            col = col + c;
+        } else if (blend == 1) {
+            col = vec3<f32>(1.0) - (vec3<f32>(1.0) - col) * (vec3<f32>(1.0) - clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
+        } else {
+            let alpha = clamp(max(max(c.r, c.g), c.b), 0.0, 1.0);
+            col = c + col * (1.0 - alpha);
         }
     }
 
-    col = max(col * brightness * occlusion_vis, vec3<f32>(0.0));
-    let alpha = clamp(max(col.r, max(col.g, col.b)), 0.0, 1.0);
-    return vec4<f32>(col, alpha);
+    let flicker_amount = clamp(u_flare.flicker_mode_count.x, 0.0, 1.0);
+    let flicker_speed = max(u_flare.flicker_mode_count.y, 0.001);
+    let flick = 1.0 - flicker_amount * (0.5 + 0.5 * sin(time * flicker_speed * 6.2831 + vnoise(vec2<f32>(time * 3.0, 0.0)) * 6.0));
+    col = col * clamp(flick, 0.0, 1.0);
+
+    let tint = u_flare.color_brightness.rgb;
+    let color_mode = u_flare.flicker_mode_count.z;
+    if (color_mode > 1.5) {
+        col = vec3<f32>(dot(col, vec3<f32>(0.299, 0.587, 0.114))) * tint;
+    } else if (color_mode < 0.5) {
+        col = col * tint;
+    }
+    col = col * (u_flare.color_brightness.w * occlusion_vis);
+    return vec4<f32>(col, 1.0);
 }
 "#;
 

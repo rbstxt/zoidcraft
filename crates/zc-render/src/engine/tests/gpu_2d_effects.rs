@@ -182,6 +182,114 @@ fn gpu_regression_text2d_alpha_precomp_gate_and_temporal_effects() {
 }
 
 #[test]
+fn gpu_tracery_detection_is_deterministic_across_frame_order_and_repeat_render() {
+    let mut direct_engine = match ProjectRenderEngine::new_headless() {
+        Ok(engine) => engine,
+        Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => return,
+        Err(err) => panic!("failed to initialize direct ProjectRenderEngine: {err}"),
+    };
+    let mut ordered_engine = match ProjectRenderEngine::new_headless() {
+        Ok(engine) => engine,
+        Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => return,
+        Err(err) => panic!("failed to initialize ordered ProjectRenderEngine: {err}"),
+    };
+    let mut plugins = PluginRegistry::new();
+    plugins
+        .enable("openzoid-legacy")
+        .expect("enable openzoid-legacy");
+
+    let mut tracery_params = BTreeMap::new();
+    tracery_params.insert(
+        "detectEnable".into(),
+        PropertyTrack::constant(PropertyValue::Bool(true)),
+    );
+    tracery_params.insert("detectionQuality".into(), PropertyTrack::number(0.0));
+    tracery_params.insert("threshold".into(), PropertyTrack::number(50.0));
+    tracery_params.insert("blurStrength".into(), PropertyTrack::number(0.0));
+    tracery_params.insert("keyColor".into(), PropertyTrack::color([1.0, 1.0, 1.0]));
+    tracery_params.insert("boxColor".into(), PropertyTrack::color([1.0, 0.0, 0.0]));
+    tracery_params.insert(
+        "point1Enable".into(),
+        PropertyTrack::constant(PropertyValue::Bool(false)),
+    );
+
+    let mut project = Project::new_cm3_default();
+    project.sequence.fps = 30;
+    project.sequence.background_color = [0.0, 0.0, 0.0, 1.0];
+    let mut layer = Layer {
+        id: Uuid::new_v4(),
+        name: "MovingKeyColor".to_owned(),
+        kind: LayerKind::Generator,
+        position: PropertyTrack::vec2([0.0, 0.0]),
+        scale: PropertyTrack::vec2([1.0, 1.0]),
+        rotation: PropertyTrack::number(0.0),
+        anchor: PropertyTrack::vec2([0.0, 0.0]),
+        opacity: PropertyTrack::number(1.0),
+        blending: "BLEND_SRC_OVER".to_owned(),
+        effects: vec![
+            EffectInstance {
+                id: Uuid::new_v4(),
+                name: "MovingWhiteBox".to_owned(),
+                enabled: PropertyTrack::constant(PropertyValue::Bool(true)),
+                kind: EffectKind::CustomShader {
+                    frag_shader: "precision mediump float; varying vec2 vUv; uniform float time; void main() { float cx = 0.2 + time * 1.5; float m = step(abs(vUv.x - cx), 0.12) * step(abs(vUv.y - 0.5), 0.25); gl_FragColor = vec4(m, m, m, m); }".to_owned(),
+                    custom_properties: Vec::new(),
+                },
+                params: BTreeMap::new(),
+                preserved: BTreeMap::new(),
+            },
+            EffectInstance {
+                id: Uuid::new_v4(),
+                name: "Tracery".to_owned(),
+                enabled: PropertyTrack::constant(PropertyValue::Bool(true)),
+                kind: EffectKind::Plugin {
+                    plugin_id: "openzoid-legacy".to_owned(),
+                    effect_id: "tracery".to_owned(),
+                },
+                params: tracery_params,
+                preserved: BTreeMap::new(),
+            },
+        ],
+        resolution: [64, 64],
+        preserved: BTreeMap::new(),
+    };
+    layer.effects.shrink_to_fit();
+    project.sequence.video_tracks[0].clips[0].layer = layer;
+
+    let direct = direct_engine
+        .render_frame_rgba8(&project, &plugins, 10.0, 64, 64)
+        .expect("direct frame 10 render");
+    let repeat = direct_engine
+        .render_frame_rgba8(&project, &plugins, 10.0, 64, 64)
+        .expect("repeat frame 10 render");
+    assert_eq!(
+        direct, repeat,
+        "the same frame rendered twice must be byte-identical"
+    );
+
+    ordered_engine
+        .render_frame_rgba8(&project, &plugins, 0.0, 64, 64)
+        .expect("frame 0 render");
+    let after_zero = ordered_engine
+        .render_frame_rgba8(&project, &plugins, 10.0, 64, 64)
+        .expect("frame 10 after frame 0 render");
+    assert_eq!(
+        direct, after_zero,
+        "frame 10 must not depend on whether frame 0 was rendered first"
+    );
+    let red_overlay_pixels = direct
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] > 100 && px[1] < 100 && px[2] < 100)
+        .count();
+    assert!(
+        red_overlay_pixels > 0,
+        "test must exercise real detection overlay boxes, not only a no-op path"
+    );
+}
+
+#[test]
 fn gpu_parity_uvscale_transparent_adjustment_precomp_shapes_text_and_masks() {
     let mut engine = match ProjectRenderEngine::new_headless() {
         Ok(engine) => engine,

@@ -18,6 +18,148 @@ pub use crate::catalog::{
     ShaderPackEffect, ShaderPackParam, ShaderPackParamDefault, ShaderPackParamKind,
 };
 
+/// One enabled plugin for which an opened project records a newer version than installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewerPluginVersion {
+    pub id: String,
+    pub name: String,
+    pub saved_version: String,
+    pub installed_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrereleaseIdent {
+    Numeric(u64),
+    AlphaNum(String),
+}
+
+impl Ord for PrereleaseIdent {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNum(_)) => std::cmp::Ordering::Less,
+            (Self::AlphaNum(_), Self::Numeric(_)) => std::cmp::Ordering::Greater,
+            (Self::AlphaNum(a), Self::AlphaNum(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PrereleaseIdent {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedSemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Option<Vec<PrereleaseIdent>>,
+}
+
+impl Ord for ParsedSemVer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (&self.prerelease, &other.prerelease) {
+                (None, None) => std::cmp::Ordering::Equal,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (Some(a), Some(b)) => a.cmp(b),
+            })
+    }
+}
+
+impl PartialOrd for ParsedSemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_plugin_semver(raw: &str) -> Option<ParsedSemVer> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let without_build = match stripped.split_once('+') {
+        Some((base, build)) => {
+            if build.is_empty() {
+                return None;
+            }
+            base
+        }
+        None => stripped,
+    };
+    let (core, pre_str) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
+
+    let core_parts: Vec<&str> = core.split('.').collect();
+    // Require at least `major.minor` (a dot) so bare-integer Zoidium plugin versions
+    // like "28" or "57" are treated as a separate numbering scheme rather than semver.
+    if core_parts.len() < 2 || core_parts.len() > 3 {
+        return None;
+    }
+    let mut nums = [0u64; 3];
+    for (idx, part) in core_parts.iter().enumerate() {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        nums[idx] = part.parse::<u64>().ok()?;
+    }
+
+    let prerelease = if let Some(pre) = pre_str {
+        if pre.is_empty() {
+            return None;
+        }
+        let mut idents = Vec::new();
+        for ident in pre.split('.') {
+            if ident.is_empty()
+                || !ident
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return None;
+            }
+            if ident.bytes().all(|b| b.is_ascii_digit()) {
+                idents.push(PrereleaseIdent::Numeric(ident.parse::<u64>().ok()?));
+            } else {
+                idents.push(PrereleaseIdent::AlphaNum(ident.to_owned()));
+            }
+        }
+        Some(idents)
+    } else {
+        None
+    };
+
+    Some(ParsedSemVer {
+        major: nums[0],
+        minor: nums[1],
+        patch: nums[2],
+        prerelease,
+    })
+}
+
+/// Compares two plugin version strings using SemVer 2.0.0 precedence order.
+/// Returns `None` if either string is unknown or non-semver text.
+#[must_use]
+pub fn compare_semver_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    Some(parse_plugin_semver(a)?.cmp(&parse_plugin_semver(b)?))
+}
+
+/// Returns `true` iff both `saved` and `installed` parse cleanly as semver versions
+/// and `saved` is strictly newer than `installed`. Unknown text always returns `false`.
+#[must_use]
+pub fn is_saved_plugin_version_newer(saved: &str, installed: &str) -> bool {
+    compare_semver_versions(saved, installed) == Some(std::cmp::Ordering::Greater)
+}
+
 /// Errors returned by [`PluginRegistry`] operations.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PluginError {
@@ -320,6 +462,32 @@ impl PluginRegistry {
             .filter(|id| !self.is_enabled(id))
             .cloned()
             .collect()
+    }
+
+    /// Lists currently enabled plugins whose saved version in `project_versions` is strictly
+    /// newer (by semver order) than the installed version. Unknown version text is ignored.
+    pub fn newer_enabled_plugin_versions(
+        &self,
+        project_versions: &BTreeMap<String, String>,
+    ) -> Vec<NewerPluginVersion> {
+        let mut out = Vec::new();
+        for (id, saved) in project_versions {
+            if !self.is_enabled(id) {
+                continue;
+            }
+            let Some(desc) = self.descriptors.get(id) else {
+                continue;
+            };
+            if is_saved_plugin_version_newer(saved, &desc.version) {
+                out.push(NewerPluginVersion {
+                    id: id.clone(),
+                    name: desc.name.clone(),
+                    saved_version: saved.trim().to_owned(),
+                    installed_version: desc.version.clone(),
+                });
+            }
+        }
+        out
     }
 
     /// Returns all declarative ShaderPack effects whose owning plugin is currently enabled
@@ -1013,5 +1181,72 @@ mod tests {
         reg.remove_imported_shader_pack("shared-pack")
             .expect("remove pack");
         assert!(reg.revision() > rev2);
+    }
+
+    #[test]
+    fn semver_comparison_handles_ordering_prereleases_and_unknown_text() {
+        use std::cmp::Ordering;
+
+        assert_eq!(
+            compare_semver_versions("1.2.0", "1.0.0"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_semver_versions("v2.0.0+build.9", "1.9.9"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_semver_versions("1.2", "1.1.9"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_semver_versions("1.0.0", "1.0.0-beta.1"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_semver_versions("1.0.0-beta.10", "1.0.0-beta.2"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_semver_versions("1.0.0+meta", "v1.0.0"),
+            Some(Ordering::Equal)
+        );
+        assert!(is_saved_plugin_version_newer("1.1.0", "1.0.0"));
+        assert!(!is_saved_plugin_version_newer("1.0.0", "1.0.0"));
+        assert!(!is_saved_plugin_version_newer("0.9.9", "1.0.0"));
+
+        // Bare-integer Zoidium plugin versions ("2", "28", "57") and unknown text must not compare.
+        for unknown in [
+            "", "2", "28", "57", "dev", "nightly", "1.2.x", "1.2.3.4", "1.0.0-", "1.0.0+",
+        ] {
+            assert_eq!(
+                compare_semver_versions(unknown, "1.0.0"),
+                None,
+                "foreign/unknown version {unknown:?} must not parse as semver"
+            );
+            assert!(!is_saved_plugin_version_newer(unknown, "1.0.0"));
+        }
+    }
+
+    #[test]
+    fn newer_enabled_plugin_versions_reports_only_enabled_newer_plugins() {
+        let mut reg = PluginRegistry::new();
+        reg.enable("expressions-plus").expect("enable expressions");
+        reg.enable("shape-plus").expect("enable shape");
+        let no_deps = BTreeSet::new();
+        reg.disable("native-fx", &no_deps)
+            .expect("disable native-fx");
+
+        let mut versions = BTreeMap::new();
+        versions.insert("expressions-plus".to_owned(), "2.1.0".to_owned());
+        versions.insert("shape-plus".to_owned(), "unknown-dev".to_owned());
+        versions.insert("native-fx".to_owned(), "3.0.0".to_owned());
+        versions.insert("easing-plus".to_owned(), "1.0.0".to_owned());
+
+        let newer = reg.newer_enabled_plugin_versions(&versions);
+        assert_eq!(newer.len(), 1);
+        assert_eq!(newer[0].id, "expressions-plus");
+        assert_eq!(newer[0].saved_version, "2.1.0");
+        assert_eq!(newer[0].installed_version, "1.0.0");
     }
 }

@@ -623,6 +623,8 @@ fn particle_screen_space_size_matches_cm3_gl_point_size() {
         size: 0.149,
         rotation: 0.0,
         color: [1.0, 1.0, 1.0, 1.0],
+        end_position: [0.0; 3],
+        params: [0.0; 4],
     }];
     let pdraw = [ParticleDrawCall {
         instances: &inst,
@@ -864,6 +866,137 @@ fn ortho_front_camera() -> CameraParams {
         view_proj: mat4_mul(proj, view),
         eye_position: [0.0, 0.0, 5.0],
     }
+}
+
+fn render_rect_lit_quad_center(light: &SceneLight) -> Option<[u8; 4]> {
+    let ctx = headless_ctx_or_skip()?;
+    let mut renderer = Scene3DRenderer::new(&ctx).expect("scene3d renderer");
+    let color = RenderTarget::new(&ctx, 16, 16, wgpu::TextureFormat::Rgba8Unorm, Some("color"))
+        .expect("color");
+    let depth = RenderTarget::new(
+        &ctx,
+        16,
+        16,
+        wgpu::TextureFormat::Depth32Float,
+        Some("depth"),
+    )
+    .expect("depth");
+    let vertices = [
+        MeshVertex {
+            position: [-1.0, -1.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+            material_slot: 0,
+        },
+        MeshVertex {
+            position: [1.0, -1.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [1.0, 0.0],
+            material_slot: 0,
+        },
+        MeshVertex {
+            position: [1.0, 1.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [1.0, 1.0],
+            material_slot: 0,
+        },
+        MeshVertex {
+            position: [-1.0, 1.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 1.0],
+            material_slot: 0,
+        },
+    ];
+    let quad = GpuMesh::from_slices(&ctx, &vertices, &[0, 1, 2, 0, 2, 3], Some("quad"));
+    let draws = [MeshDrawCall {
+        mesh: &quad,
+        model: mat4_identity(),
+        normal_matrix: mat4_identity(),
+        material: MaterialParams {
+            shading: ShadingModel::StandardPbr,
+            base_color: [1.0, 1.0, 1.0],
+            roughness: 0.7,
+            metalness: 0.0,
+            receive_shadow: false,
+            ..Default::default()
+        },
+        albedo_view: None,
+        normal_view: None,
+        matcap_view: None,
+        cast_shadow: false,
+        receive_shadow: false,
+    }];
+    let input = Scene3DPassInput {
+        camera: ortho_front_camera(),
+        lights: std::slice::from_ref(light),
+        meshes: &draws,
+        particles: &[],
+        compat_mode: CompatMode::Current,
+        editing_camera: false,
+        selection_aabb: None,
+    };
+    renderer
+        .render(&ctx, &color, &depth, &input)
+        .expect("render rect light");
+    let rgba = readback_rgba8(&ctx, &color);
+    let center = (8usize * 16 + 8) * 4;
+    Some([
+        rgba[center],
+        rgba[center + 1],
+        rgba[center + 2],
+        rgba[center + 3],
+    ])
+}
+
+#[test]
+fn area_and_portal_lights_integrate_rectangles_with_ltc() {
+    let base = SceneLight {
+        kind: LightKind::Point,
+        color: [1.0, 1.0, 1.0],
+        ground_color: [1.0, 0.0, 0.0],
+        position: [0.0, 0.0, 5.0],
+        target: [0.0, 0.0, 0.0],
+        intensity: 1.5,
+        angle_deg: 4.0,
+        distance: 0.0,
+        decay: 1.0,
+        penumbra: -(1000.0 + 3.0),
+        cast_shadow: false,
+        ..Default::default()
+    };
+    let Some(area_front) = render_rect_lit_quad_center(&base) else {
+        return;
+    };
+    assert!(
+        area_front[0] > 20,
+        "front-facing area rectangle should illuminate the quad, got {area_front:?}"
+    );
+
+    let reversed = SceneLight {
+        target: [0.0, 0.0, 10.0],
+        ..base.clone()
+    };
+    let area_back = render_rect_lit_quad_center(&reversed).expect("gpu test context");
+    assert!(
+        area_back[0] <= 4,
+        "back-facing area rectangle should be culled by the LTC plane test, got {area_back:?}"
+    );
+
+    let portal = SceneLight {
+        penumbra: -(3000.0 + 3.0),
+        ..base
+    };
+    let portal_front = render_rect_lit_quad_center(&portal).expect("gpu test context");
+    assert!(
+        portal_front[0] > 20,
+        "portal light should use the same rectangular LTC emitter, got {portal_front:?}"
+    );
+    assert!(
+        portal_front[0].abs_diff(area_front[0]) <= 1
+            && portal_front[1].abs_diff(area_front[1]) <= 1
+            && portal_front[2].abs_diff(area_front[2]) <= 1,
+        "portal and area emitters with matching uniforms should integrate identically: {portal_front:?} vs {area_front:?}"
+    );
 }
 
 #[test]
@@ -1884,6 +2017,7 @@ fn optical_flares_render_bright_unoccluded_and_dimmed_when_depth_occluded() {
         ring_intensity: 0.5,
         occlusion_enabled: true,
         rotation_rad: 0.0,
+        ..OpticalFlareDrawCall::default()
     };
 
     // 1. Empty scene (depth = 1.0 everywhere) -> flare at depth_ndc = 0.5 is fully unoccluded.
@@ -1983,6 +2117,88 @@ fn optical_flares_render_bright_unoccluded_and_dimmed_when_depth_occluded() {
     let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
     let err = crate::context::pop_validation_error(scope);
     assert!(err.is_none(), "Optical flare GPU validation error: {err:?}");
+}
+
+#[test]
+fn optical_flare_stack_elements_keep_independent_axis_positions_and_colors() {
+    let Some(ctx) = headless_ctx_or_skip() else {
+        return;
+    };
+    let mut renderer = Scene3DRenderer::new(&ctx).expect("scene3d renderer");
+    let color =
+        RenderTarget::new(&ctx, 64, 64, wgpu::TextureFormat::Rgba8Unorm, Some("c")).expect("color");
+    let depth = RenderTarget::new(&ctx, 64, 64, wgpu::TextureFormat::Depth32Float, Some("d"))
+        .expect("depth");
+    let cam = ortho_front_camera();
+
+    let element = |distance: f32, rgb: [f32; 3]| OpticalFlareElement {
+        element_type: 10, // Caustic: compact disc, ideal for testing independent anchors.
+        visible: true,
+        distance,
+        rotation_rad: 0.0,
+        opacity: 1.0,
+        scale: 0.2,
+        aspect_ratio: 1.0,
+        animate: 0.0,
+        texture_mode: 0,
+        illumination_radius: 100.0,
+        falloff: 0.5,
+        matte_shape: 0,
+        matte_start: 25.0,
+        matte_fade: 25.0,
+        blend_mode: 0,
+        seed: 6.0,
+        color: rgb,
+    };
+    let mut elements = [OpticalFlareElement::default(); MAX_OPTICAL_FLARE_ELEMENTS];
+    elements[0] = element(0.0, [0.0, 1.0, 0.0]);
+    elements[1] = element(1.0, [1.0, 0.0, 0.0]);
+    let flare = OpticalFlareDrawCall {
+        screen_pos_ndc: [-0.5, 0.0],
+        depth_ndc: 0.5,
+        color: [1.0, 1.0, 1.0],
+        brightness: 2.0,
+        scale: 1.0,
+        occlusion_enabled: false,
+        color_mode: 1,
+        element_count: 2,
+        elements,
+        ..OpticalFlareDrawCall::default()
+    };
+
+    renderer
+        .render_with_extended_options(
+            &ctx,
+            &color,
+            &depth,
+            &Scene3DPassInput {
+                camera: cam,
+                lights: &[],
+                meshes: &[],
+                particles: &[],
+                compat_mode: CompatMode::Current,
+                editing_camera: false,
+                selection_aabb: None,
+            },
+            &Scene3DExtendedOptions {
+                optical_flares: &[flare],
+                ..Default::default()
+            },
+        )
+        .expect("render independent optical flare elements");
+    let px = readback_rgba8(&ctx, &color);
+    let source_px = (32 * 64 + 16) * 4;
+    let center_px = (32 * 64 + 32) * 4;
+    assert!(
+        px[source_px + 1] > 30 && px[source_px + 1] > px[source_px] * 2,
+        "distance-zero element must anchor green at the source, got {:?}",
+        &px[source_px..source_px + 4]
+    );
+    assert!(
+        px[center_px] > 30 && px[center_px] > px[center_px + 1] * 2,
+        "distance-one element must anchor red at the screen center, got {:?}",
+        &px[center_px..center_px + 4]
+    );
 }
 
 #[test]
@@ -2226,4 +2442,195 @@ fn singular_perspective_camera_frustum_clamps_to_finite_projection() {
             );
         }
     }
+}
+
+#[test]
+fn rectangular_lights_do_not_allocate_shadow_maps() {
+    let rectangular = SceneLight {
+        kind: LightKind::Point,
+        penumbra: -1010.0,
+        cast_shadow: true,
+        ..Default::default()
+    };
+    let portal = SceneLight {
+        penumbra: -3010.0,
+        ..rectangular.clone()
+    };
+    let lights = [rectangular, portal];
+    let assign = assign_shadow_lights(&lights, &[], CompatMode::Current);
+    assert!(assign.spot_dir_casters.is_empty());
+    assert_eq!(assign.light_slots[0], -1.0);
+    assert_eq!(assign.light_slots[1], -1.0);
+}
+
+#[test]
+fn material_texture_budget_includes_scene_group0() {
+    assert_eq!(SCENE3D_GROUP0_SAMPLED_TEXTURES, 5);
+    assert_eq!(SCENE3D_MESH_OBJECT_SAMPLED_TEXTURES, 9);
+    validate_material_sampled_texture_budget(SCENE3D_MESH_OBJECT_SAMPLED_TEXTURES, 16)
+        .expect("the standard mesh material budget fits the default WebGPU limit");
+    let err = validate_material_sampled_texture_budget(12, 16)
+        .expect_err("twelve material textures plus five scene textures exceed the limit");
+    let msg = err.to_string();
+    assert!(msg.contains("17"));
+    assert!(msg.contains("5 scene group-0 textures"));
+    assert!(msg.contains("12 material textures"));
+}
+
+#[test]
+fn batched_scenes_keep_independent_ies_atlases() {
+    let Some(ctx) = headless_ctx_or_skip() else {
+        return;
+    };
+    let mut renderer = Scene3DRenderer::new(&ctx).expect("scene3d renderer");
+    let mesh = create_unit_box_mesh(&ctx);
+    let cam = CameraParams::perspective_look_at(
+        [0.0, 0.0, 3.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        45.0,
+        1.0,
+        0.1,
+        100.0,
+    );
+    let make_light = |profile: IesProfile| SceneLight {
+        kind: LightKind::Point,
+        color: [1.0, 1.0, 1.0],
+        position: [0.0, 0.0, 2.0],
+        target: [0.0, 0.0, 0.0],
+        intensity: 3.0,
+        penumbra: -2000.0,
+        ies_profile: Some(std::sync::Arc::new(profile)),
+        cast_shadow: false,
+        ..Default::default()
+    };
+    let light_wide = make_light(IesProfile::from_sample_fn(|_, _| 1.0));
+    let light_narrow = make_light(IesProfile::from_sample_fn(|vertical, _| {
+        if vertical < 10.0 { 1.0 } else { 0.0 }
+    }));
+    let material = MaterialParams {
+        shading: ShadingModel::StandardPbr,
+        base_color: [1.0, 1.0, 1.0],
+        roughness: 1.0,
+        metalness: 0.0,
+        ..Default::default()
+    };
+    let draw = MeshDrawCall {
+        mesh: &mesh,
+        model: mat4_identity(),
+        normal_matrix: mat4_identity(),
+        material,
+        albedo_view: None,
+        normal_view: None,
+        matcap_view: None,
+        cast_shadow: false,
+        receive_shadow: false,
+    };
+    let make_targets = |label: &str| {
+        let color = RenderTarget::new(
+            &ctx,
+            48,
+            48,
+            wgpu::TextureFormat::Rgba8Unorm,
+            Some(&format!("{label} color")),
+        )
+        .expect("color target");
+        let depth = RenderTarget::new(
+            &ctx,
+            48,
+            48,
+            wgpu::TextureFormat::Depth32Float,
+            Some(&format!("{label} depth")),
+        )
+        .expect("depth target");
+        (color, depth)
+    };
+    let render_one = |renderer: &mut Scene3DRenderer,
+                      color: &RenderTarget,
+                      depth: &RenderTarget,
+                      light: &SceneLight| {
+        renderer
+            .render(
+                &ctx,
+                color,
+                depth,
+                &Scene3DPassInput {
+                    camera: cam,
+                    lights: std::slice::from_ref(light),
+                    meshes: std::slice::from_ref(&draw),
+                    particles: &[],
+                    compat_mode: CompatMode::Current,
+                    editing_camera: false,
+                    selection_aabb: None,
+                },
+            )
+            .expect("render IES scene");
+    };
+
+    let (batch_a_color, batch_a_depth) = make_targets("batched wide");
+    let (batch_b_color, batch_b_depth) = make_targets("batched narrow");
+    ctx.begin_batch();
+    render_one(&mut renderer, &batch_a_color, &batch_a_depth, &light_wide);
+    render_one(&mut renderer, &batch_b_color, &batch_b_depth, &light_narrow);
+    ctx.end_batch();
+    let batched_wide = readback_rgba8(&ctx, &batch_a_color);
+    let batched_narrow = readback_rgba8(&ctx, &batch_b_color);
+
+    let (single_a_color, single_a_depth) = make_targets("single wide");
+    let (single_b_color, single_b_depth) = make_targets("single narrow");
+    render_one(&mut renderer, &single_a_color, &single_a_depth, &light_wide);
+    render_one(
+        &mut renderer,
+        &single_b_color,
+        &single_b_depth,
+        &light_narrow,
+    );
+    let single_wide = readback_rgba8(&ctx, &single_a_color);
+    let single_narrow = readback_rgba8(&ctx, &single_b_color);
+
+    assert_eq!(
+        batched_wide, single_wide,
+        "the first scene in a batch must use its own IES atlas"
+    );
+    assert_eq!(
+        batched_narrow, single_narrow,
+        "the second scene in a batch must use its own IES atlas"
+    );
+    assert_ne!(
+        batched_wide, batched_narrow,
+        "different photometric profiles must light the two scenes differently"
+    );
+}
+
+#[test]
+fn ies_light_uniform_carries_atlas_slot_not_vertical_lut() {
+    let cam = CameraParams::perspective_look_at(
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        50.0,
+        1.0,
+        0.1,
+        100.0,
+    );
+    let profile = std::sync::Arc::new(IesProfile::from_sample_fn(|_, _| 1.0));
+    let lights = [
+        SceneLight {
+            kind: LightKind::Point,
+            ..Default::default()
+        },
+        SceneLight {
+            kind: LightKind::Point,
+            penumbra: -2000.0,
+            ies_profile: Some(profile),
+            cast_shadow: false,
+            ..Default::default()
+        },
+    ];
+    let assign = assign_shadow_lights(&lights, &[], CompatMode::Current);
+    let uniforms = build_scene_uniforms(&cam, &lights, &assign, false, SHADOW_MAP_SIZE);
+    let gpu = uniforms.lights[1];
+    assert_eq!(gpu.ground_kind[3], 7.0);
+    assert_eq!(gpu.cos_inner_decay_penumbra[0], 1.0);
+    assert_eq!(gpu.cos_inner_decay_penumbra[2], 0.0);
 }

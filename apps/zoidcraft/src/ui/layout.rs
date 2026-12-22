@@ -939,6 +939,7 @@ pub enum UiAction {
     OpenUpdateDetails,
     #[cfg(not(target_arch = "wasm32"))]
     ClearSkippedUpdate,
+    OpenWhatsNew,
     EyedropperActivate {
         target_id: String,
         property: String,
@@ -1067,6 +1068,7 @@ fn map_panel_action(act: PanelAction) -> UiAction {
         PanelAction::OpenUpdateDetails => UiAction::OpenUpdateDetails,
         #[cfg(not(target_arch = "wasm32"))]
         PanelAction::ClearSkippedUpdate => UiAction::ClearSkippedUpdate,
+        PanelAction::OpenWhatsNew => UiAction::OpenWhatsNew,
         PanelAction::EyedropperActivate {
             target_id,
             property,

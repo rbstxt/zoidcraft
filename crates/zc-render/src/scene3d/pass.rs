@@ -10,6 +10,77 @@ struct SceneMsaaAttachments {
     depth: wgpu::TextureView,
 }
 
+const IES_ATLAS_CACHE_MAX: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct IesAtlasCacheKey {
+    present_bits: u16,
+    profile_hashes: [[u8; 32]; MAX_SCENE_LIGHTS],
+}
+
+impl IesAtlasCacheKey {
+    fn from_lights(lights: &[SceneLight]) -> Option<Self> {
+        let mut key = Self {
+            present_bits: 0,
+            profile_hashes: [[0; 32]; MAX_SCENE_LIGHTS],
+        };
+        let mut any = false;
+        for (idx, light) in lights.iter().take(MAX_SCENE_LIGHTS).enumerate() {
+            if let Some(profile) = light.ies_profile.as_ref() {
+                key.present_bits |= 1_u16 << idx;
+                key.profile_hashes[idx] = profile.content_hash;
+                any = true;
+            }
+        }
+        any.then_some(key)
+    }
+}
+
+pub(crate) struct CachedIesAtlas {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    last_used: u64,
+}
+
+fn create_ies_atlas_texture(ctx: &GpuContext, label: &str) -> wgpu::Texture {
+    ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: IES_ATLAS_WIDTH as u32,
+            height: (IES_ATLAS_SLOT_HEIGHT * MAX_SCENE_LIGHTS) as u32,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn write_ies_atlas_texture(ctx: &GpuContext, texture: &wgpu::Texture, bytes: &[u8]) {
+    ctx.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some((IES_ATLAS_WIDTH * 4) as u32),
+            rows_per_image: Some((IES_ATLAS_SLOT_HEIGHT * MAX_SCENE_LIGHTS) as u32),
+        },
+        wgpu::Extent3d {
+            width: IES_ATLAS_WIDTH as u32,
+            height: (IES_ATLAS_SLOT_HEIGHT * MAX_SCENE_LIGHTS) as u32,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
 /// Forward 3D `wgpu` renderer with multi-light + omni point PCF shadows,
 /// dynamic shadow map sizing, Material+ surface shading (AO, Cel, Fresnel, Color Ramp,
 /// Procedural Bump Noise, UV Projections, Environment Reflection), per-vertex colors,
@@ -55,6 +126,14 @@ pub struct Scene3DRenderer {
     pub(crate) _point_shadow_maps_tex: wgpu::Texture,
     pub(crate) point_shadow_maps_array_view: wgpu::TextureView,
     pub(crate) point_shadow_maps_layer_views: Vec<wgpu::TextureView>,
+    pub(crate) _ies_empty_tex: wgpu::Texture,
+    pub(crate) ies_empty_view: wgpu::TextureView,
+    pub(crate) ies_atlas_cache: HashMap<IesAtlasCacheKey, CachedIesAtlas>,
+    pub(crate) ies_cache_tick: u64,
+    pub(crate) _ltc1_tex: wgpu::Texture,
+    pub(crate) ltc1_view: wgpu::TextureView,
+    pub(crate) _ltc2_tex: wgpu::Texture,
+    pub(crate) ltc2_view: wgpu::TextureView,
     pub(crate) shadow_initialized: bool,
     pub(crate) shadow_2d_dirty: [bool; MAX_SHADOW_MAPS_2D],
     pub(crate) point_shadow_dirty: [bool; MAX_POINT_SHADOW_LIGHTS],
@@ -62,6 +141,7 @@ pub struct Scene3DRenderer {
     point_shadow_fingerprints: [Option<u64>; MAX_POINT_SHADOW_LIGHTS],
     pub(crate) shadow_sampler: wgpu::Sampler,
     pub(crate) linear_sampler: wgpu::Sampler,
+    pub(crate) ltc_sampler: wgpu::Sampler,
     pub(crate) clamp_sampler: wgpu::Sampler,
     pub(crate) mirror_sampler: wgpu::Sampler,
     pub(crate) depth_nearest_sampler: wgpu::Sampler,
@@ -197,6 +277,12 @@ impl Scene3DRenderer {
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(CUBE_TO_EQUIRECT_WGSL)),
                 });
 
+        let stage_texture_limit = ctx.device.limits().max_sampled_textures_per_shader_stage;
+        validate_material_sampled_texture_budget(
+            SCENE3D_MESH_OBJECT_SAMPLED_TEXTURES,
+            stage_texture_limit,
+        )?;
+
         let shadow_bgl = create_shadow_bind_group_layout(ctx);
         let shadow_pipeline_layout =
             ctx.device
@@ -316,6 +402,90 @@ impl Scene3DRenderer {
                 (MAX_POINT_SHADOW_LIGHTS * 6) as u32,
                 "zc-render point shadow map array",
             );
+        // Scenes without photometric lights bind this constant black 1x1 texture.
+        // Real atlases are cached per scene-content key below, so a scene without
+        // IES lights performs no atlas allocation or upload at all.
+        let ies_empty_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("zc-render empty IES photometric atlas"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        ctx.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &ies_empty_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[0, 0, 0, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let ies_empty_view = ies_empty_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        // Three.js r91 Linearly Transformed Cosine tables, converted offline from
+        // RGBA32F to little-endian RGBA16F. The source tables are MIT licensed
+        // (assets/ltc/LICENSE.txt) and are identical to Zoidium's bundled copy.
+        const LTC_TABLE_SIZE: u32 = 64;
+        static LTC1_RGBA16F: &[u8] = include_bytes!("../../assets/ltc/ltc1.f16le");
+        static LTC2_RGBA16F: &[u8] = include_bytes!("../../assets/ltc/ltc2.f16le");
+        let create_ltc_texture = |label: &str, bytes: &[u8]| {
+            let tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: LTC_TABLE_SIZE,
+                    height: LTC_TABLE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            ctx.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(LTC_TABLE_SIZE * 8),
+                    rows_per_image: Some(LTC_TABLE_SIZE),
+                },
+                wgpu::Extent3d {
+                    width: LTC_TABLE_SIZE,
+                    height: LTC_TABLE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            (tex, view)
+        };
+        let (_ltc1_tex, ltc1_view) = create_ltc_texture("zc-render LTC matrix table", LTC1_RGBA16F);
+        let (_ltc2_tex, ltc2_view) =
+            create_ltc_texture("zc-render LTC fresnel table", LTC2_RGBA16F);
 
         let shadow_sampler = ctx.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("zc-render shadow comparison sampler"),
@@ -342,6 +512,18 @@ impl Scene3DRenderer {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let ltc_sampler = ctx.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("zc-render LTC lookup sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            // Zoidium's r91 table textures use linear minification and nearest
+            // magnification rather than bilinear interpolation in both modes.
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
 
@@ -420,6 +602,48 @@ impl Scene3DRenderer {
                             binding: 3,
                             visibility: wgpu::ShaderStages::FRAGMENT,
                             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 4,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 5,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 6,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 7,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 8,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                             count: None,
                         },
                     ],
@@ -517,6 +741,14 @@ impl Scene3DRenderer {
             _point_shadow_maps_tex: point_shadow_maps_tex,
             point_shadow_maps_array_view,
             point_shadow_maps_layer_views,
+            _ies_empty_tex: ies_empty_tex,
+            ies_empty_view,
+            ies_atlas_cache: HashMap::new(),
+            ies_cache_tick: 0,
+            _ltc1_tex,
+            ltc1_view,
+            _ltc2_tex,
+            ltc2_view,
             shadow_initialized: false,
             shadow_2d_dirty: [false; MAX_SHADOW_MAPS_2D],
             point_shadow_dirty: [false; MAX_POINT_SHADOW_LIGHTS],
@@ -524,6 +756,7 @@ impl Scene3DRenderer {
             point_shadow_fingerprints: [None; MAX_POINT_SHADOW_LIGHTS],
             shadow_sampler,
             linear_sampler,
+            ltc_sampler,
             clamp_sampler,
             mirror_sampler,
             depth_nearest_sampler,
@@ -895,6 +1128,54 @@ impl Scene3DRenderer {
             }
         }
 
+        // Photometric atlases belong to the light data, not to the renderer as a
+        // whole: several scene layers can be recorded into one submission, so one
+        // mutable shared texture would make every layer see the last layer's data.
+        // Cache exact profile-content keys and upload only when a new combination
+        // appears. Scenes with no IES lights bind the constant empty texture.
+        let ies_key = IesAtlasCacheKey::from_lights(input.lights);
+        let ies_atlas_view = if let Some(key) = ies_key {
+            self.ies_cache_tick = self.ies_cache_tick.wrapping_add(1);
+            let tick = self.ies_cache_tick;
+            if !self.ies_atlas_cache.contains_key(&key) {
+                let mut ies_atlas = vec![0_u8; IES_ATLAS_SLOT_BYTES * MAX_SCENE_LIGHTS];
+                for (idx, light) in input.lights.iter().take(MAX_SCENE_LIGHTS).enumerate() {
+                    if let Some(profile) = light.ies_profile.as_ref() {
+                        let start = idx * IES_ATLAS_SLOT_BYTES;
+                        let len = profile.atlas_rgba8.len().min(IES_ATLAS_SLOT_BYTES);
+                        ies_atlas[start..start + len].copy_from_slice(&profile.atlas_rgba8[..len]);
+                    }
+                }
+                let texture =
+                    create_ies_atlas_texture(ctx, "zc-render cached IES photometric atlas");
+                write_ies_atlas_texture(ctx, &texture, &ies_atlas);
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                if self.ies_atlas_cache.len() >= IES_ATLAS_CACHE_MAX
+                    && let Some((oldest, _)) = self
+                        .ies_atlas_cache
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.last_used)
+                        .map(|(key, entry)| (*key, entry.last_used))
+                {
+                    self.ies_atlas_cache.remove(&oldest);
+                }
+                self.ies_atlas_cache.insert(
+                    key,
+                    CachedIesAtlas {
+                        _texture: texture,
+                        view,
+                        last_used: tick,
+                    },
+                );
+            }
+            if let Some(entry) = self.ies_atlas_cache.get_mut(&key) {
+                entry.last_used = tick;
+            }
+            &self.ies_atlas_cache[&key].view
+        } else {
+            &self.ies_empty_view
+        };
+
         // Build scene uniform buffer shared across all mesh draw calls.
         let scene_uniforms = build_scene_uniforms_with_sizes(
             &input.camera,
@@ -931,6 +1212,26 @@ impl Scene3DRenderer {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(ies_atlas_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&self.ltc1_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(&self.ltc2_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::Sampler(&self.ltc_sampler),
                     },
                 ],
             })
@@ -1767,6 +2068,15 @@ impl Scene3DRenderer {
         key: &str,
         compiled: &CompiledCustomShader,
     ) -> Result<(), RenderError> {
+        validate_material_sampled_texture_budget(
+            compiled.texture_bindings.len() as u32,
+            ctx.device.limits().max_sampled_textures_per_shader_stage,
+        )
+        .map_err(|err| {
+            RenderError::Shader(format!(
+                "GLSL custom 3D material '{key}' texture budget error: {err}"
+            ))
+        })?;
         let vert_src = build_glsl_custom_3d_vertex_wgsl(&compiled.glsl450_source);
         let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let vert_module = ctx

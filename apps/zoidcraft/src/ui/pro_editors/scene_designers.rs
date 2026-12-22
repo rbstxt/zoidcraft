@@ -2030,18 +2030,19 @@ impl ParticleDesignerBlock {
         let mut params = Map::new();
         match (kind, bk.as_str()) {
             (ParticleDesignerKind::Particular, "emitter") => {
-                params.insert("count".into(), json!(64.0));
-                params.insert("rate".into(), json!(30.0));
-                params.insert("emitterSize".into(), json!([6.0, 6.0, 6.0]));
-                params.insert("seed".into(), json!(1.0));
+                params.insert("emitterType".into(), json!(0.0));
+                params.insert("count".into(), json!(300.0));
+                params.insert("rate".into(), json!(100.0));
+                params.insert("emitterSize".into(), json!([100.0, 100.0, 100.0]));
+                params.insert("seed".into(), json!(100000.0));
             }
             (ParticleDesignerKind::Particular, "particle") => {
                 params.insert("lifetime".into(), json!(3.0));
-                params.insert("particleSize".into(), json!(3.0));
+                params.insert("particleSize".into(), json!(5.0));
             }
             (ParticleDesignerKind::Particular, "physics") => {
-                params.insert("velocity".into(), json!(12.0));
-                params.insert("gravity".into(), json!(-4.0));
+                params.insert("velocity".into(), json!(100.0));
+                params.insert("gravity".into(), json!(0.0));
             }
             (_, "turbulence") => {
                 params.insert("turbulence".into(), json!(1.5));
@@ -2053,12 +2054,13 @@ impl ParticleDesignerBlock {
                 params.insert("opacity".into(), json!(1.0));
             }
             (ParticleDesignerKind::Form, "grid") => {
-                params.insert("particlesX".into(), json!(6.0));
-                params.insert("particlesY".into(), json!(6.0));
-                params.insert("particlesZ".into(), json!(4.0));
-                params.insert("sizeX".into(), json!(24.0));
-                params.insert("sizeY".into(), json!(24.0));
-                params.insert("sizeZ".into(), json!(16.0));
+                params.insert("baseFormType".into(), json!(0.0));
+                params.insert("particlesX".into(), json!(70.0));
+                params.insert("particlesY".into(), json!(70.0));
+                params.insert("particlesZ".into(), json!(3.0));
+                params.insert("sizeX".into(), json!(500.0));
+                params.insert("sizeY".into(), json!(500.0));
+                params.insert("sizeZ".into(), json!(500.0));
             }
             (ParticleDesignerKind::Form, "displace") => {
                 params.insert("displace".into(), json!(2.5));
@@ -2072,12 +2074,16 @@ impl ParticleDesignerBlock {
                 params.insert("opacity".into(), json!(1.0));
             }
             (ParticleDesignerKind::Plexus, "points") => {
-                params.insert("count".into(), json!(24.0));
-                params.insert("radius".into(), json!(18.0));
-                params.insert("seed".into(), json!(1.0));
+                params.insert("geometryType".into(), json!(3.0));
+                params.insert("pathTurns".into(), json!(3.0));
+                params.insert("primitiveShape".into(), json!(0.0));
+                params.insert("count".into(), json!(200.0));
+                params.insert("primitiveSize".into(), json!([500.0, 500.0, 500.0]));
+                params.insert("seed".into(), json!(0.0));
             }
             (ParticleDesignerKind::Plexus, "lines") => {
-                params.insert("maxDistance".into(), json!(15.3));
+                params.insert("maxDistance".into(), json!(200.0));
+                params.insert("maxConnections".into(), json!(5.0));
                 params.insert("beamThickness".into(), json!(0.25));
             }
             (ParticleDesignerKind::Plexus, "render") => {
@@ -2213,8 +2219,9 @@ pub fn sync_particle_blocks_to_live_props(
             let mut has_emitter = false;
             let mut count_sum = 0.0_f64;
             let mut rate_sum = 0.0_f64;
-            let mut emitter_size = [6.0, 6.0, 6.0];
-            let mut seed = 1.0_f64;
+            let mut emitter_type = 0.0_f64;
+            let mut emitter_size = [100.0, 100.0, 100.0];
+            let mut seed = 100000.0_f64;
             let mut has_particle = false;
             let mut lifetime = 3.0_f64;
             let mut particle_size = 3.0_f64;
@@ -2235,6 +2242,9 @@ pub fn sync_particle_blocks_to_live_props(
                         has_emitter = true;
                         count_sum += blk_f64(blk, "count", 64.0).max(0.0);
                         rate_sum += blk_f64(blk, "rate", 30.0).max(0.0);
+                        emitter_type = blk_f64(blk, "emitterType", emitter_type)
+                            .round()
+                            .clamp(0.0, 2.0);
                         emitter_size = blk_vec3(blk, "emitterSize", emitter_size);
                         seed = blk_f64(blk, "seed", seed);
                     }
@@ -2279,8 +2289,10 @@ pub fn sync_particle_blocks_to_live_props(
                 }),
             ));
             if has_emitter {
+                out.push(("emitterType", json!(emitter_type)));
                 out.push(("emitterSize", json!(emitter_size)));
                 out.push(("seed", json!(seed)));
+                out.push(("randomSeed", json!(seed)));
             }
             if has_particle {
                 out.push(("lifetime", json!(lifetime)));
@@ -2308,6 +2320,7 @@ pub fn sync_particle_blocks_to_live_props(
         }
         ParticleDesignerKind::Form => {
             let mut has_grid = false;
+            let mut base_form_type = 0.0_f64;
             let mut px = 6.0_f64;
             let mut py = 6.0_f64;
             let mut pz = 4.0_f64;
@@ -2328,6 +2341,9 @@ pub fn sync_particle_blocks_to_live_props(
                 match blk.kind.as_str() {
                     "grid" => {
                         has_grid = true;
+                        base_form_type = blk_f64(blk, "baseFormType", base_form_type)
+                            .round()
+                            .clamp(0.0, 7.0);
                         px = blk_f64(blk, "particlesX", px);
                         py = blk_f64(blk, "particlesY", py);
                         pz = blk_f64(blk, "particlesZ", pz);
@@ -2356,6 +2372,7 @@ pub fn sync_particle_blocks_to_live_props(
                 }
             }
             if has_grid {
+                out.push(("baseFormType", json!(base_form_type)));
                 out.push(("particlesX", json!(px)));
                 out.push(("particlesY", json!(py)));
                 out.push(("particlesZ", json!(pz)));
@@ -2380,11 +2397,15 @@ pub fn sync_particle_blocks_to_live_props(
         }
         ParticleDesignerKind::Plexus => {
             let mut has_points = false;
+            let mut geometry_type = 3.0_f64;
+            let mut path_turns = 3.0_f64;
+            let mut primitive_shape = 0.0_f64;
             let mut count_sum = 0.0_f64;
-            let mut radius = 18.0_f64;
-            let mut seed = 1.0_f64;
+            let mut primitive_size = [500.0, 500.0, 500.0];
+            let mut seed = 0.0_f64;
             let mut has_lines = false;
-            let mut max_dist = 15.3_f64;
+            let mut max_dist = 200.0_f64;
+            let mut max_connections = 5.0_f64;
             let mut beam_thick = 0.25_f64;
             let mut turb_sum = 0.0_f64;
             let mut has_render = false;
@@ -2395,13 +2416,26 @@ pub fn sync_particle_blocks_to_live_props(
                 match blk.kind.as_str() {
                     "points" => {
                         has_points = true;
-                        count_sum += blk_f64(blk, "count", 24.0).max(0.0);
-                        radius = blk_f64(blk, "radius", radius);
+                        geometry_type = blk_f64(blk, "geometryType", geometry_type)
+                            .round()
+                            .clamp(0.0, 5.0);
+                        path_turns = blk_f64(blk, "pathTurns", path_turns).max(0.0);
+                        primitive_shape = blk_f64(blk, "primitiveShape", primitive_shape)
+                            .round()
+                            .clamp(0.0, 4.0);
+                        count_sum += blk_f64(blk, "count", 200.0).max(0.0);
+                        primitive_size = blk_vec3(blk, "primitiveSize", primitive_size);
                         seed = blk_f64(blk, "seed", seed);
                     }
                     "lines" => {
                         has_lines = true;
                         max_dist = blk_f64(blk, "maxDistance", max_dist);
+                        max_connections = blk_f64(blk, "maxConnections", max_connections)
+                            .round()
+                            .clamp(
+                                0.0,
+                                f64::from(zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_CONNECTIONS),
+                            );
                         beam_thick = blk_f64(blk, "beamThickness", beam_thick);
                     }
                     "turbulence" => {
@@ -2418,17 +2452,32 @@ pub fn sync_particle_blocks_to_live_props(
             out.push((
                 "count",
                 json!(if has_points {
-                    count_sum.clamp(2.0, 512.0)
+                    count_sum.clamp(
+                        2.0,
+                        f64::from(zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_POINTS),
+                    )
                 } else {
                     0.0
                 }),
             ));
             if has_points {
-                out.push(("radius", json!(radius)));
+                out.push(("geometryType", json!(geometry_type)));
+                out.push(("pathTurns", json!(path_turns)));
+                out.push(("primitiveShape", json!(primitive_shape)));
+                out.push((
+                    "primitiveCount",
+                    json!(count_sum.clamp(
+                        2.0,
+                        f64::from(zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_POINTS),
+                    )),
+                ));
+                out.push(("primitiveSize", json!(primitive_size)));
                 out.push(("seed", json!(seed)));
+                out.push(("randomSeed", json!(seed)));
             }
             out.push(("maxDistance", json!(if has_lines { max_dist } else { 0.0 })));
             if has_lines {
+                out.push(("maxConnections", json!(max_connections)));
                 out.push(("beamThickness", json!(beam_thick)));
             }
             out.push(("turbulence", json!(turb_sum)));
@@ -2472,6 +2521,7 @@ fn designer_presets_for(
             (
                 "Spark Fountain",
                 vec![
+                    ("emitterType", json!(0)),
                     ("count", json!(180)),
                     ("rate", json!(60.0)),
                     ("lifetime", json!(2.4)),
@@ -2486,6 +2536,7 @@ fn designer_presets_for(
             (
                 "Floating Dust",
                 vec![
+                    ("emitterType", json!(0)),
                     ("count", json!(120)),
                     ("rate", json!(20.0)),
                     ("lifetime", json!(5.0)),
@@ -2500,6 +2551,7 @@ fn designer_presets_for(
             (
                 "Neon Burst",
                 vec![
+                    ("emitterType", json!(0)),
                     ("count", json!(240)),
                     ("rate", json!(90.0)),
                     ("lifetime", json!(1.8)),
@@ -2514,6 +2566,7 @@ fn designer_presets_for(
             (
                 "Snowfall",
                 vec![
+                    ("emitterType", json!(0)),
                     ("count", json!(200)),
                     ("rate", json!(35.0)),
                     ("lifetime", json!(6.0)),
@@ -2530,6 +2583,7 @@ fn designer_presets_for(
             (
                 "Crystal Cube",
                 vec![
+                    ("baseFormType", json!(0)),
                     ("particlesX", json!(7)),
                     ("particlesY", json!(7)),
                     ("particlesZ", json!(5)),
@@ -2544,6 +2598,7 @@ fn designer_presets_for(
             (
                 "Ocean Wave Grid",
                 vec![
+                    ("baseFormType", json!(0)),
                     ("particlesX", json!(12)),
                     ("particlesY", json!(2)),
                     ("particlesZ", json!(12)),
@@ -2558,6 +2613,7 @@ fn designer_presets_for(
             (
                 "Audio Ribbon",
                 vec![
+                    ("baseFormType", json!(0)),
                     ("particlesX", json!(14)),
                     ("particlesY", json!(4)),
                     ("particlesZ", json!(2)),
@@ -2574,6 +2630,8 @@ fn designer_presets_for(
             (
                 "Neural Mesh",
                 vec![
+                    ("primitiveShape", json!(0)),
+                    ("primitiveSize", json!([500.0, 500.0, 500.0])),
                     ("count", json!(32)),
                     ("radius", json!(20.0)),
                     ("maxDistance", json!(16.0)),
@@ -2585,6 +2643,8 @@ fn designer_presets_for(
             (
                 "Dense Constellation",
                 vec![
+                    ("primitiveShape", json!(0)),
+                    ("primitiveSize", json!([500.0, 500.0, 500.0])),
                     ("count", json!(48)),
                     ("radius", json!(26.0)),
                     ("maxDistance", json!(19.0)),
@@ -2596,6 +2656,8 @@ fn designer_presets_for(
             (
                 "Laser Web",
                 vec![
+                    ("primitiveShape", json!(0)),
+                    ("primitiveSize", json!([500.0, 500.0, 500.0])),
                     ("count", json!(20)),
                     ("radius", json!(16.0)),
                     ("maxDistance", json!(22.0)),
@@ -2704,6 +2766,48 @@ fn block_num_row(
             changed = true;
         }
     });
+    changed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn block_option_row(
+    ui: &mut Ui,
+    obj_id: &str,
+    blk: &mut ParticleDesignerBlock,
+    key: &str,
+    label: &str,
+    default: usize,
+    options: &'static [&'static str],
+    theme: &Cm3Theme,
+) -> bool {
+    let mut selected = blk_f64(blk, key, default as f64).round().max(0.0) as usize;
+    selected = selected.min(options.len().saturating_sub(1));
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            Vec2::new(112.0, 20.0),
+            egui::Label::new(
+                egui::RichText::new(label)
+                    .font(theme.font(FONT_SMALL))
+                    .color(TEXT_PRIMARY),
+            )
+            .truncate(),
+        );
+        egui::ComboBox::from_id_salt(("tc_blk_option", obj_id, &blk.id, key))
+            .selected_text(options[selected])
+            .width(132.0)
+            .show_ui(ui, |ui| {
+                for (index, option) in options.iter().enumerate() {
+                    if ui.selectable_label(selected == index, *option).clicked() {
+                        selected = index;
+                        changed = true;
+                    }
+                }
+            });
+    });
+    if changed {
+        blk.params.insert(key.to_owned(), json!(selected as f64));
+    }
     changed
 }
 
@@ -3343,14 +3447,24 @@ pub fn show_particle_designer_window(
                                             ui.spacing_mut().item_spacing.y = 4.0;
                                             match (state.kind, bkey.as_str()) {
                                                 (ParticleDesignerKind::Particular, "emitter") => {
+                                                    param_changed |= block_option_row(
+                                                        ui,
+                                                        &obj.id,
+                                                        blk,
+                                                        "emitterType",
+                                                        "Emitter type",
+                                                        0,
+                                                        &zc_plugin::trapcode::TRAPCODE_PARTICULAR_EMITTER_TYPES,
+                                                        theme,
+                                                    );
                                                     param_changed |= block_num_row(
                                                         ui,
                                                         &obj.id,
                                                         blk,
                                                         "count",
                                                         "Particle count",
-                                                        64.0,
-                                                        ScrubConfig::new(1.0, 2048.0, 2.0, 0),
+                                                        300.0,
+                                                        ScrubConfig::new(1.0, 8192.0, 2.0, 0),
                                                         theme,
                                                     );
                                                     param_changed |= block_num_row(
@@ -3359,7 +3473,7 @@ pub fn show_particle_designer_window(
                                                         blk,
                                                         "rate",
                                                         "Particles / sec",
-                                                        30.0,
+                                                        100.0,
                                                         ScrubConfig::new(1.0, 1000.0, 1.0, 1),
                                                         theme,
                                                     );
@@ -3369,8 +3483,8 @@ pub fn show_particle_designer_window(
                                                         blk,
                                                         "emitterSize",
                                                         "Emitter size",
-                                                        [6.0, 6.0, 6.0],
-                                                        ScrubConfig::new(0.0, 500.0, 0.25, 2),
+                                                        [100.0, 100.0, 100.0],
+                                                        ScrubConfig::new(0.0, 2000.0, 1.0, 1),
                                                         theme,
                                                     );
                                                     param_changed |= block_num_row(
@@ -3379,7 +3493,7 @@ pub fn show_particle_designer_window(
                                                         blk,
                                                         "seed",
                                                         "Seed",
-                                                        1.0,
+                                                        100000.0,
                                                         ScrubConfig::new(0.0, 100_000.0, 1.0, 0),
                                                         theme,
                                                     );
@@ -3486,14 +3600,24 @@ pub fn show_particle_designer_window(
                                                     );
                                                 }
                                                 (ParticleDesignerKind::Form, "grid") => {
+                                                    param_changed |= block_option_row(
+                                                        ui,
+                                                        &obj.id,
+                                                        blk,
+                                                        "baseFormType",
+                                                        "Base Form",
+                                                        0,
+                                                        &zc_plugin::trapcode::TRAPCODE_FORM_BASE_TYPES,
+                                                        theme,
+                                                    );
                                                     param_changed |= block_num_row(
                                                         ui,
                                                         &obj.id,
                                                         blk,
                                                         "particlesX",
                                                         "Particles in X",
-                                                        6.0,
-                                                        ScrubConfig::new(1.0, 64.0, 1.0, 0),
+                                                        70.0,
+                                                        ScrubConfig::new(1.0, 512.0, 1.0, 0),
                                                         theme,
                                                     );
                                                     param_changed |= block_num_row(
@@ -3502,8 +3626,8 @@ pub fn show_particle_designer_window(
                                                         blk,
                                                         "particlesY",
                                                         "Particles in Y",
-                                                        6.0,
-                                                        ScrubConfig::new(1.0, 64.0, 1.0, 0),
+                                                        70.0,
+                                                        ScrubConfig::new(1.0, 512.0, 1.0, 0),
                                                         theme,
                                                     );
                                                     param_changed |= block_num_row(
@@ -3512,8 +3636,8 @@ pub fn show_particle_designer_window(
                                                         blk,
                                                         "particlesZ",
                                                         "Particles in Z",
-                                                        4.0,
-                                                        ScrubConfig::new(1.0, 64.0, 1.0, 0),
+                                                        3.0,
+                                                        ScrubConfig::new(1.0, 512.0, 1.0, 0),
                                                         theme,
                                                     );
                                                     param_changed |= block_num_row(
@@ -3522,8 +3646,8 @@ pub fn show_particle_designer_window(
                                                         blk,
                                                         "sizeX",
                                                         "Size X",
-                                                        24.0,
-                                                        ScrubConfig::new(0.5, 500.0, 0.5, 1),
+                                                        500.0,
+                                                        ScrubConfig::new(0.5, 4000.0, 1.0, 1),
                                                         theme,
                                                     );
                                                     param_changed |= block_num_row(
@@ -3532,8 +3656,8 @@ pub fn show_particle_designer_window(
                                                         blk,
                                                         "sizeY",
                                                         "Size Y",
-                                                        24.0,
-                                                        ScrubConfig::new(0.5, 500.0, 0.5, 1),
+                                                        500.0,
+                                                        ScrubConfig::new(0.5, 4000.0, 1.0, 1),
                                                         theme,
                                                     );
                                                     param_changed |= block_num_row(
@@ -3542,8 +3666,8 @@ pub fn show_particle_designer_window(
                                                         blk,
                                                         "sizeZ",
                                                         "Size Z",
-                                                        16.0,
-                                                        ScrubConfig::new(0.5, 500.0, 0.5, 1),
+                                                        500.0,
+                                                        ScrubConfig::new(0.5, 4000.0, 1.0, 1),
                                                         theme,
                                                     );
                                                 }
@@ -3607,24 +3731,61 @@ pub fn show_particle_designer_window(
                                                     );
                                                 }
                                                 (ParticleDesignerKind::Plexus, "points") => {
-                                                    param_changed |= block_num_row(
+                                                    param_changed |= block_option_row(
                                                         ui,
                                                         &obj.id,
                                                         blk,
-                                                        "count",
-                                                        "Point count",
-                                                        24.0,
-                                                        ScrubConfig::new(2.0, 256.0, 1.0, 0),
+                                                        "geometryType",
+                                                        "Geometry",
+                                                        3,
+                                                        &zc_plugin::trapcode::TRAPCODE_PLEXUS_GEOMETRY_TYPES,
                                                         theme,
                                                     );
                                                     param_changed |= block_num_row(
                                                         ui,
                                                         &obj.id,
                                                         blk,
-                                                        "radius",
-                                                        "Cloud radius",
-                                                        18.0,
-                                                        ScrubConfig::new(0.5, 500.0, 0.5, 1),
+                                                        "pathTurns",
+                                                        "Path turns",
+                                                        3.0,
+                                                        ScrubConfig::new(0.0, 10.0, 1.0, 0),
+                                                        theme,
+                                                    );
+                                                    param_changed |= block_option_row(
+                                                        ui,
+                                                        &obj.id,
+                                                        blk,
+                                                        "primitiveShape",
+                                                        "Primitive",
+                                                        0,
+                                                        &zc_plugin::trapcode::TRAPCODE_PLEXUS_PRIMITIVE_SHAPES,
+                                                        theme,
+                                                    );
+                                                    param_changed |= block_num_row(
+                                                        ui,
+                                                        &obj.id,
+                                                        blk,
+                                                        "count",
+                                                        "Point count",
+                                                        200.0,
+                                                        ScrubConfig::new(
+                                                            2.0,
+                                                            f64::from(
+                                                                zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_POINTS,
+                                                            ),
+                                                            1.0,
+                                                            0,
+                                                        ),
+                                                        theme,
+                                                    );
+                                                    param_changed |= block_vec3_row(
+                                                        ui,
+                                                        &obj.id,
+                                                        blk,
+                                                        "primitiveSize",
+                                                        "Primitive size",
+                                                        [500.0, 500.0, 500.0],
+                                                        ScrubConfig::new(0.5, 4000.0, 1.0, 1),
                                                         theme,
                                                     );
                                                     param_changed |= block_num_row(
@@ -3633,10 +3794,37 @@ pub fn show_particle_designer_window(
                                                         blk,
                                                         "seed",
                                                         "Seed",
-                                                        1.0,
+                                                        0.0,
                                                         ScrubConfig::new(0.0, 100_000.0, 1.0, 0),
                                                         theme,
                                                     );
+                                                    let point_count =
+                                                        blk_f64(blk, "count", 200.0).max(0.0);
+                                                    if point_count
+                                                        >= f64::from(
+                                                            zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_POINTS,
+                                                        )
+                                                    {
+                                                        ui.colored_label(
+                                                            Color32::YELLOW,
+                                                            format!(
+                                                                "Point cap reached: {} points.",
+                                                                zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_POINTS
+                                                            ),
+                                                        );
+                                                    }
+                                                    if point_count
+                                                        > zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_LINK_POINTS
+                                                            as f64
+                                                    {
+                                                        ui.colored_label(
+                                                            Color32::YELLOW,
+                                                            format!(
+                                                                "Only the first {} points are linked.",
+                                                                zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_LINK_POINTS
+                                                            ),
+                                                        );
+                                                    }
                                                 }
                                                 (ParticleDesignerKind::Plexus, "lines") => {
                                                     param_changed |= block_num_row(
@@ -3645,8 +3833,25 @@ pub fn show_particle_designer_window(
                                                         blk,
                                                         "maxDistance",
                                                         "Link distance",
-                                                        15.3,
-                                                        ScrubConfig::new(0.1, 500.0, 0.5, 1),
+                                                        200.0,
+                                                        ScrubConfig::new(0.1, 4000.0, 1.0, 1),
+                                                        theme,
+                                                    );
+                                                    param_changed |= block_num_row(
+                                                        ui,
+                                                        &obj.id,
+                                                        blk,
+                                                        "maxConnections",
+                                                        "Max connections",
+                                                        5.0,
+                                                        ScrubConfig::new(
+                                                            0.0,
+                                                            f64::from(
+                                                                zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_CONNECTIONS,
+                                                            ),
+                                                            1.0,
+                                                            0,
+                                                        ),
                                                         theme,
                                                     );
                                                     param_changed |= block_num_row(
@@ -3929,5 +4134,53 @@ mod scene_designers_tests {
             .0
             .clone();
         assert!((read_obj_f64(&updated2, "turbulence", 1.0, 0.0)).abs() < 1e-5);
+    }
+    #[test]
+    fn trapcode_shape_labels_match_the_canonical_renderer_order() {
+        for (index, label) in zc_plugin::trapcode::TRAPCODE_PARTICULAR_EMITTER_TYPES
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(
+                zc_plugin::trapcode::parse_particular_emitter_type(label, 0),
+                index as u32
+            );
+        }
+        for (index, label) in zc_plugin::trapcode::TRAPCODE_FORM_BASE_TYPES
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(
+                zc_plugin::trapcode::parse_form_base_type(label, 0),
+                index as u32
+            );
+        }
+        for (index, label) in zc_plugin::trapcode::TRAPCODE_PLEXUS_PRIMITIVE_SHAPES
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(
+                zc_plugin::trapcode::parse_plexus_primitive_shape(label, 0),
+                index as u32
+            );
+        }
+
+        let particular =
+            ParticleDesignerBlock::new_default(ParticleDesignerKind::Particular, "emitter", 1);
+        assert_eq!(blk_f64(&particular, "emitterType", -1.0), 0.0);
+        let form = ParticleDesignerBlock::new_default(ParticleDesignerKind::Form, "grid", 1);
+        assert_eq!(blk_f64(&form, "baseFormType", -1.0), 0.0);
+        let plexus = ParticleDesignerBlock::new_default(ParticleDesignerKind::Plexus, "points", 1);
+        assert_eq!(blk_f64(&plexus, "primitiveShape", -1.0), 0.0);
+
+        let live = sync_particle_blocks_to_live_props(ParticleDesignerKind::Plexus, &[plexus]);
+        assert!(
+            live.iter()
+                .any(|(key, value)| { *key == "primitiveShape" && value.as_f64() == Some(0.0) })
+        );
+        assert!(
+            live.iter()
+                .any(|(key, value)| { *key == "primitiveCount" && value.as_f64() == Some(200.0) })
+        );
     }
 }

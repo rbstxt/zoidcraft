@@ -19,13 +19,32 @@ pub(crate) const UNIFORM_ALIGN: usize = 256;
 #[derive(Debug, Default)]
 pub(crate) struct CommandBatch(Mutex<BatchState>);
 
-#[derive(Debug, Default)]
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type PostSubmitCallback = Box<dyn FnOnce() + Send + 'static>;
+#[cfg(target_arch = "wasm32")]
+pub(crate) type PostSubmitCallback = Box<dyn FnOnce() + 'static>;
+
+#[derive(Default)]
 struct BatchState {
     open: bool,
     encoder: Option<wgpu::CommandEncoder>,
     encoders_recorded: u32,
     /// Uniform bytes gathered since the last submission, written once right before the next one.
     uniform_chunks: Vec<UniformChunk>,
+    /// Work that must run only after the encoder containing already-recorded copies is submitted.
+    post_submit: Vec<PostSubmitCallback>,
+}
+
+impl std::fmt::Debug for BatchState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BatchState")
+            .field("open", &self.open)
+            .field("encoder", &self.encoder)
+            .field("encoders_recorded", &self.encoders_recorded)
+            .field("uniform_chunks", &self.uniform_chunks)
+            .field("post_submit_len", &self.post_submit.len())
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -69,6 +88,9 @@ impl Drop for FrameEncoder {
         let mut batch = self.ctx.batch_state();
         if !batch.open {
             self.ctx.queue.submit([encoder.finish()]);
+            for callback in batch.post_submit.drain(..) {
+                callback();
+            }
             return;
         }
         batch.encoder = Some(encoder);
@@ -143,7 +165,7 @@ impl UniformSlice {
 }
 
 impl BatchState {
-    fn submit(&mut self, queue: &wgpu::Queue) {
+    fn write_pending_uniforms(&mut self, queue: &wgpu::Queue) {
         self.encoders_recorded = 0;
         for chunk in &mut self.uniform_chunks {
             queue.write_buffer(&chunk.buffer, 0, &chunk.bytes);
@@ -151,9 +173,40 @@ impl BatchState {
         }
         // Writes are ordered with submissions, so the first chunk can be refilled right away.
         self.uniform_chunks.truncate(1);
+    }
+
+    fn run_post_submit_callbacks(&mut self) {
+        for callback in self.post_submit.drain(..) {
+            callback();
+        }
+    }
+
+    fn submit(&mut self, queue: &wgpu::Queue) {
+        self.write_pending_uniforms(queue);
         if let Some(encoder) = self.encoder.take() {
             queue.submit([encoder.finish()]);
+            self.run_post_submit_callbacks();
         }
+    }
+
+    /// Submits a checked-out encoder together with any encoder that already rejoined the
+    /// batch. The checked-out encoder is normally the batch encoder itself, temporarily
+    /// owned by a `FrameEncoder`; effects that need a mid-frame readback finish it, leave
+    /// a fresh encoder in its place, and continue recording after the blocking read.
+    fn submit_checked_out(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: wgpu::CommandEncoder,
+    ) -> wgpu::SubmissionIndex {
+        self.write_pending_uniforms(queue);
+        let mut commands = Vec::with_capacity(2);
+        if let Some(existing) = self.encoder.take() {
+            commands.push(existing.finish());
+        }
+        commands.push(encoder.finish());
+        let submission = queue.submit(commands);
+        self.run_post_submit_callbacks();
+        submission
     }
 
     fn push_uniform(&mut self, device: &wgpu::Device, bytes: &[u8]) -> UniformSlice {
@@ -242,6 +295,23 @@ impl GpuContext {
         encoder
     }
 
+    /// Finishes and submits a command encoder that is currently checked out through a
+    /// `FrameEncoder`, replacing it with a fresh encoder so recording can continue. This
+    /// is the mid-frame flush used when an effect must consume GPU output deterministically
+    /// before encoding the rest of the frame.
+    pub(crate) fn submit_checked_out_encoder(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> wgpu::SubmissionIndex {
+        let fresh = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("zc-render frame encoder"),
+            });
+        let finished = std::mem::replace(encoder, fresh);
+        self.batch_state().submit_checked_out(&self.queue, finished)
+    }
+
     /// Stores `bytes` where the next submitted passes can read them as a uniform buffer.
     pub(crate) fn uniform(&self, bytes: &[u8]) -> UniformSlice {
         let mut batch = self.batch_state();
@@ -249,5 +319,11 @@ impl GpuContext {
             return batch.push_uniform(&self.device, bytes);
         }
         UniformSlice::dedicated(&self.device, bytes)
+    }
+
+    /// WebAssembly runs single-threaded here and its WebGPU objects are not `Send`.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn after_next_submit(&self, callback: impl FnOnce() + 'static) {
+        self.batch_state().post_submit.push(Box::new(callback));
     }
 }

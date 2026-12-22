@@ -711,6 +711,15 @@ pub(super) fn show_export_tab(
                             }
                         });
                 }
+                if !state.export_status.exporting
+                    && !state.export_status.status_message.is_empty()
+                {
+                    Frame::NONE
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            show_export_status_summary(ui, theme, &state.export_status);
+                        });
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 if !state.export_status.exporting && let Some(completed_path) =
                     state.export_status.last_completed_output.clone()
@@ -1564,20 +1573,7 @@ pub(super) fn show_export_tab(
 
                     // Always display non-empty status_message (even when progress == 0.0, e.g. errors)
                     if !state.export_status.status_message.is_empty() {
-                        let lower = state.export_status.status_message.to_ascii_lowercase();
-                        let is_err = lower.contains("error")
-                            || lower.contains("fail")
-                            || lower.contains("missing")
-                            || lower.contains("invalid");
-                        if is_err {
-                            warning_banner(ui, &state.export_status.status_message, theme);
-                        } else {
-                            ui.label(
-                                egui::RichText::new(&state.export_status.status_message)
-                                    .font(theme.font(FONT_SMALL))
-                                    .color(TEXT_MUTED),
-                            );
-                        }
+                        show_export_status_summary(ui, theme, &state.export_status);
                         ui.add_space(6.0);
                     }
 
@@ -1875,5 +1871,38 @@ fn show_export_queue_section(
         && state.export_queue[idx].status != ExportJobStatus::Running
     {
         state.export_queue.remove(idx);
+    }
+}
+
+fn show_export_status_summary(ui: &mut Ui, theme: &Cm3Theme, status: &ExportStatus) {
+    let lower = status.status_message.to_ascii_lowercase();
+    let is_err = lower.contains("error")
+        || lower.contains("fail")
+        || lower.contains("missing")
+        || lower.contains("invalid");
+    if is_err {
+        warning_banner(ui, &status.status_message, theme);
+        return;
+    }
+    let resp = ui.label(
+        egui::RichText::new(&status.status_message)
+            .font(theme.font(FONT_SMALL))
+            .color(TEXT_MUTED),
+    );
+    if !status.exporting
+        && let Some(br) = status.last_bitrate_report
+    {
+        resp.on_hover_text(
+            "Average total bitrate is measured from the exported file size divided by duration and includes any audio track and container overhead.",
+        );
+        if br.is_notably_below_requested() {
+            ui.label(
+                egui::RichText::new(
+                    "Simple or still frames need less data than the requested bitrate.",
+                )
+                .font(theme.font(FONT_COMPACT))
+                .color(TEXT_FAINT),
+            );
+        }
     }
 }

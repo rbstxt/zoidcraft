@@ -340,7 +340,7 @@ fn qa_c2_session_defaults_particular_radial_unique_names_and_sphere_radius() {
         .unwrap()
         .to_owned();
 
-    // 1. Particular default particleColor is vivid sky cyan-blue [0.40, 0.85, 1.0].
+    // 1. Particular default color is Zoidium white.
     let part_id = session
         .execute(Command::AddObject3D {
             clip_id: scene_id.clone(),
@@ -359,8 +359,8 @@ fn qa_c2_session_defaults_particular_radial_unique_names_and_sphere_radius() {
         .find(|o| o.id == part_id)
         .expect("particular session obj");
     assert_eq!(
-        part_sobj.properties["particleColor"].default_value,
-        json!([0.40, 0.85, 1.0])
+        part_sobj.properties["color"].default_value,
+        json!([1.0, 1.0, 1.0])
     );
     let zc_project::LayerKind::Scene3D { objects, .. } =
         &session.project.sequence.video_tracks[0].clips[0].layer.kind
@@ -372,8 +372,8 @@ fn qa_c2_session_defaults_particular_radial_unique_names_and_sphere_radius() {
         .find(|o| o.id.to_string() == part_id)
         .expect("particular project obj");
     assert_eq!(
-        part_proj.preserved.get("property.particleColor"),
-        Some(&json!([0.40, 0.85, 1.0]))
+        part_proj.preserved.get("property.color"),
+        Some(&json!([1.0, 1.0, 1.0]))
     );
 
     // 2. Radial Repeater default axis is 2 (Z-axis / XY-plane facing front camera).

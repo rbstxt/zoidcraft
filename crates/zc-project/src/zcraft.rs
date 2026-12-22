@@ -59,6 +59,8 @@ pub struct IntegrityEntry {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ManifestPluginRequirement {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     #[serde(default)]
     pub features: Vec<String>,
 }
@@ -83,6 +85,7 @@ where
             Entry::Obj(req) => req,
             Entry::Str(id) => ManifestPluginRequirement {
                 id,
+                version: None,
                 features: Vec::new(),
             },
         })
@@ -801,6 +804,7 @@ fn save_zcraft_to_writer_with_limits<W: Write>(
         .iter()
         .map(|id| ManifestPluginRequirement {
             id: id.clone(),
+            version: project.plugin_versions.get(id).cloned(),
             features: saved_features.get(id).cloned().unwrap_or_default(),
         })
         .collect();
@@ -1210,6 +1214,17 @@ fn load_zcraft_from_reader_with_limits<R: Read>(
         for req in &meta_doc.required_plugins {
             if !req.id.is_empty() {
                 project.plugin_requirements.insert(req.id.clone());
+                if let Some(ver) = req
+                    .version
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    project
+                        .plugin_versions
+                        .entry(req.id.clone())
+                        .or_insert_with(|| ver.to_owned());
+                }
                 if req.features.is_empty() {
                     features_map.remove(&req.id);
                 } else {
@@ -2022,6 +2037,7 @@ fn prepare_project_document_for_load(bytes: &[u8]) -> Result<serde_json::Value, 
             "compositions",
             "composition_ids",
             "plugin_requirements",
+            "plugin_versions",
             "imported_from_pz_version",
             "preserved",
         ],

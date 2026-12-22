@@ -224,6 +224,16 @@ impl UserPreferences {
                         .map(str::to_owned)
                 },
             ),
+            last_seen_version: settings.get("last_seen_version").map_or(
+                defaults.last_seen_version.clone(),
+                |value| {
+                    value
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                },
+            ),
             automatic_backup_interval_minutes: serde_json::from_value(
                 settings["automatic_backup_interval_minutes"].clone(),
             )
@@ -287,6 +297,7 @@ impl UserPreferences {
                 "ffmpeg_setup_dismissed": settings.ffmpeg_setup_dismissed,
                 "check_updates_on_startup": settings.check_updates_on_startup,
                 "skipped_update_version": settings.skipped_update_version,
+                "last_seen_version": settings.last_seen_version,
                 "automatic_backup_interval_minutes": settings.automatic_backup_interval_minutes,
                 "save_reminder_minutes": settings.save_reminder_minutes,
             },
@@ -342,6 +353,7 @@ pub(crate) fn preferences_fingerprint(
         settings.ffmpeg_setup_dismissed,
         settings.check_updates_on_startup,
         settings.skipped_update_version.as_deref(),
+        settings.last_seen_version.as_deref(),
         workspace.player_plus.preview_quality.divisor(),
     )
         .hash(&mut hasher);

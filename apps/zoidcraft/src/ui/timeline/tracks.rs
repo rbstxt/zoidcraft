@@ -982,6 +982,19 @@ pub(crate) fn paint_and_interact_tracks(
 
             // Fill clip box.
             lane_painter.rect_filled(clip_rect, CornerRadius::ZERO, bg_color);
+            // Very light or dark themes can clamp both fills to the same color, so mark the
+            // selection with an outline when the fill alone cannot show it.
+            let plain_rgb = custom_rgb.unwrap_or(palette.clip);
+            if (is_selected || is_box_selected)
+                && crate::ui::theme_library::fills_look_alike(bg_rgb, plain_rgb)
+            {
+                lane_painter.rect_stroke(
+                    clip_rect.shrink(1.0),
+                    CornerRadius::ZERO,
+                    Stroke::new(2.0, label_color),
+                    StrokeKind::Inside,
+                );
+            }
 
             // Audio clip waveform peak bars (#242d42).
             if kind == TrackKind::Audio

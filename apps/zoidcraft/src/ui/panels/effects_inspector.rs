@@ -42,6 +42,38 @@ pub(super) fn show_effect_inspector(
     state: &mut PanelsState,
     actions: &mut Vec<PanelAction>,
 ) {
+    let fixed_ratio = ((170.0 + 39.0) / inspector_rect.width().max(120.0)).clamp(0.15, 0.80);
+    let local_ratio = state.fx_prop_label_ratio.unwrap_or(fixed_ratio);
+    let previous_ratio = state.prop_columns.label_ratio;
+    state.prop_columns.label_ratio = local_ratio;
+    show_effect_inspector_inner(
+        ui,
+        inspector_rect,
+        viewport_rect,
+        clip,
+        session,
+        theme,
+        state,
+        actions,
+    );
+    let adjusted_ratio = state.prop_columns.label_ratio;
+    state.prop_columns.label_ratio = previous_ratio;
+    if (adjusted_ratio - local_ratio).abs() > f32::EPSILON {
+        state.fx_prop_label_ratio = Some(adjusted_ratio);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_effect_inspector_inner(
+    ui: &mut Ui,
+    inspector_rect: Rect,
+    viewport_rect: Rect,
+    clip: &SessionClip,
+    session: &mut Session,
+    theme: &Cm3Theme,
+    state: &mut PanelsState,
+    actions: &mut Vec<PanelAction>,
+) {
     let Some(fx_id) = session.selection.effect_ids.first().cloned() else {
         empty_panel_message(ui, "select an effect", theme);
         return;
@@ -805,7 +837,7 @@ pub(super) fn template_option_labels(effect_kind: &str, key: &str) -> &'static [
         ("smartmotionblur", "reconstruction") => &["automatic", "optical flow", "shutter samples"],
         ("smartmotionblur", "analysisFrames" | "analysis") => &["prev & next", "prev", "next"],
         ("smartmotionblur", "quality") => &["low", "medium", "high"],
-        ("smart-motion-blur-lite", "quality") => &["full", "1/2", "1/4", "1/8"],
+        ("smart-motion-blur-lite", "quality") => zc_project::ZSMB_QUALITY_ITEMS.as_slice(),
         ("smart-motion-blur-lite", "trackFrame") => &["previous", "next"],
         ("cardwipe", "flipAxis") => &["X", "Y", "Random"],
         ("cardwipe", "flipDirection") => &["Positive", "Negative", "Random"],
@@ -886,13 +918,13 @@ pub(super) fn template_option_labels(effect_kind: &str, key: &str) -> &'static [
         ("numbers", "displayOptions") => {
             &["fill", "stroke", "fill over stroke", "stroke over fill"]
         }
-        ("tracery", "detectionQuality") => &["low", "medium", "high", "extreme"],
-        ("tracery", "boxShape") => &["rectangle", "square", "circle", "ellipse"],
-        ("tracery", "boxFill") => &["none", "solid", "diagonal hatch", "invert"],
-        ("tracery", "markerShape") => &["dot", "plus", "cross", "polygon"],
-        ("tracery", "gridMode") => &["cartesian", "edge"],
+        ("tracery", "detectionQuality") => zc_project::TRACERY_DETECTION_QUALITY_ITEMS.as_slice(),
+        ("tracery", "boxShape") => zc_project::TRACERY_BOX_SHAPE_ITEMS.as_slice(),
+        ("tracery", "boxFill") => zc_project::TRACERY_BOX_FILL_ITEMS.as_slice(),
+        ("tracery", "markerShape") => zc_project::TRACERY_MARKER_SHAPE_ITEMS.as_slice(),
+        ("tracery", "gridMode") => zc_project::TRACERY_GRID_MODE_ITEMS.as_slice(),
         ("tracery", "lineType") => zc_project::TRACERY_LINE_TYPE_ITEMS.as_slice(),
-        ("tracery", "labelMode") => &["coordinates", "dimensions", "area", "node id", "custom"],
+        ("tracery", "labelMode") => zc_project::TRACERY_LABEL_MODE_ITEMS.as_slice(),
         ("shutter", "mode") => &["linear", "double sided", "radial"],
         ("mask", "mode") => &["rectangle", "ellipse"],
         ("shake", "shake.mode") | ("shake", "mode") => &["rotate", "move"],

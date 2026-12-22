@@ -71,6 +71,28 @@ pub enum MaterialBlend {
     Multiply,
 }
 
+/// Sampled texture bindings in scene-lighting group 0 of the standard mesh pipeline
+/// (2D shadows, point shadows, IES atlas, LTC1, LTC2).
+pub(crate) const SCENE3D_GROUP0_SAMPLED_TEXTURES: u32 = 5;
+/// Sampled texture bindings in material object group 1 of the standard mesh pipeline.
+pub(crate) const SCENE3D_MESH_OBJECT_SAMPLED_TEXTURES: u32 = 9;
+
+/// Validates the fragment-stage sampled-texture budget of a material pipeline.
+/// Scene-lighting group 0 counts toward the same per-stage device limit as material
+/// textures in later groups, even when most slots happen to be fallback textures.
+pub(crate) fn validate_material_sampled_texture_budget(
+    material_textures: u32,
+    device_limit: u32,
+) -> Result<(), RenderError> {
+    let total = SCENE3D_GROUP0_SAMPLED_TEXTURES + material_textures;
+    if total > device_limit {
+        return Err(RenderError::Shader(format!(
+            "3D material sampled-texture count {total} exceeds device fragment-stage limit {device_limit} ({SCENE3D_GROUP0_SAMPLED_TEXTURES} scene group-0 textures + {material_textures} material textures)"
+        )));
+    }
+    Ok(())
+}
+
 /// Dynamic 3D light types (up to [`MAX_SCENE_LIGHTS`] per scene).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LightKind {
@@ -81,8 +103,53 @@ pub enum LightKind {
     Ambient = 5,
 }
 
+/// Width in texels of one photometric IES profile slice.
+///
+/// The horizontal axis of the texture is the vertical photometric angle
+/// (`0..=180°`), matching Zoidium's `lights-c4d.js` atlas layout.
+pub const IES_ATLAS_WIDTH: usize = 128;
+/// Height in texels of one light's IES profile slice (`0..=360°` horizontal angle).
+pub const IES_ATLAS_SLOT_HEIGHT: usize = 64;
+/// Number of bytes in one RGBA8 IES profile slice.
+pub const IES_ATLAS_SLOT_BYTES: usize = IES_ATLAS_WIDTH * IES_ATLAS_SLOT_HEIGHT * 4;
+
+/// Normalized RGBA8 photometric IES profile slice.
+///
+/// The red channel stores normalized candela intensity. The layout is exactly
+/// `[horizontal_angle_row][vertical_angle_column]`; bilinear texture filtering
+/// performs the angular interpolation in the shader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IesProfile {
+    pub atlas_rgba8: Vec<u8>,
+    /// SHA-256 of `atlas_rgba8`, used by the renderer cache as the exact profile content key.
+    pub content_hash: [u8; 32],
+}
+
+impl IesProfile {
+    /// Builds a normalized profile slice from an angular intensity callback.
+    /// `vertical` is in `[0, 180]` degrees and `horizontal` in `[0, 360)` degrees.
+    pub fn from_sample_fn(mut sample: impl FnMut(f32, f32) -> f32) -> Self {
+        let mut atlas_rgba8 = vec![0_u8; IES_ATLAS_SLOT_BYTES];
+        for y in 0..IES_ATLAS_SLOT_HEIGHT {
+            let horizontal = y as f32 / (IES_ATLAS_SLOT_HEIGHT - 1) as f32 * 360.0;
+            for x in 0..IES_ATLAS_WIDTH {
+                let vertical = x as f32 / (IES_ATLAS_WIDTH - 1) as f32 * 180.0;
+                let value = (sample(vertical, horizontal).clamp(0.0, 1.0) * 255.0).round() as u8;
+                let i = (y * IES_ATLAS_WIDTH + x) * 4;
+                atlas_rgba8[i] = value;
+                atlas_rgba8[i + 3] = 255;
+            }
+        }
+        let content_hash = zc_project::sha256_bytes(&atlas_rgba8);
+        Self {
+            atlas_rgba8,
+            content_hash,
+        }
+    }
+}
+
 /// Dynamic light definition passed into a 3D scene render pass.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SceneLight {
     pub kind: LightKind,
     pub color: [f32; 3],
@@ -98,6 +165,8 @@ pub struct SceneLight {
     pub decay: f32,
     /// Spot cone penumbra fraction `[0, 1]` (Spec 03 §3.6).
     pub penumbra: f32,
+    /// Photometric profile for GPU light kind 7 (`None` for every other light).
+    pub ies_profile: Option<std::sync::Arc<IesProfile>>,
     pub cast_shadow: bool,
     /// Additional shadow receiver depth bias.
     pub shadow_bias: f32,
@@ -116,6 +185,7 @@ impl Default for SceneLight {
             distance: 0.0,
             decay: 1.0,
             penumbra: 0.5,
+            ies_profile: None,
             cast_shadow: true,
             shadow_bias: 0.0,
         }
@@ -385,6 +455,55 @@ pub struct Scene3DRenderOptions<'a> {
     pub particle_sprites_straight_alpha: bool,
 }
 
+/// Maximum independently evaluated/rendered Optical Flares stack elements.
+///
+/// Matches Zoidium `plugins/optical-flares/optflares-shaders.js` (`MAX_ELEMENTS = 24`).
+pub const MAX_OPTICAL_FLARE_ELEMENTS: usize = 24;
+
+/// One independently positioned, rotated, scaled and blended Optical Flares stack element.
+///
+/// Field names mirror Zoidium `optflares.js`'s per-element uniform packing. Distances are
+/// normalized fractions of the source-to-screen-center axis (`distance / 100`), rotations are
+/// radians, and opacities/scales are normalized multipliers.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OpticalFlareElement {
+    /// Element type (`0` glow, `1` multi-iris, `2` iris, `3` streak, `4` shimmer,
+    /// `5` glint, `6` spike ball, `7` sparkle, `8` ring, `9` hoop, `10` caustic, `11` lens orbs).
+    pub element_type: u32,
+    /// Whether the element contributes after enabled/solo/zero-contribution evaluation.
+    pub visible: bool,
+    /// Position along the source-center axis (`1.0` = screen center).
+    pub distance: f32,
+    /// Independent element rotation in radians.
+    pub rotation_rad: f32,
+    /// Element opacity multiplier.
+    pub opacity: f32,
+    /// Element scale multiplier.
+    pub scale: f32,
+    /// Element aspect ratio (`x/y`).
+    pub aspect_ratio: f32,
+    /// Element-local animation flag (`0.0/1.0` semantics preserved as a float for GPU packing).
+    pub animate: f32,
+    /// Procedural lens texture mode (`0..=6`; custom image modes are currently treated as none).
+    pub texture_mode: u32,
+    /// Lens texture illumination radius percentage.
+    pub illumination_radius: f32,
+    /// Lens texture falloff.
+    pub falloff: f32,
+    /// Matte shape (`0` none, `1` circle, `2` square, `3` hexagon, `4` triangle, `5` star).
+    pub matte_shape: u32,
+    /// Matte start range percentage.
+    pub matte_start: f32,
+    /// Matte fade amount percentage.
+    pub matte_fade: f32,
+    /// Element blend mode (`0` add, `1` screen, `2` normal).
+    pub blend_mode: u32,
+    /// Deterministic element seed.
+    pub seed: f32,
+    /// Element RGB color after multiplication by the flare-global element color.
+    pub color: [f32; 3],
+}
+
 /// Screen-space additive HDR optical lens flare draw submission.
 #[derive(Debug, Clone, Copy)]
 pub struct OpticalFlareDrawCall {
@@ -410,6 +529,26 @@ pub struct OpticalFlareDrawCall {
     pub occlusion_enabled: bool,
     /// Rotation angle of starburst & anamorphic elements in radians.
     pub rotation_rad: f32,
+    /// Flare center in layout units (`x` aspect-scaled NDC, `y` NDC), normally `[0, 0]`.
+    pub center_layout: [f32; 2],
+    /// Global aspect-ratio multiplier applied to every element.
+    pub global_aspect_ratio: f32,
+    /// Global animation evolution in radians.
+    pub evolution_rad: f32,
+    /// Animation clock in seconds.
+    pub time_seconds: f32,
+    /// Flicker amount (`0..=1`).
+    pub flicker_amount: f32,
+    /// Flicker speed in cycles per second.
+    pub flicker_speed: f32,
+    /// GPU quality switch (`0` low, `1` high).
+    pub gpu_quality: f32,
+    /// Global color mode (`0` multiply tint, `1` element colors, `2` grayscale tinted).
+    pub color_mode: u32,
+    /// Number of entries in `elements` to evaluate. `0` uses the legacy flat flare controls.
+    pub element_count: u32,
+    /// Independent flare stack elements in stack order.
+    pub elements: [OpticalFlareElement; MAX_OPTICAL_FLARE_ELEMENTS],
 }
 
 impl Default for OpticalFlareDrawCall {
@@ -426,6 +565,16 @@ impl Default for OpticalFlareDrawCall {
             ring_intensity: 0.4,
             occlusion_enabled: true,
             rotation_rad: 0.0,
+            center_layout: [0.0, 0.0],
+            global_aspect_ratio: 1.0,
+            evolution_rad: 0.0,
+            time_seconds: 0.0,
+            flicker_amount: 0.0,
+            flicker_speed: 2.0,
+            gpu_quality: 1.0,
+            color_mode: 1,
+            element_count: 0,
+            elements: [OpticalFlareElement::default(); MAX_OPTICAL_FLARE_ELEMENTS],
         }
     }
 }
@@ -746,22 +895,28 @@ pub enum ParticleBlend {
 }
 
 /// Per-instance GPU data for one camera-facing point-sprite particle quad.
+/// Beam instances reuse `position` and `end_position` as world-space endpoints;
+/// `params.x` is `0.0` for sprites and `1.0` for screen-aligned beams.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
 pub struct ParticleInstance {
     pub position: [f32; 3],
     pub size: f32,
     pub rotation: f32,
     /// Premultiplied RGBA color.
     pub color: [f32; 4],
+    pub end_position: [f32; 3],
+    pub params: [f32; 4],
 }
 
 impl ParticleInstance {
-    const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    const ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
         0 => Float32x3,
         1 => Float32,
         2 => Float32,
         3 => Float32x4,
+        4 => Float32x3,
+        5 => Float32x4,
     ];
 
     pub(crate) fn layout() -> wgpu::VertexBufferLayout<'static> {
@@ -890,12 +1045,26 @@ pub(crate) struct OpticalFlareUniforms {
     pub(crate) pos_depth_aspect: [f32; 4],
     /// `xy = (width, height)`, `zw = (1.0 / width, 1.0 / height)`.
     pub(crate) resolution_inv: [f32; 4],
-    /// `rgb = color`, `w = brightness`.
+    /// `rgb = global tint`, `w = brightness`.
     pub(crate) color_brightness: [f32; 4],
-    /// `x = scale`, `y = anamorphic`, `z = ring_intensity`, `w = rotation_rad`.
-    pub(crate) shape_params: [f32; 4],
-    /// `x = ghosts`, `y = starburst_rays`, `z = occlusion_enabled (0.0/1.0)`, `w = dispersion_strength`.
-    pub(crate) counts_occlusion: [f32; 4],
+    /// `xy = center_layout`, `z = global_aspect_ratio`, `w = rotation_rad`.
+    pub(crate) center_aspect_rotation: [f32; 4],
+    /// `x = scale`, `y = evolution_rad`, `z = time_seconds`, `w = gpu_quality`.
+    pub(crate) scale_evolution_time: [f32; 4],
+    /// `x = flicker_amount`, `y = flicker_speed`, `z = color_mode`, `w = element_count`.
+    pub(crate) flicker_mode_count: [f32; 4],
+    /// `x = occlusion_enabled`, `y/z/w = legacy aggregate controls for count-zero compatibility.
+    pub(crate) occlusion_legacy: [f32; 4],
+    /// Per-element `(scale, aspect, seed, opacity)`.
+    pub(crate) elements_a: [[f32; 4]; MAX_OPTICAL_FLARE_ELEMENTS],
+    /// Per-element `(rotation, distance, animate, texture_mode)`.
+    pub(crate) elements_b: [[f32; 4]; MAX_OPTICAL_FLARE_ELEMENTS],
+    /// Per-element `(illumination_radius, falloff, matte_start, matte_fade)`.
+    pub(crate) elements_c: [[f32; 4]; MAX_OPTICAL_FLARE_ELEMENTS],
+    /// Per-element `(matte_shape, blend_mode, element_type, visible)`.
+    pub(crate) elements_d: [[f32; 4]; MAX_OPTICAL_FLARE_ELEMENTS],
+    /// Per-element `(color.r, color.g, color.b, unused)`.
+    pub(crate) elements_color: [[f32; 4]; MAX_OPTICAL_FLARE_ELEMENTS],
 }
 
 #[repr(C)]
@@ -917,7 +1086,7 @@ const _: () = {
     assert!(std::mem::size_of::<ObjectUniforms>() == 432);
     assert!(std::mem::size_of::<ParticleUniforms>() == 144);
     assert!(std::mem::size_of::<DofUniforms>() == 48);
-    assert!(std::mem::size_of::<OpticalFlareUniforms>() == 80);
+    assert!(std::mem::size_of::<OpticalFlareUniforms>() == 2032);
     assert!(std::mem::size_of::<CustomShader3DUniforms>() == 240);
 };
 

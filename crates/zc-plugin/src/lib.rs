@@ -9,6 +9,7 @@ pub mod pack;
 pub mod pack_zip;
 pub mod persistence;
 pub mod registry;
+pub mod trapcode;
 
 pub use catalog::{EXPERIMENTAL_WARNING, builtin_plugins};
 pub use descriptor::{PluginCategory, PluginDescriptor, PluginKind};
@@ -24,4 +25,7 @@ pub use pack::{
 #[cfg(any(test, feature = "test-support"))]
 pub use pack_zip::write_zip_entries;
 pub use persistence::{PluginSettingsState, PreservedPluginData};
-pub use registry::{PluginError, PluginRegistry};
+pub use registry::{
+    NewerPluginVersion, PluginError, PluginRegistry, compare_semver_versions,
+    is_saved_plugin_version_newer,
+};
