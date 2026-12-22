@@ -2348,7 +2348,32 @@ pub(super) fn show_settings_tab(
 
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
-                        let profile_label = if ui.available_width() < 270.0 {
+                        let edit_w = 46.0;
+                        let selected_profile = label_refs.get(prof_idx).copied().unwrap_or("");
+                        let needed_dropdown_w = (ui
+                            .painter()
+                            .layout_no_wrap(
+                                selected_profile.to_owned(),
+                                theme.font(FONT_SMALL),
+                                theme.value(),
+                            )
+                            .size()
+                            .x
+                            + 26.0)
+                            .max(119.0);
+                        let full_label_w = ui
+                            .painter()
+                            .layout_no_wrap(
+                                "Color profile".to_owned(),
+                                theme.font(FONT_BODY),
+                                TEXT_PRIMARY,
+                            )
+                            .size()
+                            .x;
+                        let full_row_w = full_label_w + edit_w + needed_dropdown_w + 22.0;
+                        let profile_label = if ui.available_width() < 270.0
+                            || ui.available_width() < full_row_w
+                        {
                             "Profile"
                         } else {
                             "Color profile"
@@ -2361,7 +2386,6 @@ pub(super) fn show_settings_tab(
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;
                             // Compact 46x21 "Edit..." button so the Color profile dropdown keeps full width at 900x600
-                            let edit_w = 46.0;
                             let (raw_edit_rect, edit_resp) =
                                 ui.allocate_exact_size(Vec2::new(edit_w, 21.0), Sense::click());
                             let edit_rect = Rect::from_min_size(
