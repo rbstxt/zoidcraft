@@ -2772,7 +2772,7 @@ pub(crate) fn average_frame_ms_and_fps(samples: &VecDeque<f32>) -> (f32, f32) {
 fn fps_badge_display(avg_ms: f32, fps: f32, target_fps: f32, playing: bool) -> (String, Color32) {
     if !playing {
         return (
-            format!("paused · {avg_ms:.1} ms render"),
+            format!("{avg_ms:.1} ms render"),
             Color32::from_rgb(0xcc, 0xcc, 0xcc),
         );
     }
@@ -4115,7 +4115,7 @@ mod fps_badge_tests {
     #[test]
     fn paused_fps_badge_shows_neutral_render_time() {
         let (label, color) = fps_badge_display(192.3, 5.2, 60.0, false);
-        assert_eq!(label, "paused · 192.3 ms render");
+        assert_eq!(label, "192.3 ms render");
         assert_eq!(color, Color32::from_rgb(0xcc, 0xcc, 0xcc));
     }
 

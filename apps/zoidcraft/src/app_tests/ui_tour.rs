@@ -10,6 +10,7 @@ use super::*;
 
 use std::collections::BTreeSet;
 
+use egui::{pos2, vec2};
 use zc_color::Rgb;
 use zc_render::{GpuContext, readback_rgba8_with_staging};
 
@@ -258,6 +259,19 @@ impl UiTourHarness {
         Ok(())
     }
 
+    fn capture_both(&mut self, base: &str, settle_frames: usize) -> Result<(), String> {
+        self.resize(TOUR_WIDTH, TOUR_HEIGHT)?;
+        self.capture(
+            &format!("{base}-{TOUR_WIDTH}x{TOUR_HEIGHT}.png"),
+            settle_frames,
+        )?;
+        self.resize(WIDE_WIDTH, WIDE_HEIGHT)?;
+        self.capture(
+            &format!("{base}-{WIDE_WIDTH}x{WIDE_HEIGHT}.png"),
+            settle_frames,
+        )
+    }
+
     fn tap_key(&mut self, key: Key) -> Result<(), String> {
         self.render_frame(key_events(key))
     }
@@ -323,12 +337,6 @@ impl UiTourHarness {
                 });
         }
         self.app.theme.select_user_theme(LIGHT_THEME_ID);
-    }
-
-    fn select_dark_theme(&mut self) {
-        self.app
-            .theme
-            .set_profile(crate::ui::theme::ThemeProfileChoice::Panzoid);
     }
 }
 
@@ -496,21 +504,21 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     tour.click_at(pos2(TOUR_WIDTH as f32 - 4.0, TOUR_HEIGHT as f32 - 4.0))?;
     tour.tap_key(Key::Escape)?;
 
-    tour.capture("01-default-1280x748.png", 3)?;
+    tour.capture_both("01-default", 2)?;
 
     tour.open_tab(SideTab::Media);
-    tour.capture("02-tab-media.png", 3)?;
+    tour.capture_both("02-tab-media", 2)?;
 
     tour.open_tab(SideTab::Sequence);
-    tour.capture("03-tab-sequence.png", 3)?;
+    tour.capture_both("03-tab-sequence", 2)?;
 
     tour.open_tab(SideTab::Edit);
     tour.select_clip(&ids.text2d_clip_id, "text");
-    tour.capture("04-inspector-text-edit.png", 3)?;
+    tour.capture_both("04-inspector-text-edit", 2)?;
 
     tour.open_tab(SideTab::Edit);
     tour.select_clip(&ids.shape_plus_clip_id, "zoidium:shape-plus/shape-layer");
-    tour.capture("05-inspector-shape-edit.png", 3)?;
+    tour.capture_both("05-inspector-shape-edit", 2)?;
 
     tour.open_tab(SideTab::Objects);
     tour.select_clip(&ids.scene_clip_id, "scene");
@@ -519,13 +527,13 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
         .selection
         .select_object_3d(ids.text3d_id.clone(), "Text3D", false)
         .expect("select 3D text object");
-    tour.capture("06-inspector-3d-objects.png", 3)?;
+    tour.capture_both("06-inspector-3d-objects", 2)?;
 
     tour.open_tab(SideTab::Effects);
     tour.select_clip(&ids.scene_clip_id, "scene");
     tour.app.workspace.panels.add_effect_open = true;
     tour.app.workspace.panels.add_effect_picker.query = "bl".to_owned();
-    tour.capture("07-effects-picker.png", 3)?;
+    tour.capture_both("07-effects-picker", 2)?;
 
     tour.app.workspace.panels.add_effect_open = false;
     tour.tap_key(Key::Escape)?;
@@ -536,12 +544,12 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
         .selection
         .select_effect(ids.bloom_effect_id.clone(), "bloom", false)
         .expect("select bloom effect");
-    tour.capture("08-inspector-effect.png", 3)?;
+    tour.capture_both("08-inspector-effect", 2)?;
 
     tour.open_tab(SideTab::Edit);
     tour.select_clip(&ids.shape_plus_clip_id, "zoidium:shape-plus/shape-layer");
     populate_pen_draft(&mut tour.app, &ids.shape_plus_clip_id);
-    tour.capture("09-pen-tool-draft.png", 3)?;
+    tour.capture_both("09-pen-tool-draft", 2)?;
 
     let mask_source = add_tour_mask(&mut tour.app, &ids.shape_plus_clip_id);
     tour.open_tab(SideTab::Edit);
@@ -554,7 +562,7 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
         BTreeSet::from([1, 2]),
         Some(1),
     );
-    tour.capture("10-mask-tool-selected.png", 4)?;
+    tour.capture_both("10-mask-tool-selected", 2)?;
 
     tour.open_tab(SideTab::Objects);
     tour.select_clip(&ids.scene_clip_id, "scene");
@@ -567,45 +575,45 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     tour.app.workspace.graph_open = true;
     tour.app.graph_editor.focused_property = Some((ids.camera_id.clone(), "position".to_owned()));
     tour.app.graph_editor.follow_selection = false;
-    tour.capture("11-graph-editor-keyframes.png", 4)?;
+    tour.capture_both("11-graph-editor-keyframes", 2)?;
 
     tour.clear_transient_ui();
     tour.select_clip(&ids.scene_clip_id, "scene");
     tour.app.workspace.maximized_panel = Some(PanelFocus::Timeline);
-    tour.capture("12-timeline-workarea.png", 3)?;
+    tour.capture_both("12-timeline-workarea", 2)?;
     tour.app.workspace.maximized_panel = None;
 
     tour.open_tab(SideTab::Export);
-    tour.capture("13-tab-export.png", 3)?;
+    tour.capture_both("13-tab-export", 2)?;
 
     tour.open_tab(SideTab::Restore);
-    tour.capture("14-tab-restore.png", 3)?;
+    tour.capture_both("14-tab-restore", 2)?;
 
     tour.open_tab(SideTab::Plugins);
-    tour.capture("15-tab-plugins.png", 3)?;
+    tour.capture_both("15-tab-plugins", 2)?;
 
     tour.open_tab(SideTab::Assets);
-    tour.capture("16-tab-assets.png", 3)?;
+    tour.capture_both("16-tab-assets", 2)?;
 
     tour.open_tab(SideTab::About);
-    tour.capture("17-tab-about.png", 3)?;
+    tour.capture_both("17-tab-about", 2)?;
 
     tour.open_tab(SideTab::Settings);
-    tour.capture("18-tab-settings.png", 3)?;
+    tour.capture_both("18-tab-settings", 2)?;
 
     tour.open_tab(SideTab::Settings);
     tour.app.workspace.panels.theme_editor.open();
-    tour.capture("19-theme-editor.png", 4)?;
+    tour.capture_both("19-theme-editor", 2)?;
 
     tour.select_light_theme();
     tour.clear_transient_ui();
     tour.app.workspace.open_tab(SideTab::Media);
     tour.select_clip(&ids.scene_clip_id, "scene");
-    tour.capture("20-light-default.png", 4)?;
+    tour.capture_both("20-light-default", 2)?;
 
     tour.app.workspace.open_tab(SideTab::Edit);
     tour.select_clip(&ids.text2d_clip_id, "text");
-    tour.capture("21-light-inspector-text.png", 3)?;
+    tour.capture_both("21-light-inspector-text", 2)?;
 
     tour.app.workspace.open_tab(SideTab::Effects);
     tour.select_clip(&ids.scene_clip_id, "scene");
@@ -614,7 +622,7 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
         .selection
         .select_effect(ids.bloom_effect_id.clone(), "bloom", false)
         .expect("select bloom effect for light shot");
-    tour.capture("22-light-inspector-effect.png", 3)?;
+    tour.capture_both("22-light-inspector-effect", 2)?;
 
     tour.app.workspace.open_tab(SideTab::Objects);
     tour.select_clip(&ids.scene_clip_id, "scene");
@@ -625,14 +633,7 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
         .expect("select camera object for light graph");
     tour.app.graph_editor.open = true;
     tour.app.workspace.graph_open = true;
-    tour.capture("23-light-graph-editor.png", 4)?;
-
-    tour.select_dark_theme();
-    tour.clear_transient_ui();
-    tour.app.workspace.open_tab(SideTab::Media);
-    tour.select_clip(&ids.scene_clip_id, "scene");
-    tour.resize(WIDE_WIDTH, WIDE_HEIGHT)?;
-    tour.capture("24-default-1920x1080.png", 4)?;
+    tour.capture_both("23-light-graph-editor", 2)?;
 
     let mut names = fs::read_dir(&out_dir)
         .map_err(|err| format!("read {}: {err}", out_dir.display()))?
@@ -642,6 +643,6 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     names.sort();
     fs::write(out_dir.join("manifest.txt"), names.join("\n") + "\n")
         .map_err(|err| format!("write manifest: {err}"))?;
-    assert_eq!(names.len(), 24, "expected 24 UI tour PNGs, got {names:?}");
+    assert_eq!(names.len(), 46, "expected 46 UI tour PNGs, got {names:?}");
     Ok(())
 }
