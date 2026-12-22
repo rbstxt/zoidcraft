@@ -1372,7 +1372,7 @@ fn insert_image_asset(project: &mut Project, id: &str, bytes: Vec<u8>, filename:
             filename: filename.to_owned(),
             url: None,
             external: false,
-            bytes: Some(bytes),
+            bytes: Some(bytes.into()),
             missing: false,
             sha256: String::new(),
             size: 0,
