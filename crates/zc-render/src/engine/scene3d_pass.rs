@@ -1161,7 +1161,7 @@ impl ProjectRenderEngine {
                             || target_world.length_squared() > 1e-4;
                         if plugin_kind.contains("area-light") || plugin_kind.contains("area_light")
                         {
-                            // Real representative-point rectangular Area Light (GPU kind 6):
+                            // Real rectangular Area Light (GPU kind 6, Linearly Transformed Cosines):
                             // pack exact world right axis (`u_axis`), oriented emission normal,
                             // and `half_width` / `half_height` into `SceneLight`.
                             let area_w = eval_obj_f32(obj, &["width", "sizeX"], 20.0, &node_env)
@@ -1233,8 +1233,8 @@ impl ProjectRenderEngine {
                         } else if plugin_kind.contains("portal-light")
                             || plugin_kind.contains("portal_light")
                         {
-                            // Real Portal Light (GPU kind 8): oriented hemispherical sky/fill
-                            // illumination along the portal's forward normal with rectangular falloff.
+                            // Real Portal Light (GPU kind 8): the portal rectangle is integrated
+                            // with the same Linearly Transformed Cosine emitter as Area lights.
                             let portal_w = eval_obj_f32(obj, &["width", "sizeX"], 24.0, &node_env)
                                 .clamp(0.1, 1000.0);
                             let portal_h = eval_obj_f32(obj, &["height", "sizeY"], 24.0, &node_env)

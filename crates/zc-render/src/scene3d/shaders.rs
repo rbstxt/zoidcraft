@@ -79,6 +79,8 @@ struct ObjectUniforms {
 @group(0) @binding(3) var shadow_sampler: sampler_comparison;
 @group(0) @binding(4) var ies_atlas: texture_2d<f32>;
 @group(0) @binding(5) var ies_sampler: sampler;
+@group(0) @binding(6) var ltc1_tex: texture_2d<f32>;
+@group(0) @binding(7) var ltc2_tex: texture_2d<f32>;
 
 @group(1) @binding(0) var<uniform> u_obj: ObjectUniforms;
 @group(1) @binding(1) var albedo_tex: texture_2d<f32>;
@@ -428,6 +430,85 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     );
 }
 
+
+// Linearly Transformed Cosine rectangular-light evaluation, ported from
+// Three.js r91 / Heitz-Dupuy-Hill-Neubelt. The LUT x coordinate uses
+// sqrt(roughness), matching the r91 tables bundled by Zoidium.
+fn ltc_uv(n: vec3<f32>, v: vec3<f32>, roughness: f32) -> vec2<f32> {
+    let lut_scale = 63.0 / 64.0;
+    let lut_bias = 0.5 / 64.0;
+    let theta = acos(clamp(dot(n, v), -1.0, 1.0));
+    return vec2<f32>(
+        sqrt(clamp(roughness, 0.0, 1.0)),
+        clamp(theta / (0.5 * PI), 0.0, 1.0),
+    ) * lut_scale + vec2<f32>(lut_bias, lut_bias);
+}
+
+fn ltc_clipped_sphere_form_factor(f: vec3<f32>) -> f32 {
+    let l = length(f);
+    return max((l * l + f.z) / (l + 1.0), 0.0);
+}
+
+fn ltc_edge_vector_form_factor(v1: vec3<f32>, v2: vec3<f32>) -> vec3<f32> {
+    let x = dot(v1, v2);
+    let y = abs(x);
+    let a = 0.86267 + (0.49788 + 0.01436 * y) * y;
+    let b = 3.45068 + (4.18814 + y) * y;
+    let vv = a / b;
+    let theta_sintheta = select(
+        0.5 * inverseSqrt(max(1.0 - x * x, 1e-7)) - vv,
+        vv,
+        x > 0.0,
+    );
+    return cross(v1, v2) * theta_sintheta;
+}
+
+fn ltc_evaluate(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    p: vec3<f32>,
+    m_inv: mat3x3<f32>,
+    r0: vec3<f32>,
+    r1: vec3<f32>,
+    r2: vec3<f32>,
+    r3: vec3<f32>,
+) -> f32 {
+    // Bail on the emitting plane's back side; rectCoords are counterclockwise.
+    let light_normal = cross(r1 - r0, r3 - r0);
+    if (dot(light_normal, p - r0) < 0.0) {
+        return 0.0;
+    }
+
+    var t1 = v - n * dot(v, n);
+    if (dot(t1, t1) < 1e-8) {
+        t1 = vec3<f32>(1.0, 0.0, 0.0) - n * n.x;
+    }
+    t1 = normalize(t1);
+    let t2 = -cross(n, t1);
+    let basis = mat3x3<f32>(t1, t2, n);
+    let mat = m_inv * transpose(basis);
+
+    var c0 = normalize(mat * (r0 - p));
+    var c1 = normalize(mat * (r1 - p));
+    var c2 = normalize(mat * (r2 - p));
+    var c3 = normalize(mat * (r3 - p));
+
+    var vector_form_factor = vec3<f32>(0.0);
+    vector_form_factor = vector_form_factor + ltc_edge_vector_form_factor(c0, c1);
+    vector_form_factor = vector_form_factor + ltc_edge_vector_form_factor(c1, c2);
+    vector_form_factor = vector_form_factor + ltc_edge_vector_form_factor(c2, c3);
+    vector_form_factor = vector_form_factor + ltc_edge_vector_form_factor(c3, c0);
+    return ltc_clipped_sphere_form_factor(vector_form_factor);
+}
+
+fn ltc_identity() -> mat3x3<f32> {
+    return mat3x3<f32>(
+        vec3<f32>(1.0, 0.0, 0.0),
+        vec3<f32>(0.0, 1.0, 0.0),
+        vec3<f32>(0.0, 0.0, 1.0),
+    );
+}
+
 fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     let len = length(v);
     return select(fallback, v / len, len > 1e-6);
@@ -695,8 +776,10 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
         var vis = 1.0;
         let shadow_slot = light.cos_inner_decay_penumbra.w;
 
-        if (kind == 6u) {
-            // Rectangular Area Light (representative-point diffuse & Karis specular with solid-angle normalization).
+        if (kind == 6u || kind == 8u) {
+            // Rectangular Area / Portal Light: exact Linearly Transformed Cosine
+            // integration over the oriented rectangle. Portal lights use the same
+            // emitter integral as Zoidium; their sky/sun color is resolved upstream.
             let light_pos = light.position_distance.xyz;
             let n_l = safe_normalize(light.direction_cos_outer.xyz, vec3<f32>(0.0, -1.0, 0.0));
             let u_raw = light.ground_kind.xyz;
@@ -705,56 +788,48 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
             let v_l = safe_normalize(cross(n_l, u_l), vec3<f32>(0.0, 1.0, 0.0));
             let hw = max(light.direction_cos_outer.w, 0.05);
             let hh = max(light.cos_inner_decay_penumbra.x, 0.05);
+            let half_width = u_l * hw;
+            let half_height = v_l * hh;
 
-            let to_p = fin.world_pos - light_pos;
-            let cu = clamp(dot(to_p, u_l), -hw, hw);
-            let cv = clamp(dot(to_p, v_l), -hh, hh);
-            let closest_diff = light_pos + u_l * cu + v_l * cv;
-            let to_closest = closest_diff - fin.world_pos;
-            let dist_diff = max(length(to_closest), 0.05);
-            l_dir = to_closest / dist_diff;
+            // Counterclockwise rectangle, identical to Three.js r91.
+            let r0 = light_pos - half_width - half_height;
+            let r1 = light_pos + half_width - half_height;
+            let r2 = light_pos + half_width + half_height;
+            let r3 = light_pos - half_width + half_height;
 
-            let emit_cos = clamp(dot(-l_dir, n_l), 0.0, 1.0);
-            let area = 4.0 * hw * hh;
-            let solid_norm = area / (area + 0.25 * dist_diff * dist_diff);
-            atten = emit_cos * solid_norm;
-
-            let cutoff_dist = light.position_distance.w;
-            let decay = max(light.cos_inner_decay_penumbra.y, 0.0);
-            if (cutoff_dist > 0.0 && decay > 0.0) {
-                let ratio = clamp(1.0 - dist_diff / cutoff_dist, 0.0, 1.0);
-                atten = atten * select(pow(ratio, decay), 0.0, ratio <= 0.0);
+            var rect_vis = 1.0;
+            let center_dir = safe_normalize(light_pos - fin.world_pos, n_l);
+            let n_dot_center = max(dot(n, center_dir), 0.0);
+            if (n_dot_center > 0.0 && shadow_slot >= 0.0 && shadow_slot < 4.0) {
+                rect_vis = sample_shadow_2d_pcf(u32(shadow_slot + 0.5), fin.world_pos, n_dot_center);
             }
-            if (atten <= 0.0) {
+            if (rect_vis <= 0.0) {
                 continue;
             }
 
-            // Karis specular representative point: intersect reflection ray with area rectangle plane.
-            let r_ray = safe_normalize(reflect(-v_dir, n), n);
-            let r_dot_nl = dot(r_ray, n_l);
-            var spec_pt = closest_diff;
-            if (abs(r_dot_nl) > 1e-4) {
-                let t_hit = dot(light_pos - fin.world_pos, n_l) / r_dot_nl;
-                if (t_hit > 0.0) {
-                    let hit_p = fin.world_pos + r_ray * t_hit - light_pos;
-                    let su = clamp(dot(hit_p, u_l), -hw, hw);
-                    let sv = clamp(dot(hit_p, v_l), -hh, hh);
-                    spec_pt = light_pos + u_l * su + v_l * sv;
-                }
+            let diffuse_ltc = ltc_evaluate(n, v_dir, fin.world_pos, ltc_identity(), r0, r1, r2, r3);
+            if (diffuse_ltc <= 0.0) {
+                continue;
             }
-            let to_spec = spec_pt - fin.world_pos;
-            let dist_spec = max(length(to_spec), 0.05);
-            spec_l_dir = to_spec / dist_spec;
-            let r_eff = sqrt(hw * hh);
-            area_alpha_boost = clamp(r_eff / (2.0 * dist_spec), 0.0, 0.75);
-            let base_alpha = roughness * roughness;
-            let eff_alpha = clamp(base_alpha + area_alpha_boost, 0.04, 1.0);
-            area_spec_norm = (base_alpha / eff_alpha) * (base_alpha / eff_alpha);
+            direct_diff_acc = direct_diff_acc + l_color * diffuse_albedo * (diffuse_ltc * rect_vis);
+            direct_metal_irradiance_acc = direct_metal_irradiance_acc + l_color * (diffuse_ltc * rect_vis);
 
-            let n_dot_l_sh = max(dot(n, l_dir), 0.0);
-            if (n_dot_l_sh > 0.0 && shadow_slot >= 0.0 && shadow_slot < 4.0) {
-                vis = sample_shadow_2d_pcf(u32(shadow_slot + 0.5), fin.world_pos, n_dot_l_sh);
+            if (shading_mode == 1u || shading_mode == 2u) {
+                let uv = ltc_uv(n, v_dir, roughness);
+                let t1 = textureSampleLevel(ltc1_tex, ies_sampler, uv, 0.0);
+                let t2 = textureSampleLevel(ltc2_tex, ies_sampler, uv, 0.0);
+                let m_inv = mat3x3<f32>(
+                    vec3<f32>(t1.x, 0.0, t1.y),
+                    vec3<f32>(0.0, 1.0, 0.0),
+                    vec3<f32>(t1.z, 0.0, t1.w),
+                );
+                let specular_ltc = ltc_evaluate(n, v_dir, fin.world_pos, m_inv, r0, r1, r2, r3);
+                let specular_color = select(specular_c, f0, shading_mode == 1u);
+                // LTC Fresnel approximation by Stephen Hill.
+                let fresnel = specular_color * t2.x + (vec3<f32>(1.0) - specular_color) * t2.y;
+                direct_spec_acc = direct_spec_acc + l_color * fresnel * (specular_ltc * rect_vis);
             }
+            continue;
         } else if (kind == 7u) {
             // IES Photometric Light: sample the light's 128x64 slice of the shared
             // photometric atlas. This is Zoidium's angular mapping exactly: vertical
@@ -797,49 +872,6 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
             if (n_dot_l_sh > 0.0 && shadow_slot >= 0.0 && shadow_slot < 4.0) {
                 vis = sample_shadow_2d_pcf(u32(shadow_slot + 0.5), fin.world_pos, n_dot_l_sh);
             }
-        } else if (kind == 8u) {
-            // Portal Light: oriented hemispherical sky/fill illumination along portal forward normal with rectangular falloff.
-            let light_pos = light.position_distance.xyz;
-            let n_p = safe_normalize(light.direction_cos_outer.xyz, vec3<f32>(0.0, 0.0, -1.0));
-            let u_raw = light.ground_kind.xyz;
-            let u_p = safe_normalize(u_raw - n_p * dot(u_raw, n_p), vec3<f32>(1.0, 0.0, 0.0));
-            let v_p = safe_normalize(cross(n_p, u_p), vec3<f32>(0.0, 1.0, 0.0));
-            let hw = max(light.direction_cos_outer.w, 0.05);
-            let hh = max(light.cos_inner_decay_penumbra.x, 0.05);
-
-            let to_p = fin.world_pos - light_pos;
-            let cu = clamp(dot(to_p, u_p), -hw, hw);
-            let cv = clamp(dot(to_p, v_p), -hh, hh);
-            let closest = light_pos + u_p * cu + v_p * cv;
-            let to_portal = closest - fin.world_pos;
-            let dist = max(length(to_portal), 0.1);
-            l_dir = to_portal / dist;
-
-            let front_dist = dot(to_p, n_p);
-            let span = max(hw, hh);
-            let forward_mask = smoothstep(-0.25 * span, 0.25 * span, front_dist);
-            let emit_cos = clamp(dot(-l_dir, n_p) * 0.75 + 0.25, 0.0, 1.0);
-            let area = 4.0 * hw * hh;
-            let rect_falloff = area / (area + 0.18 * dist * dist);
-            var portal_atten = forward_mask * emit_cos * rect_falloff;
-
-            let cutoff_dist = light.position_distance.w;
-            let decay = max(light.cos_inner_decay_penumbra.y, 0.0);
-            if (cutoff_dist > 0.0 && decay > 0.0) {
-                let ratio = clamp(1.0 - dist / cutoff_dist, 0.0, 1.0);
-                portal_atten = portal_atten * select(pow(ratio, decay), 0.0, ratio <= 0.0);
-            }
-            if (portal_atten <= 0.0) {
-                continue;
-            }
-            let wrap_ndl = clamp((dot(n, l_dir) + 0.35) / 1.35, 0.0, 1.0);
-            indirect_diff_acc = indirect_diff_acc + diffuse_albedo * l_color * (portal_atten * wrap_ndl);
-            if (shading_mode == 1u) {
-                let refl_align = clamp(dot(refl_raw, l_dir) * 0.5 + 0.5, 0.0, 1.0);
-                let env_brdf = brdf_specular_ggx_env(n_dot_v, f0, max(roughness, 0.25));
-                indirect_spec_acc = indirect_spec_acc + l_color * (portal_atten * refl_align * 0.35) * env_brdf;
-            }
-            continue;
         } else if (kind == 3u) {
             // Directional: rays travel along direction_cos_outer.xyz
             l_dir = safe_normalize(-light.direction_cos_outer.xyz, vec3<f32>(0.0, 1.0, 0.0));

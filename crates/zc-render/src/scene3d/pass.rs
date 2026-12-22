@@ -57,6 +57,10 @@ pub struct Scene3DRenderer {
     pub(crate) point_shadow_maps_layer_views: Vec<wgpu::TextureView>,
     pub(crate) ies_atlas_tex: wgpu::Texture,
     pub(crate) ies_atlas_view: wgpu::TextureView,
+    pub(crate) _ltc1_tex: wgpu::Texture,
+    pub(crate) ltc1_view: wgpu::TextureView,
+    pub(crate) _ltc2_tex: wgpu::Texture,
+    pub(crate) ltc2_view: wgpu::TextureView,
     pub(crate) shadow_initialized: bool,
     pub(crate) shadow_2d_dirty: [bool; MAX_SHADOW_MAPS_2D],
     pub(crate) point_shadow_dirty: [bool; MAX_POINT_SHADOW_LIGHTS],
@@ -334,6 +338,53 @@ impl Scene3DRenderer {
         });
         let ies_atlas_view = ies_atlas_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
+        // Three.js r91 Linearly Transformed Cosine tables, converted offline from
+        // RGBA32F to little-endian RGBA16F. The source tables are MIT licensed
+        // (assets/ltc/LICENSE.txt) and are identical to Zoidium's bundled copy.
+        const LTC_TABLE_SIZE: u32 = 64;
+        static LTC1_RGBA16F: &[u8] = include_bytes!("../../assets/ltc/ltc1.f16le");
+        static LTC2_RGBA16F: &[u8] = include_bytes!("../../assets/ltc/ltc2.f16le");
+        let create_ltc_texture = |label: &str, bytes: &[u8]| {
+            let tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: LTC_TABLE_SIZE,
+                    height: LTC_TABLE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            ctx.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(LTC_TABLE_SIZE * 8),
+                    rows_per_image: Some(LTC_TABLE_SIZE),
+                },
+                wgpu::Extent3d {
+                    width: LTC_TABLE_SIZE,
+                    height: LTC_TABLE_SIZE,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            (tex, view)
+        };
+        let (_ltc1_tex, ltc1_view) = create_ltc_texture("zc-render LTC matrix table", LTC1_RGBA16F);
+        let (_ltc2_tex, ltc2_view) =
+            create_ltc_texture("zc-render LTC fresnel table", LTC2_RGBA16F);
+
         let shadow_sampler = ctx.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("zc-render shadow comparison sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -455,6 +506,26 @@ impl Scene3DRenderer {
                             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                             count: None,
                         },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 6,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 7,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
                     ],
                 });
 
@@ -552,6 +623,10 @@ impl Scene3DRenderer {
             point_shadow_maps_layer_views,
             ies_atlas_tex,
             ies_atlas_view,
+            _ltc1_tex,
+            ltc1_view,
+            _ltc2_tex,
+            ltc2_view,
             shadow_initialized: false,
             shadow_2d_dirty: [false; MAX_SHADOW_MAPS_2D],
             point_shadow_dirty: [false; MAX_POINT_SHADOW_LIGHTS],
@@ -1004,6 +1079,14 @@ impl Scene3DRenderer {
                     wgpu::BindGroupEntry {
                         binding: 5,
                         resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&self.ltc1_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(&self.ltc2_view),
                     },
                 ],
             })

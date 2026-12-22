@@ -866,6 +866,139 @@ fn ortho_front_camera() -> CameraParams {
     }
 }
 
+fn render_rect_lit_quad_center(light: &SceneLight) -> Option<[u8; 4]> {
+    let Some(ctx) = headless_ctx_or_skip() else {
+        return None;
+    };
+    let mut renderer = Scene3DRenderer::new(&ctx).expect("scene3d renderer");
+    let color = RenderTarget::new(&ctx, 16, 16, wgpu::TextureFormat::Rgba8Unorm, Some("color"))
+        .expect("color");
+    let depth = RenderTarget::new(
+        &ctx,
+        16,
+        16,
+        wgpu::TextureFormat::Depth32Float,
+        Some("depth"),
+    )
+    .expect("depth");
+    let vertices = [
+        MeshVertex {
+            position: [-1.0, -1.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+            material_slot: 0,
+        },
+        MeshVertex {
+            position: [1.0, -1.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [1.0, 0.0],
+            material_slot: 0,
+        },
+        MeshVertex {
+            position: [1.0, 1.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [1.0, 1.0],
+            material_slot: 0,
+        },
+        MeshVertex {
+            position: [-1.0, 1.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 1.0],
+            material_slot: 0,
+        },
+    ];
+    let quad = GpuMesh::from_slices(&ctx, &vertices, &[0, 1, 2, 0, 2, 3], Some("quad"));
+    let draws = [MeshDrawCall {
+        mesh: &quad,
+        model: mat4_identity(),
+        normal_matrix: mat4_identity(),
+        material: MaterialParams {
+            shading: ShadingModel::StandardPbr,
+            base_color: [1.0, 1.0, 1.0],
+            roughness: 0.7,
+            metalness: 0.0,
+            receive_shadow: false,
+            ..Default::default()
+        },
+        albedo_view: None,
+        normal_view: None,
+        matcap_view: None,
+        cast_shadow: false,
+        receive_shadow: false,
+    }];
+    let input = Scene3DPassInput {
+        camera: ortho_front_camera(),
+        lights: std::slice::from_ref(light),
+        meshes: &draws,
+        particles: &[],
+        compat_mode: CompatMode::Current,
+        editing_camera: false,
+        selection_aabb: None,
+    };
+    renderer
+        .render(&ctx, &color, &depth, &input)
+        .expect("render rect light");
+    let rgba = readback_rgba8(&ctx, &color);
+    let center = ((8usize * 16 + 8) * 4) as usize;
+    Some([
+        rgba[center],
+        rgba[center + 1],
+        rgba[center + 2],
+        rgba[center + 3],
+    ])
+}
+
+#[test]
+fn area_and_portal_lights_integrate_rectangles_with_ltc() {
+    let base = SceneLight {
+        kind: LightKind::Point,
+        color: [1.0, 1.0, 1.0],
+        ground_color: [1.0, 0.0, 0.0],
+        position: [0.0, 0.0, 5.0],
+        target: [0.0, 0.0, 0.0],
+        intensity: 1.5,
+        angle_deg: 4.0,
+        distance: 0.0,
+        decay: 1.0,
+        penumbra: -(1000.0 + 3.0),
+        cast_shadow: false,
+        ..Default::default()
+    };
+    let Some(area_front) = render_rect_lit_quad_center(&base) else {
+        return;
+    };
+    assert!(
+        area_front[0] > 20,
+        "front-facing area rectangle should illuminate the quad, got {area_front:?}"
+    );
+
+    let reversed = SceneLight {
+        target: [0.0, 0.0, 10.0],
+        ..base.clone()
+    };
+    let area_back = render_rect_lit_quad_center(&reversed).expect("gpu test context");
+    assert!(
+        area_back[0] <= 4,
+        "back-facing area rectangle should be culled by the LTC plane test, got {area_back:?}"
+    );
+
+    let portal = SceneLight {
+        penumbra: -(3000.0 + 3.0),
+        ..base
+    };
+    let portal_front = render_rect_lit_quad_center(&portal).expect("gpu test context");
+    assert!(
+        portal_front[0] > 20,
+        "portal light should use the same rectangular LTC emitter, got {portal_front:?}"
+    );
+    assert!(
+        portal_front[0].abs_diff(area_front[0]) <= 1
+            && portal_front[1].abs_diff(area_front[1]) <= 1
+            && portal_front[2].abs_diff(area_front[2]) <= 1,
+        "portal and area emitters with matching uniforms should integrate identically: {portal_front:?} vs {area_front:?}"
+    );
+}
+
 #[test]
 fn scene_msaa_resolves_partial_coverage_on_an_angled_mesh_edge() {
     let Some(ctx) = headless_ctx_or_skip() else {
