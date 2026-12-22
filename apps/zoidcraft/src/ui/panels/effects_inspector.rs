@@ -1629,7 +1629,8 @@ pub(super) fn shader_plus_default_metadata(kind_idx: usize) -> Value {
                     { "dynamic": true, "name": "X", "type": 0, "value": 0.0 },
                     { "dynamic": true, "name": "Y", "type": 0, "value": 0.0 },
                     { "dynamic": true, "name": "Z", "type": 0, "value": 0.0 }
-                ]
+                ],
+                "zoidiumShader": { "kind": "vector3" }
             }
         }),
         3 => json!({
@@ -1642,7 +1643,8 @@ pub(super) fn shader_plus_default_metadata(kind_idx: usize) -> Value {
                     { "dynamic": true, "name": "R", "type": 0, "value": 1.0, "min": 0, "max": 1 },
                     { "dynamic": true, "name": "G", "type": 0, "value": 1.0, "min": 0, "max": 1 },
                     { "dynamic": true, "name": "B", "type": 0, "value": 1.0, "min": 0, "max": 1 }
-                ]
+                ],
+                "zoidiumShader": { "kind": "color" }
             }
         }),
         4 => json!({
@@ -4154,9 +4156,7 @@ mod tests {
                 Some(kind_idx),
                 "kind_idx {kind_idx} must hydrate accurately"
             );
-            if kind_idx == 8 {
-                assert_eq!(parsed.items, vec!["Option 1", "Option 2", "Option 3"]);
-            } else if kind_idx == 9 {
+            if kind_idx == 8 || kind_idx == 9 {
                 assert_eq!(parsed.items, vec!["Option 1", "Option 2", "Option 3"]);
             } else if kind_idx == 16 {
                 assert!(parsed.is_layer_source);
