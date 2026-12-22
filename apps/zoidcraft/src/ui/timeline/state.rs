@@ -488,9 +488,11 @@ pub(crate) enum TimelineContextMenu {
 /// Formats a render cost compactly for the timeline column.
 pub(crate) fn format_render_time_ms(millis: f32) -> String {
     if millis < 10.0 {
-        format!("{millis:.2} ms")
+        let rounded = (millis * 100.0).round() / 100.0;
+        format!("{rounded:.2} ms")
     } else {
-        format!("{millis:.1} ms")
+        let rounded = (millis * 10.0).round() / 10.0;
+        format!("{rounded:.1} ms")
     }
 }
 
