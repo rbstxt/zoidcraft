@@ -6,7 +6,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use zc_geom::{Mat4, Vec2, Vec3};
 
-use crate::mesh::{MeshData, Vertex3D, build_box, build_cylinder};
+use crate::mesh::{MeshData, UvReferenceFrame, Vertex3D, build_box, build_cylinder};
 
 /// Splits shared vertices per triangle and assigns exact geometric flat normals.
 pub fn apply_flat_normals(mesh: &mut MeshData) {
@@ -2302,13 +2302,30 @@ impl ContourSpatialIndex {
 /// - For general 3D meshes without XY extrusion walls: applies uniform-density triplanar box
 ///   projection normalized by the dominant extent so texel density stays consistent across faces.
 pub fn apply_normalized_uv_layout(mesh: &mut MeshData) {
+    apply_normalized_uv_layout_with_reference(mesh, None);
+}
+
+/// Variant of [`apply_normalized_uv_layout`] for Text+ glyph meshes carrying the whole-word frame.
+pub fn apply_normalized_uv_layout_with_reference(
+    mesh: &mut MeshData,
+    reference: Option<UvReferenceFrame>,
+) {
     if mesh.vertices.is_empty() || mesh.indices.len() < 3 {
         return;
     }
 
     mesh.recompute_bounds();
-    let b_min = mesh.bounds.min;
-    let size = mesh.bounds.size();
+    let (b_min, size, uv_offset) = if let Some(reference) = reference
+        && !reference.bounds.is_empty()
+    {
+        (
+            reference.bounds.min,
+            reference.bounds.max - reference.bounds.min,
+            reference.offset,
+        )
+    } else {
+        (mesh.bounds.min, mesh.bounds.size(), Vec2::ZERO)
+    };
     let scale = if size.y > 1e-6 {
         size.y
     } else if size.x > 1e-6 {
@@ -2365,7 +2382,10 @@ pub fn apply_normalized_uv_layout(mesh: &mut MeshData) {
                 let mut v = mesh.vertices[idxs[k]];
                 let p = ps[k];
                 if is_cap {
-                    v.uv = [(p.x - b_min.x) / scale, (p.y - b_min.y) / scale];
+                    v.uv = [
+                        (p.x + uv_offset.x - b_min.x) / scale,
+                        (p.y + uv_offset.y - b_min.y) / scale,
+                    ];
                 } else {
                     spatial_index.query_u_candidates(Vec2::new(p.x, p.y), &mut scratch_u);
                     let best_u = scratch_u
@@ -2405,11 +2425,20 @@ pub fn apply_normalized_uv_layout(mesh: &mut MeshData) {
                 let mut v = mesh.vertices[idxs[k]];
                 let p = ps[k];
                 v.uv = if ax >= ay && ax >= az {
-                    [(p.z - b_min.z) / scale, (p.y - b_min.y) / scale]
+                    [
+                        (p.z - b_min.z) / scale,
+                        (p.y + uv_offset.y - b_min.y) / scale,
+                    ]
                 } else if ay >= ax && ay >= az {
-                    [(p.x - b_min.x) / scale, (p.z - b_min.z) / scale]
+                    [
+                        (p.x + uv_offset.x - b_min.x) / scale,
+                        (p.z - b_min.z) / scale,
+                    ]
                 } else {
-                    [(p.x - b_min.x) / scale, (p.y - b_min.y) / scale]
+                    [
+                        (p.x + uv_offset.x - b_min.x) / scale,
+                        (p.y + uv_offset.y - b_min.y) / scale,
+                    ]
                 };
                 out_verts.push(v);
                 if has_colors {
