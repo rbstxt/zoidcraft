@@ -1174,9 +1174,9 @@ pub(super) fn show_plugins_tab(
                                 &text_painter,
                                 Pos2::new(badge_x, badge_y),
                                 "Extended",
-                                Color32::from_rgb(0x38, 0x28, 0x28),
-                                WARNING_BAR,
-                                DANGER_TEXT,
+                                Color32::from_rgb(0x2d, 0x30, 0x37),
+                                theme.value(),
+                                Color32::from_rgb(0xb2, 0xbc, 0xd5),
                                 theme,
                             )
                         };
