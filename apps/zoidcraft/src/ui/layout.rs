@@ -934,6 +934,7 @@ pub enum UiAction {
         property: String,
     },
     SingleFrameRender,
+    CreateFullLayerShapeOrMask,
     StatusMessage(String),
     ImportThemeFile,
     ExportThemeFile {
@@ -2752,14 +2753,14 @@ save (ctrl-s)"
             MotionPath,
         }
 
-        let pb_icon_btn_enabled = |cx: &mut f32,
-                                   icon: PbIcon,
-                                   id_key: &str,
-                                   tip: &str,
-                                   tint: Color32,
-                                   accent_border: bool,
-                                   enabled: bool|
-         -> bool {
+        let pb_icon_btn_resp = |cx: &mut f32,
+                                icon: PbIcon,
+                                id_key: &str,
+                                tip: &str,
+                                tint: Color32,
+                                accent_border: bool,
+                                enabled: bool|
+         -> egui::Response {
             let b_rect = snap_rect(Rect::from_min_size(
                 Pos2::new(cx.round(), by),
                 Vec2::splat(btn_size),
@@ -2800,6 +2801,18 @@ save (ctrl-s)"
                 PbIcon::DrawPencil => paint_draw_pencil_icon(ui.painter(), ic, tint),
                 PbIcon::MotionPath => paint_motion_path_icon(ui.painter(), ic, tint),
             }
+            resp
+        };
+
+        let pb_icon_btn_enabled = |cx: &mut f32,
+                                   icon: PbIcon,
+                                   id_key: &str,
+                                   tip: &str,
+                                   tint: Color32,
+                                   accent_border: bool,
+                                   enabled: bool|
+         -> bool {
+            let resp = pb_icon_btn_resp(cx, icon, id_key, tip, tint, accent_border, enabled);
             enabled && resp.clicked()
         };
 
@@ -2886,7 +2899,7 @@ save (ctrl-s)"
         if pb_icon_btn(
             &mut left_x,
             PbIcon::ShapePen,
-            "shape pen tool",
+            "pen tool (p) — click to add/delete points on existing paths, or draw mask/shape",
             if self.viewport_draw_tool == Some(0) {
                 TOGGLE_ACTIVE
             } else {
@@ -2917,17 +2930,23 @@ save (ctrl-s)"
                 Some(1)
             };
         }
-        if pb_icon_btn(
+        let shape_resp = pb_icon_btn_resp(
             &mut left_x,
             PbIcon::DrawPencil,
-            "freehand draw tool",
+            "shape_draw_tool",
+            "shape & freehand tool — draws mask on selected layer or Shape+ shape (double-click for full layer)",
             if self.viewport_draw_tool == Some(2) {
                 TOGGLE_ACTIVE
             } else {
                 TOOLBAR_ICON_INACTIVE
             },
             false,
-        ) {
+            true,
+        );
+        if shape_resp.double_clicked() {
+            self.viewport_draw_tool = Some(2);
+            actions.push(UiAction::CreateFullLayerShapeOrMask);
+        } else if shape_resp.clicked() {
             self.viewport_draw_tool = if self.viewport_draw_tool == Some(2) {
                 None
             } else {

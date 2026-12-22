@@ -738,6 +738,22 @@ impl eframe::App for ZoidCraftApp {
                         r.last_render_key = None;
                     }
                 }
+                UiAction::CreateFullLayerShapeOrMask => {
+                    let mut action = ui::viewport::ViewportAction::default();
+                    let kind = self.viewport.quick_shape_kind;
+                    if ui::viewport::create_full_layer_shape_or_mask(
+                        &mut self.session,
+                        &mut self.viewport,
+                        kind,
+                        &mut action,
+                    ) {
+                        self.workspace.viewport_draw_tool = self.viewport.active_draw_tool;
+                        self.force_single_render = true;
+                        if let Some(r) = self.renderer.as_mut() {
+                            r.last_render_key = None;
+                        }
+                    }
+                }
                 UiAction::StatusMessage(msg) => self.show_toast(msg),
                 UiAction::ImportThemeFile => self.handle_import_theme_file(),
                 UiAction::ExportThemeFile { file_name, json } => {

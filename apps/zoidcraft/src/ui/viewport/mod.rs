@@ -34,6 +34,9 @@ mod camera_3d;
 mod draw_tools;
 mod gizmos;
 mod hud_overlays;
+mod path_editor;
+mod pen_tool;
+mod shape_tools;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -42,6 +45,9 @@ pub(crate) use camera_3d::*;
 pub(crate) use draw_tools::*;
 pub(crate) use gizmos::*;
 pub use hud_overlays::*;
+pub(crate) use path_editor::*;
+pub(crate) use pen_tool::*;
+pub(crate) use shape_tools::*;
 pub use state::*;
 
 /// Returns `true` only when `pos` is directly on the viewport's egui layer (not covered by
@@ -209,8 +215,13 @@ pub(crate) fn reconcile_active_drag_pre(ui: &Ui, session: &mut Session, state: &
         }
         ViewportDragState::QuickShapeDraw(drag) => {
             let valid = state.active_draw_tool == Some(2)
-                && session.selection.clip_ids.len() == 1
-                && session.selection.clip_ids[0] == drag.clip_id;
+                && match &drag.clip_id {
+                    Some(cid) => {
+                        session.selection.clip_ids.len() == 1
+                            && session.selection.clip_ids[0] == *cid
+                    }
+                    None => session.selection.clip_ids.is_empty(),
+                };
             if !valid {
                 state.drag_state = ViewportDragState::None;
             }
