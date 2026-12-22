@@ -1164,73 +1164,134 @@ impl ProjectRenderEngine {
             };
         }
 
-        // Wave 2D B4: `datamosh` temporal segment I-frame anchor (`interval` in frames, clean pass on I-frame `age == 0`).
+        // Zoidium Datamosh samples `-d, -2d, ...` inside the current I-frame
+        // segment. Motion matching accumulates those pairwise displacements;
+        // analytic looks use only the earliest sample as their anchor.
         if canonical_id == "datamosh"
             && let Some(tctx) = temporal_ctx.as_deref_mut()
         {
-            let interval_frames = f64::from(reg_params.float_or("interval", 30.0).max(1.0));
-            let clock = env.clock_frame().max(0.0);
-            let anchor_clock = (clock / interval_frames).floor() * interval_frames;
-            let age = clock - anchor_clock;
-            let hold = reg_params.float_or("hold", 0.0);
-            // Zoidium `datamosh.js:497-508`: I-frame boundary (`age == 0`) passes clean unless `hold > 0`.
-            if age.abs() < 1e-4 && hold <= 1e-4 && clock > 0.0 {
+            let clock = env.clock_frame().floor().max(0.0);
+            let (steps, stride) = datamosh_sample_plan(
+                clock,
+                f64::from(reg_params.float_or("interval", 30.0)),
+                reg_params.int_or("samples", 4),
+                reg_params.float_or("algorithm", 0.0),
+                reg_params.float_or("amount", 1.0),
+                reg_params.bool_or("enabled", true),
+            );
+            if steps == 0 {
                 return Ok(source);
             }
-            let raw_delta = if age.abs() < 1e-4 {
-                -interval_frames
-            } else {
-                anchor_clock - clock
-            };
-            let delta = (env.frame + raw_delta).max(env.history_min_frame()) - env.frame;
-            let anchor_target = if delta.abs() > 1e-4 {
-                self.render_temporal_layer_sample(tctx, env, delta, width, height)?
-            } else {
-                None
-            };
-            // `run_datamosh` computes its own macroblock SAD motion field from `(input, aux)`
-            // when `algorithm == 0` and ignores `aux2` in analytic modes (`algorithm >= 1`),
-            // so skip rendering an unused `prev_target`.
-            let dst =
-                self.targets
-                    .acquire(&self.ctx, width, height, wgpu::TextureFormat::Rgba8Unorm)?;
-            let mut encoder = self.ctx.encoder();
-            let targets = EffectTargets {
-                input: &source.view,
-                output: &dst.view,
-                aux: anchor_target
-                    .as_ref()
-                    .map(|t| &t.view)
-                    .or_else(|| aux_tex.as_deref().map(|t| &t.view)),
-                aux2: None,
-            };
-            let run_res = self.effects.run_effect(
-                &self.ctx.device,
-                &self.ctx.queue,
-                &mut encoder,
-                effect_id,
-                &reg_params,
-                &targets,
-            );
-            if let Some(at) = anchor_target {
-                self.targets.release(at);
+
+            let mut sample_targets = Vec::new();
+            let mut render_err = None;
+            for step in 1..=steps {
+                let raw_delta = -(stride as f64) * step as f64;
+                let delta = (env.frame + raw_delta).max(env.history_min_frame()) - env.frame;
+                if delta.abs() <= 1e-4 {
+                    continue;
+                }
+                match self.render_temporal_layer_sample(tctx, env, delta, width, height) {
+                    Ok(Some(target)) => sample_targets.push(target),
+                    Ok(None) => {}
+                    Err(err) => {
+                        render_err = Some(err);
+                        break;
+                    }
+                }
             }
-            return match run_res {
-                Ok(true) => {
-                    drop(encoder);
-                    self.targets.release(source);
-                    Ok(dst)
+            if let Some(err) = render_err {
+                for target in sample_targets {
+                    self.targets.release(target);
                 }
-                Ok(false) => {
-                    self.targets.release(dst);
-                    Ok(source)
+                self.targets.release(source);
+                return Err(err);
+            }
+
+            if !sample_targets.is_empty() {
+                let dst = self.targets.acquire(
+                    &self.ctx,
+                    width,
+                    height,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                )?;
+                let mut encoder = self.ctx.encoder();
+                let targets = EffectTargets {
+                    input: &source.view,
+                    output: &dst.view,
+                    aux: None,
+                    aux2: None,
+                };
+                let sample_views: Vec<&wgpu::TextureView> =
+                    sample_targets.iter().map(|target| &target.view).collect();
+                let run_res = self.effects.run_datamosh_with_samples(
+                    &self.ctx.device,
+                    &mut encoder,
+                    &reg_params,
+                    &targets,
+                    width,
+                    height,
+                    &sample_views,
+                );
+                for target in sample_targets {
+                    self.targets.release(target);
                 }
-                Err(err) => {
-                    self.targets.release(dst);
-                    self.targets.release(source);
-                    Err(RenderError::Effect(err.to_string()))
-                }
-            };
+                return match run_res {
+                    Ok(()) => {
+                        drop(encoder);
+                        self.targets.release(source);
+                        Ok(dst)
+                    }
+                    Err(err) => {
+                        self.targets.release(dst);
+                        self.targets.release(source);
+                        Err(RenderError::Effect(err.to_string()))
+                    }
+                };
+            }
+
+            // Adjustment-layer fallback: use the explicitly supplied auxiliary input
+            // as a one-step anchor when temporal sampling is unavailable.
+            if let Some(aux) = aux_tex.as_deref() {
+                let dst = self.targets.acquire(
+                    &self.ctx,
+                    width,
+                    height,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                )?;
+                let mut encoder = self.ctx.encoder();
+                let targets = EffectTargets {
+                    input: &source.view,
+                    output: &dst.view,
+                    aux: Some(&aux.view),
+                    aux2: None,
+                };
+                let run_res = self.effects.run_effect(
+                    &self.ctx.device,
+                    &self.ctx.queue,
+                    &mut encoder,
+                    effect_id,
+                    &reg_params,
+                    &targets,
+                );
+                return match run_res {
+                    Ok(true) => {
+                        drop(encoder);
+                        self.targets.release(source);
+                        Ok(dst)
+                    }
+                    Ok(false) => {
+                        self.targets.release(dst);
+                        Ok(source)
+                    }
+                    Err(err) => {
+                        self.targets.release(dst);
+                        self.targets.release(source);
+                        Err(RenderError::Effect(err.to_string()))
+                    }
+                };
+            }
+            return Ok(source);
         }
 
         // P4 P0-2 + Wave 2D B4: Temporal `timeoffset` effect honoring `units` (`0 = frames`, `1 = seconds`).
@@ -2326,13 +2387,17 @@ impl ProjectRenderEngine {
             aux2: None,
         };
 
-        let run_res = self.effects.run_effect(
+        let instance_key = env
+            .active_effect_id
+            .map_or(0, |effect_uuid| effect_uuid.as_u128());
+        let run_res = self.effects.run_effect_for_instance(
             &self.ctx.device,
             &self.ctx.queue,
             &mut encoder,
             effect_id,
             &reg_params,
             &targets,
+            instance_key,
         );
 
         match run_res {

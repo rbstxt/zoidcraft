@@ -193,6 +193,8 @@ pub enum EffectError {
     InvalidDimensions { width: u32, height: u32 },
     #[error("custom WGSL shader rejected: {0}")]
     CustomShaderInvalid(String),
+    #[error("GPU readback failed: {0}")]
+    GpuReadback(String),
 }
 
 /// Maps any of the 43 CM3 `PZ.layer.blendModes` names or indices to its WGSL blend mode code (`0..=42`).
@@ -1447,6 +1449,25 @@ pub fn pack_effect_uniforms(
             let shutter_span = (shutter_angle / 180.0).max(0.0);
             let shutter_start = shutter_phase / 180.0;
 
+            let quality_level = if is_lite_sens {
+                if let Some(EffectParamValue::String(label)) = params.values.get("quality") {
+                    zc_project::effect_option_index(
+                        zc_project::ZSMB_QUALITY_ITEMS.as_slice(),
+                        label,
+                        1,
+                    ) as u32
+                } else {
+                    params.int_or("quality", 1).clamp(0, 3) as u32
+                }
+            } else {
+                0
+            };
+            let analysis_divisor = if is_lite_sens {
+                [1.0_f32, 8.0, 16.0, 32.0][quality_level as usize]
+            } else {
+                1.0
+            };
+
             u.mode = params.int_or("view", 0).clamp(0, 2) as u32;
             u.extra = taps;
             u.flags = u32::from(has_aux) | (u32::from(has_aux2) << 1);
@@ -1456,7 +1477,12 @@ pub fn pack_effect_uniforms(
                 params.float_or("maxDisplacement", 256.0).clamp(1.0, 256.0),
                 (smooth / 100.0).clamp(0.0, 1.0),
             ];
-            u.p1 = [shutter_start, shutter_span, 0.0, 0.0];
+            u.p1 = [
+                shutter_start,
+                shutter_span,
+                quality_level as f32,
+                analysis_divisor,
+            ];
         }
         "echo" => {
             let is_legacy = effect_id == "echo-legacy"
@@ -1998,6 +2024,26 @@ pub fn pack_effect_uniforms(
     u
 }
 
+/// Returns the reduced optical-flow analysis target size for Smart Motion Blur Lite.
+/// Zoidium quality levels map to divisors `[1, 8, 16, 32]`, clamped to at least 6 px.
+pub(crate) fn smart_motion_blur_analysis_size(
+    width: u32,
+    height: u32,
+    quality_level: u32,
+) -> (u32, u32) {
+    let divisor = match quality_level.min(3) {
+        0 => 1,
+        1 => 8,
+        2 => 16,
+        _ => 32,
+    };
+    let reduce = |size: u32| -> u32 {
+        let target = size / divisor;
+        target.max(6).min(size.max(1))
+    };
+    (reduce(width), reduce(height))
+}
+
 /// Computes the exact CM3 `gradientoverlay.js` `uvTransform` matrix rows `(m0, m1)`.
 pub(crate) fn compute_gradient_uv_transform(
     offset: [f32; 2],
@@ -2303,7 +2349,7 @@ pub(crate) fn invert_mat3(m: [[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
 }
 
 /// 5x7 bitmap (7 rows of 5-bit MSB-left patterns `0..31`) for ASCII `customChars`.
-fn ascii_char_bitmap_5x7(ch: char) -> [u8; 7] {
+pub(crate) fn ascii_char_bitmap_5x7(ch: char) -> [u8; 7] {
     match ch {
         ' ' => [0, 0, 0, 0, 0, 0, 0],
         '.' => [0, 0, 0, 0, 0, 12, 12],

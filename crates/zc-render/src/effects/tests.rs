@@ -288,6 +288,101 @@ fn ascii_uniforms_use_zoidium_choice_indices_and_band_glyphs() {
 }
 
 #[test]
+fn tracery_overlay_points_use_percent_positions_labels_and_per_point_offsets() {
+    let params = EffectParams::new([1920.0, 1080.0], 0.0, 0.0)
+        .with_param("point1X", EffectParamValue::Float(25.0))
+        .with_param("point1Y", EffectParamValue::Float(50.0))
+        .with_param("point1Size", EffectParamValue::Float(120.0))
+        .with_param("point1LabelDX", EffectParamValue::Float(150.0))
+        .with_param("point1LabelDY", EffectParamValue::Float(-70.0))
+        .with_param("labelMode", EffectParamValue::Int(4))
+        .with_param("point1Label", EffectParamValue::String("Hero".to_owned()));
+    let points = collect_manual_tracery_points(&params, 1920, 1080);
+    assert_eq!(points.len(), 1);
+    let point = &points[0];
+    assert_eq!(point.cx, 480.0);
+    assert_eq!(point.cy, 540.0);
+    assert_eq!(point.bw, 180.0);
+    assert_eq!(point.bh, 120.0);
+    assert_eq!(point.lx, 630.0);
+    assert_eq!(point.ly, 470.0);
+    assert_eq!(point.label, "Hero");
+
+    assert_eq!(
+        tracery_label_text(0, 0, "", 630.0, 470.0, 180.0, 120.0, 1920.0, 1080.0),
+        "X: -330  Y: 70"
+    );
+    assert_eq!(
+        tracery_label_text(1, 0, "", 0.0, 0.0, 180.0, 120.0, 1920.0, 1080.0),
+        "180 x 120"
+    );
+    assert_eq!(
+        tracery_label_text(2, 0, "", 0.0, 0.0, 180.0, 120.0, 1920.0, 1080.0),
+        "21600 px"
+    );
+}
+
+#[test]
+fn tracery_overlay_data_packs_independent_colors_styles_and_label_glyphs() {
+    let params = EffectParams::new([1920.0, 1080.0], 0.0, 0.0)
+        .with_param("boxFillColor", EffectParamValue::Vec3([0.1, 0.2, 0.3]))
+        .with_param("gridColor", EffectParamValue::Vec3([0.4, 0.5, 0.6]))
+        .with_param("arrowColor", EffectParamValue::Vec3([0.7, 0.8, 0.9]))
+        .with_param("labelColor", EffectParamValue::Vec3([0.9, 0.8, 0.7]));
+    let points = vec![TraceryOverlayPoint {
+        cx: 100.0,
+        cy: 200.0,
+        bw: 150.0,
+        bh: 100.0,
+        lx: 250.0,
+        ly: 130.0,
+        size: 120.0,
+        label: "P1".to_owned(),
+    }];
+    let mut pixels = vec![0u16; TRACERY_DATA_WIDTH * TRACERY_DATA_HEIGHT * 4];
+    pack_tracery_overlay_data(&params, &points, &mut pixels);
+    let at = |x: usize, y: usize, c: usize| (y * TRACERY_DATA_WIDTH + x) * 4 + c;
+    assert_eq!(pixels[at(0, 1, 0)], crate::context::f32_to_f16_bits(100.0));
+    assert_eq!(pixels[at(1, 1, 0)], crate::context::f32_to_f16_bits(250.0));
+    assert_eq!(pixels[at(1, 1, 1)], crate::context::f32_to_f16_bits(130.0));
+    assert_eq!(pixels[at(8, 0, 1)], crate::context::f32_to_f16_bits(0.2));
+    assert_eq!(pixels[at(12, 0, 1)], crate::context::f32_to_f16_bits(0.5));
+    assert_eq!(pixels[at(4, 0, 2)], crate::context::f32_to_f16_bits(0.9));
+    assert_eq!(pixels[at(14, 0, 0)], crate::context::f32_to_f16_bits(0.9));
+    // 'P' occupies character texels x=3/4 and has lit bits in the first glyph row.
+    assert_ne!(pixels[at(3, 1, 0)], 0);
+}
+
+#[test]
+fn datamosh_sample_plan_matches_zoidium_spacing_and_look_rules() {
+    // Frame 42 in a 30-frame segment is age 12: four samples at -3, -6, -9, -12.
+    assert_eq!(datamosh_sample_plan(42.0, 30.0, 4, 0.0, 1.0, true), (4, 3));
+    // Fifteen requested samples are enough to reach the segment start every frame.
+    assert_eq!(
+        datamosh_sample_plan(42.0, 30.0, 15, 0.0, 1.0, true),
+        (12, 1)
+    );
+    // Analytic donor looks request one anchor sample and no motion accumulation chain.
+    assert_eq!(datamosh_sample_plan(42.0, 30.0, 6, 3.0, 1.0, true), (1, 12));
+    assert_eq!(datamosh_sample_plan(30.0, 30.0, 6, 0.0, 1.0, true), (0, 1));
+    assert_eq!(datamosh_sample_plan(42.0, 30.0, 6, 0.0, 0.0, true), (0, 1));
+}
+
+#[test]
+fn smart_motion_blur_lite_quality_drives_analysis_resolution() {
+    assert_eq!(smart_motion_blur_analysis_size(1920, 1080, 0), (1920, 1080));
+    assert_eq!(smart_motion_blur_analysis_size(1920, 1080, 1), (240, 135));
+    assert_eq!(smart_motion_blur_analysis_size(1920, 1080, 2), (120, 67));
+    assert_eq!(smart_motion_blur_analysis_size(1920, 1080, 3), (60, 33));
+
+    let params = EffectParams::new([1920.0, 1080.0], 0.0, 0.0)
+        .with_param("quality", EffectParamValue::String("1/4".to_owned()));
+    let u = pack_effect_uniforms("smart-motion-blur-lite", &params, true, true);
+    assert_eq!(u.p1[2], 2.0);
+    assert_eq!(u.p1[3], 16.0);
+}
+
+#[test]
 fn tracery_uniforms_use_shared_line_type_and_connection_shape_controls() {
     let params = EffectParams::new([320.0, 180.0], 0.0, 0.0)
         .with_param(
@@ -1349,6 +1444,122 @@ fn wave2a_all_16_native_fx_upgraded_plugins_and_cm3_fixes_gpu() {
         .with_param("blendSoften", EffectParamValue::Float(0.25));
     let bloom_out = run_fx(&mut registry, "bloom", None, None, &bloom_p);
     assert!(bloom_out.iter().any(|&b| b > 0));
+}
+
+#[test]
+fn gpu_tracery_two_instances_in_one_frame_keep_independent_overlay_data() {
+    let ctx = match crate::GpuContext::new_headless() {
+        Ok(ctx) => ctx,
+        Err(crate::RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => return,
+        Err(err) => panic!("failed to init GpuContext: {err}"),
+    };
+    let mut registry =
+        EffectRegistry::new(&ctx.device, &ctx.queue, wgpu::TextureFormat::Rgba8Unorm);
+    let (w, h) = (128u32, 128u32);
+    let black = [0u8, 0, 0, 255].repeat((w * h) as usize);
+    let src = ctx
+        .create_rgba8_texture("tracery-two-src", w, h, &black)
+        .expect("source texture");
+    let dst_a = crate::RenderTarget::new(
+        &ctx,
+        w,
+        h,
+        wgpu::TextureFormat::Rgba8Unorm,
+        Some("tracery-two-a"),
+    )
+    .expect("dst a");
+    let dst_b = crate::RenderTarget::new(
+        &ctx,
+        w,
+        h,
+        wgpu::TextureFormat::Rgba8Unorm,
+        Some("tracery-two-b"),
+    )
+    .expect("dst b");
+
+    let params = |x: f32, color: [f32; 3], label: &str| {
+        EffectParams::new([w as f32, h as f32], 0.0, 0.0)
+            .with_param("detectEnable", EffectParamValue::Bool(false))
+            .with_param("point1Enable", EffectParamValue::Bool(true))
+            .with_param("point1X", EffectParamValue::Float(x))
+            .with_param("point1Y", EffectParamValue::Float(50.0))
+            .with_param("point1Size", EffectParamValue::Float(250.0))
+            .with_param("labelsEnable", EffectParamValue::Bool(true))
+            .with_param("labelMode", EffectParamValue::Int(4))
+            .with_param("point1Label", EffectParamValue::String(label.to_owned()))
+            .with_param("boxColor", EffectParamValue::Vec3(color))
+            .with_param("opacity", EffectParamValue::Float(1.0))
+    };
+
+    let mut encoder = ctx
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    registry
+        .run_effect_for_instance(
+            &ctx.device,
+            &ctx.queue,
+            &mut encoder,
+            "tracery",
+            &params(25.0, [1.0, 0.0, 0.0], "Alpha"),
+            &EffectTargets {
+                input: &src.view,
+                output: &dst_a.view,
+                aux: None,
+                aux2: None,
+            },
+            1,
+        )
+        .expect("first tracery run");
+    registry
+        .run_effect_for_instance(
+            &ctx.device,
+            &ctx.queue,
+            &mut encoder,
+            "tracery",
+            &params(75.0, [0.0, 0.0, 1.0], "Beta"),
+            &EffectTargets {
+                input: &src.view,
+                output: &dst_b.view,
+                aux: None,
+                aux2: None,
+            },
+            2,
+        )
+        .expect("second tracery run");
+    ctx.queue.submit([encoder.finish()]);
+
+    let mut out_a = Vec::new();
+    let mut out_b = Vec::new();
+    crate::readback_rgba8(&ctx, &dst_a, &mut out_a).expect("readback first");
+    crate::readback_rgba8(&ctx, &dst_b, &mut out_b).expect("readback second");
+    assert_ne!(
+        out_a, out_b,
+        "independent point positions and colors must not collapse to the second run"
+    );
+    let count_where = |px: &[u8], right_half: bool, red: bool| {
+        px.as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| {
+                let x = i % w as usize;
+                (x >= 64) == right_half
+                    && if red {
+                        p[0] > 100 && p[1] < 100 && p[2] < 100
+                    } else {
+                        p[2] > 100 && p[0] < 100 && p[1] < 100
+                    }
+            })
+            .count()
+    };
+    assert!(
+        count_where(&out_a, false, true) > count_where(&out_a, true, true),
+        "first Tracery run must keep its left red point data"
+    );
+    assert!(
+        count_where(&out_b, true, false) > count_where(&out_b, false, false),
+        "second Tracery run must keep its right blue point data"
+    );
 }
 
 #[test]
