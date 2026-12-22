@@ -188,11 +188,159 @@ impl Default for FormAssetSource<'_> {
 #[derive(Default)]
 pub(super) struct FormWorkspace {
     base_signature: Option<u64>,
+    evaluation_signature: Option<u64>,
     base_positions: Vec<Vec3>,
     pub positions: Vec<Vec3>,
     pub intensities: Vec<f32>,
     pub(super) last_used: u64,
     rebuilds: usize,
+    evaluations: usize,
+}
+
+#[derive(Clone, Copy)]
+struct FormEvalConsts {
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    seed_f: f32,
+    f_scale: f32,
+    evol: f32,
+    twist_rad: f32,
+    max_span: f32,
+}
+
+impl FormEvalConsts {
+    fn new(counts: [u32; 3], params: FormDeformParams) -> Self {
+        Self {
+            nx: counts[0].max(1) as usize,
+            ny: counts[1].max(1) as usize,
+            nz: counts[2].max(1) as usize,
+            seed_f: params.seed as f32 * 0.713,
+            f_scale: (params.fractal_scale * 0.055).max(0.002),
+            evol: params.time * 0.85,
+            twist_rad: params.twist_deg.to_radians(),
+            max_span: params.size[0]
+                .max(params.size[1])
+                .max(params.size[2])
+                .max(1.0),
+        }
+    }
+}
+
+fn evaluate_form_point(
+    point: &mut Vec3,
+    idx: usize,
+    params: FormDeformParams,
+    constants: &FormEvalConsts,
+) -> f32 {
+    let iz = idx / (constants.nx * constants.ny);
+    let fz = if constants.nz <= 1 {
+        0.0
+    } else {
+        (iz as f32 / (constants.nz - 1) as f32) - 0.5
+    };
+
+    if params.disperse.abs() > 1e-5 {
+        let r1 = form_hash3(idx as i32, 0, params.seed, constants.seed_f) - 0.5;
+        let r2 = form_hash3(idx as i32, 1, params.seed, constants.seed_f) - 0.5;
+        let r3 = form_hash3(idx as i32, 2, params.seed, constants.seed_f) - 0.5;
+        *point += Vec3::new(r1, r2, r3) * params.disperse;
+    }
+
+    let mut disp_mag = 0.0_f32;
+    if params.displace.abs() > 1e-5 {
+        let nx0 = point.x * constants.f_scale;
+        let ny0 = point.y * constants.f_scale;
+        let nz0 = point.z * constants.f_scale;
+        let dx = form_fbm(
+            nx0,
+            ny0,
+            nz0,
+            params.fractal_octaves,
+            constants.evol,
+            constants.seed_f,
+        );
+        let dy = form_fbm(
+            nx0 + 31.7,
+            ny0 + 17.3,
+            nz0 + 11.1,
+            params.fractal_octaves,
+            constants.evol,
+            constants.seed_f + 3.1,
+        );
+        let dz = form_fbm(
+            nx0 + 57.3,
+            ny0 + 43.7,
+            nz0 + 23.9,
+            params.fractal_octaves,
+            constants.evol,
+            constants.seed_f + 6.7,
+        );
+        disp_mag = (dx.abs() + dy.abs() + dz.abs()) / 3.0;
+        *point += Vec3::new(dx, dy, dz) * params.displace;
+    }
+
+    if constants.twist_rad.abs() > 1e-5 {
+        let ang = (point.y / constants.max_span) * constants.twist_rad;
+        let (sa, ca) = ang.sin_cos();
+        let tx = point.x * ca - point.z * sa;
+        let tz = point.x * sa + point.z * ca;
+        point.x = tx;
+        point.z = tz;
+    }
+
+    if params.sphere_strength.abs() > 1e-5 && params.sphere_radius > 1e-4 {
+        let dist = point.length();
+        let sr = params.sphere_radius;
+        let influence = if dist <= sr {
+            1.0
+        } else {
+            (1.0 - (dist - sr) / (sr * 0.5).max(1e-4)).clamp(0.0, 1.0)
+        };
+        if influence > 0.0 {
+            let dir = if dist > 1e-4 { *point / dist } else { Vec3::Y };
+            *point += dir * (params.sphere_strength * influence * sr);
+        }
+    }
+
+    let depth_shade = (0.72 + 0.28 * (fz + 0.5)).clamp(0.65, 1.0);
+    let crest = (0.85 + 0.25 * disp_mag).clamp(0.75, 1.0);
+    (depth_shade * crest).clamp(0.65, 1.0)
+}
+
+fn form_evaluation_signature(
+    base_signature: Option<u64>,
+    counts: [u32; 3],
+    params: FormDeformParams,
+) -> u64 {
+    let mut h = fnv1a_hash64(b"trapcode_form_eval_v1");
+    h = hash_u64(h, base_signature.unwrap_or(0));
+    for count in counts {
+        h = hash_u64(h, u64::from(count));
+    }
+    // Time only feeds fractal evolution. Folding it away when displacement is
+    // off lets a truly static Form reuse its evaluation across frames.
+    let effective_time = if params.displace.abs() > 1e-5 {
+        params.time
+    } else {
+        0.0
+    };
+    for value in [
+        params.size[0],
+        params.size[1],
+        params.size[2],
+        params.displace,
+        params.disperse,
+        params.twist_deg,
+        params.fractal_scale,
+        params.sphere_strength,
+        params.sphere_radius,
+        effective_time,
+    ] {
+        h = hash_u64(h, u64::from(value.to_bits()));
+    }
+    h = hash_u64(h, u64::from(params.fractal_octaves));
+    hash_u64(h, params.seed as u64)
 }
 
 impl FormWorkspace {
@@ -299,6 +447,13 @@ impl FormWorkspace {
     /// Applies the animated disperse/fractal/twist/spherical deformation into
     /// reusable buffers. The base lattice itself is not rebuilt here.
     pub fn evaluate_positions(&mut self, counts: [u32; 3], params: FormDeformParams) {
+        let evaluation_signature = form_evaluation_signature(self.base_signature, counts, params);
+        if self.evaluation_signature == Some(evaluation_signature)
+            && self.positions.len() == self.base_positions.len()
+            && self.intensities.len() == self.base_positions.len()
+        {
+            return;
+        }
         if self.positions.len() != self.base_positions.len() {
             self.positions.resize(self.base_positions.len(), Vec3::ZERO);
         }
@@ -307,86 +462,52 @@ impl FormWorkspace {
         }
         self.positions.copy_from_slice(&self.base_positions);
 
-        let nx = counts[0].max(1) as usize;
-        let ny = counts[1].max(1) as usize;
-        let nz = counts[2].max(1) as usize;
-        let seed_f = params.seed as f32 * 0.713;
-        let f_scale = (params.fractal_scale * 0.055).max(0.002);
-        let evol = params.time * 0.85;
-        let twist_rad = params.twist_deg.to_radians();
-        let max_span = params.size[0]
-            .max(params.size[1])
-            .max(params.size[2])
-            .max(1.0);
-
-        for (idx, p) in self.positions.iter_mut().enumerate() {
-            let iz = idx / (nx * ny);
-            let fz = if nz <= 1 {
-                0.0
-            } else {
-                (iz as f32 / (nz - 1) as f32) - 0.5
-            };
-
-            if params.disperse.abs() > 1e-5 {
-                let r1 = form_hash3(idx as i32, 0, params.seed, seed_f) - 0.5;
-                let r2 = form_hash3(idx as i32, 1, params.seed, seed_f) - 0.5;
-                let r3 = form_hash3(idx as i32, 2, params.seed, seed_f) - 0.5;
-                *p += Vec3::new(r1, r2, r3) * params.disperse;
+        let constants = FormEvalConsts::new(counts, params);
+        let len = self.positions.len();
+        let mut parallel = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let workers = std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(8);
+            parallel = len >= 2048 && workers > 1;
+            if parallel {
+                let chunk_len = len.div_ceil(workers);
+                let constants_ref = &constants;
+                std::thread::scope(|scope| {
+                    let mut position_chunks = self.positions.chunks_mut(chunk_len);
+                    let mut intensity_chunks = self.intensities.chunks_mut(chunk_len);
+                    let mut start = 0usize;
+                    while let (Some(position_chunk), Some(intensity_chunk)) =
+                        (position_chunks.next(), intensity_chunks.next())
+                    {
+                        let chunk_start = start;
+                        start += chunk_len;
+                        scope.spawn(move || {
+                            for (local, (point, intensity)) in position_chunk
+                                .iter_mut()
+                                .zip(intensity_chunk.iter_mut())
+                                .enumerate()
+                            {
+                                *intensity = evaluate_form_point(
+                                    point,
+                                    chunk_start + local,
+                                    params,
+                                    constants_ref,
+                                );
+                            }
+                        });
+                    }
+                });
             }
-
-            let mut disp_mag = 0.0_f32;
-            if params.displace.abs() > 1e-5 {
-                let nx0 = p.x * f_scale;
-                let ny0 = p.y * f_scale;
-                let nz0 = p.z * f_scale;
-                let dx = form_fbm(nx0, ny0, nz0, params.fractal_octaves, evol, seed_f);
-                let dy = form_fbm(
-                    nx0 + 31.7,
-                    ny0 + 17.3,
-                    nz0 + 11.1,
-                    params.fractal_octaves,
-                    evol,
-                    seed_f + 3.1,
-                );
-                let dz = form_fbm(
-                    nx0 + 57.3,
-                    ny0 + 43.7,
-                    nz0 + 23.9,
-                    params.fractal_octaves,
-                    evol,
-                    seed_f + 6.7,
-                );
-                disp_mag = (dx.abs() + dy.abs() + dz.abs()) / 3.0;
-                *p += Vec3::new(dx, dy, dz) * params.displace;
-            }
-
-            if twist_rad.abs() > 1e-5 {
-                let ang = (p.y / max_span) * twist_rad;
-                let (sa, ca) = ang.sin_cos();
-                let tx = p.x * ca - p.z * sa;
-                let tz = p.x * sa + p.z * ca;
-                p.x = tx;
-                p.z = tz;
-            }
-
-            if params.sphere_strength.abs() > 1e-5 && params.sphere_radius > 1e-4 {
-                let dist = p.length();
-                let sr = params.sphere_radius;
-                let influence = if dist <= sr {
-                    1.0
-                } else {
-                    (1.0 - (dist - sr) / (sr * 0.5).max(1e-4)).clamp(0.0, 1.0)
-                };
-                if influence > 0.0 {
-                    let dir = if dist > 1e-4 { *p / dist } else { Vec3::Y };
-                    *p += dir * (params.sphere_strength * influence * sr);
-                }
-            }
-
-            let depth_shade = (0.72 + 0.28 * (fz + 0.5)).clamp(0.65, 1.0);
-            let crest = (0.85 + 0.25 * disp_mag).clamp(0.75, 1.0);
-            self.intensities[idx] = (depth_shade * crest).clamp(0.65, 1.0);
         }
+        if !parallel {
+            for (idx, point) in self.positions.iter_mut().enumerate() {
+                self.intensities[idx] = evaluate_form_point(point, idx, params, &constants);
+            }
+        }
+        self.evaluation_signature = Some(evaluation_signature);
+        self.evaluations += 1;
     }
 
     #[cfg(test)]
@@ -397,6 +518,11 @@ impl FormWorkspace {
     #[cfg(test)]
     pub fn base_point(&self, index: usize) -> Vec3 {
         self.base_positions[index]
+    }
+
+    #[cfg(test)]
+    pub fn evaluation_runs(&self) -> usize {
+        self.evaluations
     }
 }
 

@@ -1203,6 +1203,7 @@ fn form_workspace_rebuilds_base_once_and_reuses_deformed_buffers() {
         },
     );
     assert_eq!(workspace.positions, first_frame);
+    assert_eq!(workspace.evaluation_runs(), 1);
     assert_eq!(workspace.positions.capacity(), positions_capacity);
     assert_eq!(workspace.intensities.capacity(), intensities_capacity);
     assert_eq!(workspace.base_rebuilds(), 1);
