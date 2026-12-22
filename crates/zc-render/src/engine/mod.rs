@@ -160,6 +160,8 @@ const MAX_EFFECT_GROUP_DEPTH: usize = 16;
 /// Maximum nested temporal sampling recursion depth (Adjustment + stacked temporal effects).
 const MAX_TEMPORAL_DEPTH: usize = 4;
 const MAX_CACHED_GIFS: usize = 32;
+/// Maximum CPU bytes retained in post-dispose APNG composition states across all assets.
+const MAX_CACHED_APNG_COMPOSITION_BYTES: usize = 256 * 1024 * 1024;
 const MAX_CACHED_NODE_MATERIALS: usize = 64;
 /// Total GPU byte budget for baked node-material texture maps held by the eval cache.
 const NODE_MATERIAL_CACHE_BYTE_BUDGET: usize = 256 * 1024 * 1024;
@@ -340,6 +342,19 @@ struct CachedGifAnimation {
     total_duration_sec: f64,
     loop_count: Option<u16>,
     frames: Vec<CachedGifFrame>,
+    last_used: u64,
+}
+
+struct CachedApngTiming {
+    content_hash: u64,
+    /// `None` is a negative probe result for a static or malformed PNG. Caching it avoids
+    /// rereading and reparsing ordinary still-image assets on every rendered frame.
+    timing: Option<Arc<crate::apng::ApngTiming>>,
+    last_used: u64,
+}
+
+struct CachedApngComposition {
+    state: crate::apng::ApngCompositionState,
     last_used: u64,
 }
 
@@ -581,6 +596,9 @@ pub struct ProjectRenderEngine {
     texture_cache: HashMap<TextureCacheKey, CachedGpuTexture>,
     texture_cache_bytes: usize,
     gif_cache: HashMap<String, CachedGifAnimation>,
+    apng_timing_cache: HashMap<String, CachedApngTiming>,
+    apng_composition_cache: HashMap<String, CachedApngComposition>,
+    apng_composition_cache_bytes: usize,
     video_pool: crate::video::VideoDecoderPool,
     node_material_cache: HashMap<u64, CachedNodeMaterial>,
     node_material_cache_bytes: usize,
@@ -667,6 +685,9 @@ impl ProjectRenderEngine {
             texture_cache: HashMap::new(),
             texture_cache_bytes: 0,
             gif_cache: HashMap::new(),
+            apng_timing_cache: HashMap::new(),
+            apng_composition_cache: HashMap::new(),
+            apng_composition_cache_bytes: 0,
             video_pool: crate::video::VideoDecoderPool::new(),
             node_material_cache: HashMap::new(),
             node_material_cache_bytes: 0,
@@ -751,6 +772,9 @@ impl ProjectRenderEngine {
         self.texture_cache.clear();
         self.texture_cache_bytes = 0;
         self.gif_cache.clear();
+        self.apng_timing_cache.clear();
+        self.apng_composition_cache.clear();
+        self.apng_composition_cache_bytes = 0;
         self.video_pool.clear();
         self.node_material_cache.clear();
         self.node_material_cache_bytes = 0;

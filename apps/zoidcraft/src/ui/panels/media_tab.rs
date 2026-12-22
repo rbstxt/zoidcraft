@@ -372,9 +372,8 @@ impl AssetCategory {
             AssetKind::Misc => match ext.as_str() {
                 "mp4" | "webm" | "mkv" | "mov" | "avi" | "m4v" => Self::Video,
                 "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus" => Self::Audio,
-                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "svg" => {
-                    Self::Image
-                }
+                "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff"
+                | "svg" => Self::Image,
                 "ttf" | "otf" | "ttc" | "woff" | "woff2" => Self::Font,
                 "obj" | "glb" | "gltf" | "fbx" | "stl" => Self::Model3D,
                 "glsl" | "frag" | "vert" | "wgsl" => Self::Shader,
@@ -466,6 +465,7 @@ struct AssetsManagerUiState {
     selected_ids: BTreeSet<String>,
     new_folder_open: bool,
     new_folder_buf: String,
+    new_folder_parent: Option<String>,
 }
 
 impl Default for AssetsManagerUiState {
@@ -479,6 +479,7 @@ impl Default for AssetsManagerUiState {
             selected_ids: BTreeSet::new(),
             new_folder_open: false,
             new_folder_buf: String::new(),
+            new_folder_parent: None,
         }
     }
 }
@@ -510,6 +511,80 @@ pub(super) fn asset_label_entry(label_idx: u8) -> (&'static str, Color32) {
     ASSET_LABEL_PALETTE[(label_idx as usize) % ASSET_LABEL_PALETTE.len()]
 }
 
+/// Normalizes the slash-separated persistent path of an asset folder. Root is the empty string.
+pub(super) fn normalize_asset_folder_path(path: &str) -> String {
+    path.split(['/', '\\'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && *part != "." && *part != "..")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn asset_folder_parent(path: &str) -> String {
+    let normalized = normalize_asset_folder_path(path);
+    normalized
+        .rfind('/')
+        .map(|idx| normalized[..idx].to_owned())
+        .unwrap_or_default()
+}
+
+fn asset_folder_basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn asset_folder_is_descendant(path: &str, ancestor: &str) -> bool {
+    !ancestor.is_empty()
+        && path.len() > ancestor.len()
+        && path.starts_with(ancestor)
+        && path.as_bytes().get(ancestor.len()) == Some(&b'/')
+}
+
+fn join_asset_folder(parent: &str, name: &str) -> String {
+    let parent = normalize_asset_folder_path(parent);
+    let name = normalize_asset_folder_path(name);
+    if parent.is_empty() {
+        name
+    } else if name.is_empty() {
+        parent
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
+fn remap_moved_folder_path(path: &str, source: &str, destination: &str) -> Option<String> {
+    if path == source {
+        Some(destination.to_owned())
+    } else if asset_folder_is_descendant(path, source) {
+        Some(format!("{destination}{}", &path[source.len()..]))
+    } else {
+        None
+    }
+}
+
+fn remap_deleted_folder_path(path: &str, deleted: &str, parent: &str) -> Option<String> {
+    if path == deleted {
+        Some(parent.to_owned())
+    } else if asset_folder_is_descendant(path, deleted) {
+        let suffix = &path[deleted.len() + 1..];
+        Some(join_asset_folder(parent, suffix))
+    } else {
+        None
+    }
+}
+
+fn insert_asset_folder_with_ancestors(folders: &mut BTreeSet<String>, path: &str) {
+    let normalized = normalize_asset_folder_path(path);
+    if normalized.is_empty() {
+        return;
+    }
+    for (idx, ch) in normalized.char_indices() {
+        if ch == '/' {
+            folders.insert(normalized[..idx].to_owned());
+        }
+    }
+    folders.insert(normalized);
+}
+
 /// Collects all sorted, deduplicated asset folder names from both `project.preserved["assetFolders"]`
 /// (preserving empty folders across frames and save/reload) and individual `AssetRecord::preserved["folder"]`.
 pub(super) fn collect_project_asset_folders(project: &zc_project::Project) -> Vec<String> {
@@ -521,7 +596,7 @@ pub(super) fn collect_project_asset_folders(project: &zc_project::Project) -> Ve
     {
         for val in arr {
             if let Some(name) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                folders.insert(name.to_owned());
+                insert_asset_folder_with_ancestors(&mut folders, name);
             }
         }
     }
@@ -533,7 +608,7 @@ pub(super) fn collect_project_asset_folders(project: &zc_project::Project) -> Ve
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            folders.insert(name.to_owned());
+            insert_asset_folder_with_ancestors(&mut folders, name);
         }
     }
     folders.into_iter().collect()
@@ -557,7 +632,8 @@ pub(super) fn create_asset_folder_undoable(
     folder_name: &str,
     move_asset_ids: &[String],
 ) -> usize {
-    let trimmed = folder_name.trim();
+    let trimmed_owned = normalize_asset_folder_path(folder_name);
+    let trimmed = trimmed_owned.as_str();
     if trimmed.is_empty() {
         return 0;
     }
@@ -608,28 +684,31 @@ pub(super) fn create_asset_folder_undoable(
 /// Deletes a folder from `project.preserved["assetFolders"]` and moves any assets in that
 /// folder back to Root (unfiled), recorded as a single undoable transaction.
 pub(super) fn delete_asset_folder_undoable(session: &mut Session, folder_name: &str) -> usize {
-    let trimmed = folder_name.trim();
+    let trimmed = normalize_asset_folder_path(folder_name);
     if trimmed.is_empty() {
         return 0;
     }
-    let mut folders: BTreeSet<String> = collect_project_asset_folders(&session.project)
+    let parent = asset_folder_parent(&trimmed);
+    let existing: BTreeSet<String> = collect_project_asset_folders(&session.project)
         .into_iter()
         .collect();
-    let had_folder = folders.remove(trimmed);
-    let affected_ids: Vec<String> = session
-        .project
-        .assets
-        .iter()
-        .filter(|(_, rec)| {
-            rec.preserved
-                .get("folder")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                == Some(trimmed)
-        })
-        .map(|(id, _)| id.clone())
-        .collect();
-    if !had_folder && affected_ids.is_empty() {
+    let had_folder = existing.contains(&trimmed);
+    let mut affected_exact = 0usize;
+    let mut any_asset_changes = false;
+    for rec in session.project.assets.values() {
+        let Some(raw_folder) = rec.preserved.get("folder").and_then(Value::as_str) else {
+            continue;
+        };
+        let folder = normalize_asset_folder_path(raw_folder);
+        if let Some(remapped) = remap_deleted_folder_path(&folder, &trimmed, &parent) {
+            any_asset_changes = true;
+            if folder == trimmed {
+                affected_exact += 1;
+            }
+            let _ = remapped;
+        }
+    }
+    if !had_folder && !any_asset_changes {
         return 0;
     }
 
@@ -640,10 +719,38 @@ pub(super) fn delete_asset_folder_undoable(session: &mut Session, folder_name: &
     } else {
         false
     };
+
+    let mut folders = BTreeSet::new();
+    for folder in existing {
+        if folder == trimmed {
+            continue;
+        }
+        if let Some(remapped) = remap_deleted_folder_path(&folder, &trimmed, &parent) {
+            if !remapped.is_empty() {
+                folders.insert(remapped);
+            }
+        } else {
+            folders.insert(folder);
+        }
+    }
     write_project_asset_folders(&mut session.project, &folders);
-    for aid in &affected_ids {
-        if let Some(rec) = session.project.assets.get_mut(aid) {
-            rec.preserved.remove("folder");
+
+    for rec in session.project.assets.values_mut() {
+        let Some(raw_folder) = rec
+            .preserved
+            .get("folder")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let folder = normalize_asset_folder_path(&raw_folder);
+        if let Some(remapped) = remap_deleted_folder_path(&folder, &trimmed, &parent) {
+            if remapped.is_empty() {
+                rec.preserved.remove("folder");
+            } else {
+                rec.preserved.insert("folder".to_owned(), json!(remapped));
+            }
         }
     }
     if started_tx && session.history.is_in_transaction() {
@@ -651,7 +758,77 @@ pub(super) fn delete_asset_folder_undoable(session: &mut Session, folder_name: &
     } else if session.history.is_in_transaction() {
         session.history.record_transaction_edit();
     }
-    affected_ids.len()
+    affected_exact
+}
+
+/// Moves a folder and its whole descendant tree below `target_parent` (empty means Root).
+/// Returns the destination path. Moving a folder into itself or one of its descendants is rejected,
+/// which makes parent cycles impossible in the slash-separated folder tree.
+pub(super) fn move_asset_folder_tree_undoable(
+    session: &mut Session,
+    source_name: &str,
+    target_parent_name: &str,
+) -> Option<String> {
+    let source = normalize_asset_folder_path(source_name);
+    let target_parent = normalize_asset_folder_path(target_parent_name);
+    if source.is_empty()
+        || target_parent == source
+        || asset_folder_is_descendant(&target_parent, &source)
+        || asset_folder_parent(&source) == target_parent
+    {
+        return None;
+    }
+    let existing: BTreeSet<String> = collect_project_asset_folders(&session.project)
+        .into_iter()
+        .collect();
+    if !existing.contains(&source) {
+        return None;
+    }
+    let destination = join_asset_folder(&target_parent, asset_folder_basename(&source));
+    if destination.is_empty() || destination == source {
+        return None;
+    }
+
+    let started_tx = if !session.history.is_in_transaction() {
+        session
+            .begin_transaction(format!("Move asset folder `{source}`"))
+            .is_ok()
+    } else {
+        false
+    };
+    let mut folders = BTreeSet::new();
+    for folder in existing {
+        if let Some(remapped) = remap_moved_folder_path(&folder, &source, &destination) {
+            folders.insert(remapped);
+        } else {
+            folders.insert(folder);
+        }
+    }
+    if !target_parent.is_empty() {
+        folders.insert(target_parent.clone());
+    }
+    write_project_asset_folders(&mut session.project, &folders);
+
+    for rec in session.project.assets.values_mut() {
+        let Some(raw_folder) = rec
+            .preserved
+            .get("folder")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let folder = normalize_asset_folder_path(&raw_folder);
+        if let Some(remapped) = remap_moved_folder_path(&folder, &source, &destination) {
+            rec.preserved.insert("folder".to_owned(), json!(remapped));
+        }
+    }
+    if started_tx && session.history.is_in_transaction() {
+        let _ = session.commit_transaction(true);
+    } else if session.history.is_in_transaction() {
+        session.history.record_transaction_edit();
+    }
+    Some(destination)
 }
 
 /// Moves one or more assets into `folder` (or Root/Unfiled when `folder` is `None`) in a
@@ -661,7 +838,8 @@ pub(super) fn move_assets_to_folder_undoable(
     asset_ids: &[String],
     folder: Option<&str>,
 ) -> usize {
-    let target = folder.map(str::trim).filter(|s| !s.is_empty());
+    let target_owned = folder.map(normalize_asset_folder_path);
+    let target = target_owned.as_deref().filter(|s| !s.is_empty());
     let changing: Vec<String> = asset_ids
         .iter()
         .filter(|aid| {
@@ -692,7 +870,7 @@ pub(super) fn move_assets_to_folder_undoable(
         let mut folders: BTreeSet<String> = collect_project_asset_folders(&session.project)
             .into_iter()
             .collect();
-        folders.insert(name.to_owned());
+        folders.insert(normalize_asset_folder_path(name));
         write_project_asset_folders(&mut session.project, &folders);
     }
     for aid in &changing {
@@ -2884,11 +3062,21 @@ pub(super) fn show_assets_tab(
                             .clicked()
                         {
                             mgr_state.new_folder_open = !mgr_state.new_folder_open;
+                            if mgr_state.new_folder_open {
+                                mgr_state.new_folder_parent = None;
+                            }
                         }
                     });
 
                     if mgr_state.new_folder_open {
                         ui.add_space(3.0);
+                        if let Some(parent) = mgr_state.new_folder_parent.as_deref() {
+                            ui.label(
+                                egui::RichText::new(format!("Inside {parent}"))
+                                    .font(theme.font(FONT_COMPACT))
+                                    .color(TEXT_MUTED),
+                            );
+                        }
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let resp = ui.add(
@@ -2900,7 +3088,15 @@ pub(super) fn show_assets_tab(
                             let commit = ui.small_button("Create").clicked()
                                 || (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
                             if commit {
-                                let name = mgr_state.new_folder_buf.trim().to_owned();
+                                let typed_name =
+                                    normalize_asset_folder_path(&mgr_state.new_folder_buf);
+                                let name = if let Some(parent) =
+                                    mgr_state.new_folder_parent.as_deref()
+                                {
+                                    join_asset_folder(parent, &typed_name)
+                                } else {
+                                    typed_name
+                                };
                                 if !name.is_empty() {
                                     let selected_vec: Vec<String> =
                                         mgr_state.selected_ids.iter().cloned().collect();
@@ -2921,6 +3117,7 @@ pub(super) fn show_assets_tab(
                                     }
                                     mgr_state.new_folder_buf.clear();
                                     mgr_state.new_folder_open = false;
+                                    mgr_state.new_folder_parent = None;
                                 }
                             }
                         });
@@ -3101,9 +3298,8 @@ pub(super) fn show_assets_tab(
                         .preserved
                         .get("folder")
                         .and_then(Value::as_str)
-                        .map(str::trim)
-                        .unwrap_or("")
-                        .to_owned();
+                        .map(normalize_asset_folder_path)
+                        .unwrap_or_default();
                     if let Some(ref ff) = mgr_state.folder_filter
                         && &folder != ff
                     {
@@ -3600,13 +3796,22 @@ pub(super) fn show_assets_tab(
                 };
 
                 if use_folder_groups {
-                    // Render each named folder group first (including empty persistent folders), then root/unfiled items.
+                    // Render the folder tree in sorted path order. A collapsed parent hides its descendants.
                     for folder in &all_folders {
+                        let hidden_by_collapsed_parent = mgr_state
+                            .collapsed_folders
+                            .iter()
+                            .any(|collapsed| asset_folder_is_descendant(folder, collapsed));
+                        if hidden_by_collapsed_parent {
+                            continue;
+                        }
                         let group_items: Vec<&AssetRowItem> = project_assets
                             .iter()
                             .filter(|it| it.folder == *folder)
                             .collect();
                         let collapsed = mgr_state.collapsed_folders.contains(folder);
+                        let depth = folder.bytes().filter(|b| *b == b'/').count() as f32;
+                        let indent = 8.0 + depth * 14.0;
                         let (hdr_rect, hdr_resp) = ui.allocate_exact_size(
                             Vec2::new(ui.available_width(), 24.0),
                             Sense::click(),
@@ -3622,24 +3827,67 @@ pub(super) fn show_assets_tab(
                             Stroke::new(1.0, BORDER_ROW_SOFT),
                         );
                         let chevron = if collapsed { "▸" } else { "▾" };
-                        let lbl = format!("{chevron} {folder} ({})", group_items.len());
+                        let lbl = format!(
+                            "{chevron} {} ({})",
+                            asset_folder_basename(folder),
+                            group_items.len()
+                        );
                         ui.painter().text(
-                            Pos2::new(hdr_rect.left() + 8.0, hdr_rect.center().y),
+                            Pos2::new(hdr_rect.left() + indent, hdr_rect.center().y),
                             Align2::LEFT_CENTER,
                             lbl,
                             theme.font(FONT_COMPACT),
                             TEXT_STRONG,
                         );
                         hdr_resp.context_menu(|ui| {
+                            if ui.button("New Folder Inside").clicked() {
+                                mgr_state.new_folder_parent = Some(folder.clone());
+                                mgr_state.new_folder_buf.clear();
+                                mgr_state.new_folder_open = true;
+                                ui.close();
+                            }
+                            ui.menu_button("Move Folder To", |ui| {
+                                if ui.button("Root").clicked() {
+                                    if let Some(destination) =
+                                        move_asset_folder_tree_undoable(session, folder, "")
+                                    {
+                                        actions.push(PanelAction::StatusMessage(format!(
+                                            "Moved folder `{folder}` to `{destination}`"
+                                        )));
+                                    }
+                                    ui.close();
+                                }
+                                for target in all_folders.iter().filter(|target| {
+                                    *target != folder
+                                        && !asset_folder_is_descendant(target, folder)
+                                }) {
+                                    if ui.button(target.as_str()).clicked() {
+                                        if let Some(destination) = move_asset_folder_tree_undoable(
+                                            session, folder, target,
+                                        ) {
+                                            actions.push(PanelAction::StatusMessage(format!(
+                                                "Moved folder `{folder}` to `{destination}`"
+                                            )));
+                                        }
+                                        ui.close();
+                                    }
+                                }
+                            });
                             if ui.button("Delete Folder (keep assets)").clicked() {
+                                let parent = asset_folder_parent(folder);
                                 let unfiled = delete_asset_folder_undoable(session, folder);
                                 mgr_state.collapsed_folders.remove(folder);
                                 if mgr_state.folder_filter.as_deref() == Some(folder.as_str()) {
                                     mgr_state.folder_filter = None;
                                 }
+                                let parent_name = if parent.is_empty() {
+                                    "Root"
+                                } else {
+                                    parent.as_str()
+                                };
                                 let msg = if unfiled > 0 {
                                     format!(
-                                        "Deleted folder `{folder}` ({unfiled} asset(s) moved to Root)"
+                                        "Deleted folder `{folder}` ({unfiled} asset(s) moved to {parent_name})"
                                     )
                                 } else {
                                     format!("Deleted folder `{folder}`")
@@ -3659,7 +3907,7 @@ pub(super) fn show_assets_tab(
                                     &mut mgr_state,
                                     actions,
                                     item,
-                                    8.0,
+                                    indent,
                                 );
                             }
                         }
@@ -4383,6 +4631,78 @@ mod tests {
                 .get("folder")
                 .and_then(Value::as_str),
             Some("SFX")
+        );
+    }
+
+    #[test]
+    fn nested_asset_folders_move_delete_and_undo_as_trees() {
+        let mut session = Session::new();
+        create_asset_folder_undoable(&mut session, "Footage/Stills", &[]);
+        create_asset_folder_undoable(&mut session, "Archive", &[]);
+        let aid = session
+            .project
+            .insert_binary_asset(AssetKind::Image, "still.png", vec![1, 2, 3]);
+        assert_eq!(
+            move_assets_to_folder_undoable(
+                &mut session,
+                std::slice::from_ref(&aid),
+                Some("Footage/Stills"),
+            ),
+            1
+        );
+        assert_eq!(
+            collect_project_asset_folders(&session.project),
+            vec![
+                "Archive".to_owned(),
+                "Footage".to_owned(),
+                "Footage/Stills".to_owned()
+            ]
+        );
+
+        let moved = move_asset_folder_tree_undoable(&mut session, "Footage/Stills", "Archive");
+        assert_eq!(moved.as_deref(), Some("Archive/Stills"));
+        assert_eq!(
+            session.project.assets[&aid]
+                .preserved
+                .get("folder")
+                .and_then(Value::as_str),
+            Some("Archive/Stills")
+        );
+        assert!(
+            move_asset_folder_tree_undoable(&mut session, "Archive", "Archive/Stills").is_none()
+        );
+
+        assert_eq!(
+            delete_asset_folder_undoable(&mut session, "Archive/Stills"),
+            1
+        );
+        assert_eq!(
+            session.project.assets[&aid]
+                .preserved
+                .get("folder")
+                .and_then(Value::as_str),
+            Some("Archive")
+        );
+        assert_eq!(
+            collect_project_asset_folders(&session.project),
+            vec!["Archive".to_owned(), "Footage".to_owned()]
+        );
+
+        session.execute(Command::Undo).expect("undo delete folder");
+        assert_eq!(
+            session.project.assets[&aid]
+                .preserved
+                .get("folder")
+                .and_then(Value::as_str),
+            Some("Archive/Stills")
+        );
+        session.execute(Command::Undo).expect("undo move folder");
+        assert_eq!(
+            session.project.assets[&aid]
+                .preserved
+                .get("folder")
+                .and_then(Value::as_str),
+            Some("Footage/Stills")
         );
     }
 

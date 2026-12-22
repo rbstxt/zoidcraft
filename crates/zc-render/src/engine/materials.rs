@@ -56,8 +56,12 @@ impl ProjectRenderEngine {
                 });
                 let albedo = m.video.as_deref().and_then(|id| {
                     if gif_enabled
-                        && let Some(gif_tex) =
-                            self.ensure_gif_frame_texture(env.project, id, video_time, false)
+                        && let Some(gif_tex) = self.ensure_animated_image_frame_texture(
+                            env.project,
+                            id,
+                            video_time,
+                            false,
+                        )
                     {
                         return Some(gif_tex);
                     }
@@ -290,10 +294,10 @@ impl ProjectRenderEngine {
                 // clock offset preserved across cuts, in seconds.
                 let bake_time = (env.frame + env.cut[0]) / env.fps.max(1.0);
                 // Cache key = what truly changes the bake: continuous time only when a
-                // procedural node scrolls, and the resolved GIF frame index per animated
-                // image input, so a GIF input whose frame did not change is a cache hit.
+                // procedural node scrolls, and the resolved frame index per animated
+                // image input, so an animated image input whose frame did not change is a cache hit.
                 let scrolls = node_material_graph_has_scroll_speeds(&unwrapped);
-                let mut gif_frame_keys: Vec<(String, usize)> = Vec::new();
+                let mut animated_frame_keys: Vec<(String, usize)> = Vec::new();
                 if gif_enabled {
                     let mut aids: Vec<String> = collect_image_node_asset_pairs(&unwrapped)
                         .into_iter()
@@ -303,9 +307,9 @@ impl ProjectRenderEngine {
                     aids.dedup();
                     for aid in aids {
                         if let Some(idx) =
-                            self.gif_frame_index_at_time(env.project, &aid, bake_time)
+                            self.animated_image_frame_index_at_time(env.project, &aid, bake_time)
                         {
-                            gif_frame_keys.push((aid, idx));
+                            animated_frame_keys.push((aid, idx));
                         }
                     }
                 }
@@ -316,7 +320,7 @@ impl ProjectRenderEngine {
                 if scrolls {
                     h = hash_u64(h, bake_time.to_bits());
                 }
-                for (aid, idx) in &gif_frame_keys {
+                for (aid, idx) in &animated_frame_keys {
                     h = hash_u64(h, fnv1a_hash64(aid.as_bytes()));
                     h = hash_u64(h, *idx as u64);
                 }
@@ -769,8 +773,12 @@ impl ProjectRenderEngine {
         env: &EvalEnv<'_>,
     ) -> Option<Arc<RenderTarget>> {
         if env.plugins.is_enabled("gif-support")
-            && let Some(gif_tex) =
-                self.ensure_gif_frame_texture(project, asset_id, env.time.max(0.0), premultiply)
+            && let Some(gif_tex) = self.ensure_animated_image_frame_texture(
+                project,
+                asset_id,
+                env.time.max(0.0),
+                premultiply,
+            )
         {
             return Some(gif_tex);
         }
@@ -1469,12 +1477,14 @@ impl ProjectRenderEngine {
                 decoded_node_ids.insert(node_id.clone());
                 continue;
             }
-            // Animated GIFs come from the engine's shared decode cache (one decoder, one set of
-            // delay rules); still images decode straight from the asset bytes as before.
-            let is_gif = gif_enabled && project.assets.get(asset_id).is_some_and(peek_gif_magic);
-            let decoded = if is_gif {
-                self.gif_cpu_frame_at_time(project, asset_id, time_secs)
+            // Animated GIFs and APNGs come from the engine's shared decode path; still images
+            // decode straight from the asset bytes as before.
+            let decoded = if gif_enabled {
+                self.animated_image_cpu_frame_at_time(project, asset_id, time_secs)
             } else {
+                None
+            }
+            .or_else(|| {
                 project
                     .assets
                     .get(asset_id)
@@ -1484,7 +1494,7 @@ impl ProjectRenderEngine {
                         let rgba = img.to_rgba8();
                         (rgba.width(), rgba.height(), rgba.into_raw())
                     })
-            };
+            });
             if let Some(entry) = decoded {
                 if node_id != asset_id {
                     decoded_images.insert(node_id.clone(), entry.clone());

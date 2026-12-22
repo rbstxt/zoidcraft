@@ -782,12 +782,13 @@ fn force_single_render_is_consumed_when_drawing_paused_is_false() {
 fn imported_still_and_video_of_equal_size_share_same_fit_resolution() {
     let mut app = make_headless_app_for_test();
     let seq_res = app.session.document().resolution;
-    let _ = app.import_media_bytes(
+    let _ = app.import_media_bytes_with_placement(
         "still.png".to_owned(),
         "png".to_owned(),
         AssetKind::Image,
         vec![137, 80, 78, 71, 13, 10, 26, 10],
         None,
+        true,
     );
     let img_clip_id = app.session.selection.clip_ids[0].clone();
 
@@ -816,6 +817,7 @@ fn imported_still_and_video_of_equal_size_share_same_fit_resolution() {
         },
         decoded_audio: None,
         desired_start: 0.0,
+        place_at_playhead: true,
     };
     app.finalize_video_import_payload(payload)
         .expect("import video payload");

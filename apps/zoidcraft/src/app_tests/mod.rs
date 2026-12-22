@@ -53,6 +53,8 @@ fn make_headless_app_for_test() -> ZoidCraftApp {
         ffmpeg_setup: FfmpegSetupState::default(),
         update_check: UpdateCheckState::default(),
         pending_media_imports: Vec::new(),
+        pending_image_sequence_imports: Vec::new(),
+        image_sequence_import: None,
         active_export: None,
         retired_exports: Vec::new(),
         next_export_job_id: 1,
