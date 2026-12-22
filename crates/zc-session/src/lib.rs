@@ -35,6 +35,7 @@ pub use document::{
 pub use history::{
     ByteSized, DEFAULT_MAX_BYTES, DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryError, UndoStack,
 };
+pub use path_model::PathTarget;
 pub use selection::{
     KeyframeRef, PlaybackState, SelectionDomain, SelectionError, SelectionState,
     TIME_FORMAT_FRAME_NUMBER, TIME_FORMAT_TIMECODE_FRAMES, TIME_FORMAT_TIMECODE_MS,

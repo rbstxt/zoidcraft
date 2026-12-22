@@ -9,8 +9,8 @@ use super::shared_widgets::{
     panel_top_header, show_font_selector_row,
 };
 use super::state::{
-    WidgetTxTracker, apply_widget_tx_command, header_compact_action_button,
-    paste_pz_json_from_clipboard,
+    WidgetTxTracker, apply_widget_tx_command, copy_pz_json_to_clipboard,
+    header_compact_action_button, paste_pz_json_from_clipboard,
 };
 use super::*;
 

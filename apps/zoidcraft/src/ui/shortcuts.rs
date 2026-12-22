@@ -1339,10 +1339,7 @@ fn copy_path_selection(
         Ok(json) => {
             let _ = (clipboard.write)(ctx, &json);
             if cut {
-                match session.execute(Command::RemovePath {
-                    clip_id,
-                    target: target.clone(),
-                }) {
+                match session.remove_path(clip_id, &target) {
                     Ok(_) => outcome.status_message = Some("Cut path to clipboard".to_owned()),
                     Err(err) => outcome.last_error = Some(err.to_string()),
                 }
