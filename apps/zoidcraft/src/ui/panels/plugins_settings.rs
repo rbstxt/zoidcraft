@@ -292,7 +292,7 @@ pub(super) fn show_restore_tab(
                         Id::unique("restore_backup_interval"),
                         &[0, 1, 5, 10, 15, 30, 60],
                         &mut state.app_settings.automatic_backup_interval_minutes,
-                        96.0,
+                        72.0,
                         viewport_rect,
                         theme,
                     );
@@ -302,7 +302,7 @@ pub(super) fn show_restore_tab(
                         Id::unique("restore_save_reminder"),
                         &[0, 5, 10, 20, 30],
                         &mut state.app_settings.save_reminder_minutes,
-                        96.0,
+                        72.0,
                         viewport_rect,
                         theme,
                     );
