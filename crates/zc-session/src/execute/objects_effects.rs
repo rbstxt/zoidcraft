@@ -18,13 +18,28 @@ use crate::plugin_defaults::{
     is_3d_text_plus_kind, is_3d_trapcode_kind, plugin_light_kind,
 };
 use crate::property_conv::property_track_to_session;
-use crate::sync_from_project::effect_kind_to_session_id;
+use crate::sync_from_project::{effect_kind_to_session_id, effect_to_session};
 use crate::sync_objects_to_project::unique_object_3d_name;
 
 struct BuiltSessionEffect {
     effect: SessionEffect,
     pack_meta: Vec<(String, BTreeMap<String, Value>)>,
+    extra_meta: BTreeMap<String, BTreeMap<String, BTreeMap<String, Value>>>,
+    group_children: BTreeMap<String, Vec<SessionEffect>>,
     required_plugin: Option<String>,
+    extra_required_plugins: BTreeSet<String>,
+}
+
+fn reassign_effect_instance_ids(
+    fx: &mut zc_project::EffectInstance,
+    alloc_id: &mut impl FnMut() -> zc_project::Uuid,
+) {
+    fx.id = alloc_id();
+    if let zc_project::EffectKind::EffectGroup { children, .. } = &mut fx.kind {
+        for child in children {
+            reassign_effect_instance_ids(child, alloc_id);
+        }
+    }
 }
 
 impl Session {
@@ -38,6 +53,31 @@ impl Session {
         let is_effect_group = kind_trimmed.eq_ignore_ascii_case("group")
             || kind_trimmed.eq_ignore_ascii_case("effectgroup")
             || kind_trimmed.eq_ignore_ascii_case("effect_group");
+        let imported_fx = if is_custom_shader || is_effect_group {
+            None
+        } else {
+            self.plugins.find_imported_effect(kind_trimmed).cloned()
+        };
+        if let Some(pack_fx) = imported_fx {
+            let (mut instance, mut extra_plugins, _) =
+                zc_project::parse_effect_preset_json(&pack_fx.preset_json);
+            reassign_effect_instance_ids(&mut instance, &mut || {
+                crate::parse_uuid_or_new(&self.alloc_uuid_id())
+            });
+            instance.name = name.unwrap_or_else(|| pack_fx.name.clone());
+            let mut group_children = BTreeMap::new();
+            let mut extra_meta = BTreeMap::new();
+            let session_fx = effect_to_session(&instance, &mut group_children, &mut extra_meta, 0);
+            extra_plugins.remove(&pack_fx.plugin_id);
+            return Ok(BuiltSessionEffect {
+                effect: session_fx,
+                pack_meta: Vec::new(),
+                extra_meta,
+                group_children,
+                required_plugin: Some(pack_fx.plugin_id),
+                extra_required_plugins: extra_plugins,
+            });
+        }
         let shader_pack_fx = if is_custom_shader || is_effect_group {
             None
         } else {
@@ -182,7 +222,10 @@ impl Session {
                 properties,
             },
             pack_meta,
+            extra_meta: BTreeMap::new(),
+            group_children: BTreeMap::new(),
             required_plugin,
+            extra_required_plugins: BTreeSet::new(),
         })
     }
 
@@ -904,9 +947,23 @@ impl Session {
                     self.document
                         .set_property_metadata(new_fx_id.clone(), prop_name, meta);
                 }
+                for (target_id, props_map) in built.extra_meta {
+                    for (prop_name, meta) in props_map {
+                        self.document
+                            .set_property_metadata(target_id.clone(), prop_name, meta);
+                    }
+                }
+                for (parent_id, children) in built.group_children {
+                    self.document
+                        .effect_group_children
+                        .insert(parent_id, children);
+                }
                 // Auto-enable required built-in plugin atomically inside this undo snapshot
                 // (matching `clipboard.paste_pz_json`).
                 if let Some(plugin_id) = built.required_plugin {
+                    let _ = self.enable_plugin_requirement(&plugin_id);
+                }
+                for plugin_id in built.extra_required_plugins {
                     let _ = self.enable_plugin_requirement(&plugin_id);
                 }
                 Ok(json!({
@@ -973,7 +1030,21 @@ impl Session {
                     self.document
                         .set_property_metadata(new_fx_id.clone(), prop_name, meta);
                 }
+                for (target_id, props_map) in built.extra_meta {
+                    for (prop_name, meta) in props_map {
+                        self.document
+                            .set_property_metadata(target_id.clone(), prop_name, meta);
+                    }
+                }
+                for (parent_id, children) in built.group_children {
+                    self.document
+                        .effect_group_children
+                        .insert(parent_id, children);
+                }
                 if let Some(plugin_id) = built.required_plugin {
+                    let _ = self.enable_plugin_requirement(&plugin_id);
+                }
+                for plugin_id in built.extra_required_plugins {
                     let _ = self.enable_plugin_requirement(&plugin_id);
                 }
                 Ok(json!({

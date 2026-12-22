@@ -1,0 +1,432 @@
+//! Background shader pack discovery, lazy loading, importing, and removal.
+//!
+//! Startup scans only lightweight `zc-pack-summary.json` files off the UI thread so launch
+//! never blocks or compiles shaders. Full pack parsing, custom-shader compiler validation,
+//! and disk persistence run on background threads.
+
+use super::*;
+
+use zc_plugin::import_pack_from_zip_bytes;
+#[cfg(not(target_arch = "wasm32"))]
+use zc_plugin::{
+    InstalledPackSummary, InstalledShaderPack, import_pack_from_path, load_installed_pack_from_dir,
+    persist_pack_to_dir, remove_installed_pack_dir, scan_installed_pack_summaries,
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn default_shader_packs_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("ZoidCraft")
+                .join("shader-packs");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(appdata)
+                .join("ZoidCraft")
+                .join("shader-packs");
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(xdg).join("zoidcraft").join("shader-packs");
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("zoidcraft")
+                .join("shader-packs");
+        }
+    }
+    std::env::temp_dir().join("zoidcraft-shader-packs")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ShaderPackImportOutcome {
+    pub(crate) source_label: String,
+    pub(crate) result: Result<InstalledShaderPack, String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ShaderPackWorkerState {
+    pub(crate) packs_dir: PathBuf,
+    pub(crate) pending_startup_scan: Option<Receiver<Vec<InstalledPackSummary>>>,
+    pub(crate) pending_lazy_loads: HashMap<String, Receiver<Result<InstalledShaderPack, String>>>,
+    pub(crate) pending_imports: Vec<Receiver<ShaderPackImportOutcome>>,
+    /// Saved enabled plugin IDs from `UserPreferences` at launch, applied once background
+    /// startup pack summaries arrive so user-imported packs remember their enabled state.
+    pub(crate) saved_enabled_plugins: BTreeSet<String>,
+    pub(crate) has_saved_preferences: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ShaderPackWorkerState {
+    pub(crate) fn new_idle(
+        packs_dir: PathBuf,
+        saved_enabled_plugins: BTreeSet<String>,
+        has_saved_preferences: bool,
+    ) -> Self {
+        Self {
+            packs_dir,
+            pending_startup_scan: None,
+            pending_lazy_loads: HashMap::new(),
+            pending_imports: Vec::new(),
+            saved_enabled_plugins,
+            has_saved_preferences,
+        }
+    }
+
+    pub(crate) fn has_active_work(&self) -> bool {
+        self.pending_startup_scan.is_some()
+            || !self.pending_lazy_loads.is_empty()
+            || !self.pending_imports.is_empty()
+    }
+}
+
+pub(crate) fn format_skipped_entries_notice(
+    pack_name: &str,
+    skipped: &[zc_plugin::SkippedPackEntry],
+) -> String {
+    let preview: Vec<String> = skipped
+        .iter()
+        .take(3)
+        .map(|s| format!("{} ({})", s.id, s.reason))
+        .collect();
+    let extra = skipped.len().saturating_sub(preview.len());
+    if extra > 0 {
+        format!(
+            "{pack_name}: skipped {} broken entries ({}; +{extra} more).",
+            skipped.len(),
+            preview.join("; ")
+        )
+    } else {
+        format!(
+            "{pack_name}: skipped {} broken {}: {}.",
+            skipped.len(),
+            if skipped.len() == 1 {
+                "entry"
+            } else {
+                "entries"
+            },
+            preview.join("; ")
+        )
+    }
+}
+
+impl ZoidCraftApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn spawn_startup_shader_pack_scan(&mut self) {
+        let dir = self.shader_packs.packs_dir.clone();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let summaries = scan_installed_pack_summaries(&dir);
+            let _ = tx.send(summaries);
+        });
+        self.shader_packs.pending_startup_scan = Some(rx);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn spawn_lazy_load_for_enabled_packs(&mut self) {
+        for (pack_id, dir) in self.session.plugins.packs_needing_lazy_load() {
+            if self.shader_packs.pending_lazy_loads.contains_key(&pack_id) {
+                continue;
+            }
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || {
+                let res = load_installed_pack_from_dir(&dir, zc_session::validate_pack_shader_glsl)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(res);
+            });
+            self.shader_packs.pending_lazy_loads.insert(pack_id, rx);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_shader_pack_workers(&mut self, ctx: &egui::Context) {
+        let mut changed = false;
+
+        if let Some(rx) = &self.shader_packs.pending_startup_scan {
+            match rx.try_recv() {
+                Ok(summaries) => {
+                    self.shader_packs.pending_startup_scan = None;
+                    for summary in summaries {
+                        let id = summary.descriptor.id.clone();
+                        let should_enable = if self.shader_packs.has_saved_preferences {
+                            self.shader_packs.saved_enabled_plugins.contains(&id)
+                        } else {
+                            summary.descriptor.default_enabled
+                        };
+                        if self
+                            .session
+                            .plugins
+                            .register_installed_pack_summary(summary, should_enable)
+                            .is_ok()
+                        {
+                            if should_enable {
+                                let _ = self.session.plugins.enable(&id);
+                            }
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        self.cached_missing_plugins_revision = None;
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.shader_packs.pending_startup_scan = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+
+        let lazy_ids: Vec<String> = self
+            .shader_packs
+            .pending_lazy_loads
+            .keys()
+            .cloned()
+            .collect();
+        for pack_id in lazy_ids {
+            let outcome = self
+                .shader_packs
+                .pending_lazy_loads
+                .get(&pack_id)
+                .map(Receiver::try_recv);
+            match outcome {
+                Some(Ok(Ok(pack))) => {
+                    self.shader_packs.pending_lazy_loads.remove(&pack_id);
+                    let pack_name = pack.descriptor.name.clone();
+                    let skipped = pack.skipped.clone();
+                    let keep_enabled = self.session.plugins.is_enabled(&pack_id);
+                    if self
+                        .session
+                        .plugins
+                        .install_shader_pack(pack, keep_enabled)
+                        .is_ok()
+                    {
+                        self.workspace.panels.clear_pack_thumbnails();
+                        self.cached_missing_plugins_revision = None;
+                        if !skipped.is_empty() {
+                            self.workspace.panels.plugin_notice =
+                                Some(format_skipped_entries_notice(&pack_name, &skipped));
+                        }
+                        changed = true;
+                    }
+                }
+                Some(Ok(Err(err))) => {
+                    self.shader_packs.pending_lazy_loads.remove(&pack_id);
+                    self.workspace.panels.plugin_notice =
+                        Some(format!("Failed to load effect pack '{pack_id}': {err}"));
+                    changed = true;
+                }
+                Some(Err(TryRecvError::Disconnected)) => {
+                    self.shader_packs.pending_lazy_loads.remove(&pack_id);
+                }
+                Some(Err(TryRecvError::Empty)) | None => {}
+            }
+        }
+
+        let mut remaining_imports = Vec::new();
+        for rx in self.shader_packs.pending_imports.drain(..) {
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    self.finish_imported_shader_pack(outcome.result, &outcome.source_label);
+                    changed = true;
+                }
+                Err(TryRecvError::Disconnected) => {}
+                Err(TryRecvError::Empty) => remaining_imports.push(rx),
+            }
+        }
+        self.shader_packs.pending_imports = remaining_imports;
+
+        // Trigger lazy background loading only when the user opens the Effects picker or
+        // visits the Effects/Plugins panel and an enabled pack is still unloaded.
+        let wants_lazy_packs = self.workspace.panels.add_effect_open
+            || self.workspace.is_tab_shown(SideTab::Effects)
+            || self.workspace.is_tab_shown(SideTab::Plugins);
+        if wants_lazy_packs && !self.session.plugins.packs_needing_lazy_load().is_empty() {
+            self.spawn_lazy_load_for_enabled_packs();
+        }
+
+        self.workspace.panels.shader_packs_loading = self.shader_packs.has_active_work();
+        if changed || self.shader_packs.has_active_work() {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+    }
+
+    pub(crate) fn finish_imported_shader_pack(
+        &mut self,
+        result: Result<zc_plugin::InstalledShaderPack, String>,
+        source_label: &str,
+    ) {
+        match result {
+            Ok(pack) => {
+                let pack_id = pack.descriptor.id.clone();
+                let pack_name = pack.descriptor.name.clone();
+                let fx_count = pack.effects.len();
+                let grp_count = pack.groups.len();
+                let skipped = pack.skipped.clone();
+                match self.session.plugins.install_shader_pack(pack, true) {
+                    Ok(replaced) => {
+                        self.workspace.panels.clear_pack_thumbnails();
+                        self.dismissed_missing_plugins.remove(&pack_id);
+                        self.cached_missing_plugins_revision = None;
+                        if !skipped.is_empty() {
+                            self.workspace.panels.plugin_notice =
+                                Some(format_skipped_entries_notice(&pack_name, &skipped));
+                        } else {
+                            self.workspace.panels.plugin_notice = None;
+                        }
+                        let verb = if replaced { "Re-imported" } else { "Imported" };
+                        let mut summary = if grp_count > 0 {
+                            format!("{verb} {pack_name} ({fx_count} effects, {grp_count} groups)")
+                        } else {
+                            format!("{verb} {pack_name} ({fx_count} effects)")
+                        };
+                        if !skipped.is_empty() {
+                            summary.push_str(&format!("; skipped {} broken", skipped.len()));
+                        }
+                        self.show_toast(summary);
+                    }
+                    Err(err) => {
+                        self.workspace.panels.plugin_notice =
+                            Some(format!("Could not install {source_label}: {err}"));
+                        self.show_toast(format!("Effect pack import failed: {err}"));
+                    }
+                }
+            }
+            Err(err) => {
+                self.workspace.panels.plugin_notice =
+                    Some(format!("Failed to import {source_label}: {err}"));
+                self.show_toast(format!("Effect pack import failed: {err}"));
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn spawn_import_shader_pack_path(&mut self, path: PathBuf) {
+        let source_label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("effect pack")
+            .to_owned();
+        let packs_dir = self.shader_packs.packs_dir.clone();
+        let allowed_plugins = self.session.plugins.clone();
+        let (tx, rx) = mpsc::channel();
+        let label_for_thread = source_label.clone();
+        thread::spawn(move || {
+            let result = (|| -> Result<InstalledShaderPack, String> {
+                let mut prepared =
+                    import_pack_from_path(&path, zc_session::validate_pack_shader_glsl)
+                        .map_err(|e| e.to_string())?;
+                if !allowed_plugins.can_install_shader_pack_id(&prepared.pack.descriptor.id) {
+                    return Err(format!(
+                        "pack ID '{}' conflicts with a built-in engine plugin",
+                        prepared.pack.descriptor.id
+                    ));
+                }
+                persist_pack_to_dir(&packs_dir, &mut prepared).map_err(|e| e.to_string())?;
+                Ok(prepared.pack)
+            })();
+            let _ = tx.send(ShaderPackImportOutcome {
+                source_label: label_for_thread,
+                result,
+            });
+        });
+        self.shader_packs.pending_imports.push(rx);
+        self.workspace.panels.shader_packs_loading = true;
+        self.show_toast(format!("Importing effect pack {source_label}..."));
+    }
+
+    /// Synchronous helper for wasm32 drops/picks and deterministic tests.
+    pub(crate) fn import_shader_pack_from_zip_bytes(&mut self, bytes: &[u8], source_label: &str) {
+        let result = (|| -> Result<zc_plugin::InstalledShaderPack, String> {
+            #[allow(unused_mut)]
+            let mut prepared =
+                import_pack_from_zip_bytes(bytes, zc_session::validate_pack_shader_glsl)
+                    .map_err(|e| e.to_string())?;
+            if !self
+                .session
+                .plugins
+                .can_install_shader_pack_id(&prepared.pack.descriptor.id)
+            {
+                return Err(format!(
+                    "pack ID '{}' conflicts with a built-in engine plugin",
+                    prepared.pack.descriptor.id
+                ));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                persist_pack_to_dir(&self.shader_packs.packs_dir, &mut prepared)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(prepared.pack)
+        })();
+        self.finish_imported_shader_pack(result, source_label);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn handle_import_effect_pack_zip(&mut self) {
+        let chosen = rfd::FileDialog::new()
+            .set_title("Import Effect Pack (.zip)")
+            .add_filter("Effect Pack Archive", &["zip"])
+            .pick_file();
+        if let Some(path) = chosen {
+            self.spawn_import_shader_pack_path(path);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn handle_import_effect_pack_zip(&mut self) {
+        self.pick_web_file(".zip", web::FileAction::ImportEffectPack);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn handle_import_effect_pack_folder(&mut self) {
+        let chosen = rfd::FileDialog::new()
+            .set_title("Import Effect Pack Folder")
+            .pick_folder();
+        if let Some(path) = chosen {
+            self.spawn_import_shader_pack_path(path);
+        }
+    }
+
+    pub(crate) fn handle_remove_effect_pack(&mut self, pack_id: &str) {
+        let display_name = self
+            .session
+            .plugins
+            .get(pack_id)
+            .map_or_else(|| pack_id.to_owned(), |d| d.name.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(err) = remove_installed_pack_dir(&self.shader_packs.packs_dir, pack_id) {
+            self.workspace.panels.plugin_notice =
+                Some(format!("Failed to remove {display_name}: {err}"));
+            self.show_toast(format!("Could not remove {display_name}"));
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.shader_packs.pending_lazy_loads.remove(pack_id);
+        match self.session.plugins.remove_imported_shader_pack(pack_id) {
+            Ok(true) => {
+                self.workspace.panels.clear_pack_thumbnails();
+                self.cached_missing_plugins_revision = None;
+                self.workspace.panels.plugin_notice = None;
+                self.show_toast(format!("Removed effect pack {display_name}"));
+            }
+            Ok(false) => {
+                self.show_toast(format!("Effect pack {display_name} is not installed"));
+            }
+            Err(err) => {
+                self.workspace.panels.plugin_notice =
+                    Some(format!("Failed to remove {display_name}: {err}"));
+            }
+        }
+    }
+}

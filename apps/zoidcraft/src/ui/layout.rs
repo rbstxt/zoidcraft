@@ -881,6 +881,11 @@ pub enum UiAction {
     OpenProject,
     DisablePlugins(Vec<String>),
     DisableAllOptionalPlugins,
+    ImportEffectPackZip,
+    #[cfg(not(target_arch = "wasm32"))]
+    ImportEffectPackFolder,
+    RemoveEffectPack(String),
+    OpenPluginsTab,
     SaveProject {
         include_assets: bool,
     },
@@ -1025,6 +1030,11 @@ fn map_panel_action(act: PanelAction) -> UiAction {
         PanelAction::NewProject => UiAction::NewProject,
         PanelAction::DisablePlugins(ids) => UiAction::DisablePlugins(ids),
         PanelAction::DisableAllOptionalPlugins => UiAction::DisableAllOptionalPlugins,
+        PanelAction::ImportEffectPackZip => UiAction::ImportEffectPackZip,
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::ImportEffectPackFolder => UiAction::ImportEffectPackFolder,
+        PanelAction::RemoveEffectPack(id) => UiAction::RemoveEffectPack(id),
+        PanelAction::OpenPluginsTab => UiAction::OpenPluginsTab,
         PanelAction::ImportMedia => UiAction::ImportMedia,
         #[cfg(target_arch = "wasm32")]
         PanelAction::RelinkWebAsset(id) => UiAction::RelinkWebAsset(id),

@@ -1946,7 +1946,7 @@ pub(crate) fn effect_kind_to_session_id(kind: &zc_project::EffectKind) -> String
     }
 }
 
-fn effect_to_session(
+pub(crate) fn effect_to_session(
     fx: &zc_project::EffectInstance,
     group_children: &mut BTreeMap<String, Vec<SessionEffect>>,
     prop_meta: &mut BTreeMap<String, BTreeMap<String, BTreeMap<String, Value>>>,

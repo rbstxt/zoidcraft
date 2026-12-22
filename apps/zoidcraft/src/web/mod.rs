@@ -123,6 +123,7 @@ pub(crate) enum FileAction {
     Relink { asset_id: String },
     ImportSvg { clip_id: Uuid },
     ImportTheme,
+    ImportEffectPack,
 }
 
 type Completion = Box<dyn FnOnce(&mut ZoidCraftApp)>;
@@ -345,6 +346,13 @@ impl ZoidCraftApp {
             } else {
                 self.open_web_project(file);
             }
+            return;
+        }
+        if matches!(action, FileAction::ImportEffectPack)
+            || (matches!(action, FileAction::Drop)
+                && classify_dropped_path(path) == DroppedFileKind::EffectPack)
+        {
+            self.import_shader_pack_from_zip_bytes(&file.bytes, &file.name);
             return;
         }
         if matches!(action, FileAction::Drop)

@@ -4,7 +4,7 @@ use super::effects_inspector::{
 };
 use super::media_tab::layout_single_line_ellipsized;
 use super::objects_2d::paint_visibility_eye_button_response;
-use super::objects_tab::show_panel_fuzzy_picker;
+use super::objects_tab::show_panel_fuzzy_picker_with_plugins_and_thumbs;
 use super::property_rows::{
     eval_prop_u32, find_clip_cached, panel_property_row, with_docked_keyframe_bar,
 };
@@ -99,7 +99,73 @@ pub(super) fn build_effect_picker_items(session: &Session) -> Vec<FuzzyItem> {
         });
     }
 
+    // User-imported shader pack effects (with their pack + subcategories)
+    for pack_fx in session.plugins.enabled_imported_effects() {
+        let pack_label = session
+            .plugins
+            .imported_pack(&pack_fx.plugin_id)
+            .map(|p| p.pack_category.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                session
+                    .plugins
+                    .get(&pack_fx.plugin_id)
+                    .map(|p| p.name.as_str())
+            })
+            .unwrap_or(pack_fx.plugin_id.as_str());
+        let category =
+            if !pack_fx.category.is_empty() && !pack_fx.category.eq_ignore_ascii_case(pack_label) {
+                format!("{pack_label} · {}", pack_fx.category)
+            } else {
+                pack_label.to_owned()
+            };
+        items.push(FuzzyItem {
+            id: pack_fx.namespaced_id(),
+            category,
+            name: pack_fx.name.clone(),
+            desc: pack_fx.description.clone(),
+        });
+    }
+
     items
+}
+
+fn resolve_effect_picker_thumbnail(
+    ctx: &egui::Context,
+    session: &Session,
+    cache: &mut std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    item_id: &str,
+) -> Option<egui::TextureId> {
+    if let Some(cached) = cache.get(item_id) {
+        return cached.as_ref().map(egui::TextureHandle::id);
+    }
+    let thumb_bytes = session
+        .plugins
+        .find_imported_effect(item_id)
+        .and_then(|fx| fx.thumbnail_bytes.as_ref())
+        .or_else(|| {
+            session
+                .plugins
+                .find_imported_group(item_id)
+                .and_then(|grp| grp.thumbnail_bytes.as_ref())
+        });
+    let Some(bytes) = thumb_bytes else {
+        return None;
+    };
+    let handle = image::load_from_memory(bytes).ok().map(|img| {
+        let resized = img.thumbnail(64, 48).to_rgba8();
+        let (w, h) = resized.dimensions();
+        let color_image =
+            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], resized.as_raw());
+        ctx.load_texture(
+            format!("zc_pack_thumb_{item_id}"),
+            color_image,
+            egui::TextureOptions::LINEAR,
+        )
+    });
+    let tex_id = handle.as_ref().map(egui::TextureHandle::id);
+    cache.insert(item_id.to_owned(), handle);
+    tex_id
 }
 
 pub(super) fn is_effect_group_kind(kind: &str) -> bool {
@@ -268,7 +334,11 @@ pub(super) fn show_effects_tab(
         let target_group = state.add_effect_target_group.clone();
         let recent_effect_ids = state.recent_effect_ids.clone();
         let items = build_effect_picker_items(session);
-        match show_panel_fuzzy_picker(
+        let loading_hint = state
+            .shader_packs_loading
+            .then_some("Loading effect packs...");
+        let mut unused_enable_plugin = None;
+        let picker_ev = show_panel_fuzzy_picker_with_plugins_and_thumbs(
             ui,
             panel_rect,
             Id::unique("add_effect_picker"),
@@ -277,16 +347,36 @@ pub(super) fn show_effects_tab(
             &recent_effect_ids,
             &mut state.add_effect_picker,
             theme,
-        ) {
+            |_| None,
+            &mut unused_enable_plugin,
+            loading_hint,
+            |ctx, item_id| {
+                resolve_effect_picker_thumbnail(ctx, session, &mut state.pack_thumbnails, item_id)
+            },
+        );
+        match picker_ev {
             FuzzyPickerEvent::Cancelled => {
                 state.add_effect_open = false;
                 state.add_effect_target_group = None;
             }
             FuzzyPickerEvent::Selected(kind) => {
                 commit_inspector_tx_if_open(session, state);
-                let shader_pack_fx = session.plugins.find_shader_pack_effect(&kind);
-                let display = shader_pack_fx
-                    .map(|fx| fx.name.to_owned())
+                let display = session
+                    .plugins
+                    .find_imported_effect(&kind)
+                    .map(|fx| fx.name.clone())
+                    .or_else(|| {
+                        session
+                            .plugins
+                            .find_imported_group(&kind)
+                            .map(|grp| grp.name.clone())
+                    })
+                    .or_else(|| {
+                        session
+                            .plugins
+                            .find_shader_pack_effect(&kind)
+                            .map(|fx| fx.name.to_owned())
+                    })
                     .or_else(|| items.iter().find(|i| i.id == kind).map(|i| i.name.clone()));
                 let started_tx = kind == "customshader"
                     && session.begin_transaction("add custom shader").is_ok();

@@ -19,11 +19,17 @@ pub(crate) const EXTERNAL_ID_HEADER_SAMPLE_BYTES: usize = 64 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DroppedFileKind {
     Project,
+    EffectPack,
     Media,
     Unsupported,
 }
 
 pub(crate) fn classify_dropped_path(path: &Path) -> DroppedFileKind {
+    #[cfg(not(target_arch = "wasm32"))]
+    if path.is_dir() && (path.join("manifest.json").is_file() || path.join("bundle.json").is_file())
+    {
+        return DroppedFileKind::EffectPack;
+    }
     let Some(ext) = path
         .extension()
         .and_then(|e| e.to_str())
@@ -33,6 +39,7 @@ pub(crate) fn classify_dropped_path(path: &Path) -> DroppedFileKind {
     };
     match ext.as_str() {
         "zcraft" | "pz" => DroppedFileKind::Project,
+        "zip" => DroppedFileKind::EffectPack,
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "wav" | "mp3" | "ogg" | "flac" | "aac"
         | "mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi" | "obj" | "gltf" | "glb" | "ttf"
         | "otf" | "cube" => DroppedFileKind::Media,
@@ -1133,6 +1140,7 @@ impl ZoidCraftApp {
             return;
         }
         let mut first_project: Option<PathBuf> = None;
+        let mut pack_paths: Vec<PathBuf> = Vec::new();
         let mut media_paths: Vec<PathBuf> = Vec::new();
         let mut unsupported_names: Vec<String> = Vec::new();
 
@@ -1143,6 +1151,7 @@ impl ZoidCraftApp {
                         first_project = Some(path);
                     }
                 }
+                DroppedFileKind::EffectPack => pack_paths.push(path),
                 DroppedFileKind::Media => media_paths.push(path),
                 DroppedFileKind::Unsupported => {
                     let name = path
@@ -1169,6 +1178,15 @@ impl ZoidCraftApp {
                 self.open_project_from_path(&project_path);
             }
             return;
+        }
+
+        if !pack_paths.is_empty() {
+            for pack_path in pack_paths {
+                self.spawn_import_shader_pack_path(pack_path);
+            }
+            if media_paths.is_empty() {
+                return;
+            }
         }
 
         if !media_paths.is_empty() {

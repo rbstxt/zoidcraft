@@ -822,6 +822,72 @@ pub(super) fn show_plugins_tab(
                     );
                 });
 
+            // Effect pack import controls (drop a pack folder or .zip anywhere, or pick here)
+            Frame::NONE
+                .inner_margin(egui::Margin {
+                    left: 6,
+                    right: 16,
+                    top: 6,
+                    bottom: 6,
+                })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let import_w = ((ui.available_width() - 6.0) * 0.62).max(110.0);
+                            let folder_w = (ui.available_width() - import_w - 6.0).max(60.0);
+                            ui.allocate_ui(Vec2::new(import_w, 24.0), |ui| {
+                                if cm3_prop_button(
+                                    ui,
+                                    "Import Effect Pack...",
+                                    ButtonVariant::Primary,
+                                    true,
+                                    theme,
+                                )
+                                .on_hover_text(
+                                    "Import a shader effect pack .zip archive (or drag and drop a pack folder or .zip)",
+                                )
+                                .clicked()
+                                {
+                                    actions.push(PanelAction::ImportEffectPackZip);
+                                }
+                            });
+                            ui.allocate_ui(Vec2::new(folder_w, 24.0), |ui| {
+                                if cm3_prop_button(
+                                    ui,
+                                    "Folder...",
+                                    ButtonVariant::Normal,
+                                    true,
+                                    theme,
+                                )
+                                .on_hover_text(
+                                    "Import an unzipped shader effect pack folder containing manifest.json",
+                                )
+                                .clicked()
+                                {
+                                    actions.push(PanelAction::ImportEffectPackFolder);
+                                }
+                            });
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            if cm3_prop_button(
+                                ui,
+                                "Import Effect Pack...",
+                                ButtonVariant::Primary,
+                                true,
+                                theme,
+                            )
+                            .on_hover_text("Import a shader effect pack .zip archive")
+                            .clicked()
+                            {
+                                actions.push(PanelAction::ImportEffectPackZip);
+                            }
+                        }
+                    });
+                });
+
             // Dismissible notice banner with "x" button
             if let Some(notice) = state.plugin_notice.clone() {
                 let mut dismiss = false;
@@ -2863,6 +2929,53 @@ pub(super) fn show_settings_tab(
                     )
                     .wrap(),
                 );
+            });
+
+            // 8. Settings > Plugins (effect pack import & quick link to Plugins tab)
+            section_banner(ui, "Plugins", theme);
+            settings_flat_row_pad(ui, 8, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "Import declarative shader effect packs from a folder or .zip archive, \
+                             or drop them onto the editor.",
+                        )
+                        .font(theme.font(FONT_SMALL))
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if cm3_prop_button(
+                        ui,
+                        "Import Effect Pack...",
+                        ButtonVariant::Primary,
+                        false,
+                        theme,
+                    )
+                    .on_hover_text("Import a shader effect pack .zip archive")
+                    .clicked()
+                    {
+                        actions.push(PanelAction::ImportEffectPackZip);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if cm3_prop_button(ui, "Import Folder...", ButtonVariant::Normal, false, theme)
+                        .on_hover_text(
+                            "Import a shader effect pack folder containing manifest.json",
+                        )
+                        .clicked()
+                    {
+                        actions.push(PanelAction::ImportEffectPackFolder);
+                    }
+                    if cm3_prop_button(ui, "Manage Plugins", ButtonVariant::Normal, false, theme)
+                        .on_hover_text("Open the Plugins panel to enable, re-import, or remove packs")
+                        .clicked()
+                    {
+                        actions.push(PanelAction::OpenPluginsTab);
+                    }
+                });
             });
         });
 }

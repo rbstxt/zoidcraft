@@ -491,6 +491,11 @@ pub enum PanelAction {
     NewProject,
     DisablePlugins(Vec<String>),
     DisableAllOptionalPlugins,
+    ImportEffectPackZip,
+    #[cfg(not(target_arch = "wasm32"))]
+    ImportEffectPackFolder,
+    RemoveEffectPack(String),
+    OpenPluginsTab,
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),
     RunExportQueue,
@@ -740,6 +745,16 @@ pub struct PanelsState {
     /// Cached selected effect and object snapshots keyed by `(session.revision(), target_id)`.
     pub(super) cached_selected_effect: Option<(u64, String, std::sync::Arc<SessionEffect>)>,
     pub(super) cached_selected_object: Option<(u64, String, std::sync::Arc<SessionObject3D>)>,
+    /// Lazily decoded thumbnail textures for imported shader pack effects/groups.
+    pub(super) pack_thumbnails: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    /// True while a background shader pack import or lazy pack load is in flight.
+    pub shader_packs_loading: bool,
+}
+
+impl PanelsState {
+    pub fn clear_pack_thumbnails(&mut self) {
+        self.pack_thumbnails.clear();
+    }
 }
 
 impl Default for PanelsState {
@@ -843,6 +858,8 @@ impl Default for PanelsState {
             cached_selected_clip: None,
             cached_selected_effect: None,
             cached_selected_object: None,
+            pack_thumbnails: std::collections::HashMap::new(),
+            shader_packs_loading: false,
         }
     }
 }

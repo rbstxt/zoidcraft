@@ -3974,6 +3974,7 @@ dependencies = [
 name = "zc-plugin"
 version = "0.2.7"
 dependencies = [
+ "flate2",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4041,6 +4042,7 @@ dependencies = [
  "zc-plugin",
  "zc-project",
  "zc-render",
+ "zc-shader",
 ]
 
 [[package]]
@@ -4100,6 +4102,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui-wgpu",
+ "image",
  "js-sys",
  "pollster",
  "rfd",

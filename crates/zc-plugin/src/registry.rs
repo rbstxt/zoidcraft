@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use serde_json::Value;
 use thiserror::Error;
@@ -6,7 +7,10 @@ use thiserror::Error;
 use crate::catalog::{
     builtin_plugins, builtin_shader_pack_effects, find_builtin_shader_pack_effect,
 };
-use crate::descriptor::{PluginCategory, PluginDescriptor};
+use crate::descriptor::{PluginCategory, PluginDescriptor, PluginKind};
+use crate::pack::{
+    ImportedGroupPreset, ImportedShaderEffect, InstalledPackSummary, InstalledShaderPack,
+};
 use crate::persistence::PluginSettingsState;
 
 pub use crate::catalog::{
@@ -77,10 +81,13 @@ const fn builtin_plugin_bit(id: &str) -> Option<u64> {
 pub struct PluginRegistry {
     order: Vec<String>,
     descriptors: BTreeMap<String, PluginDescriptor>,
+    builtin_descriptors: BTreeMap<String, PluginDescriptor>,
     enabled: BTreeSet<String>,
     enabled_builtins: u64,
     optional_enabled_count: usize,
     configs: BTreeMap<String, Value>,
+    imported_packs: BTreeMap<String, InstalledShaderPack>,
+    installed_pack_summaries: BTreeMap<String, InstalledPackSummary>,
 }
 
 impl Default for PluginRegistry {
@@ -95,6 +102,8 @@ impl PluginRegistry {
     pub fn new() -> Self {
         let mut reg = Self::empty();
         for desc in builtin_plugins() {
+            reg.builtin_descriptors
+                .insert(desc.id.clone(), desc.clone());
             let _ = reg.register(desc);
         }
         reg
@@ -105,10 +114,13 @@ impl PluginRegistry {
         Self {
             order: Vec::new(),
             descriptors: BTreeMap::new(),
+            builtin_descriptors: BTreeMap::new(),
             enabled: BTreeSet::new(),
             enabled_builtins: 0,
             optional_enabled_count: 0,
             configs: BTreeMap::new(),
+            imported_packs: BTreeMap::new(),
+            installed_pack_summaries: BTreeMap::new(),
         }
     }
 
@@ -291,11 +303,15 @@ impl PluginRegistry {
             .collect()
     }
 
-    /// Returns all declarative ShaderPack effects whose owning plugin is currently enabled.
+    /// Returns all declarative ShaderPack effects whose owning plugin is currently enabled
+    /// (excluding built-in slots currently replaced by a user-imported shader pack).
     pub fn enabled_shader_pack_effects(&self) -> Vec<&'static ShaderPackEffect> {
         builtin_shader_pack_effects()
             .iter()
-            .filter(|effect| self.is_enabled(effect.plugin_id))
+            .filter(|effect| {
+                self.is_enabled(effect.plugin_id)
+                    && !self.imported_packs.contains_key(effect.plugin_id)
+            })
             .collect()
     }
 
@@ -315,7 +331,198 @@ impl PluginRegistry {
     /// `zoidium:<pack>/<id>` / `<pack>/<id>`) if its owning plugin is currently enabled.
     pub fn find_shader_pack_effect(&self, id: &str) -> Option<&'static ShaderPackEffect> {
         let effect = find_builtin_shader_pack_effect(id)?;
-        self.is_enabled(effect.plugin_id).then_some(effect)
+        (self.is_enabled(effect.plugin_id) && !self.imported_packs.contains_key(effect.plugin_id))
+            .then_some(effect)
+    }
+
+    /// Returns `true` if `id` may be installed as a user-imported shader pack
+    /// (rejects built-in non-ShaderPack engine plugins such as `core` or `native-fx`).
+    #[must_use]
+    pub fn can_install_shader_pack_id(&self, id: &str) -> bool {
+        self.builtin_descriptors
+            .get(id)
+            .is_none_or(|d| d.kind == PluginKind::ShaderPack && !d.always_enabled)
+    }
+
+    /// Registers a lightweight startup summary for an installed shader pack without loading
+    /// or compiling its shaders yet.
+    pub fn register_installed_pack_summary(
+        &mut self,
+        summary: InstalledPackSummary,
+        enable_if_new: bool,
+    ) -> Result<(), PluginError> {
+        let id = summary.descriptor.id.clone();
+        if !self.can_install_shader_pack_id(&id) {
+            return Err(PluginError::AlreadyRegistered { id });
+        }
+        let is_new = !self.descriptors.contains_key(&id);
+        if is_new {
+            self.order.push(id.clone());
+        }
+        self.descriptors
+            .insert(id.clone(), summary.descriptor.clone());
+        self.installed_pack_summaries.insert(id.clone(), summary);
+        if is_new && enable_if_new {
+            self.insert_enabled(id, false);
+        }
+        Ok(())
+    }
+
+    /// Installs or replaces (re-imports) a fully validated user shader pack.
+    /// Returns `Ok(true)` if an existing imported pack with the same ID was replaced.
+    pub fn install_shader_pack(
+        &mut self,
+        pack: InstalledShaderPack,
+        enable_now: bool,
+    ) -> Result<bool, PluginError> {
+        let id = pack.descriptor.id.clone();
+        if !self.can_install_shader_pack_id(&id) {
+            return Err(PluginError::AlreadyRegistered { id });
+        }
+        let replaced = self.imported_packs.contains_key(&id)
+            || self.installed_pack_summaries.contains_key(&id);
+        if !self.descriptors.contains_key(&id) {
+            self.order.push(id.clone());
+        }
+        self.descriptors.insert(id.clone(), pack.descriptor.clone());
+        self.installed_pack_summaries
+            .insert(id.clone(), pack.summary());
+        self.imported_packs.insert(id.clone(), pack);
+        if enable_now {
+            self.insert_enabled(id, false);
+        }
+        Ok(replaced)
+    }
+
+    /// Removes a user-imported shader pack. If it overlaid a built-in ShaderPack slot,
+    /// restores the built-in descriptor; otherwise unregisters the plugin completely.
+    pub fn remove_imported_shader_pack(&mut self, id: &str) -> Result<bool, PluginError> {
+        let removed_loaded = self.imported_packs.remove(id).is_some();
+        let removed_summary = self.installed_pack_summaries.remove(id).is_some();
+        if !removed_loaded && !removed_summary {
+            return Ok(false);
+        }
+        if let Some(builtin) = self.builtin_descriptors.get(id).cloned() {
+            self.descriptors.insert(id.to_owned(), builtin);
+        } else {
+            self.remove_enabled(id, false);
+            self.descriptors.remove(id);
+            self.order.retain(|item| item != id);
+            self.configs.remove(id);
+        }
+        Ok(true)
+    }
+
+    /// Returns `true` if `id` is a user-imported shader pack (loaded or lazy-indexed).
+    #[must_use]
+    pub fn is_imported_pack(&self, id: &str) -> bool {
+        self.imported_packs.contains_key(id) || self.installed_pack_summaries.contains_key(id)
+    }
+
+    /// Returns the fully loaded imported shader pack for `id`, if loaded.
+    #[must_use]
+    pub fn imported_pack(&self, id: &str) -> Option<&InstalledShaderPack> {
+        self.imported_packs.get(id)
+    }
+
+    /// Returns the lightweight summary for an installed shader pack, if present.
+    #[must_use]
+    pub fn installed_pack_summary(&self, id: &str) -> Option<&InstalledPackSummary> {
+        self.installed_pack_summaries.get(id)
+    }
+
+    /// Lists enabled installed packs whose shaders have not yet been lazily loaded from disk.
+    #[must_use]
+    pub fn packs_needing_lazy_load(&self) -> Vec<(String, PathBuf)> {
+        self.order
+            .iter()
+            .filter(|id| self.is_enabled(id) && !self.imported_packs.contains_key(id.as_str()))
+            .filter_map(|id| {
+                self.installed_pack_summaries
+                    .get(id)
+                    .and_then(|s| s.source_dir.as_ref())
+                    .map(|dir| (id.clone(), dir.clone()))
+            })
+            .collect()
+    }
+
+    /// Returns all enabled standalone effects from loaded user-imported shader packs.
+    #[must_use]
+    pub fn enabled_imported_effects(&self) -> Vec<&ImportedShaderEffect> {
+        let mut out = Vec::new();
+        for id in &self.order {
+            if self.is_enabled(id)
+                && let Some(pack) = self.imported_packs.get(id)
+            {
+                out.extend(pack.effects.iter());
+            }
+        }
+        out
+    }
+
+    /// Returns all enabled group presets from loaded user-imported shader packs.
+    #[must_use]
+    pub fn enabled_imported_groups(&self) -> Vec<&ImportedGroupPreset> {
+        let mut out = Vec::new();
+        for id in &self.order {
+            if self.is_enabled(id)
+                && let Some(pack) = self.imported_packs.get(id)
+            {
+                out.extend(pack.groups.iter());
+            }
+        }
+        out
+    }
+
+    /// Looks up a standalone imported effect by namespaced or bare ID when its pack is enabled.
+    #[must_use]
+    pub fn find_imported_effect(&self, id: &str) -> Option<&ImportedShaderEffect> {
+        let trimmed = id.trim();
+        let stripped = trimmed
+            .strip_prefix("zoidcraft:")
+            .or_else(|| trimmed.strip_prefix("zoidium:"))
+            .unwrap_or(trimmed);
+        if let Some((pack_id, effect_id)) = stripped.split_once('/') {
+            if effect_id.starts_with("group/") || !self.is_enabled(pack_id) {
+                return None;
+            }
+            return self
+                .imported_packs
+                .get(pack_id)?
+                .effects
+                .iter()
+                .find(|fx| fx.id == effect_id);
+        }
+        for pack_id in &self.order {
+            if self.is_enabled(pack_id)
+                && let Some(pack) = self.imported_packs.get(pack_id)
+                && let Some(fx) = pack.effects.iter().find(|fx| fx.id == stripped)
+            {
+                return Some(fx);
+            }
+        }
+        None
+    }
+
+    /// Looks up an imported group preset by `zoidcraft:<pack>/group/<id>`,
+    /// `zoidium:<pack>/group/<id>`, or `<pack>/group/<id>` when its pack is enabled.
+    #[must_use]
+    pub fn find_imported_group(&self, id: &str) -> Option<&ImportedGroupPreset> {
+        let trimmed = id.trim();
+        let stripped = trimmed
+            .strip_prefix("zoidcraft:")
+            .or_else(|| trimmed.strip_prefix("zoidium:"))
+            .unwrap_or(trimmed);
+        let (pack_id, rest) = stripped.split_once('/')?;
+        let group_id = rest.strip_prefix("group/")?;
+        if !self.is_enabled(pack_id) {
+            return None;
+        }
+        self.imported_packs
+            .get(pack_id)?
+            .groups
+            .iter()
+            .find(|g| g.id == group_id)
     }
 
     /// Stores a JSON configuration blob for a registered plugin.

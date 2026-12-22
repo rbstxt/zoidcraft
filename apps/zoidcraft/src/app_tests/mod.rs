@@ -53,6 +53,11 @@ fn make_headless_app_for_test() -> ZoidCraftApp {
         ffmpeg_setup: FfmpegSetupState::default(),
         update_check: UpdateCheckState::default(),
         pending_media_imports: Vec::new(),
+        shader_packs: ShaderPackWorkerState::new_idle(
+            std::env::temp_dir().join("zoidcraft-test-shader-packs"),
+            BTreeSet::new(),
+            false,
+        ),
         active_export: None,
         retired_exports: Vec::new(),
         next_export_job_id: 1,
