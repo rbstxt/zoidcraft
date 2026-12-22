@@ -798,6 +798,22 @@ pub(super) fn show_extended_3d_object_props(
                 theme,
                 actions,
             );
+            show_session_option_prop_ex(
+                ui,
+                session,
+                &obj.id,
+                "spline.gradientSpace",
+                "Gradient space",
+                &["Curve", "Trimmed"],
+                0,
+                false,
+                local_frame,
+                clip_start,
+                viewport_rect,
+                state,
+                theme,
+                actions,
+            );
             show_session_number_prop(
                 ui,
                 session,
@@ -849,7 +865,7 @@ pub(super) fn show_extended_3d_object_props(
                 &obj.id,
                 "spline.caps",
                 "Caps",
-                &["None", "Both"],
+                &["None", "Both", "Start", "End"],
                 1,
                 false,
                 local_frame,

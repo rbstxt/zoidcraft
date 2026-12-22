@@ -842,7 +842,7 @@ fn sweep_tube_mesh(
     radii: &[f32],
     radial_segments: u32,
     closed_loop: bool,
-    caps: bool,
+    caps: SplineCaps,
     cap_style: u32,
     smooth: bool,
 ) -> MeshData {
@@ -929,7 +929,9 @@ fn sweep_tube_mesh(
         }
     }
 
-    if caps && !closed_loop {
+    let cap_start = matches!(caps, SplineCaps::Both | SplineCaps::Start) && !closed_loop;
+    let cap_end = matches!(caps, SplineCaps::Both | SplineCaps::End) && !closed_loop;
+    if cap_start || cap_end {
         let add_flat_cap = |vertices: &mut Vec<Vertex3D>,
                             indices: &mut Vec<u32>,
                             ring_idx: usize,
@@ -1043,11 +1045,19 @@ fn sweep_tube_mesh(
         };
 
         if cap_style != 0 {
-            add_round_cap(&mut vertices, &mut indices, 0, -1.0);
-            add_round_cap(&mut vertices, &mut indices, ring_count - 1, 1.0);
+            if cap_start {
+                add_round_cap(&mut vertices, &mut indices, 0, -1.0);
+            }
+            if cap_end {
+                add_round_cap(&mut vertices, &mut indices, ring_count - 1, 1.0);
+            }
         } else {
-            add_flat_cap(&mut vertices, &mut indices, 0, false);
-            add_flat_cap(&mut vertices, &mut indices, ring_count - 1, true);
+            if cap_start {
+                add_flat_cap(&mut vertices, &mut indices, 0, false);
+            }
+            if cap_end {
+                add_flat_cap(&mut vertices, &mut indices, ring_count - 1, true);
+            }
         }
     }
 
@@ -1085,7 +1095,15 @@ pub fn build_helix(
         radii.push(tr);
     }
 
-    sweep_tube_mesh(&centerline, &radii, r_segs, false, false, 0, smooth)
+    sweep_tube_mesh(
+        &centerline,
+        &radii,
+        r_segs,
+        false,
+        SplineCaps::None,
+        0,
+        smooth,
+    )
 }
 
 fn sample_linear_spline(points: &[Vec3], amount: f32, closed: bool) -> Vec3 {
@@ -1299,6 +1317,22 @@ fn sample_sorted_thickness_stops(sorted: &[(f32, f32)], position: f32) -> f32 {
     v0 + (v1 - v0) * frac
 }
 
+/// Geometry+ spline end-cap selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplineCaps {
+    None,
+    Both,
+    Start,
+    End,
+}
+
+/// Coordinate space used by the spline thickness gradient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplineGradientSpace {
+    Curve,
+    Trimmed,
+}
+
 /// Geometry+ `Spline` (`zoidium:geometry-plus/spline`): swept variable-radius tube along a 3D
 /// curve supporting Linear (`0`), Cubic/Catmull-Rom (`1`), Akima (`2`), and B-Spline (`3`)
 /// interpolation, parallel-transport Frenet frames, and Flat (`0`) or Round/Hemispherical (`1`)
@@ -1313,10 +1347,11 @@ pub fn build_spline(
     end: f32,
     thickness: f32,
     thickness_stops: &[(f32, f32)],
+    gradient_space: SplineGradientSpace,
     tension: f32,
     path_segments: u32,
     radial_segments: u32,
-    caps: bool,
+    caps: SplineCaps,
     cap_style: u32,
     smooth: bool,
 ) -> MeshData {
@@ -1366,7 +1401,11 @@ pub fn build_spline(
             sample_catmull_rom_spline(&pts, amount, closed, tension)
         };
         centerline.push(sample);
-        let mult = sample_sorted_thickness_stops(&sorted_stops, amount);
+        let gradient_position = match gradient_space {
+            SplineGradientSpace::Curve => amount,
+            SplineGradientSpace::Trimmed => (amount - s) / (e - s).max(1e-9),
+        };
+        let mult = sample_sorted_thickness_stops(&sorted_stops, gradient_position);
         radii.push((base_radius * mult).max(1e-4));
     }
 
@@ -1376,7 +1415,7 @@ pub fn build_spline(
         &radii,
         r_segs,
         full_closed_loop,
-        caps && !full_closed_loop,
+        caps,
         cap_style,
         smooth,
     )
@@ -1733,7 +1772,7 @@ pub fn build_wire_mesh_closed(
         *last = first;
     }
 
-    let mut mesh = sweep_tube_mesh(&centerline, &radii, inner, true, false, 0, true);
+    let mut mesh = sweep_tube_mesh(&centerline, &radii, inner, true, SplineCaps::None, 0, true);
     mesh.center_at_origin();
     mesh
 }
@@ -3028,15 +3067,84 @@ mod uv_index_tests {
                     1.0,
                     0.8,
                     &unsorted_stops,
+                    SplineGradientSpace::Curve,
                     0.5,
                     6,
                     8,
-                    true,
+                    SplineCaps::Both,
                     1,
                     true,
                 );
                 assert_valid_primitive_mesh(&m, "spline_interp");
             }
         }
+    }
+    #[test]
+    fn spline_caps_can_be_independent() {
+        let pts = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+        let has_point = |mesh: &MeshData, point: [f32; 3]| {
+            mesh.vertices
+                .iter()
+                .any(|v| Vec3::from_array(v.position).distance(Vec3::from_array(point)) < 1e-4)
+        };
+
+        for (caps, want_start, want_end) in [
+            (SplineCaps::None, false, false),
+            (SplineCaps::Both, true, true),
+            (SplineCaps::Start, true, false),
+            (SplineCaps::End, false, true),
+        ] {
+            let mesh = build_spline(
+                &pts,
+                0,
+                false,
+                0.0,
+                1.0,
+                2.0,
+                &[],
+                SplineGradientSpace::Curve,
+                1.0,
+                1,
+                8,
+                caps,
+                0,
+                true,
+            );
+            assert_eq!(has_point(&mesh, pts[0]), want_start, "{caps:?} start cap");
+            assert_eq!(has_point(&mesh, pts[1]), want_end, "{caps:?} end cap");
+        }
+    }
+
+    #[test]
+    fn trimmed_gradient_space_remaps_spline_radii() {
+        let pts = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+        let stops = [(0.0, 0.5), (1.0, 1.5)];
+        let radius_at_first_ring = |mesh: &MeshData| {
+            let p = mesh.vertices[0].position;
+            (p[1] * p[1] + p[2] * p[2]).sqrt()
+        };
+        let build = |space| {
+            build_spline(
+                &pts,
+                0,
+                false,
+                0.25,
+                0.75,
+                2.0,
+                &stops,
+                space,
+                1.0,
+                4,
+                8,
+                SplineCaps::None,
+                0,
+                true,
+            )
+        };
+
+        let curve = build(SplineGradientSpace::Curve);
+        let trimmed = build(SplineGradientSpace::Trimmed);
+        assert!((radius_at_first_ring(&curve) - 0.75).abs() < 1e-3);
+        assert!((radius_at_first_ring(&trimmed) - 0.5).abs() < 1e-3);
     }
 }

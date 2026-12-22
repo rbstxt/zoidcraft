@@ -138,8 +138,8 @@ pub use particles::{
     sample_cm3_gradient_lut, sample_gradient,
 };
 pub use primitives::{
-    apply_flat_normals, apply_normalized_uv_layout, build_gear, build_helix, build_preset_model,
-    build_rounded_box_ext, build_spline, build_tube,
+    SplineCaps, SplineGradientSpace, apply_flat_normals, apply_normalized_uv_layout, build_gear,
+    build_helix, build_preset_model, build_rounded_box_ext, build_spline, build_tube,
 };
 pub use text3d::{
     BevelProfile, BevelSide, GlyphBezierOutline2D, GlyphOutline2D, Text3DCharacterMesh,
@@ -1648,12 +1648,38 @@ mod tests {
         let stops = [(0.0, 0.4), (0.5, 1.5), (1.0, 0.6)];
         for interp in 0..=3 {
             let open_flat = build_spline(
-                &pts, interp, false, 0.0, 1.0, 2.0, &stops, 1.0, 8, 8, true, 0, true,
+                &pts,
+                interp,
+                false,
+                0.0,
+                1.0,
+                2.0,
+                &stops,
+                SplineGradientSpace::Curve,
+                1.0,
+                8,
+                8,
+                SplineCaps::Both,
+                0,
+                true,
             );
             assert_valid_mesh(&open_flat, &format!("spline_interp_{interp}_flat_cap"));
 
             let open_round = build_spline(
-                &pts, interp, false, 0.1, 0.9, 2.0, &stops, 1.0, 6, 8, true, 1, true,
+                &pts,
+                interp,
+                false,
+                0.1,
+                0.9,
+                2.0,
+                &stops,
+                SplineGradientSpace::Curve,
+                1.0,
+                6,
+                8,
+                SplineCaps::Both,
+                1,
+                true,
             );
             assert_valid_mesh(&open_round, &format!("spline_interp_{interp}_round_cap"));
             assert!(open_round.triangle_count() > open_flat.triangle_count() / 2);
@@ -1666,10 +1692,11 @@ mod tests {
                 1.0,
                 2.0,
                 &[],
+                SplineGradientSpace::Curve,
                 1.0,
                 6,
                 8,
-                false,
+                SplineCaps::None,
                 0,
                 false,
             );
