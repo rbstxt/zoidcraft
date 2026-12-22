@@ -592,6 +592,10 @@ pub struct ViewportState {
     pub(crate) pen_draft: Option<PenDraftState>,
     /// Active Quick Shape / Freehand sub-mode when `active_draw_tool == Some(2)`.
     pub quick_shape_kind: QuickShapeKind,
+    /// Anchor point radius in screen pixels for path editing.
+    pub(crate) path_point_size: f32,
+    /// Tangent handle radius in screen pixels for path editing.
+    pub(crate) path_handle_size: f32,
     /// Last observed egui input timestamp in seconds (for frame delta fallback).
     pub(crate) last_frame_time_sec: Option<f64>,
     /// Active 2D snapping guide lines (in sequence coordinates) shown during Body drag.
@@ -640,6 +644,8 @@ impl ViewportState {
             bezier_context_menu_opened_this_frame: false,
             pen_draft: None,
             quick_shape_kind: QuickShapeKind::Freehand,
+            path_point_size: 4.5,
+            path_handle_size: 3.5,
             last_frame_time_sec: None,
             active_snap_guides: None,
             last_editing_camera_active: None,

@@ -865,6 +865,20 @@ pub(crate) fn snap_angle_45_deg(v: [f64; 2]) -> [f64; 2] {
     [len * ang.cos(), len * ang.sin()]
 }
 
+fn snap_screen_point_to_vertices(
+    screen: Pos2,
+    mapper: &CanvasPathMapper,
+    vertex_screens: &[Pos2],
+    threshold_px: f32,
+) -> [f64; 2] {
+    let snapped = vertex_screens
+        .iter()
+        .copied()
+        .filter(|p| screen.distance(*p) <= threshold_px)
+        .min_by(|a, b| screen.distance(*a).total_cmp(&screen.distance(*b)));
+    mapper.screen_to_source(snapped.unwrap_or(screen))
+}
+
 /// Applies a vertex tangent mode (`"corner"`, `"smooth"`, `"symmetric"`, or `"broken"`/`"independent"`)
 /// to vertex `idx` of a contour, converting corner <-> smooth/symmetric tangents cleanly.
 pub(crate) fn apply_vertex_mode_to_contour(
@@ -1211,6 +1225,8 @@ pub(crate) fn paint_editable_contours(
     seq_w: f32,
     seq_h: f32,
     force_edit: bool,
+    point_size: f32,
+    handle_size: f32,
     active_drag_part: Option<BezierDragPart>,
     hover_pos: Option<Pos2>,
 ) {
@@ -1257,7 +1273,7 @@ pub(crate) fn paint_editable_contours(
                     painter.line_segment([anchor_s, h_s], handle_stroke);
                     painter.circle(
                         h_s,
-                        3.5,
+                        handle_size,
                         if is_selected {
                             COLOR_GIZMO_HOVER
                         } else {
@@ -1272,7 +1288,7 @@ pub(crate) fn paint_editable_contours(
                     painter.line_segment([anchor_s, h_s], handle_stroke);
                     painter.circle(
                         h_s,
-                        3.5,
+                        handle_size,
                         if is_selected {
                             COLOR_GIZMO_HOVER
                         } else {
@@ -1295,14 +1311,15 @@ pub(crate) fn paint_editable_contours(
             let border = Stroke::new(1.25, contour.color);
             match mode {
                 "symmetric" => {
-                    painter.circle(anchor_s, 4.5, fill, border);
+                    painter.circle(anchor_s, point_size, fill, border);
                     painter.circle_filled(anchor_s, 1.5, contour.color);
                 }
                 "smooth" => {
-                    painter.circle(anchor_s, 4.0, fill, border);
+                    painter.circle(anchor_s, (point_size - 0.5).max(2.0), fill, border);
                 }
                 _ => {
-                    let r = Rect::from_center_size(anchor_s, vec2(7.0, 7.0));
+                    let side = ((point_size - 1.0).max(3.0) * 2.0).round();
+                    let r = Rect::from_center_size(anchor_s, vec2(side, side));
                     painter.rect(r, CornerRadius::ZERO, fill, border, StrokeKind::Inside);
                 }
             }
@@ -1356,6 +1373,28 @@ pub(crate) fn apply_bezier_drag_step(
     }
     let mut verts = drag.init_vertices.clone();
     let mut modes = drag.init_modes.clone();
+    if let BezierDragPart::Anchor(idx) = drag.part
+        && idx < verts.len()
+        && !modifiers.shift
+    {
+        let proposed = [verts[idx].point[0] + dx, verts[idx].point[1] + dy];
+        let mut best: Option<(f32, [f64; 2])> = None;
+        let proposed_screen = mapper.source_to_screen(proposed);
+        for (other_idx, other) in contour.vertices.iter().enumerate() {
+            let is_dragged = other_idx == idx || drag.selected_indices.contains(&other_idx);
+            if is_dragged {
+                continue;
+            }
+            let dist = proposed_screen.distance(mapper.source_to_screen(other.point));
+            if dist <= 8.0 && best.as_ref().is_none_or(|(best_dist, _)| dist < *best_dist) {
+                best = Some((dist, other.point));
+            }
+        }
+        if let Some((_, snapped)) = best {
+            dx += snapped[0] - proposed[0];
+            dy += snapped[1] - proposed[1];
+        }
+    }
     match drag.part {
         BezierDragPart::Anchor(idx) if idx < verts.len() => {
             if modifiers.shift {
@@ -1752,10 +1791,20 @@ pub(crate) fn show_bezier_context_menu(
     let min_verts = if contour.closed { 2 } else { 1 };
     let can_delete =
         !targets.is_empty() && contour.vertices.len().saturating_sub(targets.len()) >= min_verts;
+    let first_vertex_index = menu
+        .vertex_index
+        .filter(|i| *i < contour.vertices.len())
+        .or_else(|| {
+            if targets.len() == 1 {
+                targets.iter().next().copied()
+            } else {
+                None
+            }
+        });
 
     let viewport = ui.ctx().input(|i| i.viewport_rect());
     let est_w = 188.0_f32;
-    let est_h = 166.0_f32;
+    let est_h = 188.0_f32;
     let clamped_x = menu
         .screen_pos
         .x
@@ -1772,6 +1821,7 @@ pub(crate) fn show_bezier_context_menu(
     let mut close_menu = false;
     let mut chosen_mode: Option<&'static str> = None;
     let mut toggle_closed = false;
+    let mut set_first_vertex = false;
     let mut do_delete = false;
 
     let area_resp = egui::Area::new(ui.scope_id().with("bezier_context_menu_area"))
@@ -1867,6 +1917,15 @@ pub(crate) fn show_bezier_context_menu(
                         toggle_closed = true;
                         close_menu = true;
                     }
+                    if menu_item(
+                        ui,
+                        "  Set First Vertex",
+                        contour.closed && first_vertex_index.is_some(),
+                        false,
+                    ) {
+                        set_first_vertex = true;
+                        close_menu = true;
+                    }
                     ui.separator();
                     let del_lbl = if targets.len() > 1 {
                         format!("  Delete {} Vertices", targets.len())
@@ -1909,6 +1968,27 @@ pub(crate) fn show_bezier_context_menu(
             !contour.closed,
             local_frame,
         );
+    } else if set_first_vertex {
+        if let Some(index) = first_vertex_index
+            && let Ok(clip_uuid) = Uuid::parse_str(&clip_tf.clip_id)
+        {
+            use zc_session::path_model::PathTarget;
+            let target = match &contour.source {
+                PathContourSource::ShapePlus { item_id } => PathTarget::ShapePlus {
+                    item_id: item_id.clone(),
+                },
+                PathContourSource::LayerMask { mask_id } => PathTarget::LayerMask {
+                    mask_id: mask_id.clone(),
+                },
+            };
+            if session
+                .edit_path(clip_uuid, &target, |path| path.set_first_vertex(index))
+                .is_ok()
+            {
+                state.select_single_path_vertex(clip_tf.clip_id.clone(), contour.source.clone(), 0);
+                action.transform_modified = true;
+            }
+        }
     } else if do_delete {
         let _ = delete_selected_vertices_on_contour(
             session,
@@ -2046,6 +2126,8 @@ pub(crate) fn handle_and_paint_bezier_paths(
                 seq_w,
                 seq_h,
                 force_edit,
+                state.path_point_size,
+                state.path_handle_size,
                 None,
                 pointer_pos,
             );
@@ -2084,6 +2166,8 @@ pub(crate) fn handle_and_paint_bezier_paths(
             seq_w,
             seq_h,
             force_edit,
+            state.path_point_size,
+            state.path_handle_size,
             Some(drag.part),
             pointer_pos,
         );
@@ -2126,6 +2210,8 @@ pub(crate) fn handle_and_paint_bezier_paths(
             seq_w,
             seq_h,
             force_edit,
+            state.path_point_size,
+            state.path_handle_size,
             None,
             pointer_pos,
         );
@@ -2167,6 +2253,8 @@ pub(crate) fn handle_and_paint_bezier_paths(
         seq_w,
         seq_h,
         force_edit,
+        state.path_point_size,
+        state.path_handle_size,
         None,
         pointer_pos,
     );
@@ -2215,7 +2303,8 @@ pub(crate) fn handle_and_paint_bezier_paths(
                 contour.group_affine,
             );
             for (v_idx, v) in contour.vertices.iter().enumerate() {
-                if hit_pos.distance(mapper.source_to_screen(v.point)) <= 10.0 {
+                if hit_pos.distance(mapper.source_to_screen(v.point)) <= state.path_point_size + 5.5
+                {
                     let current_sel =
                         state.selected_vertex_indices_for(&clip_tf.clip_id, &contour.source);
                     if !current_sel.contains(&v_idx) {
@@ -2310,13 +2399,13 @@ pub(crate) fn handle_and_paint_bezier_paths(
             let out_dist = hit_pos.distance(out_s);
             let hit_part = if v.in_h[0].hypot(v.in_h[1]) > 1e-3
                 && anchor_s.distance(in_s) > 6.0
-                && in_dist <= 8.5
+                && in_dist <= state.path_handle_size + 5.0
                 && in_dist < anchor_dist
             {
                 Some(BezierDragPart::InHandle(v_idx))
             } else if v.out_h[0].hypot(v.out_h[1]) > 1e-3
                 && anchor_s.distance(out_s) > 6.0
-                && out_dist <= 8.5
+                && out_dist <= state.path_handle_size + 5.0
                 && out_dist < anchor_dist
             {
                 Some(BezierDragPart::OutHandle(v_idx))
@@ -2386,7 +2475,7 @@ pub(crate) fn handle_and_paint_bezier_paths(
         );
         for (v_idx, v) in contour.vertices.iter().enumerate() {
             let anchor_s = mapper.source_to_screen(v.point);
-            if hit_pos.distance(anchor_s) <= 10.0 {
+            if hit_pos.distance(anchor_s) <= state.path_point_size + 5.5 {
                 ui.ctx().set_cursor_icon(CursorIcon::Move);
                 if double_clicked || (primary_pressed && modifiers.alt) {
                     let mut verts = contour.vertices.clone();
@@ -2892,13 +2981,27 @@ pub(crate) fn handle_and_paint_pen_tool(
             seq_w,
             seq_h,
             false,
+            state.path_point_size,
+            state.path_handle_size,
             None,
             None,
         );
     }
 
+    let close_hover = state.pen_draft.as_ref().is_some_and(|d| {
+        d.clip_id == clip_tf.clip_id
+            && d.vertices.len() >= 2
+            && pointer_pos
+                .is_some_and(|p| mapper.source_to_screen(d.vertices[0].point).distance(p) <= 10.0)
+    });
     if on_canvas {
-        ui.ctx().set_cursor_icon(CursorIcon::Cell);
+        ui.ctx().set_cursor_icon(if close_hover {
+            CursorIcon::PointingHand
+        } else if state.pen_draft.is_some() {
+            CursorIcon::Crosshair
+        } else {
+            CursorIcon::Cell
+        });
     }
 
     // Escape finishes an uncommitted Pen draft just like Enter; the next Escape clears the
@@ -2948,7 +3051,25 @@ pub(crate) fn handle_and_paint_pen_tool(
                     action.transform_modified = true;
                 }
             } else {
-                let pt = mapper.screen_to_source(pos);
+                let vertex_screens: Vec<Pos2> = existing_contours
+                    .iter()
+                    .flat_map(|contour| {
+                        let contour_mapper = CanvasPathMapper::from_clip(
+                            &clip_tf,
+                            seq_w,
+                            seq_h,
+                            canvas_rect,
+                            contour.space,
+                            contour.group_affine,
+                        );
+                        contour
+                            .vertices
+                            .iter()
+                            .map(move |v| contour_mapper.source_to_screen(v.point))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                let pt = snap_screen_point_to_vertices(pos, &mapper, &vertex_screens, 8.0);
                 let draft = state.pen_draft.get_or_insert_with(|| PenDraftState {
                     clip_id: clip_tf.clip_id.clone(),
                     is_shape_plus: is_sp,
@@ -3108,6 +3229,8 @@ pub(crate) fn handle_and_paint_quick_shape_tool(
             seq_w,
             seq_h,
             false,
+            state.path_point_size,
+            state.path_handle_size,
             None,
             None,
         );
@@ -3281,6 +3404,8 @@ pub(crate) fn handle_and_paint_quick_shape_tool(
                     seq_w,
                     seq_h,
                     false,
+                    state.path_point_size,
+                    state.path_handle_size,
                     None,
                     None,
                 );
