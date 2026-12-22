@@ -31,6 +31,7 @@ pub(super) fn form_grid_counts(x: u32, y: u32, z: u32) -> [u32; 3] {
     [cx, cy, cz]
 }
 
+#[allow(clippy::inconsistent_digit_grouping, clippy::excessive_precision)]
 fn form_sample_rand(seed: f32) -> f32 {
     ((seed * 12.9898).sin() * 43_758.5453).abs() % 1.0
 }

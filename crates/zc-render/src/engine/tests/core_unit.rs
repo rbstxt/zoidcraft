@@ -1062,18 +1062,40 @@ fn form_base_shape_accepts_reference_index_and_asset_names() {
         &project, &plugins, &controls, &props, &stack, 0.0, 0.0, 30.0,
     );
 
-    let mut obj = Object3D::new_shape_3d("Form", Shape3DKind::Box { size: [1.0; 3] });
-    obj.custom_properties.push(CustomProperty {
-        name: "baseFormType".to_owned(),
-        prop_type: None,
-        track: PropertyTrack::option(7),
-        metadata: BTreeMap::new(),
-    });
+    let mut obj = Object3D::new(
+        "Form",
+        Object3DKind::Group {
+            reflection_visibility: 0,
+            custom_properties: vec![CustomProperty {
+                name: "baseFormType".to_owned(),
+                prop_type: None,
+                track: PropertyTrack::option(7),
+                metadata: BTreeMap::new(),
+            }],
+            children: Vec::new(),
+        },
+    );
     assert_eq!(parse_form_base_shape(&obj, &env), 7);
 
-    obj.custom_properties[0].track = PropertyTrack::text("text/mask");
+    {
+        let Object3DKind::Group {
+            custom_properties, ..
+        } = &mut obj.kind
+        else {
+            panic!("expected group");
+        };
+        custom_properties[0].track = PropertyTrack::text("text/mask");
+    }
     assert_eq!(parse_form_base_shape(&obj, &env), 7);
-    obj.custom_properties[0].track = PropertyTrack::text("sphere-grid");
+    {
+        let Object3DKind::Group {
+            custom_properties, ..
+        } = &mut obj.kind
+        else {
+            panic!("expected group");
+        };
+        custom_properties[0].track = PropertyTrack::text("sphere-grid");
+    }
     assert_eq!(parse_form_base_shape(&obj, &env), 2);
 }
 
