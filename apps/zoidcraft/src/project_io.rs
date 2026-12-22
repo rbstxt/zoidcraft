@@ -1914,6 +1914,8 @@ impl ZoidCraftApp {
         target_path: &Path,
         include_assets: bool,
     ) -> Option<ProjectSaveSnapshot> {
+        #[cfg(target_arch = "wasm32")]
+        let _ = target_path;
         if self.session.history.is_in_transaction() {
             let _ = self.session.commit_transaction(true);
         }

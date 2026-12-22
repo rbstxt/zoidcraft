@@ -750,6 +750,7 @@ pub(super) fn show_plugins_tab(
     session: &mut Session,
     theme: &Cm3Theme,
     state: &mut PanelsState,
+    actions: &mut Vec<PanelAction>,
 ) {
     let active_deps = session.active_plugin_dependencies();
 
