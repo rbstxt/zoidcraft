@@ -5,6 +5,7 @@ pub mod control;
 mod document;
 mod execute;
 pub mod history;
+pub mod path_model;
 mod plugin_defaults;
 mod plugin_deps;
 mod pro_commands;

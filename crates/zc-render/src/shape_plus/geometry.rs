@@ -69,7 +69,7 @@ pub(crate) fn mat_max_scale(m: Mat2D) -> f64 {
 }
 
 /// Group transform matrix matching Zoidium `compiler.js:11-19` & `text-animate.js:27-39`.
-pub(crate) fn group_matrix(
+pub fn group_matrix(
     anchor: [f64; 2],
     position: [f64; 2],
     scale: [f64; 2],
