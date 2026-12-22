@@ -42,6 +42,38 @@ pub(super) fn show_effect_inspector(
     state: &mut PanelsState,
     actions: &mut Vec<PanelAction>,
 ) {
+    let fixed_ratio = ((150.0 + 39.0) / inspector_rect.width().max(120.0)).clamp(0.15, 0.80);
+    let local_ratio = state.fx_prop_label_ratio.unwrap_or(fixed_ratio);
+    let previous_ratio = state.prop_columns.label_ratio;
+    state.prop_columns.label_ratio = local_ratio;
+    show_effect_inspector_inner(
+        ui,
+        inspector_rect,
+        viewport_rect,
+        clip,
+        session,
+        theme,
+        state,
+        actions,
+    );
+    let adjusted_ratio = state.prop_columns.label_ratio;
+    state.prop_columns.label_ratio = previous_ratio;
+    if (adjusted_ratio - local_ratio).abs() > f32::EPSILON {
+        state.fx_prop_label_ratio = Some(adjusted_ratio);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_effect_inspector_inner(
+    ui: &mut Ui,
+    inspector_rect: Rect,
+    viewport_rect: Rect,
+    clip: &SessionClip,
+    session: &mut Session,
+    theme: &Cm3Theme,
+    state: &mut PanelsState,
+    actions: &mut Vec<PanelAction>,
+) {
     let Some(fx_id) = session.selection.effect_ids.first().cloned() else {
         empty_panel_message(ui, "select an effect", theme);
         return;
