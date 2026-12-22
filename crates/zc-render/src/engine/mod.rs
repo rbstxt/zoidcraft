@@ -944,7 +944,9 @@ impl ProjectRenderEngine {
             _ => return,
         }
         {
-            let data = slice.get_mapped_range();
+            let Ok(data) = slice.get_mapped_range() else {
+                return;
+            };
             for span in &self.timestamp_spans {
                 let start_at = span.start_query as usize * 8;
                 let end_at = start_at + 8;
