@@ -9,7 +9,7 @@ use crate::preview_cache::{Focus, PREFETCH_FRAMES, PreviewCache};
 use crate::preview_worker::{Job, LiveProject, Outcome, PreviewWorker, RenderJob, Rendered};
 use std::collections::VecDeque;
 use zc_render::cache::mix_key;
-use zc_render::{FrameFingerprint, GpuContext};
+use zc_render::{FrameFingerprint, GpuContext, RenderTimeReport};
 
 /// Background frames planned at once; the plan is renewed long before they are done.
 const PLANNED_FRAMES: usize = 6;
@@ -48,6 +48,8 @@ pub(crate) struct PreviewOptions {
     pub(crate) idle: bool,
     pub(crate) sharp_upscale: bool,
     pub(crate) cache_mib: u32,
+    /// Measure per-track and per-clip render costs for newly rendered frames.
+    pub(crate) profile_render_times: bool,
 }
 
 /// The property that asked for a color, and the color once it is read.
@@ -108,6 +110,7 @@ pub(crate) struct ViewportGpuPresenter {
     /// Requests before this one belong to another composition.
     oldest_serial: u64,
     pace: RenderPace,
+    latest_render_times: Option<RenderTimeReport>,
 }
 
 impl ViewportGpuPresenter {
@@ -137,6 +140,7 @@ impl ViewportGpuPresenter {
             requested_key: 0,
             oldest_serial: 0,
             pace: RenderPace::default(),
+            latest_render_times: None,
         }
     }
 
@@ -168,6 +172,10 @@ impl ViewportGpuPresenter {
 
     pub(crate) fn preview_cache_spans(&mut self) -> &[(f64, f64)] {
         self.cache.spans()
+    }
+
+    pub(crate) fn latest_render_times(&self) -> Option<&RenderTimeReport> {
+        self.latest_render_times.as_ref()
     }
 
     /// Whether playback can show `frame` without rendering it, at either the paused or the
@@ -313,6 +321,9 @@ impl ViewportGpuPresenter {
             match outcome {
                 Outcome::Frame(rendered) => {
                     let size = [rendered.target.width, rendered.target.height];
+                    if let Some(times) = rendered.render_times.clone() {
+                        self.latest_render_times = Some(times);
+                    }
                     if let Some(millis) = rendered.render_ms {
                         self.pace.record(size, millis);
                     }
@@ -550,6 +561,7 @@ impl ViewportGpuPresenter {
                 live: Arc::clone(live.as_ref()?),
                 overrides: render_overrides(session, viewport, target.view, frame, size),
                 serial,
+                profile_times: options.profile_render_times,
             })))
         });
         plan.extend(renders.next());
@@ -796,6 +808,7 @@ impl ZoidCraftApp {
             idle: !playing && quiet_for >= IDLE_SECONDS && self.active_export.is_none(),
             sharp_upscale: player_plus_enabled && self.workspace.player_plus.sharp_upscale,
             cache_mib: self.workspace.panels.app_settings.preview_cache_mib,
+            profile_render_times: self.timeline.render_times_visible,
         };
         let target = self.preview_target();
         let Some(renderer) = &mut self.renderer else {
@@ -804,6 +817,11 @@ impl ZoidCraftApp {
         if let Some(result) = renderer.update(&self.session, &self.viewport, target, &options) {
             let _ = self.record_viewport_render_result(result.map(|()| true));
         }
+        self.timeline.render_time_report = if self.timeline.render_times_visible {
+            renderer.latest_render_times().cloned()
+        } else {
+            None
+        };
     }
 
     /// Whether the UI changed something the viewport has not taken into account yet.

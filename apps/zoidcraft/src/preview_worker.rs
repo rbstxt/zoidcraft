@@ -20,7 +20,9 @@ use web_time::Instant;
 
 use zc_plugin::PluginRegistry;
 use zc_project::Project;
-use zc_render::{GpuContext, ProjectRenderEngine, RenderError, RenderOverrides, RenderTarget};
+use zc_render::{
+    GpuContext, ProjectRenderEngine, RenderError, RenderOverrides, RenderTarget, RenderTimeReport,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::preview_cache::pack_frame;
@@ -46,6 +48,8 @@ pub(crate) struct RenderJob {
     pub(crate) overrides: Option<RenderOverrides>,
     /// Counts the frames asked for by the user; `0` for frames rendered ahead of need.
     pub(crate) serial: u64,
+    /// Collect per-track and per-clip costs for this frame.
+    pub(crate) profile_times: bool,
 }
 
 pub(crate) enum Job {
@@ -96,6 +100,8 @@ pub(crate) struct Rendered {
     pub(crate) provisional: bool,
     /// Time from start to finish on the GPU; `None` for frames that were not rendered.
     pub(crate) render_ms: Option<f32>,
+    /// Per-track and per-clip cost of this frame when requested.
+    pub(crate) render_times: Option<RenderTimeReport>,
 }
 
 pub(crate) enum Outcome {
@@ -385,6 +391,7 @@ impl Runner {
             Job::Render(job) => {
                 let started = Instant::now();
                 let engine = self.engine()?;
+                engine.set_render_time_profiling(job.profile_times);
                 engine.render_frame_to_texture_with_overrides(
                     &job.live.project,
                     &job.live.plugins,
@@ -402,6 +409,11 @@ impl Runner {
                 )?;
                 engine.blit_output_to(&target);
                 let provisional = engine.output_is_provisional();
+                let render_times = if job.profile_times {
+                    engine.take_render_time_report()
+                } else {
+                    None
+                };
                 // The next job starts only when this frame is really done, so that a newer
                 // request never queues up on the GPU behind work nobody needs.
                 #[cfg(not(target_arch = "wasm32"))]
@@ -413,6 +425,7 @@ impl Runner {
                     target: Arc::new(target),
                     provisional,
                     render_ms: Some(started.elapsed().as_secs_f32() * 1000.0),
+                    render_times,
                 }))
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -441,6 +454,7 @@ impl Runner {
                     target: Arc::new(target),
                     provisional: false,
                     render_ms: None,
+                    render_times: None,
                 }))
             }
         }

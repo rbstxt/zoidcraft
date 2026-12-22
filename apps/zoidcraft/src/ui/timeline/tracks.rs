@@ -1047,6 +1047,15 @@ pub(crate) fn paint_and_interact_tracks(
                 continue;
             }
 
+            let clip_render_ms = if state.render_times_visible {
+                state
+                    .render_time_report
+                    .as_ref()
+                    .and_then(|report| report.clips.get(&clip.id).copied())
+            } else {
+                None
+            };
+
             // Edge trim hitboxes (8 px inside each clip edge, clamped to 25% of clip width,
             // plus 2 px outer grace zone). Exclude the 10 px right vertical scrollbar gutter from
             // clip hitboxes when vertically scrollable so scrollbar drags never grab clips.
@@ -1078,6 +1087,18 @@ pub(crate) fn paint_and_interact_tracks(
                 ui.scope_id().with(("clip_body", &clip.id)),
                 Sense::click_and_drag(),
             );
+            let body_resp = if let (Some(report), Some(millis)) =
+                (state.render_time_report.as_ref(), clip_render_ms)
+            {
+                body_resp.on_hover_text(format!(
+                    "Render cost: {} ({})",
+                    format_render_time_ms(millis),
+                    render_time_measurement_label(report.measurement)
+                ))
+            } else {
+                body_resp
+            };
+
             let left_resp = ui.interact(
                 left_edge_rect,
                 ui.scope_id().with(("clip_trim_l", &clip.id)),
@@ -1144,7 +1165,14 @@ pub(crate) fn paint_and_interact_tracks(
                     );
                     sticky_x = pill_rect.right() + 4.0;
                 }
-                let max_label_w = (visible_clip_rect.right() - 4.0 - sticky_x).max(0.0);
+                let timing_reserved_w =
+                    if clip_render_ms.is_some() && visible_clip_rect.width() >= 82.0 {
+                        46.0
+                    } else {
+                        0.0
+                    };
+                let max_label_w =
+                    (visible_clip_rect.right() - 4.0 - sticky_x - timing_reserved_w).max(0.0);
                 if let Some(galley) = layout_ellipsized_clip_label(
                     &clipped_label_painter,
                     &clip.display_name,
@@ -1156,6 +1184,27 @@ pub(crate) fn paint_and_interact_tracks(
                         .anchor_size(pos2(sticky_x, visible_clip_rect.center().y), galley.size())
                         .min;
                     clipped_label_painter.galley(text_pos, galley, label_color);
+                }
+                if let Some(millis) = clip_render_ms
+                    && timing_reserved_w > 0.0
+                    && let Some(report) = state.render_time_report.as_ref()
+                {
+                    let slowest = report.clips.values().copied().fold(0.0_f32, f32::max) == millis
+                        && millis > 0.0;
+                    clipped_label_painter.text(
+                        pos2(
+                            visible_clip_rect.right() - 4.0,
+                            visible_clip_rect.center().y,
+                        ),
+                        Align2::RIGHT_CENTER,
+                        format_render_time_ms(millis),
+                        FontId::monospace(9.0),
+                        if slowest {
+                            COLOR_TRIM_SELECTED
+                        } else {
+                            Color32::from_rgb(0xd8, 0xdc, 0xe5)
+                        },
+                    );
                 }
             }
 
@@ -1721,6 +1770,48 @@ pub(crate) fn paint_track_header(
         shy_rect,
     );
     let mut cursor_x = shy_rect.left() - 3.0;
+
+    // Optional compact per-track render cost occupies the extra header column width.
+    if state.render_times_visible {
+        let time_right = cursor_x - 3.0;
+        let time_rect = Rect::from_min_max(
+            pos2(
+                (time_right - (RENDER_TIME_COLUMN_WIDTH - 8.0)).max(row_rect.left()),
+                row_rect.top(),
+            ),
+            pos2(time_right, row_rect.bottom()),
+        )
+        .intersect(clip_rect);
+        if let Some(report) = state.render_time_report.as_ref()
+            && let Some(millis) = report.tracks.get(&track.id).copied()
+        {
+            let slowest =
+                report.tracks.values().copied().fold(0.0_f32, f32::max) == millis && millis > 0.0;
+            painter.text(
+                pos2(time_rect.right(), cy),
+                Align2::RIGHT_CENTER,
+                format_render_time_ms(millis),
+                FontId::monospace(9.0),
+                if slowest {
+                    COLOR_TRIM_SELECTED
+                } else {
+                    TEXT_MUTED
+                },
+            );
+            let _ = ui
+                .interact(
+                    time_rect,
+                    ui.scope_id().with(("trk_render_time", &track.id)),
+                    Sense::hover(),
+                )
+                .on_hover_text(format!(
+                    "Render cost: {} ({})",
+                    format_render_time_ms(millis),
+                    render_time_measurement_label(report.measurement)
+                ));
+        }
+        cursor_x -= RENDER_TIME_COLUMN_WIDTH;
+    }
 
     // 5. Optional Camera+ '3D' badge (Video tracks only when camera-plus plugin is enabled).
     if kind == TrackKind::Video && session.plugins.is_enabled("camera-plus") {
