@@ -59,6 +59,8 @@ fn make_headless_app_for_test() -> ZoidCraftApp {
             BTreeSet::new(),
             false,
         ),
+        pending_image_sequence_imports: Vec::new(),
+        image_sequence_import: None,
         active_export: None,
         retired_exports: Vec::new(),
         next_export_job_id: 1,

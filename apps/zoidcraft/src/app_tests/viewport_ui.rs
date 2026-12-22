@@ -782,12 +782,13 @@ fn force_single_render_is_consumed_when_drawing_paused_is_false() {
 fn imported_still_and_video_of_equal_size_share_same_fit_resolution() {
     let mut app = make_headless_app_for_test();
     let seq_res = app.session.document().resolution;
-    let _ = app.import_media_bytes(
+    let _ = app.import_media_bytes_with_placement(
         "still.png".to_owned(),
         "png".to_owned(),
         AssetKind::Image,
         vec![137, 80, 78, 71, 13, 10, 26, 10],
         None,
+        true,
     );
     let img_clip_id = app.session.selection.clip_ids[0].clone();
 
@@ -816,6 +817,7 @@ fn imported_still_and_video_of_equal_size_share_same_fit_resolution() {
         },
         decoded_audio: None,
         desired_start: 0.0,
+        place_at_playhead: true,
     };
     app.finalize_video_import_payload(payload)
         .expect("import video payload");
@@ -865,5 +867,43 @@ fn missing_plugins_banner_clears_viewport_hud_toolbar() {
             bounds.top()
         );
         assert!(banner_w <= vp.width() - 16.0 + 0.5);
+    }
+}
+
+#[test]
+fn importing_an_animated_image_makes_it_play() {
+    let animation = |frames: u32| {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        if frames > 1 {
+            encoder.set_animated(frames, 0).expect("animation");
+            encoder.set_frame_delay(1, 2).expect("delay");
+        }
+        let mut writer = encoder.write_header().expect("header");
+        for _ in 0..frames {
+            writer
+                .write_image_data(&[255, 0, 0, 255])
+                .expect("frame data");
+        }
+        writer.finish().expect("finish");
+        bytes
+    };
+    let mut app = make_headless_app_for_test();
+    let _ = app.session.execute(Command::DisablePlugin {
+        plugin_id: "gif-support".to_owned(),
+    });
+    for (frames, plays) in [(1, false), (3, true)] {
+        app.import_media_bytes_with_placement(
+            format!("{frames}.png"),
+            "png".to_owned(),
+            AssetKind::Image,
+            animation(frames),
+            None,
+            true,
+        )
+        .expect("import");
+        assert_eq!(app.session.plugins.is_enabled("gif-support"), plays);
     }
 }

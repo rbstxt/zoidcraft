@@ -3999,6 +3999,7 @@ version = "0.2.7"
 dependencies = [
  "bytemuck",
  "image",
+ "png",
  "js-sys",
  "pollster",
  "serde",
@@ -4099,11 +4100,13 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 name = "zoidcraft"
 version = "0.2.7"
 dependencies = [
+ "arboard",
  "eframe",
  "egui",
  "egui-wgpu",
  "image",
  "js-sys",
+ "png",
  "pollster",
  "rfd",
  "serde_json",
