@@ -318,6 +318,53 @@ fn all_wgsl_shaders_validate_and_compile_cleanly() {
     assert!(err.is_none(), "WGSL / pipeline validation error: {err:?}");
 }
 
+/// Implicit-derivative samples inside a loop make the DX12 shader compiler unroll the
+/// loop, which exhausts its stack on the large 3D shader.
+#[test]
+fn scene3d_shaders_never_sample_with_implicit_derivatives_inside_loops() {
+    for (name, src) in [
+        ("SCENE3D_WGSL", SCENE3D_WGSL),
+        ("PARTICLE_WGSL", PARTICLE_WGSL),
+        ("DOF_TILE_WGSL", DOF_TILE_WGSL),
+        ("DOF_DILATE_WGSL", DOF_DILATE_WGSL),
+        ("DOF_COMPOSITE_WGSL", DOF_COMPOSITE_WGSL),
+        ("OPTICAL_FLARE_WGSL", OPTICAL_FLARE_WGSL),
+    ] {
+        let mut depth = 0usize;
+        let mut loop_depth = None;
+        for (index, line) in src.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or_default();
+            let trimmed = code.trim_start();
+            if loop_depth.is_none()
+                && ["for ", "for(", "while ", "loop "]
+                    .iter()
+                    .any(|keyword| trimmed.starts_with(keyword))
+            {
+                loop_depth = Some(depth);
+            }
+            assert!(
+                loop_depth.is_none()
+                    || ![
+                        "textureSample(",
+                        "textureSampleBias(",
+                        "dpdx(",
+                        "dpdy(",
+                        "fwidth("
+                    ]
+                    .iter()
+                    .any(|call| code.contains(call)),
+                "{name}:{} uses implicit derivatives inside a loop: {trimmed}",
+                index + 1
+            );
+            depth += code.matches('{').count();
+            depth = depth.saturating_sub(code.matches('}').count());
+            if loop_depth.is_some_and(|start| depth <= start) {
+                loop_depth = None;
+            }
+        }
+    }
+}
+
 #[test]
 fn all_scene3d_wgsl_shaders_compile_and_never_texture_load_depth_textures() {
     let shaders = [

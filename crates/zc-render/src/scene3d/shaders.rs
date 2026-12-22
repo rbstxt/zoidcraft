@@ -817,8 +817,10 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
 
             if (shading_mode == 1u || shading_mode == 2u) {
                 let uv = ltc_uv(n, v_dir, roughness);
-                let t1 = textureSample(ltc1_tex, ltc_sampler, uv);
-                let t2 = textureSample(ltc2_tex, ltc_sampler, uv);
+                // Explicit level: implicit derivatives inside the light loop make
+                // the DX12 compiler unroll the whole loop.
+                let t1 = textureSampleLevel(ltc1_tex, ltc_sampler, uv, 0.0);
+                let t2 = textureSampleLevel(ltc2_tex, ltc_sampler, uv, 0.0);
                 let m_inv = mat3x3<f32>(
                     vec3<f32>(t1.x, 0.0, t1.y),
                     vec3<f32>(0.0, 1.0, 0.0),
