@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 use zc_geom::{Mat4, Quat, Vec3};
 
+use crate::fxhash::{FxBuildHasher, FxHashMap};
 use crate::mesh::{MeshData, Vertex3D};
 
 const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
@@ -312,7 +313,27 @@ impl<'a> JsonParser<'a> {
 
     fn parse_string(&mut self) -> Result<String, GltfLoadError> {
         self.pos += 1; // opening '"'
+        let fast_start = self.pos;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b == b'"' {
+                let s = std::str::from_utf8(&self.bytes[fast_start..self.pos]).map_err(|_| {
+                    GltfLoadError::InvalidJson(String::from("invalid UTF-8 in string"))
+                })?;
+                self.pos += 1;
+                return Ok(s.to_owned());
+            }
+            if b == b'\\' || b < 0x20 {
+                break;
+            }
+            self.pos += 1;
+        }
+
         let mut out = String::new();
+        if self.pos > fast_start {
+            let prefix = std::str::from_utf8(&self.bytes[fast_start..self.pos])
+                .map_err(|_| GltfLoadError::InvalidJson(String::from("invalid UTF-8 in string")))?;
+            out.push_str(prefix);
+        }
         while let Some(&b) = self.bytes.get(self.pos) {
             match b {
                 b'"' => {
@@ -462,40 +483,91 @@ impl<'a> JsonParser<'a> {
 
 /* ----------------------------------------------------- Base64 URI decoder */
 
+const B64_WS: u8 = 0xFD;
+const B64_PAD: u8 = 0xFE;
+const B64_INVALID: u8 = 0xFF;
+
+const B64_LUT: [u8; 256] = {
+    let mut t = [B64_INVALID; 256];
+    let mut i = 0;
+    while i < 26 {
+        t[(b'A' as usize) + i] = i as u8;
+        t[(b'a' as usize) + i] = (i + 26) as u8;
+        i += 1;
+    }
+    let mut d = 0;
+    while d < 10 {
+        t[(b'0' as usize) + d] = (d + 52) as u8;
+        d += 1;
+    }
+    t[b'+' as usize] = 62;
+    t[b'-' as usize] = 62;
+    t[b'/' as usize] = 63;
+    t[b'_' as usize] = 63;
+    t[b'=' as usize] = B64_PAD;
+    t[b' ' as usize] = B64_WS;
+    t[b'\t' as usize] = B64_WS;
+    t[b'\r' as usize] = B64_WS;
+    t[b'\n' as usize] = B64_WS;
+    t
+};
+
 fn decode_base64(input: &str) -> Result<Vec<u8>, GltfLoadError> {
-    let mut out = Vec::with_capacity((input.len() / 4) * 3);
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
     let mut buf = [0_u8; 4];
     let mut count = 0_usize;
     let mut pad = 0_usize;
+    let mut i = 0_usize;
 
-    for b in input.bytes() {
-        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+    while i < bytes.len() {
+        if count == 0 && pad == 0 {
+            while i + 4 <= bytes.len() {
+                let v0 = B64_LUT[usize::from(bytes[i])];
+                let v1 = B64_LUT[usize::from(bytes[i + 1])];
+                let v2 = B64_LUT[usize::from(bytes[i + 2])];
+                let v3 = B64_LUT[usize::from(bytes[i + 3])];
+                if (v0 | v1 | v2 | v3) >= 64 {
+                    break;
+                }
+                let n = (u32::from(v0) << 18)
+                    | (u32::from(v1) << 12)
+                    | (u32::from(v2) << 6)
+                    | u32::from(v3);
+                out.extend_from_slice(&[
+                    ((n >> 16) & 0xFF) as u8,
+                    ((n >> 8) & 0xFF) as u8,
+                    (n & 0xFF) as u8,
+                ]);
+                i += 4;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+        }
+
+        let b = bytes[i];
+        i += 1;
+        let val = B64_LUT[usize::from(b)];
+        if val == B64_WS {
             continue;
         }
-        if b == b'=' {
+        if val == B64_PAD {
             buf[count] = 0;
             count += 1;
             pad += 1;
-        } else {
+        } else if val < 64 {
             if pad > 0 {
                 return Err(GltfLoadError::InvalidDataUri(String::from(
                     "unexpected byte after base64 padding",
                 )));
             }
-            let val = match b {
-                b'A'..=b'Z' => b - b'A',
-                b'a'..=b'z' => b - b'a' + 26,
-                b'0'..=b'9' => b - b'0' + 52,
-                b'+' | b'-' => 62,
-                b'/' | b'_' => 63,
-                _ => {
-                    return Err(GltfLoadError::InvalidDataUri(format!(
-                        "invalid base64 byte 0x{b:02X}"
-                    )));
-                }
-            };
             buf[count] = val;
             count += 1;
+        } else {
+            return Err(GltfLoadError::InvalidDataUri(format!(
+                "invalid base64 byte 0x{b:02X}"
+            )));
         }
         if count == 4 {
             let n = (u32::from(buf[0]) << 18)
@@ -720,13 +792,29 @@ impl<'a> GltfDocument<'a> {
             )));
         }
         let mut out = Vec::with_capacity(s.count);
-        for i in 0..s.count {
-            let off = s.base + i * s.stride;
-            out.push([
-                read_f32_le(s.bytes, off)?,
-                read_f32_le(s.bytes, off + 4)?,
-                read_f32_le(s.bytes, off + 8)?,
-            ]);
+        if s.stride == 12 {
+            let slice = &s.bytes[s.base..s.base + s.count * 12];
+            for (i, chunk) in slice.chunks_exact(12).enumerate() {
+                let x = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                let y = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                let z = f32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
+                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                    return Err(GltfLoadError::InvalidBuffer(format!(
+                        "non-finite f32 at offset {}",
+                        s.base + i * 12
+                    )));
+                }
+                out.push([x, y, z]);
+            }
+        } else {
+            for i in 0..s.count {
+                let off = s.base + i * s.stride;
+                out.push([
+                    read_f32_le(s.bytes, off)?,
+                    read_f32_le(s.bytes, off + 4)?,
+                    read_f32_le(s.bytes, off + 8)?,
+                ]);
+            }
         }
         Ok(out)
     }
@@ -734,26 +822,53 @@ impl<'a> GltfDocument<'a> {
     fn read_vec2_f32(&self, accessor_idx: usize) -> Result<Vec<[f32; 2]>, GltfLoadError> {
         let s = self.accessor_slice_params(accessor_idx, "VEC2", MAX_TOTAL_VERTICES)?;
         let mut out = Vec::with_capacity(s.count);
-        for i in 0..s.count {
-            let off = s.base + i * s.stride;
-            let uv = match s.component_type {
-                COMP_FLOAT => [read_f32_le(s.bytes, off)?, read_f32_le(s.bytes, off + 4)?],
-                COMP_UNSIGNED_BYTE if s.normalized => [
-                    f32::from(s.bytes[off]) / 255.0,
-                    f32::from(s.bytes[off + 1]) / 255.0,
-                ],
-                COMP_UNSIGNED_SHORT if s.normalized => [
-                    f32::from(read_u16_le(s.bytes, off)?) / 65535.0,
-                    f32::from(read_u16_le(s.bytes, off + 2)?) / 65535.0,
-                ],
-                other => {
-                    return Err(GltfLoadError::UnsupportedFeature(format!(
-                        "unsupported TEXCOORD_0 componentType {other} (normalized={})",
-                        s.normalized
-                    )));
+        match s.component_type {
+            COMP_FLOAT if s.stride == 8 => {
+                let slice = &s.bytes[s.base..s.base + s.count * 8];
+                for (i, chunk) in slice.chunks_exact(8).enumerate() {
+                    let u = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    let v = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                    if !u.is_finite() || !v.is_finite() {
+                        return Err(GltfLoadError::InvalidBuffer(format!(
+                            "non-finite f32 at offset {}",
+                            s.base + i * 8
+                        )));
+                    }
+                    out.push([u, v]);
                 }
-            };
-            out.push(uv);
+            }
+            COMP_FLOAT => {
+                for i in 0..s.count {
+                    let off = s.base + i * s.stride;
+                    out.push([read_f32_le(s.bytes, off)?, read_f32_le(s.bytes, off + 4)?]);
+                }
+            }
+            COMP_UNSIGNED_BYTE if s.normalized => {
+                const INV_255: f32 = 1.0 / 255.0;
+                for i in 0..s.count {
+                    let off = s.base + i * s.stride;
+                    out.push([
+                        f32::from(s.bytes[off]) * INV_255,
+                        f32::from(s.bytes[off + 1]) * INV_255,
+                    ]);
+                }
+            }
+            COMP_UNSIGNED_SHORT if s.normalized => {
+                const INV_65535: f32 = 1.0 / 65535.0;
+                for i in 0..s.count {
+                    let off = s.base + i * s.stride;
+                    out.push([
+                        f32::from(read_u16_le(s.bytes, off)?) * INV_65535,
+                        f32::from(read_u16_le(s.bytes, off + 2)?) * INV_65535,
+                    ]);
+                }
+            }
+            other => {
+                return Err(GltfLoadError::UnsupportedFeature(format!(
+                    "unsupported TEXCOORD_0 componentType {other} (normalized={})",
+                    s.normalized
+                )));
+            }
         }
         Ok(out)
     }
@@ -774,46 +889,59 @@ impl<'a> GltfDocument<'a> {
         let expected_type = if is_vec4 { "VEC4" } else { "VEC3" };
         let s = self.accessor_slice_params(accessor_idx, expected_type, MAX_TOTAL_VERTICES)?;
         let mut out = Vec::with_capacity(s.count);
-        for i in 0..s.count {
-            let off = s.base + i * s.stride;
-            let rgba = match s.component_type {
-                COMP_FLOAT => [
-                    read_f32_le(s.bytes, off)?,
-                    read_f32_le(s.bytes, off + 4)?,
-                    read_f32_le(s.bytes, off + 8)?,
-                    if is_vec4 {
-                        read_f32_le(s.bytes, off + 12)?
-                    } else {
-                        1.0
-                    },
-                ],
-                COMP_UNSIGNED_BYTE => [
-                    f32::from(s.bytes[off]) / 255.0,
-                    f32::from(s.bytes[off + 1]) / 255.0,
-                    f32::from(s.bytes[off + 2]) / 255.0,
-                    if is_vec4 {
-                        f32::from(s.bytes[off + 3]) / 255.0
-                    } else {
-                        1.0
-                    },
-                ],
-                COMP_UNSIGNED_SHORT => [
-                    f32::from(read_u16_le(s.bytes, off)?) / 65535.0,
-                    f32::from(read_u16_le(s.bytes, off + 2)?) / 65535.0,
-                    f32::from(read_u16_le(s.bytes, off + 4)?) / 65535.0,
-                    if is_vec4 {
-                        f32::from(read_u16_le(s.bytes, off + 6)?) / 65535.0
-                    } else {
-                        1.0
-                    },
-                ],
-                other => {
-                    return Err(GltfLoadError::UnsupportedFeature(format!(
-                        "unsupported COLOR_0 componentType {other}"
-                    )));
+        match s.component_type {
+            COMP_FLOAT => {
+                for i in 0..s.count {
+                    let off = s.base + i * s.stride;
+                    out.push([
+                        read_f32_le(s.bytes, off)?,
+                        read_f32_le(s.bytes, off + 4)?,
+                        read_f32_le(s.bytes, off + 8)?,
+                        if is_vec4 {
+                            read_f32_le(s.bytes, off + 12)?
+                        } else {
+                            1.0
+                        },
+                    ]);
                 }
-            };
-            out.push(rgba);
+            }
+            COMP_UNSIGNED_BYTE => {
+                const INV_255: f32 = 1.0 / 255.0;
+                for i in 0..s.count {
+                    let off = s.base + i * s.stride;
+                    out.push([
+                        f32::from(s.bytes[off]) * INV_255,
+                        f32::from(s.bytes[off + 1]) * INV_255,
+                        f32::from(s.bytes[off + 2]) * INV_255,
+                        if is_vec4 {
+                            f32::from(s.bytes[off + 3]) * INV_255
+                        } else {
+                            1.0
+                        },
+                    ]);
+                }
+            }
+            COMP_UNSIGNED_SHORT => {
+                const INV_65535: f32 = 1.0 / 65535.0;
+                for i in 0..s.count {
+                    let off = s.base + i * s.stride;
+                    out.push([
+                        f32::from(read_u16_le(s.bytes, off)?) * INV_65535,
+                        f32::from(read_u16_le(s.bytes, off + 2)?) * INV_65535,
+                        f32::from(read_u16_le(s.bytes, off + 4)?) * INV_65535,
+                        if is_vec4 {
+                            f32::from(read_u16_le(s.bytes, off + 6)?) * INV_65535
+                        } else {
+                            1.0
+                        },
+                    ]);
+                }
+            }
+            other => {
+                return Err(GltfLoadError::UnsupportedFeature(format!(
+                    "unsupported COLOR_0 componentType {other}"
+                )));
+            }
         }
         Ok(out)
     }
@@ -849,19 +977,50 @@ impl<'a> GltfDocument<'a> {
     fn read_indices(&self, accessor_idx: usize) -> Result<Vec<u32>, GltfLoadError> {
         let s = self.accessor_slice_params(accessor_idx, "SCALAR", MAX_TOTAL_INDICES)?;
         let mut out = Vec::with_capacity(s.count);
-        for i in 0..s.count {
-            let off = s.base + i * s.stride;
-            let idx = match s.component_type {
-                COMP_UNSIGNED_BYTE => u32::from(s.bytes[off]),
-                COMP_UNSIGNED_SHORT => u32::from(read_u16_le(s.bytes, off)?),
-                COMP_UNSIGNED_INT => read_u32_le(s.bytes, off)?,
-                other => {
-                    return Err(GltfLoadError::InvalidBuffer(format!(
-                        "invalid index componentType {other}"
-                    )));
+        match s.component_type {
+            COMP_UNSIGNED_BYTE if s.stride == 1 => {
+                out.extend(
+                    s.bytes[s.base..s.base + s.count]
+                        .iter()
+                        .map(|&b| u32::from(b)),
+                );
+            }
+            COMP_UNSIGNED_BYTE => {
+                for i in 0..s.count {
+                    out.push(u32::from(s.bytes[s.base + i * s.stride]));
                 }
-            };
-            out.push(idx);
+            }
+            COMP_UNSIGNED_SHORT if s.stride == 2 => {
+                let slice = &s.bytes[s.base..s.base + s.count * 2];
+                out.extend(
+                    slice
+                        .chunks_exact(2)
+                        .map(|c| u32::from(u16::from_le_bytes([c[0], c[1]]))),
+                );
+            }
+            COMP_UNSIGNED_SHORT => {
+                for i in 0..s.count {
+                    out.push(u32::from(read_u16_le(s.bytes, s.base + i * s.stride)?));
+                }
+            }
+            COMP_UNSIGNED_INT if s.stride == 4 => {
+                let slice = &s.bytes[s.base..s.base + s.count * 4];
+                out.extend(
+                    slice
+                        .chunks_exact(4)
+                        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+                );
+            }
+            COMP_UNSIGNED_INT => {
+                for i in 0..s.count {
+                    out.push(read_u32_le(s.bytes, s.base + i * s.stride)?);
+                }
+            }
+            other => {
+                return Err(GltfLoadError::InvalidBuffer(format!(
+                    "invalid index componentType {other}"
+                )));
+            }
         }
         Ok(out)
     }
@@ -1107,8 +1266,11 @@ impl<'a> GltfDocument<'a> {
             for (vi, &pos) in positions.iter().enumerate() {
                 let n = if let Some(ref ns) = normals {
                     let nv = Vec3::from_array(ns[vi]);
-                    if nv.length_squared() > 1e-12 {
-                        nv.normalize().to_array()
+                    let len_sq = nv.length_squared();
+                    if (len_sq - 1.0).abs() <= 1e-6 {
+                        ns[vi]
+                    } else if len_sq > 1e-12 {
+                        (nv / len_sq.sqrt()).to_array()
                     } else {
                         [0.0, 0.0, 1.0]
                     }
@@ -1299,6 +1461,15 @@ impl<'a> GltfDocument<'a> {
                 )));
             }
 
+            let mut mesh_ref_counts: FxHashMap<usize, usize> =
+                FxHashMap::with_hasher(FxBuildHasher);
+            for node in nodes {
+                if let Some(mesh_idx) = node.get("mesh").and_then(JsonValue::as_usize) {
+                    *mesh_ref_counts.entry(mesh_idx).or_insert(0) += 1;
+                }
+            }
+            let mut mesh_cache: FxHashMap<usize, MeshData> = FxHashMap::with_hasher(FxBuildHasher);
+
             let mut active_ancestors = HashSet::new();
             let mut visits = 0usize;
             let mut stack = Vec::with_capacity(root_indices.len());
@@ -1346,33 +1517,70 @@ impl<'a> GltfDocument<'a> {
                         let world = parent_world * local;
 
                         if let Some(mesh_idx) = node.get("mesh").and_then(JsonValue::as_usize) {
-                            let mut m = self.build_mesh(mesh_idx, total_vertices, total_indices)?;
-                            if !m.vertices.is_empty() {
-                                let next_verts = total_vertices
-                                    .checked_add(m.vertices.len())
-                                    .filter(|&v| v <= MAX_TOTAL_VERTICES)
-                                    .ok_or_else(|| {
-                                        GltfLoadError::InvalidJson(format!(
-                                            "glTF scene exceeds maximum vertex budget of {MAX_TOTAL_VERTICES}"
-                                        ))
-                                    })?;
-                                let next_idxs = total_indices
-                                    .checked_add(m.indices.len())
-                                    .filter(|&i| i <= MAX_TOTAL_INDICES)
-                                    .ok_or_else(|| {
-                                        GltfLoadError::InvalidJson(format!(
-                                            "glTF scene exceeds maximum index budget of {MAX_TOTAL_INDICES}"
-                                        ))
-                                    })?;
-                                total_vertices = next_verts;
-                                total_indices = next_idxs;
-                                if world != Mat4::IDENTITY {
-                                    m.apply_matrix(world);
+                            let reused = mesh_ref_counts.get(&mesh_idx).copied().unwrap_or(0) > 1;
+                            if reused {
+                                if !mesh_cache.contains_key(&mesh_idx) {
+                                    let built =
+                                        self.build_mesh(mesh_idx, total_vertices, total_indices)?;
+                                    mesh_cache.insert(mesh_idx, built);
                                 }
-                                if out.vertices.is_empty() {
-                                    out = m;
-                                } else {
-                                    out.merge(&m);
+                                if let Some(cached) = mesh_cache.get(&mesh_idx)
+                                    && !cached.vertices.is_empty()
+                                {
+                                    let next_verts = total_vertices
+                                        .checked_add(cached.vertices.len())
+                                        .filter(|&v| v <= MAX_TOTAL_VERTICES)
+                                        .ok_or_else(|| {
+                                            GltfLoadError::InvalidJson(format!(
+                                                "glTF scene exceeds maximum vertex budget of {MAX_TOTAL_VERTICES}"
+                                            ))
+                                        })?;
+                                    let next_idxs = total_indices
+                                        .checked_add(cached.indices.len())
+                                        .filter(|&i| i <= MAX_TOTAL_INDICES)
+                                        .ok_or_else(|| {
+                                            GltfLoadError::InvalidJson(format!(
+                                                "glTF scene exceeds maximum index budget of {MAX_TOTAL_INDICES}"
+                                            ))
+                                        })?;
+                                    total_vertices = next_verts;
+                                    total_indices = next_idxs;
+                                    if world == Mat4::IDENTITY {
+                                        out.merge(cached);
+                                    } else {
+                                        out.merge_transformed(cached, world);
+                                    }
+                                }
+                            } else {
+                                let mut m =
+                                    self.build_mesh(mesh_idx, total_vertices, total_indices)?;
+                                if !m.vertices.is_empty() {
+                                    let next_verts = total_vertices
+                                        .checked_add(m.vertices.len())
+                                        .filter(|&v| v <= MAX_TOTAL_VERTICES)
+                                        .ok_or_else(|| {
+                                            GltfLoadError::InvalidJson(format!(
+                                                "glTF scene exceeds maximum vertex budget of {MAX_TOTAL_VERTICES}"
+                                            ))
+                                        })?;
+                                    let next_idxs = total_indices
+                                        .checked_add(m.indices.len())
+                                        .filter(|&i| i <= MAX_TOTAL_INDICES)
+                                        .ok_or_else(|| {
+                                            GltfLoadError::InvalidJson(format!(
+                                                "glTF scene exceeds maximum index budget of {MAX_TOTAL_INDICES}"
+                                            ))
+                                        })?;
+                                    total_vertices = next_verts;
+                                    total_indices = next_idxs;
+                                    if world != Mat4::IDENTITY {
+                                        m.apply_matrix(world);
+                                    }
+                                    if out.vertices.is_empty() {
+                                        out = m;
+                                    } else {
+                                        out.merge(&m);
+                                    }
                                 }
                             }
                         }
@@ -1963,5 +2171,77 @@ mod tests {
             assert!((c[2] - 0.8).abs() < 1e-5);
             assert!((c[3] - 0.9).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn instanced_gltf_nodes_and_base64_fast_path_preserve_geometry_and_transforms() {
+        let mut bin = Vec::new();
+        for f in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&f.to_le_bytes());
+        }
+        for idx in [0_u16, 1, 2] {
+            bin.extend_from_slice(&idx.to_le_bytes());
+        }
+        // Encode bin to standard base64 inline to test LUT fast path + unescaped JSON string fast path.
+        const ALPHA: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b64 = String::new();
+        for chunk in bin.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = if chunk.len() > 1 {
+                u32::from(chunk[1])
+            } else {
+                0
+            };
+            let b2 = if chunk.len() > 2 {
+                u32::from(chunk[2])
+            } else {
+                0
+            };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            b64.push(ALPHA[((n >> 18) & 63) as usize] as char);
+            b64.push(ALPHA[((n >> 12) & 63) as usize] as char);
+            b64.push(if chunk.len() > 1 {
+                ALPHA[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            b64.push(if chunk.len() > 2 {
+                ALPHA[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        let gltf = format!(
+            r#"{{
+              "asset": {{"version": "2.0"}},
+              "scene": 0,
+              "scenes": [{{"nodes": [0, 1, 2]}}],
+              "nodes": [
+                {{"mesh": 0}},
+                {{"mesh": 0, "translation": [10.0, 0.0, 0.0]}},
+                {{"mesh": 0, "translation": [0.0, 5.0, 0.0], "scale": [-1.0, 1.0, 1.0]}}
+              ],
+              "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}, "indices": 1}}]}}],
+              "buffers": [{{"uri": "data:application/octet-stream;base64,{b64}", "byteLength": {len}}}],
+              "bufferViews": [
+                {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+                {{"buffer": 0, "byteOffset": 36, "byteLength": 6}}
+              ],
+              "accessors": [
+                {{"bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                {{"bufferView": 1, "byteOffset": 0, "componentType": 5123, "count": 3, "type": "SCALAR"}}
+              ]
+            }}"#,
+            len = bin.len()
+        );
+        let mesh = parse_gltf(&gltf, &[]).expect("instanced base64 glTF should parse");
+        assert_eq!(mesh.vertices.len(), 9);
+        assert_eq!(mesh.triangle_count(), 3);
+        assert!((mesh.bounds.min.x - (-1.0)).abs() < 1e-5);
+        assert!((mesh.bounds.max.x - 11.0).abs() < 1e-5);
+        assert!((mesh.bounds.max.y - 6.0).abs() < 1e-5);
+        // Mirrored node 2 must have flipped winding relative to node 0.
+        assert_eq!(mesh.indices[0..3], [0, 1, 2]);
+        assert_eq!(mesh.indices[6..9], [6, 8, 7]);
     }
 }

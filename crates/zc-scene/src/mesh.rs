@@ -308,6 +308,86 @@ impl MeshData {
             };
         }
     }
+
+    /// Appends a matrix-transformed copy of `other` into `self` without intermediate cloning.
+    pub(crate) fn merge_transformed(&mut self, other: &MeshData, matrix: Mat4) {
+        if other.vertices.is_empty() {
+            return;
+        }
+        let prev_len = self.vertices.len();
+        let base = prev_len as u32;
+        let self_has = self.colors.len() == prev_len && !self.colors.is_empty();
+        let other_has = other.colors.len() == other.vertices.len() && !other.colors.is_empty();
+        if self_has || other_has {
+            if !self_has {
+                self.colors.resize(prev_len, [1.0, 1.0, 1.0, 1.0]);
+            }
+            if other_has {
+                self.colors.extend_from_slice(&other.colors);
+            } else {
+                self.colors
+                    .resize(prev_len + other.vertices.len(), [1.0, 1.0, 1.0, 1.0]);
+            }
+        }
+
+        let linear = Mat4::from_cols(
+            matrix.x_axis.truncate().extend(0.0),
+            matrix.y_axis.truncate().extend(0.0),
+            matrix.z_axis.truncate().extend(0.0),
+            Vec4::W,
+        );
+        let det = linear.determinant();
+        let normal_mat = if det.abs() > 1e-12 {
+            linear.inverse().transpose()
+        } else {
+            linear
+        };
+
+        let mut min = if prev_len == 0 {
+            Vec3::splat(f32::INFINITY)
+        } else {
+            self.bounds.min
+        };
+        let mut max = if prev_len == 0 {
+            Vec3::splat(f32::NEG_INFINITY)
+        } else {
+            self.bounds.max
+        };
+
+        self.vertices.reserve(other.vertices.len());
+        for v in &other.vertices {
+            let p = matrix.transform_point3(Vec3::from_array(v.position));
+            min = min.min(p);
+            max = max.max(p);
+            let n = normal_mat.transform_vector3(Vec3::from_array(v.normal));
+            let unit = if n.length_squared() > 1e-12 {
+                n.normalize()
+            } else {
+                Vec3::Z
+            };
+            self.vertices.push(Vertex3D::new(
+                p.to_array(),
+                unit.to_array(),
+                v.uv,
+                v.material_slot,
+            ));
+        }
+
+        self.indices.reserve(other.indices.len());
+        if det < 0.0 {
+            let (chunks, rem) = other.indices.as_chunks::<3>();
+            for tri in chunks {
+                self.indices
+                    .extend_from_slice(&[tri[0] + base, tri[2] + base, tri[1] + base]);
+            }
+            for &i in rem {
+                self.indices.push(i + base);
+            }
+        } else {
+            self.indices.extend(other.indices.iter().map(|&i| i + base));
+        }
+        self.bounds = Aabb3 { min, max };
+    }
 }
 
 /// Maximum triangle budget for smooth effector subdivision (`effector-core.js:8`).
