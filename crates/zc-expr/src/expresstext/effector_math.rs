@@ -96,6 +96,27 @@ pub fn local_base_of(world_point: [f64; 3], world: TextTransform) -> [f64; 3] {
     ]
 }
 
+/// Extra offset that makes a letter's rotation and scale turn about the whole text instead of
+/// about the letter itself (`<kind>Pivot` = 1).
+fn text_pivot_offset(
+    props: &dyn EtPropReader,
+    pivot_key: &str,
+    frame: f64,
+    base: [f64; 3],
+    rotation: [f64; 3],
+    scale: [f64; 3],
+) -> [f64; 3] {
+    if js_round(read_num(props, pivot_key, frame, 0.0)) as i32 != 1 {
+        return [0.0; 3];
+    }
+    let Some(center) = props.text_center() else {
+        return [0.0; 3];
+    };
+    let rel: [f64; 3] = std::array::from_fn(|a| (base[a] - center[a]) * scale[a]);
+    let turned = rotate_euler_xyz(rel, rotation);
+    std::array::from_fn(|a| center[a] + turned[a] - base[a])
+}
+
 pub(super) struct LetterCtx {
     pub(super) selected: LetterSelection,
     pub(super) delay: f64,
@@ -160,7 +181,7 @@ pub(super) fn apply_field_weight(
     weight
         * field_weight(
             field_kind,
-            base,
+            props.field_point(base),
             read_vec3(props, keys.field_position, frame, [0.0, 0.0, 0.0]),
             read_vec3(props, keys.field_scale, frame, [100.0, 100.0, 100.0]),
         )
@@ -213,16 +234,19 @@ pub(super) fn evaluate_shake(
         read_vec3(props, "shakePosition", frame, [0.0, 0.0, 0.0]),
         amount,
     );
-    add_scaled(
-        &mut out.rotation,
-        read_vec3(props, "shakeRotation", frame, [0.0, 0.0, 0.0]),
-        amount,
+    let rotation = read_vec3(props, "shakeRotation", frame, [0.0, 0.0, 0.0]);
+    let scale = read_vec3(props, "shakeScale", frame, [1.0, 1.0, 1.0]);
+    add_scaled(&mut out.rotation, rotation, amount);
+    mul_scale(&mut out.scale, scale, amount);
+    let pivot = text_pivot_offset(
+        props,
+        "shakePivot",
+        frame,
+        base,
+        rotation.map(|r| r * amount),
+        scale.map(|s| 1.0 + (s - 1.0) * amount),
     );
-    mul_scale(
-        &mut out.scale,
-        read_vec3(props, "shakeScale", frame, [1.0, 1.0, 1.0]),
-        amount,
-    );
+    add_scaled(&mut out.position, pivot, 1.0);
 }
 
 pub(super) fn evaluate_plain(
@@ -253,13 +277,19 @@ pub(super) fn evaluate_plain(
         position = [-position[0], -position[1], -position[2]];
         rotation = [-rotation[0], -rotation[1], -rotation[2]];
     }
+    let scale = read_vec3(props, "plainScale", local_frame, [1.0, 1.0, 1.0]);
     add_scaled(&mut out.position, position, weight);
     add_scaled(&mut out.rotation, rotation, weight);
-    mul_scale(
-        &mut out.scale,
-        read_vec3(props, "plainScale", local_frame, [1.0, 1.0, 1.0]),
-        weight,
+    mul_scale(&mut out.scale, scale, weight);
+    let pivot = text_pivot_offset(
+        props,
+        "plainPivot",
+        frame,
+        base,
+        rotation.map(|r| r * weight),
+        scale.map(|s| 1.0 + (s - 1.0) * weight),
     );
+    add_scaled(&mut out.position, pivot, 1.0);
 }
 
 struct RandomOpts {
@@ -401,6 +431,8 @@ pub(super) fn evaluate_random(
     let scl_min = read_vec3(props, "randomScaleMin", local_frame, [1.0, 1.0, 1.0]);
     let scl_max = read_vec3(props, "randomScaleMax", local_frame, [1.0, 1.0, 1.0]);
     let remap = |u: f64| minimum + u * (maximum - minimum);
+    let mut turned = [0.0; 3];
+    let mut grown = [1.0; 3];
     for axis in 0..3 {
         let up = remap(random_unit(
             mode,
@@ -430,10 +462,14 @@ pub(super) fn evaluate_random(
             &opts,
         ));
         out.position[axis] += (pos_min[axis] + (pos_max[axis] - pos_min[axis]) * up) * weight;
-        out.rotation[axis] += (rot_min[axis] + (rot_max[axis] - rot_min[axis]) * ur) * weight;
+        turned[axis] = (rot_min[axis] + (rot_max[axis] - rot_min[axis]) * ur) * weight;
+        out.rotation[axis] += turned[axis];
         let target = scl_min[axis] + (scl_max[axis] - scl_min[axis]) * us;
-        out.scale[axis] *= 1.0 + (target - 1.0) * weight;
+        grown[axis] = 1.0 + (target - 1.0) * weight;
+        out.scale[axis] *= grown[axis];
     }
+    let pivot = text_pivot_offset(props, "randomPivot", frame, base, turned, grown);
+    add_scaled(&mut out.position, pivot, 1.0);
 }
 
 #[allow(clippy::too_many_arguments)]

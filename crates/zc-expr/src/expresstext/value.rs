@@ -73,6 +73,16 @@ pub trait EtPropReader {
     fn is_static(&self, _key: &str) -> bool {
         false
     }
+
+    /// Where a letter at `base` sits in the space the layer's Field is placed in.
+    fn field_point(&self, base: [f64; 3]) -> [f64; 3] {
+        base
+    }
+
+    /// Center of the letter's text, for the effectors' `Text` pivot.
+    fn text_center(&self) -> Option<[f64; 3]> {
+        None
+    }
 }
 
 impl EtPropReader for BTreeMap<String, EtValue> {

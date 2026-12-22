@@ -536,6 +536,7 @@ fn formula_cache_static_keys_chunk_matrix_and_hoisted_delay_sections() {
         positions: vec![1.0, 2.0, 3.0, -4.5, 0.25, 7.5, 2.0, -1.5, 0.0],
         normals: Vec::new(),
         uvs: Vec::new(),
+        source_triangles: Vec::new(),
         center: [0.5, -0.25, 1.25],
         offset: [3.0, -2.0, 4.5],
         rotation: [0.43, -1.17, 2.05],
@@ -608,4 +609,93 @@ fn formula_cache_static_keys_chunk_matrix_and_hoisted_delay_sections() {
     let res_static = evaluate_stack(&static_layers, 12.5, 1, &list, [0.0; 3], &aux);
     let res_dyn = evaluate_stack(&dynamic_layers, 12.5, 1, &list, [0.0; 3], &aux);
     assert_eq!(res_static, res_dyn);
+}
+
+/// Hands out the table defaults (with every choice switched to `option`) and records what was read.
+struct RecordingReader {
+    kind: EffectorKind,
+    option: usize,
+    read: RefCell<BTreeSet<String>>,
+}
+
+impl EtPropReader for RecordingReader {
+    fn read(&self, key: &str, _frame: f64) -> Option<EtValue> {
+        self.read.borrow_mut().insert(key.to_owned());
+        let param = self.kind.params().find(|p| p.key == key)?;
+        Some(match param.input {
+            EtInput::Text(default) => EtValue::Text(default.to_owned()),
+            EtInput::Choice(options) => EtValue::Number((self.option % options.len()) as f64),
+            EtInput::Vector | EtInput::Rotation | EtInput::Scale => EtValue::Vec3(param.default),
+            _ => EtValue::Number(param.default[0]),
+        })
+    }
+}
+
+#[test]
+fn every_listed_parameter_is_read_by_the_evaluator() {
+    let list = LetterList {
+        total: 4,
+        order: (0..4).collect(),
+    };
+    let aux = EvalAux::default();
+    for kind in EffectorKind::ALL {
+        let mut seen = BTreeSet::new();
+        for option in 0..5 {
+            let reader = RecordingReader {
+                kind,
+                option,
+                read: RefCell::default(),
+            };
+            let layers = [EffectorLayer {
+                kind,
+                props: &reader,
+            }];
+            let base = [1.0, 2.0, 0.0];
+            evaluate_stack(&layers, 10.0, 1, &list, base, &aux);
+            evaluate_expresstext_repeater_instances(&layers, 10.0, 1, &list, base, &aux);
+            evaluate_expresstext_voronoi_params(&layers, 10.0, 1, &list, base);
+            seen.extend(reader.read.into_inner());
+        }
+        for param in kind.params() {
+            assert!(
+                seen.contains(param.key),
+                "{} is listed but never read",
+                param.key
+            );
+        }
+    }
+}
+
+#[test]
+fn text_pivot_turns_letters_around_the_text_center() {
+    struct Pivoted(BTreeMap<String, EtValue>);
+    impl EtPropReader for Pivoted {
+        fn read(&self, key: &str, frame: f64) -> Option<EtValue> {
+            self.0.read(key, frame)
+        }
+        fn text_center(&self) -> Option<[f64; 3]> {
+            Some([0.0, 0.0, 0.0])
+        }
+    }
+    let props = Pivoted(BTreeMap::from([
+        ("plainRotation".to_owned(), EtValue::Vec3([0.0, 0.0, PI])),
+        ("plainPivot".to_owned(), EtValue::Number(1.0)),
+    ]));
+    let layers = [EffectorLayer {
+        kind: EffectorKind::Plain,
+        props: &props,
+    }];
+    let list = LetterList {
+        total: 2,
+        order: vec![0, 1],
+    };
+    let out = evaluate_effectors(
+        &layers,
+        0.0,
+        0,
+        &list,
+        [-5.0, 0.0, 0.0],
+        &EvalAux::default(),
+    );
+    assert!((out.position[0] - 10.0).abs() < 1e-9, "{:?}", out.position);
 }

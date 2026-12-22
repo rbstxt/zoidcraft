@@ -22,6 +22,7 @@ mod effector_stack;
 mod effector_types;
 mod formula;
 mod noise;
+mod params;
 mod repeater;
 mod selection;
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub use effector_stack::*;
 pub use effector_types::*;
 pub use formula::*;
 pub use noise::*;
+pub use params::*;
 pub use repeater::*;
 pub use selection::*;
 pub use value::*;
