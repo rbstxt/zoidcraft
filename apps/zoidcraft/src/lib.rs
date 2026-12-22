@@ -885,8 +885,21 @@ pub fn run_desktop() -> eframe::Result {
         .map(PathBuf::from)
         .filter(|path| path.is_file());
 
+    // An empty icon keeps the sharper bundled .icns in the macOS Dock; without one eframe shows its own logo.
+    let icon = if cfg!(target_os = "macos") {
+        egui::IconData::default()
+    } else {
+        eframe::icon_data::from_png_bytes(include_bytes!(
+            "../../../packaging/icons/zoidcraft-256.png"
+        ))
+        .expect("bundled icon is a valid PNG")
+    };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
+            // Matches zoidcraft.desktop, which is where Wayland gets the icon from.
+            .with_app_id("zoidcraft")
             .with_inner_size([1280.0, 720.0])
             .with_min_inner_size([800.0, 540.0])
             .with_title("ZoidCraft"),

@@ -2838,6 +2838,40 @@ pub(super) fn show_settings_tab(
 // Tab 10: About (about)
 // ---------------------------------------------------------------------------
 
+/// Paints the app icon with the geometry of `packaging/icons/zoidcraft.svg`.
+fn paint_logo(painter: &egui::Painter, rect: Rect) {
+    let ink = Color32::from_rgb(0x17, 0x15, 0x1f);
+    let unit = rect.width() / 1024.0;
+    let at = |x: f32, y: f32| rect.min + Vec2::new(x, y) * unit;
+    painter.rect_filled(rect, 230.0 * unit, Color32::from_rgb(0xff, 0xc2, 0x2e));
+    for y in [192.0, 704.0] {
+        let bar = Rect::from_min_max(at(192.0, y), at(832.0, y + 128.0));
+        painter.rect_filled(bar, 0.0, ink);
+    }
+    painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+        [
+            at(192.0, 768.0),
+            at(542.0, 768.0),
+            at(482.0, 256.0),
+            at(832.0, 256.0),
+        ],
+        false,
+        Color32::TRANSPARENT,
+        Stroke::new(128.0 * unit, ink),
+    ));
+    let keyframe = [
+        (512.0, 448.0),
+        (576.0, 512.0),
+        (512.0, 576.0),
+        (448.0, 512.0),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        keyframe.map(|(x, y)| at(x, y)).to_vec(),
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
+}
+
 pub(super) fn show_about_tab(ui: &mut Ui, session: &Session, theme: &Cm3Theme) {
     ScrollArea::vertical()
         .id_salt("about_tab_scroll")
@@ -2850,6 +2884,9 @@ pub(super) fn show_about_tab(ui: &mut Ui, session: &Session, theme: &Cm3Theme) {
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
+                    let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+                    paint_logo(ui.painter(), logo_rect);
+                    ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new("ZoidCraft")
                             .font(theme.font(FONT_TITLE))
