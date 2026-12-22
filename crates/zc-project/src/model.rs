@@ -932,6 +932,7 @@ pub enum SequenceControlKind {
     Slider,
     Angle,
     Checkbox,
+    Dropdown,
     Color,
     Point2D,
     Point3D,
@@ -947,6 +948,58 @@ pub struct SequenceControl {
     pub track: PropertyTrack,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preserved: BTreeMap<String, serde_json::Value>,
+}
+
+impl SequenceControl {
+    /// Dropdown item labels stored in CM3-compatible `items` metadata. Both the native
+    /// semicolon-separated string and JSON array forms are accepted for imported projects.
+    #[must_use]
+    pub fn dropdown_items(&self) -> Vec<String> {
+        let parse_array = |items: &[serde_json::Value]| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let mut items = match self.preserved.get("items") {
+            Some(serde_json::Value::String(text)) => text
+                .split(';')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect(),
+            Some(serde_json::Value::Array(items)) => parse_array(items),
+            _ => Vec::new(),
+        };
+        if items.is_empty() {
+            items = default_dropdown_items();
+        }
+        items
+    }
+}
+
+/// Default labels for a newly created dropdown Sequence Control.
+#[must_use]
+pub fn default_dropdown_items() -> Vec<String> {
+    vec![
+        "Option 1".to_owned(),
+        "Option 2".to_owned(),
+        "Option 3".to_owned(),
+    ]
+}
+
+/// Serializes dropdown labels in CM3's native semicolon-separated `items` metadata format.
+#[must_use]
+pub fn dropdown_items_metadata(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| item.trim().replace(';', ","))
+        .filter(|item| !item.is_empty())
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 /// Composition timeline containing bottom-to-top video tracks and stereo audio tracks.

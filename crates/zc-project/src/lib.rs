@@ -35,7 +35,8 @@ pub use model::{
     PropertyTrack, PropertyValue, SceneBackdrop, Sequence, SequenceControl, SequenceControlKind,
     Shape2DKind, Shape2DNode, Shape3DKind, StaticBehavior, Text3DAlign, Text3DData,
     TextureMaterial, TrackToConstraint, VideoClip, VideoMaterial, VideoTrack, clip_cut,
-    cm3_blend_mode_from_index, normalize_blend_mode_token,
+    cm3_blend_mode_from_index, default_dropdown_items, dropdown_items_metadata,
+    normalize_blend_mode_token,
 };
 pub use pz_clipboard::{
     MAX_CLIPBOARD_JSON_BYTES, PzClipboardClip, PzClipboardHint, PzClipboardParseResult,

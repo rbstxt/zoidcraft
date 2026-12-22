@@ -1224,6 +1224,20 @@ impl Session {
         }))
     }
 
+    fn normalize_dropdown_items(items: Option<Vec<String>>) -> Vec<String> {
+        let mut labels = items
+            .unwrap_or_else(zc_project::default_dropdown_items)
+            .into_iter()
+            .map(|item| item.trim().replace(';', ","))
+            .filter(|item| !item.is_empty())
+            .collect::<Vec<_>>();
+        labels.truncate(64);
+        if labels.is_empty() {
+            labels = zc_project::default_dropdown_items();
+        }
+        labels
+    }
+
     pub(crate) fn exec_add_sequence_control(
         &mut self,
         name: String,
@@ -1232,6 +1246,7 @@ impl Session {
         min: Option<f64>,
         max: Option<f64>,
         step: Option<f64>,
+        items: Option<Vec<String>>,
     ) -> Result<Value, SessionError> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -1254,6 +1269,13 @@ impl Session {
         }
         if let Some(v) = step.filter(|x| x.is_finite()) {
             preserved.insert("step".to_owned(), json!(v));
+        }
+        if kind == zc_project::SequenceControlKind::Dropdown {
+            let labels = Self::normalize_dropdown_items(items);
+            preserved.insert(
+                "items".to_owned(),
+                json!(zc_project::dropdown_items_metadata(&labels)),
+            );
         }
         self.active_sequence_mut()
             .controls
@@ -1282,6 +1304,7 @@ impl Session {
         min: Option<f64>,
         max: Option<f64>,
         step: Option<f64>,
+        items: Option<Vec<String>>,
     ) -> Result<Value, SessionError> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -1323,6 +1346,15 @@ impl Session {
             None => {
                 ctl.preserved.remove("step");
             }
+        }
+        if ctl.kind == zc_project::SequenceControlKind::Dropdown
+            && let Some(raw_items) = items
+        {
+            let labels = Self::normalize_dropdown_items(Some(raw_items));
+            ctl.preserved.insert(
+                "items".to_owned(),
+                json!(zc_project::dropdown_items_metadata(&labels)),
+            );
         }
         refresh_sequence_controls_in_document(self);
         self.playback.bump_epoch();

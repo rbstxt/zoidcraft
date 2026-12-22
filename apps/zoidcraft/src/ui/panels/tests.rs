@@ -1498,6 +1498,7 @@ fn settings_defaults_debug_report_and_sequence_control_dedup() {
             min: Some(0.0),
             max: Some(100.0),
             step: Some(0.1),
+            items: None,
         })
         .expect("add sequence control");
     let mirrored = collect_mirrored_sequence_control_keys(&session);

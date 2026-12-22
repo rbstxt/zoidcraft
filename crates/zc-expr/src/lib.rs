@@ -284,6 +284,8 @@ pub enum HandleRef {
     Effect(HandleId),
     Sequence,
     Controls,
+    /// Timeline marker collection (`marker` / `thisComp.marker`).
+    Marker,
 }
 
 /// Keyframe metadata returned by `thisProperty.key(i)` and `nearestKey(t)`.
@@ -560,6 +562,12 @@ pub trait ExprContext {
     /// Sequence control lookup (`control(name [, stableId])` or `controls.<Name>`).
     fn control(&self, name: &str, _stable_id: Option<&str>) -> Result<Value, ExprError> {
         Err(ExprError::NotFound(format!("control '{name}'")))
+    }
+
+    /// Timeline markers as `(time_seconds, comment)` pairs. Hosts should return them in
+    /// deterministic timeline order; the evaluator sorts a copy before key lookup.
+    fn sequence_markers(&self) -> Vec<(f64, String)> {
+        Vec::new()
     }
 
     /// Transforms a local 3D point into world space.

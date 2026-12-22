@@ -318,6 +318,8 @@ pub enum Command {
         max: Option<f64>,
         #[serde(default)]
         step: Option<f64>,
+        #[serde(default)]
+        items: Option<Vec<String>>,
     },
     #[serde(rename = "sequence.update_control")]
     UpdateSequenceControl {
@@ -330,6 +332,8 @@ pub enum Command {
         max: Option<f64>,
         #[serde(default)]
         step: Option<f64>,
+        #[serde(default)]
+        items: Option<Vec<String>>,
     },
     #[serde(rename = "sequence.delete_control")]
     DeleteSequenceControl { control_id: String },
@@ -1664,7 +1668,7 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
         CommandMeta::new(
             "sequence.add_control",
             "Sequence/Controls/Add Sequence Control",
-            "Add an Expressions+ sequence control (Slider, Angle, Checkbox, Color, Point2D, Point3D)",
+            "Add an Expressions+ sequence control (Slider, Angle, Checkbox, Dropdown, Color, Point2D, Point3D)",
             None,
             true,
             object_schema(
@@ -1674,7 +1678,8 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
                     "value": { "type": "object" },
                     "min": { "type": ["number", "null"] },
                     "max": { "type": ["number", "null"] },
-                    "step": { "type": ["number", "null"] }
+                    "step": { "type": ["number", "null"] },
+                    "items": { "type": ["array", "null"], "items": { "type": "string" } }
                 }),
                 &["name", "kind", "value"],
             ),
@@ -1692,7 +1697,8 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
                     "value": { "type": "object" },
                     "min": { "type": ["number", "null"] },
                     "max": { "type": ["number", "null"] },
-                    "step": { "type": ["number", "null"] }
+                    "step": { "type": ["number", "null"] },
+                    "items": { "type": ["array", "null"], "items": { "type": "string" } }
                 }),
                 &["control_id", "name", "value"],
             ),

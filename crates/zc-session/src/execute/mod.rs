@@ -1362,7 +1362,8 @@ impl Session {
                 min,
                 max,
                 step,
-            } => self.exec_add_sequence_control(name, kind, value, min, max, step),
+                items,
+            } => self.exec_add_sequence_control(name, kind, value, min, max, step, items),
             Command::UpdateSequenceControl {
                 control_id,
                 name,
@@ -1370,7 +1371,8 @@ impl Session {
                 min,
                 max,
                 step,
-            } => self.exec_update_sequence_control(control_id, name, value, min, max, step),
+                items,
+            } => self.exec_update_sequence_control(control_id, name, value, min, max, step, items),
             Command::DeleteSequenceControl { control_id } => {
                 self.exec_delete_sequence_control(control_id)
             }

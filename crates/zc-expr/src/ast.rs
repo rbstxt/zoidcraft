@@ -497,6 +497,80 @@ pub fn is_vanilla_global(name: &str) -> bool {
     )
 }
 
+/// Built-in globals exposed in Expressions+ mode. This is the union of the Vanilla CM3
+/// surface, Zoidium's documented API/PURE_NAMES, and the AE-compatible deterministic
+/// helpers implemented by `zc-expr`. Unknown free identifiers are compile-time errors.
+pub fn is_expressions_plus_global(name: &str) -> bool {
+    is_vanilla_global(name)
+        || matches!(
+            name,
+            "fps"
+                | "value"
+                | "frameDuration"
+                | "thisProperty"
+                | "thisObject"
+                | "thisLayer"
+                | "thisClip"
+                | "thisSequence"
+                | "thisComp"
+                | "controls"
+                | "Array"
+                | "Number"
+                | "String"
+                | "Boolean"
+                | "Object"
+                | "JSON"
+                | "easeIn"
+                | "easeOut"
+                | "degreesToRadians"
+                | "radiansToDegrees"
+                | "lookAt"
+                | "seedRandom"
+                | "wiggle"
+                | "valueAtTime"
+                | "velocityAtTime"
+                | "speedAtTime"
+                | "velocity"
+                | "speed"
+                | "numKeys"
+                | "key"
+                | "nearestKey"
+                | "loopIn"
+                | "loopOut"
+                | "smooth"
+                | "posterizeTime"
+                | "noise"
+                | "marker"
+                | "hexToRgb"
+                | "rgbToHsl"
+                | "hslToRgb"
+                | "layer"
+                | "effect"
+                | "object"
+                | "property"
+                | "prop"
+                | "control"
+                | "toWorld"
+                | "fromWorld"
+                | "toComp"
+                | "fromComp"
+                | "worldPosition"
+                | "worldRotation"
+                | "toScreen"
+                | "fromScreen"
+                | "focusDistanceTo"
+                | "audio"
+                | "audioLevel"
+        )
+}
+
+fn is_known_global(name: &str, mode: ExprMode) -> bool {
+    match mode {
+        ExprMode::VanillaCm3 => is_vanilla_global(name),
+        ExprMode::ExpressionsPlus => is_expressions_plus_global(name),
+    }
+}
+
 const MAX_VALIDATION_DEPTH: usize = 256;
 
 /// Validates security invariants and mode-specific static rules on a parsed AST.
@@ -780,9 +854,8 @@ fn validate_stmt(
         Stmt::ForOf(f) => {
             if f.kind.is_none()
                 && let Pattern::Ident(name) = &f.target
-                && mode == ExprMode::VanillaCm3
                 && !locals.contains(name)
-                && !is_vanilla_global(name)
+                && !is_known_global(name, mode)
             {
                 return Err(ExprError::ReferenceError(name.clone()));
             }
@@ -793,9 +866,8 @@ fn validate_stmt(
         Stmt::ForIn(f) => {
             if f.kind.is_none()
                 && let Pattern::Ident(name) = &f.target
-                && mode == ExprMode::VanillaCm3
                 && !locals.contains(name)
-                && !is_vanilla_global(name)
+                && !is_known_global(name, mode)
             {
                 return Err(ExprError::ReferenceError(name.clone()));
             }
@@ -879,7 +951,7 @@ fn validate_target(
             if is_forbidden_ident(name) {
                 return Err(ExprError::Forbidden(name.clone()));
             }
-            if mode == ExprMode::VanillaCm3 && !locals.contains(name) && !is_vanilla_global(name) {
+            if !locals.contains(name) && !is_known_global(name, mode) {
                 return Err(ExprError::ReferenceError(name.clone()));
             }
             Ok(())
@@ -915,7 +987,7 @@ fn validate_expr(
             if is_forbidden_ident(name) {
                 return Err(ExprError::Forbidden(name.clone()));
             }
-            if mode == ExprMode::VanillaCm3 && !locals.contains(name) && !is_vanilla_global(name) {
+            if !locals.contains(name) && !is_known_global(name, mode) {
                 return Err(ExprError::ReferenceError(name.clone()));
             }
             Ok(())

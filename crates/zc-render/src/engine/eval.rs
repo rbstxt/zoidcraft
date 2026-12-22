@@ -629,7 +629,7 @@ impl ExprContext for EngineExprContext<'_> {
                 | HandleRef::Layer(hid)
                 | HandleRef::Clip(hid)
                 | HandleRef::Property(hid) => self.parent_of(hid, 1)?,
-                HandleRef::Sequence | HandleRef::Controls => None,
+                HandleRef::Sequence | HandleRef::Controls | HandleRef::Marker => None,
             };
         }
         Ok(current)
@@ -1035,7 +1035,7 @@ impl ExprContext for EngineExprContext<'_> {
                     | HandleRef::Effect(h)
                     | HandleRef::Property(h) => Some(h),
                     HandleRef::Sequence => Some(HandleId::new("seq")),
-                    HandleRef::Controls => None,
+                    HandleRef::Controls | HandleRef::Marker => None,
                 };
                 return self.property(parent_id.as_ref(), rel);
             }
@@ -1155,6 +1155,16 @@ impl ExprContext for EngineExprContext<'_> {
             .get(name)
             .cloned()
             .ok_or_else(|| ExprError::NotFound(format!("control '{name}'")))
+    }
+
+    fn sequence_markers(&self) -> Vec<(f64, String)> {
+        let fps = self.env.fps.max(1.0);
+        self.env
+            .sequence
+            .markers
+            .iter()
+            .map(|marker| (marker.frame / fps, marker.label.clone()))
+            .collect()
     }
 
     fn to_world(&self, owner: Option<&HandleId>, local: [f64; 3]) -> Result<[f64; 3], ExprError> {
