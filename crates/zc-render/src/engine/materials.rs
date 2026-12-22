@@ -1063,7 +1063,7 @@ fn decode_gif_frame_at_time(bytes: &[u8], time_secs: f64) -> Option<image::RgbaI
     let idx = if frames.len() <= 1 {
         0
     } else if let Some(max_repeats) = loop_count.filter(|&n| n > 0)
-        && t_pos >= total * f64::from(max_repeats + 1)
+        && t_pos >= total * (f64::from(max_repeats) + 1.0)
     {
         frames.len() - 1
     } else {

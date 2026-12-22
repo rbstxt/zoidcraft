@@ -531,10 +531,10 @@ fn speed_offsets_make_fractal_bakes_time_dependent() {
         ]
     });
     let at_t0 =
-        bake_node_material_with_images_at_time(&graph, 32, &std::collections::BTreeMap::new(), 0.0)
+        bake_node_material_with_images_at_time(&graph, 32, &std::collections::HashMap::new(), 0.0)
             .expect("bake at t=0");
     let at_t1 =
-        bake_node_material_with_images_at_time(&graph, 32, &std::collections::BTreeMap::new(), 1.0)
+        bake_node_material_with_images_at_time(&graph, 32, &std::collections::HashMap::new(), 1.0)
             .expect("bake at t=1");
     let c0 = at_t0.color.as_ref().expect("color at t0");
     let c1 = at_t1.color.as_ref().expect("color at t1");
@@ -556,14 +556,14 @@ fn speed_offsets_make_fractal_bakes_time_dependent() {
     let s0 = bake_node_material_with_images_at_time(
         &static_graph,
         32,
-        &std::collections::BTreeMap::new(),
+        &std::collections::HashMap::new(),
         0.0,
     )
     .expect("static bake at t=0");
     let s1 = bake_node_material_with_images_at_time(
         &static_graph,
         32,
-        &std::collections::BTreeMap::new(),
+        &std::collections::HashMap::new(),
         1.0,
     )
     .expect("static bake at t=1");

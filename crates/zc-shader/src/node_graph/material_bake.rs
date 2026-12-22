@@ -195,12 +195,12 @@ pub(super) fn bake_node_material_maps_with_images_and_budget(
                 let reduce_scalar = |key: &str, fallback: f64| -> f64 {
                     eval.get_input(id, &[key]).map_or(fallback, |b| {
                         let m = b.mean_rgba();
-                        (m[0] + m[1] + m[2]) / 3.0
+                        f64::from((m[0] + m[1] + m[2]) / 3.0)
                     })
                 };
                 let color = if let Some(buf) = eval.get_input(id, &["color"]) {
                     let m = buf.mean_rgba();
-                    [m[0] as f32, m[1] as f32, m[2] as f32]
+                    [m[0], m[1], m[2]]
                 } else {
                     let c = param_color3(fp, &["color"], [1.0, 1.0, 1.0]);
                     [c[0] as f32, c[1] as f32, c[2] as f32]
