@@ -1039,47 +1039,79 @@ pub(crate) fn insert_default_trapcode_properties(
         }
         "form" => {
             props.insert(
+                "baseFormType".to_owned(),
+                SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
+            );
+            props.insert(
+                "baseFormSize".to_owned(),
+                SessionProperty::static_value_with_kind(
+                    json!([500.0, 500.0, 500.0]),
+                    SessionValueKind::Vec3,
+                ),
+            );
+            props.insert(
+                "baseSizeMode".to_owned(),
+                SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
+            );
+            props.insert(
                 "particlesX".to_owned(),
-                SessionProperty::static_value(json!(6)),
+                SessionProperty::static_value(json!(70)),
             );
             props.insert(
                 "particlesY".to_owned(),
-                SessionProperty::static_value(json!(6)),
+                SessionProperty::static_value(json!(70)),
             );
             props.insert(
                 "particlesZ".to_owned(),
-                SessionProperty::static_value(json!(4)),
+                SessionProperty::static_value(json!(3)),
             );
             props.insert(
-                "sizeX".to_owned(),
-                SessionProperty::static_value(json!(24.0)),
+                "stringEnabled".to_owned(),
+                SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
             );
+            props.insert("size".to_owned(), SessionProperty::static_value(json!(2.0)));
             props.insert(
-                "sizeY".to_owned(),
-                SessionProperty::static_value(json!(24.0)),
-            );
-            props.insert(
-                "sizeZ".to_owned(),
-                SessionProperty::static_value(json!(16.0)),
-            );
-            props.insert(
-                "displace".to_owned(),
-                SessionProperty::static_value(json!(2.5)),
-            );
-            props.insert(
-                "particleSize".to_owned(),
-                SessionProperty::static_value(json!(0.85)),
-            );
-            props.insert(
-                "particleColor".to_owned(),
+                "color".to_owned(),
                 SessionProperty::static_value_with_kind(
-                    json!([0.85, 0.92, 1.0]),
+                    json!([1.0, 1.0, 1.0]),
                     SessionValueKind::Color,
                 ),
             );
             props.insert(
                 "opacity".to_owned(),
-                SessionProperty::static_value(json!(1.0)),
+                SessionProperty::static_value(json!(100.0)),
+            );
+            props.insert(
+                "disperse".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "twist".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "displace".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "fScale".to_owned(),
+                SessionProperty::static_value(json!(10.0)),
+            );
+            props.insert(
+                "complexity".to_owned(),
+                SessionProperty::static_value(json!(3)),
+            );
+            props.insert(
+                "strength".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "radius".to_owned(),
+                SessionProperty::static_value(json!(100.0)),
+            );
+            props.insert(
+                "blending".to_owned(),
+                SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
             );
             props.insert("seed".to_owned(), SessionProperty::static_value(json!(1)));
         }

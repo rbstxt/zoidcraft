@@ -109,6 +109,7 @@ mod mesh_builders;
 mod raster_2d;
 mod scene3d_graph;
 mod scene3d_pass;
+mod trapcode_form;
 mod trapcode_particular;
 mod trapcode_plexus;
 
@@ -127,6 +128,7 @@ use mesh_builders::*;
 use raster_2d::*;
 use scene3d_graph::*;
 use scene3d_pass::*;
+use trapcode_form::*;
 use trapcode_particular::*;
 use trapcode_plexus::*;
 
@@ -587,6 +589,7 @@ pub struct ProjectRenderEngine {
     node_effect_cache: HashMap<u64, CachedNodeEffect>,
     voronoi_stage_cache: HashMap<u64, CachedVoronoiStage>,
     plexus_workspace: PlexusWorkspace,
+    form_workspaces: HashMap<Uuid, FormWorkspace>,
     unit_quad_mesh: Option<Arc<GpuMesh>>,
     readback_staging: Option<(wgpu::Buffer, u64)>,
     registered_custom_3d_materials: HashSet<String>,
@@ -673,6 +676,7 @@ impl ProjectRenderEngine {
             node_effect_cache: HashMap::new(),
             voronoi_stage_cache: HashMap::new(),
             plexus_workspace: PlexusWorkspace::default(),
+            form_workspaces: HashMap::new(),
             unit_quad_mesh: None,
             readback_staging: None,
             registered_custom_3d_materials: HashSet::new(),

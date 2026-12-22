@@ -2258,7 +2258,13 @@ impl ProjectRenderEngine {
             [0.85, 0.92, 1.0],
             env,
         );
-        let opacity = eval_obj_f32(obj, &["opacity"], 1.0, env).clamp(0.0, 1.0);
+        let raw_opacity = eval_obj_f32(obj, &["opacity"], 100.0, env).max(0.0);
+        let opacity = if raw_opacity > 1.0 {
+            raw_opacity / 100.0
+        } else {
+            raw_opacity
+        }
+        .clamp(0.0, 1.0);
         let seed = eval_obj_i32(obj, &["seed", "randomSeed"], 1, env);
         let t = env.clock_time() as f32;
 
@@ -2523,51 +2529,76 @@ impl ProjectRenderEngine {
                 }
             }
             TrapcodeExtendedKind::Form => {
-                let nx = eval_obj_u32(obj, &["particlesX", "countX"], 6, env).clamp(1, 24);
-                let ny = eval_obj_u32(obj, &["particlesY", "countY"], 6, env).clamp(1, 24);
-                let nz = eval_obj_u32(obj, &["particlesZ", "countZ"], 4, env).clamp(1, 16);
-                let sz_x = eval_obj_f32(obj, &["sizeX"], 24.0, env).max(1.0);
-                let sz_y = eval_obj_f32(obj, &["sizeY"], 24.0, env).max(1.0);
-                let sz_z = eval_obj_f32(obj, &["sizeZ"], 16.0, env).max(1.0);
+                let raw_nx = eval_obj_u32(obj, &["particlesX", "countX"], 70, env).max(1);
+                let raw_ny = eval_obj_u32(obj, &["particlesY", "countY"], 70, env).max(1);
+                let raw_nz = eval_obj_u32(obj, &["particlesZ", "countZ"], 3, env).max(1);
+                let counts = form_grid_counts(raw_nx, raw_ny, raw_nz);
+                let legacy_size = Vec3::new(
+                    eval_obj_f32(obj, &["sizeX"], 500.0, env).max(1.0),
+                    eval_obj_f32(obj, &["sizeY"], 500.0, env).max(1.0),
+                    eval_obj_f32(obj, &["sizeZ"], 500.0, env).max(1.0),
+                );
+                let base_size = eval_obj_vec3(obj, &["baseFormSize"], legacy_size, env);
+                let size = base_size.to_array();
                 let base_shape = parse_form_base_shape(obj, env);
+                let per_axis = eval_obj_u32(obj, &["baseSizeMode"], 0, env) == 0;
                 let displace = eval_obj_f32(
                     obj,
                     &["displace", "fractalDisplace", "fractalAmplitude"],
-                    2.5,
+                    0.0,
                     env,
                 );
-                let disperse =
-                    eval_obj_f32(obj, &["disperse", "dispersion"], displace.abs() * 0.12, env);
-                let default_twist = (t * 12.0).sin() * displace.abs().min(8.0) * 3.5;
-                let twist_deg = eval_obj_f32(
-                    obj,
-                    &["twist", "twistDeg", "disperseTwist"],
-                    default_twist,
-                    env,
-                );
+                let disperse = eval_obj_f32(obj, &["disperse", "dispersion"], 0.0, env);
+                let twist_deg =
+                    eval_obj_f32(obj, &["twist", "twistDeg", "disperseTwist"], 0.0, env);
                 let fractal_scale =
-                    eval_obj_f32(obj, &["fractalScale", "noiseScale"], 1.8, env).clamp(0.05, 50.0);
+                    eval_obj_f32(obj, &["fScale", "fractalScale", "noiseScale"], 10.0, env)
+                        .clamp(0.05, 100.0);
                 let fractal_octaves =
-                    eval_obj_u32(obj, &["fractalOctaves", "octaves"], 3, env).clamp(1, 6);
-                let sphere_strength =
-                    eval_obj_f32(obj, &["sphereStrength", "sphericalFieldStrength"], 0.0, env);
-                let sphere_radius =
-                    eval_obj_f32(obj, &["sphereRadius", "sphericalFieldRadius"], 12.0, env)
-                        .max(0.0);
+                    eval_obj_u32(obj, &["complexity", "fractalOctaves", "octaves"], 3, env)
+                        .clamp(1, 8);
+                let sphere_strength = eval_obj_f32(
+                    obj,
+                    &["strength", "sphereStrength", "sphericalFieldStrength"],
+                    0.0,
+                    env,
+                );
+                let sphere_radius = eval_obj_f32(
+                    obj,
+                    &["radius", "sphereRadius", "sphericalFieldRadius"],
+                    100.0,
+                    env,
+                )
+                .max(0.0);
                 let strings_enabled = eval_obj_bool(
                     obj,
-                    &["strings", "stringsEnabled", "enableStrings"],
+                    &[
+                        "stringEnabled",
+                        "strings",
+                        "stringsEnabled",
+                        "enableStrings",
+                    ],
                     false,
                     env,
                 );
-                let node_size =
-                    eval_obj_f32(obj, &["particleSize", "size"], 0.85, env).clamp(0.1, 8.0);
-                let cfg = TrapcodeFormConfig {
-                    nx,
-                    ny,
-                    nz,
-                    size: [sz_x, sz_y, sz_z],
-                    base_shape,
+                let particle_size =
+                    eval_obj_f32(obj, &["particleSize", "size"], 2.0, env).clamp(0.0, 100.0);
+
+                let mut base_h = fnv1a_hash64(b"trapcode_form_base_v1");
+                base_h = hash_u64(
+                    base_h,
+                    u64::from(counts[0])
+                        ^ (u64::from(counts[1]) << 21)
+                        ^ (u64::from(counts[2]) << 42)
+                        ^ (u64::from(base_shape) << 56)
+                        ^ (u64::from(per_axis as u8) << 60),
+                );
+                for component in size {
+                    base_h = hash_u64(base_h, u64::from(component.to_bits()));
+                }
+
+                let params = FormDeformParams {
+                    size,
                     displace,
                     disperse,
                     twist_deg,
@@ -2575,42 +2606,86 @@ impl ProjectRenderEngine {
                     fractal_octaves,
                     sphere_strength,
                     sphere_radius,
-                    strings_enabled,
-                    node_size,
                     time: t,
                     seed,
                 };
-                let mesh = build_trapcode_form_mesh_ex(&cfg);
-                if !mesh.indices.is_empty() {
-                    let mut h = fnv1a_hash64(b"trapcode_form_ex_v3");
-                    h = hash_u64(
-                        h,
-                        u64::from(nx)
-                            ^ (u64::from(ny) << 12)
-                            ^ (u64::from(nz) << 24)
-                            ^ (u64::from(base_shape) << 36)
-                            ^ (u64::from(fractal_octaves) << 44)
-                            ^ (u64::from(strings_enabled) << 52),
-                    );
-                    h = hash_u64(h, u64::from(sz_x.to_bits()));
-                    h = hash_u64(h, u64::from(sz_y.to_bits()));
-                    h = hash_u64(h, u64::from(sz_z.to_bits()));
+                let (instances, strings_mesh) = {
+                    let workspace = self.form_workspaces.entry(obj.id).or_default();
+                    workspace.ensure_base(base_h, counts, size, per_axis, base_shape);
+                    workspace.evaluate_positions(counts, params);
+
+                    let alpha = opacity.clamp(0.0, 1.0);
+                    let sprite_size = (particle_size * world_scale).max(0.0);
+                    let mut instances = Vec::new();
+                    if alpha > 1e-4 && sprite_size > 1e-5 {
+                        instances.reserve(workspace.positions.len());
+                        for (&pos, &lum) in
+                            workspace.positions.iter().zip(workspace.intensities.iter())
+                        {
+                            let rgb = [
+                                (color[0] * lum).clamp(0.0, 1.0),
+                                (color[1] * lum).clamp(0.0, 1.0),
+                                (color[2] * lum).clamp(0.0, 1.0),
+                            ];
+                            instances.push(RenderParticleInstance {
+                                position: world.transform_point3(pos).to_array(),
+                                size: sprite_size,
+                                rotation: 0.0,
+                                color: [rgb[0] * alpha, rgb[1] * alpha, rgb[2] * alpha, alpha],
+                            });
+                        }
+                    }
+                    let strings_mesh = if strings_enabled {
+                        build_form_strings_mesh(
+                            &workspace.positions,
+                            &workspace.intensities,
+                            counts,
+                            particle_size,
+                        )
+                    } else {
+                        MeshData::empty()
+                    };
+                    (instances, strings_mesh)
+                };
+
+                if !instances.is_empty() {
+                    let sprite_asset = eval_obj_str(obj, &["texture", "spriteAsset"], env);
+                    let sprite = sprite_asset
+                        .as_deref()
+                        .and_then(|id| self.ensure_image_asset_texture(env.project, id, false))
+                        .or_else(|| self.ensure_particle_sprite_preset_texture("circle_soft"));
+                    let blend = if eval_obj_u32(obj, &["blending", "blendMode"], 0, env) == 1 {
+                        ParticleBlend::Additive
+                    } else {
+                        ParticleBlend::Normal
+                    };
+                    out.particles.push(PreparedParticlesSpec {
+                        instances,
+                        sprite,
+                        blend,
+                    });
+                }
+
+                if strings_enabled && !strings_mesh.indices.is_empty() {
+                    let mut h = fnv1a_hash64(b"trapcode_form_strings_v1");
+                    h = hash_u64(h, base_h);
                     h = hash_u64(h, u64::from(displace.to_bits()));
                     h = hash_u64(h, u64::from(disperse.to_bits()));
                     h = hash_u64(h, u64::from(twist_deg.to_bits()));
                     h = hash_u64(h, u64::from(fractal_scale.to_bits()));
+                    h = hash_u64(h, u64::from(fractal_octaves));
                     h = hash_u64(h, u64::from(sphere_strength.to_bits()));
                     h = hash_u64(h, u64::from(sphere_radius.to_bits()));
-                    h = hash_u64(h, u64::from(node_size.to_bits()));
+                    h = hash_u64(h, u64::from(particle_size.to_bits()));
                     h = hash_f64(h, f64::from(t));
                     h = hash_u64(h, seed as u64);
                     let key = MeshCacheKey {
                         object_id: obj.id,
                         content_hash: h,
                     };
-                    let cached = self
-                        .touch_cached_mesh(key)
-                        .unwrap_or_else(|| self.insert_cached_mesh(key, &mesh, "zc-trapcode-form"));
+                    let cached = self.touch_cached_mesh(key).unwrap_or_else(|| {
+                        self.insert_cached_mesh(key, &strings_mesh, "zc-trapcode-form-strings")
+                    });
                     let mat_eval = obj
                         .material
                         .as_ref()
@@ -3843,18 +3918,21 @@ fn eval_particular_size_over_life(pts: &[(f32, f32)], t: f32) -> f32 {
     pts[pts.len() - 1].1
 }
 
-fn parse_form_base_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
-    if let Some(s) = eval_obj_str(obj, &["baseForm", "baseShape", "formType"], env) {
+pub(super) fn parse_form_base_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
+    let keys = ["baseFormType", "baseForm", "baseShape", "formType"];
+    if let Some(s) = eval_obj_str(obj, &keys, env) {
         return match s.trim().to_ascii_lowercase().as_str() {
             "1" | "sphere" | "fibonacci" => 1,
             "2" | "sphere-grid" | "sphere_grid" | "spheregrid" => 2,
             "3" | "cylinder" => 3,
             "4" | "circle" | "rings" => 4,
             "5" | "plane" | "grid2d" => 5,
+            "6" | "model" | "3d model" | "3d-model" => 6,
+            "7" | "text" | "mask" | "text/mask" | "text-mask" => 7,
             _ => 0,
         };
     }
-    eval_obj_u32(obj, &["baseForm", "baseShape", "formType"], 0, env).min(5)
+    eval_obj_u32(obj, &keys, 0, env).min(7)
 }
 
 fn parse_plexus_primitive_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {

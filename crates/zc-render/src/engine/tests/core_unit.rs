@@ -965,7 +965,7 @@ fn plexus_primitives_use_reference_indexes_and_saved_count() {
     assert_eq!(workspace.points.len(), 8);
     for &p in &workspace.points {
         assert!(
-            (p.length() - 10.0).abs() < 1e-4,
+            (p.length() - 30.0).abs() < 1e-4,
             "primitive index 1 must be the reference Fibonacci sphere shell"
         );
     }
@@ -1002,4 +1002,88 @@ fn plexus_distance_grid_links_across_cells_and_reuses_buffers() {
     workspace.build_distance_edges(1.0, 5);
     assert_eq!(workspace.grid_storage_lengths(), storage);
     assert_eq!(workspace.edges.capacity(), edge_capacity);
+}
+
+#[test]
+fn form_grid_counts_match_reference_defaults_and_total_cap() {
+    assert_eq!(form_grid_counts(70, 70, 3), [70, 70, 3]);
+    assert_eq!(form_grid_counts(1, 1, 1000), [1, 1, 1000]);
+
+    let scaled = form_grid_counts(1000, 1000, 1000);
+    let total = scaled[0] as usize * scaled[1] as usize * scaled[2] as usize;
+    assert!(total <= FORM_MAX_POINTS);
+    assert_eq!(scaled[0], scaled[1]);
+    assert_eq!(scaled[1], scaled[2]);
+}
+
+#[test]
+fn form_base_shape_accepts_reference_index_and_asset_names() {
+    let project = Project::new_cm3_default();
+    let plugins = PluginRegistry::new();
+    let controls = RefCell::new(BTreeMap::new());
+    let props = BTreeMap::new();
+    let stack = RefCell::new(HashSet::new());
+    let env = test_eval_env(
+        &project, &plugins, &controls, &props, &stack, 0.0, 0.0, 30.0,
+    );
+
+    let mut obj = Object3D::new_shape_3d("Form", Shape3DKind::Box { size: [1.0; 3] });
+    obj.custom_properties.push(CustomProperty {
+        name: "baseFormType".to_owned(),
+        prop_type: None,
+        track: PropertyTrack::option(7),
+        metadata: BTreeMap::new(),
+    });
+    assert_eq!(parse_form_base_shape(&obj, &env), 7);
+
+    obj.custom_properties[0].track = PropertyTrack::text("text/mask");
+    assert_eq!(parse_form_base_shape(&obj, &env), 7);
+    obj.custom_properties[0].track = PropertyTrack::text("sphere-grid");
+    assert_eq!(parse_form_base_shape(&obj, &env), 2);
+}
+
+#[test]
+fn form_workspace_rebuilds_base_once_and_reuses_deformed_buffers() {
+    let mut workspace = FormWorkspace::default();
+    let counts = [4, 3, 2];
+    let size = [30.0, 20.0, 10.0];
+    workspace.ensure_base(7, counts, size, false, 0);
+    assert_eq!(workspace.base_rebuilds(), 1);
+    workspace.ensure_base(7, counts, size, false, 0);
+    assert_eq!(workspace.base_rebuilds(), 1);
+
+    let params = FormDeformParams {
+        size,
+        displace: 0.0,
+        disperse: 0.0,
+        twist_deg: 0.0,
+        fractal_scale: 10.0,
+        fractal_octaves: 3,
+        sphere_strength: 0.0,
+        sphere_radius: 100.0,
+        time: 0.0,
+        seed: 1,
+    };
+    workspace.evaluate_positions(counts, params);
+    assert_eq!(workspace.positions.len(), 24);
+    assert_eq!(workspace.positions[0], Vec3::new(-15.0, -10.0, -5.0));
+    assert_eq!(workspace.positions[23], Vec3::new(15.0, 10.0, 5.0));
+    let positions_capacity = workspace.positions.capacity();
+    let intensities_capacity = workspace.intensities.capacity();
+    let first_frame = workspace.positions.clone();
+
+    workspace.evaluate_positions(
+        counts,
+        FormDeformParams {
+            time: 10.0,
+            ..params
+        },
+    );
+    assert_eq!(workspace.positions, first_frame);
+    assert_eq!(workspace.positions.capacity(), positions_capacity);
+    assert_eq!(workspace.intensities.capacity(), intensities_capacity);
+    assert_eq!(workspace.base_rebuilds(), 1);
+
+    workspace.ensure_base(8, counts, size, false, 0);
+    assert_eq!(workspace.base_rebuilds(), 2);
 }

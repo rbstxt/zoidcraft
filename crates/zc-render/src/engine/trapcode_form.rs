@@ -1,0 +1,399 @@
+use super::*;
+
+/// Maximum total particles in one Form lattice (`form.js:maxPoints`).
+pub(super) const FORM_MAX_POINTS: usize = 200_000;
+
+/// Reference grid-count reduction: X/Y/Z have no small per-axis caps; an
+/// oversized lattice is scaled uniformly until the total fits `FORM_MAX_POINTS`.
+pub(super) fn form_grid_counts(x: u32, y: u32, z: u32) -> [u32; 3] {
+    let mut cx = x.max(1);
+    let mut cy = y.max(1);
+    let mut cz = z.max(1);
+    let total = |a: u32, b: u32, c: u32| (a as u128) * (b as u128) * (c as u128);
+    let initial = total(cx, cy, cz);
+    if initial > FORM_MAX_POINTS as u128 {
+        let factor = ((FORM_MAX_POINTS as f64) / (initial as f64)).cbrt();
+        cx = ((cx as f64 * factor).round() as u32).max(1);
+        cy = ((cy as f64 * factor).round() as u32).max(1);
+        cz = ((cz as f64 * factor).round() as u32).max(1);
+        while total(cx, cy, cz) > FORM_MAX_POINTS as u128 {
+            if cx >= cy && cx >= cz && cx > 1 {
+                cx -= 1;
+            } else if cy >= cz && cy > 1 {
+                cy -= 1;
+            } else if cz > 1 {
+                cz -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+    [cx, cy, cz]
+}
+
+fn form_sample_rand(seed: f32) -> f32 {
+    ((seed * 12.9898).sin() * 43_758.5453).abs() % 1.0
+}
+
+fn form_box_point(x: u32, y: u32, z: u32, counts: [u32; 3], size: [f32; 3]) -> Vec3 {
+    let coord = |i: u32, count: u32, extent: f32| {
+        if count > 1 {
+            (i as f32 / (count - 1) as f32 - 0.5) * extent
+        } else {
+            0.0
+        }
+    };
+    Vec3::new(
+        coord(x, counts[0], size[0]),
+        coord(y, counts[1], size[1]),
+        coord(z, counts[2], size[2]),
+    )
+}
+
+fn form_base_point(
+    x: u32,
+    y: u32,
+    z: u32,
+    counts: [u32; 3],
+    size: [f32; 3],
+    per_axis: bool,
+    shape: u32,
+) -> Vec3 {
+    match shape {
+        1 => {
+            let idx = z * counts[0] * counts[1] + y * counts[0] + x;
+            let total = counts[0] * counts[1] * counts[2];
+            let phi = (1.0 - (2.0 * (idx as f32 + 0.5)) / total as f32).acos();
+            let theta = PI * (1.0 + 5.0_f32.sqrt()) * idx as f32;
+            let radius = (size[0] + size[1] + size[2]) / 6.0;
+            let stretch = per_axis && (size[0] != size[1] || size[1] != size[2]);
+            let rx = if stretch { size[0] * 0.5 } else { radius };
+            let ry = if stretch { size[1] * 0.5 } else { radius };
+            let rz = if stretch { size[2] * 0.5 } else { radius };
+            let (sphi, cphi) = phi.sin_cos();
+            let (stheta, ctheta) = theta.sin_cos();
+            Vec3::new(sphi * ctheta * rx, cphi * ry, sphi * stheta * rz)
+        }
+        2 => {
+            let u = if counts[0] > 1 {
+                x as f32 / (counts[0] - 1) as f32
+            } else {
+                0.5
+            };
+            let v = if counts[1] > 1 {
+                y as f32 / (counts[1] - 1) as f32
+            } else {
+                0.5
+            };
+            let w = if counts[2] > 1 {
+                z as f32 / (counts[2] - 1) as f32
+            } else {
+                0.5
+            };
+            let phi = v * PI;
+            let theta = u * TAU;
+            let shell = 0.6 + 0.4 * w;
+            let radius = ((size[0] + size[1] + size[2]) / 6.0) * shell;
+            let stretch = per_axis && (size[0] != size[1] || size[1] != size[2]);
+            let rx = if stretch {
+                size[0] * 0.5 * shell
+            } else {
+                radius
+            };
+            let ry = if stretch {
+                size[1] * 0.5 * shell
+            } else {
+                radius
+            };
+            let rz = if stretch {
+                size[2] * 0.5 * shell
+            } else {
+                radius
+            };
+            let (sphi, cphi) = phi.sin_cos();
+            let (stheta, ctheta) = theta.sin_cos();
+            Vec3::new(sphi * ctheta * rx, cphi * ry, sphi * stheta * rz)
+        }
+        3 => {
+            let angle = (x as f32 / counts[0] as f32) * TAU;
+            let radius = (size[0] + size[2]) * 0.25;
+            let stretch = per_axis && size[0] != size[2];
+            let rx = if stretch { size[0] * 0.5 } else { radius };
+            let rz = if stretch { size[2] * 0.5 } else { radius };
+            let height = if counts[1] > 1 {
+                (y as f32 / (counts[1] - 1) as f32 - 0.5) * size[1]
+            } else {
+                0.0
+            };
+            let (s, c) = angle.sin_cos();
+            Vec3::new(c * rx, height, s * rz)
+        }
+        4 => {
+            let angle = (y as f32 / counts[1] as f32) * TAU;
+            let ring = if counts[0] > 1 {
+                x as f32 / (counts[0] - 1) as f32
+            } else {
+                0.0
+            };
+            let radius = ((size[0] + size[1]) * 0.25) * ring;
+            let stretch = per_axis && size[0] != size[1];
+            let rx = if stretch {
+                size[0] * 0.5 * ring
+            } else {
+                radius
+            };
+            let ry = if stretch {
+                size[1] * 0.5 * ring
+            } else {
+                radius
+            };
+            let depth = if counts[2] > 1 {
+                (z as f32 / (counts[2] - 1) as f32 - 0.5) * size[2]
+            } else {
+                0.0
+            };
+            let (s, c) = angle.sin_cos();
+            Vec3::new(c * rx, s * ry, depth)
+        }
+        5 => {
+            let p = form_box_point(x, y, 0, counts, size);
+            Vec3::new(p.x, p.y, 0.0)
+        }
+        _ => form_box_point(x, y, z, counts, size),
+    }
+}
+
+/// Cached static base lattice plus reusable deformed-position buffers.
+#[derive(Default)]
+pub(super) struct FormWorkspace {
+    base_signature: Option<u64>,
+    base_positions: Vec<Vec3>,
+    pub positions: Vec<Vec3>,
+    pub intensities: Vec<f32>,
+    rebuilds: usize,
+}
+
+impl FormWorkspace {
+    /// Fills the static lattice only when its signature changes. Deformation and
+    /// animation never invalidate the base grid by themselves.
+    pub fn ensure_base(
+        &mut self,
+        signature: u64,
+        counts: [u32; 3],
+        size: [f32; 3],
+        per_axis: bool,
+        shape: u32,
+    ) {
+        if self.base_signature == Some(signature)
+            && self.base_positions.len()
+                == counts[0] as usize * counts[1] as usize * counts[2] as usize
+        {
+            return;
+        }
+        let total = counts[0] as usize * counts[1] as usize * counts[2] as usize;
+        self.base_positions.clear();
+        self.base_positions.reserve(total);
+        if matches!(shape, 6 | 7) {
+            // Without a settled asset the reference samples deterministic random
+            // fallback points. Model fallback fills the volume; text/mask fallback
+            // stays in the XY plane.
+            for i in 0..total {
+                let f = i as f32;
+                let z = if shape == 6 {
+                    (form_sample_rand(f * 3.0 + 2.0) - 0.5) * size[2]
+                } else {
+                    0.0
+                };
+                self.base_positions.push(Vec3::new(
+                    (form_sample_rand(f * 3.0) - 0.5) * size[0],
+                    (form_sample_rand(f * 3.0 + 1.0) - 0.5) * size[1],
+                    z,
+                ));
+            }
+        } else {
+            for z in 0..counts[2] {
+                for y in 0..counts[1] {
+                    for x in 0..counts[0] {
+                        self.base_positions
+                            .push(form_base_point(x, y, z, counts, size, per_axis, shape));
+                    }
+                }
+            }
+        }
+        self.base_signature = Some(signature);
+        self.rebuilds += 1;
+    }
+
+    /// Applies the animated disperse/fractal/twist/spherical deformation into
+    /// reusable buffers. The base lattice itself is not rebuilt here.
+    pub fn evaluate_positions(&mut self, counts: [u32; 3], params: FormDeformParams) {
+        if self.positions.len() != self.base_positions.len() {
+            self.positions.resize(self.base_positions.len(), Vec3::ZERO);
+        }
+        if self.intensities.len() != self.base_positions.len() {
+            self.intensities.resize(self.base_positions.len(), 1.0);
+        }
+        self.positions.copy_from_slice(&self.base_positions);
+
+        let nx = counts[0].max(1) as usize;
+        let ny = counts[1].max(1) as usize;
+        let nz = counts[2].max(1) as usize;
+        let seed_f = params.seed as f32 * 0.713;
+        let f_scale = (params.fractal_scale * 0.055).max(0.002);
+        let evol = params.time * 0.85;
+        let twist_rad = params.twist_deg.to_radians();
+        let max_span = params.size[0]
+            .max(params.size[1])
+            .max(params.size[2])
+            .max(1.0);
+
+        for (idx, p) in self.positions.iter_mut().enumerate() {
+            let iz = idx / (nx * ny);
+            let fz = if nz <= 1 {
+                0.0
+            } else {
+                (iz as f32 / (nz - 1) as f32) - 0.5
+            };
+
+            if params.disperse.abs() > 1e-5 {
+                let r1 = form_hash3(idx as i32, 0, params.seed, seed_f) - 0.5;
+                let r2 = form_hash3(idx as i32, 1, params.seed, seed_f) - 0.5;
+                let r3 = form_hash3(idx as i32, 2, params.seed, seed_f) - 0.5;
+                *p += Vec3::new(r1, r2, r3) * params.disperse;
+            }
+
+            let mut disp_mag = 0.0_f32;
+            if params.displace.abs() > 1e-5 {
+                let nx0 = p.x * f_scale;
+                let ny0 = p.y * f_scale;
+                let nz0 = p.z * f_scale;
+                let dx = form_fbm(nx0, ny0, nz0, params.fractal_octaves, evol, seed_f);
+                let dy = form_fbm(
+                    nx0 + 31.7,
+                    ny0 + 17.3,
+                    nz0 + 11.1,
+                    params.fractal_octaves,
+                    evol,
+                    seed_f + 3.1,
+                );
+                let dz = form_fbm(
+                    nx0 + 57.3,
+                    ny0 + 43.7,
+                    nz0 + 23.9,
+                    params.fractal_octaves,
+                    evol,
+                    seed_f + 6.7,
+                );
+                disp_mag = (dx.abs() + dy.abs() + dz.abs()) / 3.0;
+                *p += Vec3::new(dx, dy, dz) * params.displace;
+            }
+
+            if twist_rad.abs() > 1e-5 {
+                let ang = (p.y / max_span) * twist_rad;
+                let (sa, ca) = ang.sin_cos();
+                let tx = p.x * ca - p.z * sa;
+                let tz = p.x * sa + p.z * ca;
+                p.x = tx;
+                p.z = tz;
+            }
+
+            if params.sphere_strength.abs() > 1e-5 && params.sphere_radius > 1e-4 {
+                let dist = p.length();
+                let sr = params.sphere_radius;
+                let influence = if dist <= sr {
+                    1.0
+                } else {
+                    (1.0 - (dist - sr) / (sr * 0.5).max(1e-4)).clamp(0.0, 1.0)
+                };
+                if influence > 0.0 {
+                    let dir = if dist > 1e-4 { *p / dist } else { Vec3::Y };
+                    *p += dir * (params.sphere_strength * influence * sr);
+                }
+            }
+
+            let depth_shade = (0.72 + 0.28 * (fz + 0.5)).clamp(0.65, 1.0);
+            let crest = (0.85 + 0.25 * disp_mag).clamp(0.75, 1.0);
+            self.intensities[idx] = (depth_shade * crest).clamp(0.65, 1.0);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn base_rebuilds(&self) -> usize {
+        self.rebuilds
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FormDeformParams {
+    pub size: [f32; 3],
+    pub displace: f32,
+    pub disperse: f32,
+    pub twist_deg: f32,
+    pub fractal_scale: f32,
+    pub fractal_octaves: u32,
+    pub sphere_strength: f32,
+    pub sphere_radius: f32,
+    pub time: f32,
+    pub seed: i32,
+}
+
+/// Builds only the optional lattice strings; particles themselves are rendered
+/// through the instanced point-sprite pass rather than expanded mesh nodes.
+pub(super) fn build_form_strings_mesh(
+    positions: &[Vec3],
+    intensities: &[f32],
+    counts: [u32; 3],
+    particle_size: f32,
+) -> MeshData {
+    let nx = counts[0].max(1);
+    let ny = counts[1].max(1);
+    let nz = counts[2].max(1);
+    let total = nx as usize * ny as usize * nz as usize;
+    if positions.len() != total || intensities.len() != total || total < 2 {
+        return MeshData::empty();
+    }
+    let mut vertices = Vec::new();
+    let mut colors = Vec::new();
+    let mut indices = Vec::new();
+    let string_w = (particle_size * 0.55 * 0.22).clamp(0.03, 0.4);
+    let id = |x: u32, y: u32, z: u32| (z * nx * ny + y * nx + x) as usize;
+    for iz in 0..nz {
+        for iy in 0..ny {
+            for ix in 0..nx {
+                let a_idx = id(ix, iy, iz);
+                let pa = positions[a_idx];
+                let la = intensities[a_idx];
+                let ca = [la * 0.85, la * 0.85, (la * 0.9).min(1.0), 0.85];
+                if ix + 1 < nx {
+                    let b_idx = id(ix + 1, iy, iz);
+                    let lb = intensities[b_idx];
+                    push_crossed_beam(
+                        &mut vertices,
+                        &mut colors,
+                        &mut indices,
+                        pa,
+                        positions[b_idx],
+                        string_w,
+                        ca,
+                        [lb, lb, (lb * 1.04).min(1.0), 1.0],
+                    );
+                }
+                if iy + 1 < ny {
+                    let b_idx = id(ix, iy + 1, iz);
+                    let lb = intensities[b_idx];
+                    push_crossed_beam(
+                        &mut vertices,
+                        &mut colors,
+                        &mut indices,
+                        pa,
+                        positions[b_idx],
+                        string_w,
+                        ca,
+                        [lb, lb, (lb * 1.04).min(1.0), 1.0],
+                    );
+                }
+            }
+        }
+    }
+    MeshData::with_colors(vertices, indices, colors)
+}
