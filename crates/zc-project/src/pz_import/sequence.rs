@@ -532,6 +532,7 @@ pub(super) fn parse_sequence_controls(val: &Value) -> (Vec<SequenceControl>, Opt
         let kind = match kind_str.trim().to_ascii_lowercase().as_str() {
             "angle" => SequenceControlKind::Angle,
             "checkbox" => SequenceControlKind::Checkbox,
+            "dropdown" | "menu" | "dropdown menu" => SequenceControlKind::Dropdown,
             "color" => SequenceControlKind::Color,
             "point 2d" | "point2d" | "point_2d" | "vector2" => SequenceControlKind::Point2D,
             "point 3d" | "point3d" | "point_3d" | "vector3" => SequenceControlKind::Point3D,
@@ -542,7 +543,9 @@ pub(super) fn parse_sequence_controls(val: &Value) -> (Vec<SequenceControl>, Opt
             SequenceControlKind::Color => PropertyValue::Color([1.0, 1.0, 1.0]),
             SequenceControlKind::Point2D => PropertyValue::Vec2([0.0, 0.0]),
             SequenceControlKind::Point3D => PropertyValue::Vec3([0.0, 0.0, 0.0]),
-            SequenceControlKind::Checkbox => PropertyValue::Option(0),
+            SequenceControlKind::Checkbox | SequenceControlKind::Dropdown => {
+                PropertyValue::Option(0)
+            }
             _ => PropertyValue::Number(0.0),
         };
 

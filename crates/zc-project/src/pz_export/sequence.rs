@@ -167,6 +167,7 @@ pub(super) const fn sequence_control_kind_label(kind: SequenceControlKind) -> &'
         SequenceControlKind::Slider => "Slider",
         SequenceControlKind::Angle => "Angle",
         SequenceControlKind::Checkbox => "Checkbox",
+        SequenceControlKind::Dropdown => "Dropdown",
         SequenceControlKind::Color => "Color",
         SequenceControlKind::Point2D => "Point 2D",
         SequenceControlKind::Point3D => "Point 3D",
@@ -281,7 +282,7 @@ pub(super) fn serialize_sequence_control(
     let (cm3_type, default_val): (u32, Value) = match ctl.kind {
         SequenceControlKind::Slider => (0, json!(0)),
         SequenceControlKind::Angle => (0, json!(0)),
-        SequenceControlKind::Checkbox => (6, json!(0)),
+        SequenceControlKind::Checkbox | SequenceControlKind::Dropdown => (6, json!(0)),
         SequenceControlKind::Color => (4, json!([1, 1, 1])),
         SequenceControlKind::Point2D => (1, json!([0, 0])),
         SequenceControlKind::Point3D => (2, json!([0, 0, 0])),
@@ -340,6 +341,13 @@ pub(super) fn serialize_sequence_control(
             type_obj
                 .entry("items".to_owned())
                 .or_insert_with(|| Value::String("off;on".to_owned()));
+        }
+        SequenceControlKind::Dropdown => {
+            let defaults =
+                crate::model::dropdown_items_metadata(&crate::model::default_dropdown_items());
+            type_obj
+                .entry("items".to_owned())
+                .or_insert_with(|| Value::String(defaults));
         }
         SequenceControlKind::Color
         | SequenceControlKind::Point2D
