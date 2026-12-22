@@ -1380,3 +1380,185 @@ fn layer_matrix(clip: &SessionClip, frame: f64) -> Mat2D {
         0.0,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point(x: f64, y: f64) -> PathVertex {
+        PathVertex {
+            point: [x, y],
+            in_h: [0.0, 0.0],
+            out_h: [0.0, 0.0],
+        }
+    }
+
+    fn triangle() -> EditablePath {
+        new_path(
+            &[point(-20.0, -10.0), point(20.0, -10.0), point(0.0, 25.0)],
+            vec!["corner".to_owned(); 3],
+            true,
+        )
+    }
+
+    fn add_video_clip(session: &mut Session, start: f64) -> Uuid {
+        let track_id = session.document.video_tracks[0].id.clone();
+        let id = session
+            .execute(Command::AddClip {
+                track_id,
+                kind: "scene".to_owned(),
+                name: Some("Plain Layer".to_owned()),
+                start,
+                length: 120.0,
+            })
+            .expect("add plain clip")["clip_id"]
+            .as_str()
+            .expect("clip id")
+            .to_owned();
+        Uuid::parse_str(&id).expect("uuid")
+    }
+
+    fn masks_on(session: &Session, clip_id: Uuid) -> &[LayerMask] {
+        let clip = session
+            .active_sequence()
+            .video_tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .find(|c| c.id == clip_id)
+            .expect("project clip");
+        session
+            .active_sequence()
+            .layer_masks
+            .get(&clip.layer.id)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    #[test]
+    fn pasted_mask_path_keeps_geometry_but_not_mask_settings() {
+        let mut session = Session::new();
+        let clip_id = add_video_clip(&mut session, 0.0);
+        let target = session
+            .add_path(clip_id, &triangle(), true)
+            .expect("add mask path");
+        let PathTarget::LayerMask { mask_id } = target.clone() else {
+            panic!("plain layer must receive a mask");
+        };
+
+        let mut mask = masks_on(&session, clip_id)
+            .iter()
+            .find(|m| m.id == mask_id)
+            .expect("source mask")
+            .clone();
+        mask.mode = zc_project::MaskMode::Subtract;
+        mask.invert = true;
+        mask.feather = 42.0;
+        mask.expansion = 12.0;
+        mask.opacity = 0.35;
+        session
+            .execute(Command::UpdateLayerMask {
+                clip_id,
+                mask_id: mask_id.clone(),
+                mask,
+            })
+            .expect("style source mask");
+
+        let json = session
+            .copy_path_json(clip_id, &target)
+            .expect("copy mask path");
+        let pasted = session
+            .paste_paths(clip_id, &json)
+            .expect("paste path")
+            .expect("clipboard holds a path");
+        assert_eq!(pasted.len(), 1);
+        let PathTarget::LayerMask { mask_id: pasted_id } = &pasted[0] else {
+            panic!("mask clipboard pasted onto a plain layer must stay a mask");
+        };
+        assert_ne!(*pasted_id, mask_id);
+
+        let pasted_mask = masks_on(&session, clip_id)
+            .iter()
+            .find(|m| &m.id == pasted_id)
+            .expect("pasted mask");
+        assert_eq!(pasted_mask.mode, zc_project::MaskMode::Add);
+        assert!(!pasted_mask.invert);
+        assert_eq!(pasted_mask.feather, 0.0);
+        assert_eq!(pasted_mask.expansion, 0.0);
+        assert_eq!(pasted_mask.opacity, 1.0);
+        assert_eq!(
+            eval_path_vertices(&pasted_mask.path, 0.0),
+            eval_path_vertices(
+                &masks_on(&session, clip_id)
+                    .iter()
+                    .find(|m| m.id == mask_id)
+                    .expect("source mask")
+                    .path,
+                0.0,
+            )
+        );
+    }
+
+    #[test]
+    fn shape_path_clipboard_pastes_as_mask_in_one_undo_step() {
+        let mut session = Session::new();
+        let shape_clip = session.add_empty_shape_layer().expect("shape layer");
+        let shape_target = session
+            .add_path(shape_clip, &triangle(), true)
+            .expect("add shape path");
+        assert!(matches!(shape_target, PathTarget::ShapePlus { .. }));
+        let json = session
+            .copy_path_json(shape_clip, &shape_target)
+            .expect("copy shape path");
+
+        let plain_clip = add_video_clip(&mut session, 0.0);
+        let undo_before = session.history.undo_len();
+        let pasted = session
+            .paste_paths(plain_clip, &json)
+            .expect("paste shape path")
+            .expect("clipboard holds a path");
+        assert!(matches!(pasted[0], PathTarget::LayerMask { .. }));
+        assert_eq!(masks_on(&session, plain_clip).len(), 1);
+        assert_eq!(session.history.undo_len(), undo_before + 1);
+
+        session.execute(Command::Undo).expect("undo paste");
+        assert!(masks_on(&session, plain_clip).is_empty());
+    }
+
+    #[test]
+    fn converting_keyframed_mask_to_shape_plus_preserves_timing_and_undo() {
+        let mut session = Session::new();
+        let plain_clip = add_video_clip(&mut session, 20.0);
+        let target = session
+            .add_path(plain_clip, &triangle(), true)
+            .expect("add mask path");
+        session
+            .edit_path(plain_clip, &target, |path| {
+                path.set_animated(true, 0.0)?;
+                path.toggle_key(10.0)
+            })
+            .expect("animate mask path");
+        let before = session
+            .editable_path(plain_clip, &target)
+            .expect("source path");
+        assert_eq!(path_key_frames(&before.track).len(), 2);
+
+        let undo_before = session.history.undo_len();
+        let (shape_clip, shape_target) = session
+            .convert_path(plain_clip, &target, None)
+            .expect("convert to Shape+");
+        assert!(matches!(shape_target, PathTarget::ShapePlus { .. }));
+        assert!(masks_on(&session, plain_clip).is_empty());
+        assert_eq!(session.history.undo_len(), undo_before + 1);
+
+        let converted = session
+            .editable_path(shape_clip, &shape_target)
+            .expect("converted path");
+        assert_eq!(path_key_frames(&converted.track), vec![20.0, 30.0]);
+        assert_eq!(
+            converted.vertices_at(20.0).len(),
+            before.vertices_at(0.0).len()
+        );
+
+        session.execute(Command::Undo).expect("undo conversion");
+        assert_eq!(masks_on(&session, plain_clip).len(), 1);
+    }
+}
