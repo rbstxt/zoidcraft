@@ -897,6 +897,10 @@ pub enum UiAction {
         target_id: String,
         property: String,
     },
+    EditPath {
+        clip_id: String,
+        source: super::viewport::PathContourSource,
+    },
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),
     RunExportQueue,
@@ -1067,6 +1071,7 @@ fn map_panel_action(act: PanelAction) -> UiAction {
             target_id,
             property,
         },
+        PanelAction::EditPath { clip_id, source } => UiAction::EditPath { clip_id, source },
         PanelAction::StatusMessage(msg) => UiAction::StatusMessage(msg),
         PanelAction::ImportThemeFile => UiAction::ImportThemeFile,
         PanelAction::ExportThemeFile { file_name, json } => {
