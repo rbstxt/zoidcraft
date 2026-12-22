@@ -1155,10 +1155,6 @@ impl ProjectRenderEngine {
                             .get("zoidiumPluginObjectType")
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or("");
-                        let has_explicit_target = obj.constraints.track_to.is_some()
-                            || light.target.animated
-                            || light.target.expression.is_some()
-                            || target_world.length_squared() > 1e-4;
                         if plugin_kind.contains("area-light") || plugin_kind.contains("area_light")
                         {
                             // Real rectangular Area Light (GPU kind 6, Linearly Transformed Cosines):
@@ -1171,19 +1167,7 @@ impl ProjectRenderEngine {
                             let half_w = (area_w * 0.5).clamp(0.05, 500.0);
                             let half_h = (area_h * 0.5).clamp(0.05, 500.0);
                             let p = Vec3::from_array(position);
-                            let fwd = if has_explicit_target
-                                && (target_world - p).length_squared() > 1e-6
-                            {
-                                (target_world - p).normalize()
-                            } else {
-                                let z_fwd =
-                                    world.transform_vector3(Vec3::NEG_Z).normalize_or_zero();
-                                if z_fwd.length_squared() > 1e-4 {
-                                    z_fwd
-                                } else {
-                                    Vec3::NEG_Z
-                                }
-                            };
+                            let fwd = target_light_direction(p, target_world, Vec3::Z);
                             let u_axis = rectangular_light_width_axis(fwd);
                             target = (p + fwd * 50.0).to_array();
                             kind = RenderLightKind::Point;
@@ -1197,21 +1181,9 @@ impl ProjectRenderEngine {
                         {
                             // Real LM-63 `.ies` Photometric Light (GPU kind 7):
                             // parse `.ies` profile text (asset or inline) or preset candela LUT
-                            // and orient along the light's actual world orientation / aim target.
+                            // and orient toward its Target property, including the default origin.
                             let p = Vec3::from_array(position);
-                            let fwd = if has_explicit_target
-                                && (target_world - p).length_squared() > 1e-6
-                            {
-                                (target_world - p).normalize()
-                            } else {
-                                let oriented =
-                                    world.transform_vector3(Vec3::NEG_Y).normalize_or_zero();
-                                if oriented.length_squared() > 1e-4 {
-                                    oriented
-                                } else {
-                                    Vec3::NEG_Y
-                                }
-                            };
+                            let fwd = target_light_direction(p, target_world, Vec3::NEG_Z);
                             target = (p + fwd * 50.0).to_array();
                             light_ies_profile = Some(resolve_ies_profile(obj, &node_env));
                             kind = RenderLightKind::Point;
@@ -1236,19 +1208,7 @@ impl ProjectRenderEngine {
                             let half_w = (portal_w * 0.5).clamp(0.05, 500.0);
                             let half_h = (portal_h * 0.5).clamp(0.05, 500.0);
                             let p = Vec3::from_array(position);
-                            let fwd = if has_explicit_target
-                                && (target_world - p).length_squared() > 1e-6
-                            {
-                                (target_world - p).normalize()
-                            } else {
-                                let z_fwd =
-                                    world.transform_vector3(Vec3::NEG_Z).normalize_or_zero();
-                                if z_fwd.length_squared() > 1e-4 {
-                                    z_fwd
-                                } else {
-                                    Vec3::NEG_Z
-                                }
-                            };
+                            let fwd = target_light_direction(p, target_world, Vec3::Z);
                             let u_axis = rectangular_light_width_axis(fwd);
                             target = (p + fwd * 50.0).to_array();
                             kind = RenderLightKind::Point;
@@ -3071,16 +3031,24 @@ pub(super) struct PreparedCustomMaterialMesh {
     pub(super) glsl_uniforms: BTreeMap<String, UniformValue>,
 }
 
+/// Direction from a Trapcode light position to its Target property. Zoidium
+/// aims at that property even when it is the unanimated default origin; only a
+/// coincident target uses the caller's emission-axis fallback.
+fn target_light_direction(position: Vec3, target: Vec3, coincident: Vec3) -> Vec3 {
+    (target - position).normalize_or(coincident)
+}
+
 /// Width axis of a RectAreaLight after Zoidium's `lookAt(target)` orientation.
-/// Three.js r91 chooses `x = normalize(cross(up, forward))`; when the forward
-/// axis is vertical its tiny singularity epsilon still resolves to world X.
-fn rectangular_light_width_axis(forward: Vec3) -> Vec3 {
-    let z = forward.normalize_or(Vec3::NEG_Z);
+/// In Three.js r91 a non-camera object's local +Z axis points at the target,
+/// so `x = normalize(cross(up, direction))`; when the axis is vertical its
+/// tiny singularity epsilon still resolves to world X.
+fn rectangular_light_width_axis(direction: Vec3) -> Vec3 {
+    let z = direction.normalize_or(Vec3::Z);
     let mut x = Vec3::Y.cross(z);
     if x.length_squared() < 1e-8 {
         let mut perturbed = z;
         perturbed.z += 0.0001;
-        x = Vec3::Y.cross(perturbed.normalize_or(Vec3::NEG_Z));
+        x = Vec3::Y.cross(perturbed.normalize_or(Vec3::Z));
     }
     x.normalize_or(Vec3::X)
 }
@@ -4045,6 +4013,20 @@ mod ies_tests {
             "90-degree row must retain the dim C-plane, got {row16}"
         );
         assert_ne!(row0, row16);
+    }
+
+    #[test]
+    fn target_light_direction_uses_default_origin_like_zoidium() {
+        let direction = target_light_direction(Vec3::new(0.0, 10.0, 0.0), Vec3::ZERO, Vec3::Z);
+        assert!((direction - Vec3::NEG_Y).length() < 1e-5);
+        assert_eq!(
+            target_light_direction(Vec3::ZERO, Vec3::ZERO, Vec3::Z),
+            Vec3::Z
+        );
+        assert_eq!(
+            target_light_direction(Vec3::ZERO, Vec3::ZERO, Vec3::NEG_Z),
+            Vec3::NEG_Z
+        );
     }
 
     #[test]
