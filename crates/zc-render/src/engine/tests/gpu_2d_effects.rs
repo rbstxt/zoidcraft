@@ -1056,7 +1056,7 @@ fn gpu_c5_temporal_aliases_echo_legacy_and_smart_motion_blur_lite() {
 }
 
 #[test]
-fn gpu_c5_transparent_background_cache_separation() {
+fn gpu_c5_transparent_background_takes_effect_on_the_next_frame() {
     let mut engine = match ProjectRenderEngine::new_headless() {
         Ok(engine) => engine,
         Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => return,
@@ -1068,33 +1068,33 @@ fn gpu_c5_transparent_background_cache_separation() {
     project.sequence.background_color = [0.2, 0.5, 0.8, 1.0];
     project.sequence.video_tracks.clear();
 
-    // Render cached with opaque background first.
+    // Render with an opaque background first.
     engine.set_transparent_background(false);
     let px_opaque = engine
-        .render_frame_rgba8_cached(&project, &plugins, 0.0, 32, 32, 42)
-        .expect("cached opaque");
+        .render_frame_rgba8(&project, &plugins, 0.0, 32, 32)
+        .expect("opaque");
     assert_eq!(px_opaque[3], 255, "opaque render must have alpha=255");
     assert!(px_opaque[2] > 180, "opaque render must have blue bg");
 
-    // Toggle transparent background on the SAME engine, frame, dimensions, and revision.
+    // Toggle transparent background on the SAME engine, frame and dimensions.
     engine.set_transparent_background(true);
     let px_transparent = engine
-        .render_frame_rgba8_cached(&project, &plugins, 0.0, 32, 32, 42)
-        .expect("cached transparent");
+        .render_frame_rgba8(&project, &plugins, 0.0, 32, 32)
+        .expect("transparent");
     assert_eq!(
         &px_transparent[..4],
         &[0, 0, 0, 0],
-        "toggling set_transparent_background(true) must NOT return stale cached opaque pixels"
+        "toggling set_transparent_background(true) must not keep the opaque background"
     );
 
-    // Toggle back to opaque on the SAME revision.
+    // Toggle back to opaque.
     engine.set_transparent_background(false);
     let px_opaque_again = engine
-        .render_frame_rgba8_cached(&project, &plugins, 0.0, 32, 32, 42)
-        .expect("cached opaque again");
+        .render_frame_rgba8(&project, &plugins, 0.0, 32, 32)
+        .expect("opaque again");
     assert_eq!(
         px_opaque_again[3], 255,
-        "toggling set_transparent_background(false) must NOT return stale cached transparent pixels"
+        "toggling set_transparent_background(false) must not keep the transparent background"
     );
 }
 

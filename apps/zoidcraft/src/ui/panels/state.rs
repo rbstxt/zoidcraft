@@ -442,7 +442,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             default_fps: 30.0,
-            preview_cache_mib: 512,
+            preview_cache_mib: crate::preview_cache::default_budget_mib(),
             undo_max_entries: 200,
             undo_max_mib: 64,
             show_fps_overlay: true,

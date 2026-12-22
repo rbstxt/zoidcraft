@@ -194,9 +194,9 @@ fn multi_straddle_move_locked_track_trim_rate_selection_playback_and_misc_fixes(
         looping: true,
         ..PlaybackState::default()
     };
-    pb.advance(1.0, f64::INFINITY, 100.0);
+    pb.advance_in_work_area(1.0, f64::INFINITY, [0.0, 100.0]);
     assert!(pb.current_frame.is_finite());
-    pb.advance(1e-22, 30.0, 100.0);
+    pb.advance_in_work_area(1e-22, 30.0, [0.0, 100.0]);
     assert!(pb.current_frame >= 0.0 && pb.current_frame < 100.0);
 
     // 7. Geometry+ kind round-trip, boolean prop sync, and SetFps rounding.

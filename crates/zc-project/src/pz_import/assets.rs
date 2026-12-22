@@ -131,7 +131,7 @@ pub(super) fn parse_assets(
                 filename,
                 url,
                 external,
-                bytes,
+                bytes: bytes.map(Into::into),
                 missing,
                 sha256,
                 size,

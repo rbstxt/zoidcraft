@@ -762,6 +762,37 @@ impl ZoidCraftApp {
         }
     }
 
+    /// Reports a still image that finished in the background.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_frame_export(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = &self.pending_frame_export else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => Err("the renderer stopped".to_owned()),
+        };
+        self.pending_frame_export = None;
+        let message = match result {
+            Ok(path) => {
+                let format = path
+                    .extension()
+                    .map(|ext| ext.to_string_lossy().to_ascii_uppercase())
+                    .unwrap_or_default();
+                let message = format!("Exported {format} frame -> {}", path.display());
+                self.workspace.panels.export_status.last_completed_output = Some(path);
+                message
+            }
+            Err(err) => format!("Frame export failed: {err}"),
+        };
+        self.workspace.panels.export_status.status_message = message.clone();
+        self.show_toast(message);
+    }
+
     pub(crate) fn handle_start_export(&mut self, ui_cfg: UiExportSettings) {
         if self.active_export.is_some() {
             return;
@@ -770,6 +801,9 @@ impl ZoidCraftApp {
         // Single-frame image snapshot mode (PNG / JPEG / WebP + aspect-ratio fit).
         #[cfg(not(target_arch = "wasm32"))]
         if ui_cfg.mode == ExportMode::Frame {
+            if self.pending_frame_export.is_some() {
+                return;
+            }
             self.pause_playback_for_modal_dialog();
             let frame_fmt = self.workspace.panels.export_frame_format;
             let aspect_mode = self.workspace.panels.export_aspect_mode;
@@ -800,73 +834,56 @@ impl ZoidCraftApp {
                 ui_cfg.height,
                 aspect_mode,
             );
-            let render_res = if let Some(renderer) = self.renderer.as_mut() {
-                renderer.render_frame_straight_rgba8(&mut self.session, frame, render_w, render_h)
-            } else {
-                let active_comp_id = self.session.document().active_composition_id;
-                let plugins = &self.session.plugins;
-                ProjectRenderEngine::new_headless().and_then(|mut eng| {
-                    let premul = with_live_viewport_project(
-                        &mut self.session.project,
-                        active_comp_id,
-                        |render_project| {
-                            eng.render_frame_rgba8(
-                                render_project,
-                                plugins,
-                                frame,
-                                render_w,
-                                render_h,
-                            )
-                        },
-                    )?;
-                    Ok(unpremultiply_rgba8(&premul))
-                })
+            let mut project = self.session.project.clone();
+            let composition = self
+                .session
+                .document()
+                .active_composition_id
+                .map(|id| id.to_string());
+            promote_active_composition_for_export(&mut project, composition.as_deref());
+            let plugins = self.session.plugins.clone();
+            let export = move |engine: &mut ProjectRenderEngine| {
+                let premul = engine
+                    .render_frame_rgba8(&project, &plugins, frame, render_w, render_h)
+                    .map_err(|err| err.to_string())?;
+                let mut pixels = unpremultiply_rgba8(&premul);
+                if (render_w, render_h) != (ui_cfg.width, ui_cfg.height) {
+                    let mut fitted = Vec::new();
+                    zc_export::fit_rgba_frame_into(
+                        &pixels,
+                        (render_w, render_h),
+                        (ui_cfg.width, ui_cfg.height),
+                        ui_cfg.transparent_alpha,
+                        &mut fitted,
+                    );
+                    pixels = fitted;
+                }
+                let bytes = zc_export::encode_single_frame_image(
+                    &pixels,
+                    ui_cfg.width,
+                    ui_cfg.height,
+                    frame_fmt,
+                )
+                .map_err(|err| err.to_string())?;
+                write_atomic(&path, &bytes).map_err(|err| err.to_string())?;
+                Ok(path)
             };
 
-            match render_res
-                .map(|raw| {
-                    if (render_w, render_h) == (ui_cfg.width, ui_cfg.height) {
-                        raw
-                    } else {
-                        let mut fitted = Vec::new();
-                        zc_export::fit_rgba_frame_into(
-                            &raw,
-                            (render_w, render_h),
-                            (ui_cfg.width, ui_cfg.height),
-                            ui_cfg.transparent_alpha,
-                            &mut fitted,
-                        );
-                        fitted
-                    }
-                })
-                .map_err(|e| e.to_string())
-                .and_then(|straight_rgba| {
-                    zc_export::encode_single_frame_image(
-                        &straight_rgba,
-                        ui_cfg.width,
-                        ui_cfg.height,
-                        frame_fmt,
-                    )
-                    .map_err(|e| e.to_string())
-                })
-                .and_then(|bytes| write_atomic(&path, &bytes).map_err(|e| e.to_string()))
-            {
-                Ok(()) => {
-                    let msg = format!(
-                        "Exported {} frame -> {}",
-                        fmt_ext.to_ascii_uppercase(),
-                        path.display()
-                    );
-                    self.workspace.panels.export_status.last_completed_output = Some(path);
-                    self.workspace.panels.export_status.status_message = msg.clone();
-                    self.show_toast(msg);
-                }
-                Err(err) => {
-                    let msg = format!("Frame export failed: {err}");
-                    self.workspace.panels.export_status.status_message = msg.clone();
-                    self.show_toast(msg);
-                }
+            let (tx, rx) = mpsc::channel();
+            if let Some(renderer) = &self.renderer {
+                renderer.run(move |engine| {
+                    let _ = tx.send(export(engine));
+                });
+            } else {
+                thread::spawn(move || {
+                    let result = ProjectRenderEngine::new_headless()
+                        .map_err(|err| err.to_string())
+                        .and_then(|mut engine| export(&mut engine));
+                    let _ = tx.send(result);
+                });
             }
+            self.pending_frame_export = Some(rx);
+            self.workspace.panels.export_status.status_message = "Exporting frame...".to_owned();
             return;
         }
 

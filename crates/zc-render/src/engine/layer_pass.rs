@@ -1,5 +1,19 @@
 use super::*;
 
+/// Zoidium `camera-plus/shared-camera.js:3-15`: shutter sample offset for shared-camera
+/// motion blur (`direction`: `0 = auto/centered`, `1 = previous`, `2 = next`).
+pub(super) fn shared_shutter_offset(sample: u32, count: u32, shutter: f64, direction: i32) -> f64 {
+    if count <= 1 || !shutter.is_finite() {
+        return 0.0;
+    }
+    let start = match direction {
+        1 => -shutter,
+        2 => 0.0,
+        _ => -0.5 * shutter,
+    };
+    start + (f64::from(sample) / f64::from(count)) * shutter
+}
+
 impl ProjectRenderEngine {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_sequence(
@@ -46,11 +60,50 @@ impl ProjectRenderEngine {
         let editing_active = overrides
             .is_some_and(|o| o.editing_camera.is_some() && o.editing_camera_clip_id.is_some());
         if sequence.motion_blur.enabled && !editing_active {
-            let samples = eval_f64(&sequence.motion_blur.samples, &base_env)
-                .round()
-                .clamp(1.0, 64.0) as u32;
-            let shutter = eval_f64(&sequence.motion_blur.shutter, &base_env).clamp(0.0, 1.0);
-            if samples > 1 && shutter > 1e-4 {
+            let camera_plus_enabled = plugins.is_enabled("camera-plus");
+            let has_shared_camera = camera_plus_enabled
+                && sequence.video_tracks.iter().any(|t| {
+                    t.is_3d
+                        || t.clips
+                            .iter()
+                            .any(|c| matches!(c.layer.kind, LayerKind::CameraLayer { .. }))
+                });
+            let raw_samples = eval_f64(&sequence.motion_blur.samples, &base_env);
+            let samples = if raw_samples.is_finite() {
+                if has_shared_camera {
+                    raw_samples.floor().clamp(1.0, 128.0) as u32
+                } else {
+                    raw_samples.round().clamp(1.0, 128.0) as u32
+                }
+            } else {
+                1
+            };
+            let raw_shutter = eval_f64(&sequence.motion_blur.shutter, &base_env);
+            let shutter_base = if raw_shutter.is_finite() {
+                raw_shutter.clamp(0.0, 2.0)
+            } else {
+                0.0
+            };
+            let raw_sensitivity = if camera_plus_enabled {
+                let s = eval_f64(&sequence.motion_blur.sensitivity, &base_env);
+                if s.is_finite() {
+                    s.clamp(0.0, 200.0)
+                } else {
+                    100.0
+                }
+            } else {
+                100.0
+            };
+            let direction = if camera_plus_enabled {
+                let d = eval_f64(&sequence.motion_blur.track_frame, &base_env);
+                if d.is_finite() { d.round() as i32 } else { 0 }
+            } else {
+                0
+            };
+            let effective_shutter = shutter_base * raw_sensitivity * 0.01;
+            let use_shared_shutter =
+                has_shared_camera || direction != 0 || (raw_sensitivity - 100.0).abs() > 1e-6;
+            if samples > 1 && effective_shutter > 1e-6 {
                 let accum = self.targets.acquire(
                     &self.ctx,
                     width,
@@ -58,14 +111,19 @@ impl ProjectRenderEngine {
                     wgpu::TextureFormat::Rgba16Float,
                 )?;
                 for i in 0..samples {
-                    let frac = ((f64::from(i) + 0.5) / f64::from(samples)) - 0.5;
-                    let sub_frame = frame + frac * shutter;
+                    let sample_offset = if use_shared_shutter {
+                        shared_shutter_offset(i, samples, effective_shutter, direction)
+                    } else {
+                        let frac = ((f64::from(i) + 0.5) / f64::from(samples)) - 0.5;
+                        frac * effective_shutter
+                    };
                     let sample_target = self.render_sequence_single(
                         project,
                         sequence,
                         plugins,
                         frame,
-                        sub_frame,
+                        sample_offset,
+                        camera_plus_enabled,
                         width,
                         height,
                         visited_comps,
@@ -100,7 +158,8 @@ impl ProjectRenderEngine {
             sequence,
             plugins,
             frame,
-            frame,
+            0.0,
+            false,
             width,
             height,
             visited_comps,
@@ -118,7 +177,8 @@ impl ProjectRenderEngine {
         sequence: &Sequence,
         plugins: &PluginRegistry,
         base_frame: f64,
-        eval_frame: f64,
+        sample_offset: f64,
+        per_layer_mb: bool,
         width: u32,
         height: u32,
         visited_comps: &mut Vec<Uuid>,
@@ -127,6 +187,7 @@ impl ProjectRenderEngine {
         overrides: Option<&RenderOverrides>,
         transparent_background: bool,
     ) -> Result<RenderTarget, RenderError> {
+        let eval_frame = base_frame + sample_offset;
         let fps = sequence
             .exact_fps
             .filter(|f| f.is_finite() && *f > 0.0)
@@ -167,19 +228,28 @@ impl ProjectRenderEngine {
             );
         }
 
-        // Evaluate active Camera+ `LayerKind::CameraLayer` (type 9) for 3D-tracked scenes/layers.
-        let shared_camera = evaluate_active_camera_layer(
-            project,
-            sequence,
-            plugins,
-            base_frame,
-            eval_frame,
-            fps,
-            width,
-            height,
-            &controls,
-            &expr_stack,
-        );
+        // Cache active Camera+ `LayerKind::CameraLayer` (type 9) by sample time so layers with
+        // different per-layer `motion_blur_amount` (including `0`) sample the shared camera at
+        // their own offset without redundant evaluations.
+        let mut shared_camera_cache: HashMap<u64, Option<CameraParams>> = HashMap::new();
+        let mut resolve_shared_camera = |at_frame: f64| -> Option<CameraParams> {
+            *shared_camera_cache
+                .entry(at_frame.to_bits())
+                .or_insert_with(|| {
+                    evaluate_active_camera_layer(
+                        project,
+                        sequence,
+                        plugins,
+                        base_frame,
+                        at_frame,
+                        fps,
+                        width,
+                        height,
+                        &controls,
+                        &expr_stack,
+                    )
+                })
+        };
 
         // P9 P1-9: Solo state checks `t.solo` regardless of `enabled` (matching Zoidium).
         let any_solo = sequence.video_tracks.iter().any(|t| t.solo);
@@ -202,7 +272,8 @@ impl ProjectRenderEngine {
                 }) {
                     let local_frame = eval_frame - clip.start;
                     let empty_props = BTreeMap::new();
-                    let raw_time = eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps);
+                    let raw_time =
+                        eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps, clip.cut());
                     let time_env = EvalEnv {
                         frame: local_frame,
                         abs_frame: eval_frame,
@@ -289,17 +360,61 @@ impl ProjectRenderEngine {
                 if clip.length <= 0.0
                     || base_frame < clip.start
                     || base_frame >= clip.start + clip.length
+                    || matches!(clip.layer.kind, LayerKind::CameraLayer { .. })
                 {
                     continue;
                 }
-                // P7 P1-7: Unclamped local_frame preserves true motion-blur velocity across boundaries.
-                let local_frame = eval_frame - clip.start;
                 let empty_props = BTreeMap::new();
+                let cut = clip.cut();
+                // Per-layer `motion_blur_amount` scales the shutter offset for both the layer
+                // itself and its shared camera (matching Zoidium `shared-camera.js:409-417`).
+                let layer_offset = if per_layer_mb
+                    && sample_offset.abs() > 1e-12
+                    && let Some(p3d) = sequence.layer_3d_props.get(&clip.layer.id)
+                {
+                    let base_local = base_frame - clip.start;
+                    let base_time =
+                        eval_clip_time_curve_raw(&clip.time_curve, base_local, fps, cut);
+                    let amount_env = EvalEnv {
+                        frame: base_local,
+                        abs_frame: base_frame,
+                        time: base_time,
+                        fps,
+                        sequence_resolution: sequence.resolution,
+                        project,
+                        sequence,
+                        plugins,
+                        controls: &controls,
+                        parent_props: &empty_props,
+                        active_clip_id: Some(clip.id),
+                        active_layer_id: Some(clip.layer.id),
+                        active_object_id: None,
+                        active_effect_id: None,
+                        active_property_id: Some(format!(
+                            "prop:layer:{}:motionBlurAmount",
+                            clip.layer.id
+                        )),
+                        expr_stack: &expr_stack,
+                        cut,
+                    };
+                    let amount = eval_f64(&p3d.motion_blur_amount, &amount_env);
+                    if amount.is_finite() {
+                        sample_offset * amount
+                    } else {
+                        0.0
+                    }
+                } else {
+                    sample_offset
+                };
+                let layer_eval_frame = base_frame + layer_offset;
+                let layer_shared_camera = resolve_shared_camera(layer_eval_frame);
+                // P7 P1-7: Unclamped local_frame preserves true motion-blur velocity across boundaries.
+                let local_frame = layer_eval_frame - clip.start;
                 // P7 P0-8: Pass pre-expression keyframed time to clip `time` expression.
-                let raw_time = eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps);
+                let raw_time = eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps, cut);
                 let time_env = EvalEnv {
                     frame: local_frame,
-                    abs_frame: eval_frame,
+                    abs_frame: layer_eval_frame,
                     time: raw_time,
                     fps,
                     sequence_resolution: sequence.resolution,
@@ -309,7 +424,7 @@ impl ProjectRenderEngine {
                     controls: &controls,
                     parent_props: &empty_props,
                     active_clip_id: Some(clip.id),
-                    cut: clip.cut(),
+                    cut,
                     active_layer_id: Some(clip.layer.id),
                     active_object_id: None,
                     active_effect_id: None,
@@ -319,7 +434,7 @@ impl ProjectRenderEngine {
                 let clip_time = eval_clip_time_with_env(&clip.time_curve, &time_env);
                 let clip_env = EvalEnv {
                     frame: local_frame,
-                    abs_frame: eval_frame,
+                    abs_frame: layer_eval_frame,
                     time: clip_time,
                     fps,
                     sequence_resolution: sequence.resolution,
@@ -329,7 +444,7 @@ impl ProjectRenderEngine {
                     controls: &controls,
                     parent_props: &empty_props,
                     active_clip_id: Some(clip.id),
-                    cut: clip.cut(),
+                    cut,
                     active_layer_id: Some(clip.layer.id),
                     active_object_id: None,
                     active_effect_id: None,
@@ -358,7 +473,7 @@ impl ProjectRenderEngine {
                         plugins,
                         matte_idx,
                         base_frame,
-                        eval_frame,
+                        layer_eval_frame,
                         fps,
                         width,
                         height,
@@ -367,7 +482,7 @@ impl ProjectRenderEngine {
                         visited_comps,
                         visited_tracks,
                         comp_depth,
-                        shared_camera,
+                        layer_shared_camera,
                         0,
                     ) {
                         Ok(opt) => opt.map(|t| (t, matte_mode)),
@@ -393,7 +508,7 @@ impl ProjectRenderEngine {
                     Some(track_idx),
                     track.is_3d,
                     transparent_background,
-                    shared_camera,
+                    layer_shared_camera,
                     0,
                     scene_override.as_ref(),
                     matte_bundle.as_ref().map(|(t, m)| (t, *m)),
@@ -497,7 +612,8 @@ impl ProjectRenderEngine {
                 }
                 let local_frame = eval_frame - clip.start;
                 let empty_props = BTreeMap::new();
-                let raw_time = eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps);
+                let raw_time =
+                    eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps, clip.cut());
                 let time_env = EvalEnv {
                     frame: local_frame,
                     abs_frame: eval_frame,
@@ -642,7 +758,12 @@ impl ProjectRenderEngine {
             }
             let local_frame = eval_frame - matte_clip.start;
             let empty_props = BTreeMap::new();
-            let raw_time = eval_clip_time_curve_raw(&matte_clip.time_curve, local_frame, fps);
+            let raw_time = eval_clip_time_curve_raw(
+                &matte_clip.time_curve,
+                local_frame,
+                fps,
+                matte_clip.cut(),
+            );
             let time_env = EvalEnv {
                 frame: local_frame,
                 abs_frame: eval_frame,
@@ -1237,7 +1358,7 @@ impl ProjectRenderEngine {
         let local_frame = env.abs_frame - clip.start;
         let fps = env.fps.max(1.0);
         let empty_props = BTreeMap::new();
-        let raw_time = eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps);
+        let raw_time = eval_clip_time_curve_raw(&clip.time_curve, local_frame, fps, clip.cut());
         let time_env = EvalEnv {
             frame: local_frame,
             abs_frame: env.abs_frame,
@@ -1711,10 +1832,10 @@ impl ProjectRenderEngine {
                     .exact_fps
                     .filter(|f| f.is_finite() && *f > 0.0)
                     .unwrap_or_else(|| f64::from(comp_seq.fps.max(1)));
-                let comp_frame = if (env.time * env.fps - env.frame).abs() < 1e-6
+                let comp_frame = if (env.time * env.fps - env.clock_frame()).abs() < 1e-6
                     && (comp_fps - env.fps).abs() < 1e-6
                 {
-                    env.frame + offset
+                    env.clock_frame() + offset
                 } else {
                     env.time * comp_fps + offset
                 };
@@ -3011,6 +3132,16 @@ fn resolve_track_matte_spec(
         return None;
     }
     Some((mode, matte_idx))
+}
+
+/// Whether `clip` is cut out by another track, which it then reads.
+pub(crate) fn uses_track_matte(
+    sequence: &Sequence,
+    track: &zc_project::VideoTrack,
+    clip: &VideoClip,
+    track_idx: usize,
+) -> bool {
+    resolve_track_matte_spec(sequence, track, clip, track_idx).is_some()
 }
 
 fn collect_consumed_matte_tracks(
