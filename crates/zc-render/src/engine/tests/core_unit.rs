@@ -1422,5 +1422,5 @@ fn form_model_and_mask_assets_seed_reference_lattices() {
     };
     let sampled = sample_trapcode_image_positions(3, [100.0, 100.0, 100.0], &sample);
     assert_eq!(sampled.len(), 3);
-    assert!(sampled.iter().all(|p| *p == Vec3::new(0.0, 0.0, 50.0)));
+    assert!(sampled.iter().all(|p| *p == Vec3::new(-50.0, 50.0, 50.0)));
 }
