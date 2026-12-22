@@ -252,3 +252,175 @@ fn the_eyedropper_reads_the_picture_without_blocking() {
     assert!(color[0].as_f64().unwrap_or_default() > 0.9, "{color}");
     assert!(color[1].as_f64().unwrap_or(1.0) < 0.1, "{color}");
 }
+
+/// Tiny deterministic random stream, so a failure can be repeated.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+fn readback_shown(preview: &Preview) -> Vec<u8> {
+    let renderer = preview.app.renderer.as_ref().expect("renderer");
+    let target = renderer.shown_target().expect("a shown picture");
+    let mut out = Vec::new();
+    zc_render::readback_rgba8(&renderer.gpu, &target, &mut out).expect("readback");
+    out
+}
+
+#[test]
+fn random_edits_never_serve_a_stale_pixel() {
+    let Some(mut preview) = Preview::new() else {
+        return;
+    };
+    // Flat shapes only: 3D shading is allowed to be noisy, the cache test is not.
+    let scene = preview.app.session.document().video_tracks[0].clips[0]
+        .id
+        .clone();
+    preview.execute(Command::DeleteClip { clip_id: scene });
+
+    let clip = preview.clip.clone();
+    let track = preview.app.session.document().video_tracks[1].id.clone();
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    for _ in 0..48 {
+        let opacity = 0.2 + rng.below(80) as f64 / 100.0;
+        let red = rng.below(100) as f64 / 100.0;
+        let green = rng.below(100) as f64 / 100.0;
+        let blue = rng.below(100) as f64 / 100.0;
+        let command = match rng.below(10) {
+            0 => Command::SetPropertyValue {
+                target_id: clip.clone(),
+                property: "opacity".to_owned(),
+                value: json!(opacity),
+            },
+            1 => Command::SetPropertyValue {
+                target_id: clip.clone(),
+                property: "color".to_owned(),
+                value: json!([red, green, blue]),
+            },
+            2 => Command::MoveClip {
+                clip_id: clip.clone(),
+                target_track_id: None,
+                start: rng.below(16) as f64,
+            },
+            3 => Command::TrimClipRight {
+                clip_id: clip.clone(),
+                delta_frames: rng.below(7) as f64 - 3.0,
+                rate_stretch: false,
+            },
+            4 => Command::TrimClipLeft {
+                clip_id: clip.clone(),
+                delta_frames: rng.below(7) as f64 - 3.0,
+                rate_stretch: false,
+            },
+            5 => Command::Undo,
+            6 => Command::Redo,
+            7 => Command::SetTrackEnabled {
+                track_id: track.clone(),
+                enabled: rng.below(2) == 0,
+            },
+            8 => Command::SplitClip {
+                clip_id: clip.clone(),
+                at_frame: 2.0 + rng.below(20) as f64,
+            },
+            _ => Command::DuplicateClip {
+                clip_id: clip.clone(),
+            },
+        };
+        // Random operations can be impossible after earlier ones; that is fine.
+        let _ = preview.app.session.execute(command);
+        preview.execute(Command::SetFrame {
+            frame: rng.below(FRAMES as u64) as f64,
+        });
+        preview.pass(rng.below(2) == 0);
+    }
+
+    // Whatever the edits left behind, the cache fills again and then every frame it
+    // serves must be exactly what a fresh render of that frame produces. Random undo
+    // can reach back into the setup, so the stage is set again first.
+    preview.execute(Command::SetResolution {
+        width: 96,
+        height: 64,
+    });
+    preview.execute(Command::SetSequenceLength {
+        frames: FRAMES as f64,
+    });
+    if preview.app.session.document().video_tracks.len() < 2 {
+        preview.execute(Command::AddVideoTrack { name: None });
+    }
+    if !preview
+        .app
+        .session
+        .document()
+        .video_tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .any(|entry| entry.id == clip)
+    {
+        let track_id = preview.app.session.document().video_tracks[1].id.clone();
+        let _ = preview.app.session.execute(Command::AddClip {
+            track_id,
+            kind: "shape".to_owned(),
+            name: None,
+            start: 12.0,
+            length: 6.0,
+        });
+    }
+    loop {
+        let id = preview.app.session.document().video_tracks[0]
+            .clips
+            .first()
+            .map(|clip| clip.id.clone());
+        let Some(id) = id else { break };
+        let _ = preview
+            .app
+            .session
+            .execute(Command::DeleteClip { clip_id: id });
+    }
+    for index in 1..preview.app.session.document().video_tracks.len() {
+        let track_id = preview.app.session.document().video_tracks[index]
+            .id
+            .clone();
+        let _ = preview.app.session.execute(Command::SetTrackEnabled {
+            track_id,
+            enabled: true,
+        });
+    }
+    preview.run(true, "fill", |preview| preview.spans() == whole());
+    for frame in [0, 5, 11, 13, 17, 23] {
+        preview.execute(Command::SetFrame {
+            frame: frame as f64,
+        });
+        preview.run(true, "seek", |preview| preview.shown_frame() == Some(frame));
+        let cached = readback_shown(&preview);
+
+        preview.app.force_single_render = true;
+        preview.pass(false);
+        preview.run(false, "fresh", |preview| {
+            preview
+                .app
+                .renderer
+                .as_ref()
+                .is_some_and(|renderer| renderer.is_frame_cached(frame as f64))
+        });
+        preview.run(true, "reshow", |preview| {
+            preview.shown_frame() == Some(frame)
+        });
+        let fresh = readback_shown(&preview);
+        assert_eq!(
+            cached, fresh,
+            "frame {frame}: the cache served a different picture than a fresh render"
+        );
+    }
+}
