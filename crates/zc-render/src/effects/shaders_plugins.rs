@@ -1101,6 +1101,9 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
             step_px = step_px * 0.5;
         }
 
+        if (u.extra == 1u) {
+            best_off = best_off + sample_aux2(in_v.v_uv).rg;
+        }
         let conf = clamp((zero_cost - best_cost) / max(zero_cost, 1e-4), 0.0, 1.0);
         return vec4<f32>(best_off.x, best_off.y, conf, 1.0);
     }

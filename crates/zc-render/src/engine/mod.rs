@@ -77,7 +77,7 @@ use crate::context::{
 use crate::effects::{
     EffectParamValue as RegParamValue, EffectParams as RegEffectParams, EffectRegistry,
     EffectTargets, MAX_CUSTOM_PIPELINES, PLUGIN_EFFECT_SHADERS, STANDARD_EFFECT_SHADERS,
-    fnv1a_hash64, lookup_effect_shader,
+    datamosh_sample_plan, fnv1a_hash64, lookup_effect_shader,
 };
 use crate::readback::FrameReadback;
 use crate::scene3d::{

@@ -288,6 +288,21 @@ fn ascii_uniforms_use_zoidium_choice_indices_and_band_glyphs() {
 }
 
 #[test]
+fn datamosh_sample_plan_matches_zoidium_spacing_and_look_rules() {
+    // Frame 42 in a 30-frame segment is age 12: four samples at -3, -6, -9, -12.
+    assert_eq!(datamosh_sample_plan(42.0, 30.0, 4, 0.0, 1.0, true), (4, 3));
+    // Fifteen requested samples are enough to reach the segment start every frame.
+    assert_eq!(
+        datamosh_sample_plan(42.0, 30.0, 15, 0.0, 1.0, true),
+        (12, 1)
+    );
+    // Analytic donor looks request one anchor sample and no motion accumulation chain.
+    assert_eq!(datamosh_sample_plan(42.0, 30.0, 6, 3.0, 1.0, true), (1, 12));
+    assert_eq!(datamosh_sample_plan(30.0, 30.0, 6, 0.0, 1.0, true), (0, 1));
+    assert_eq!(datamosh_sample_plan(42.0, 30.0, 6, 0.0, 0.0, true), (0, 1));
+}
+
+#[test]
 fn smart_motion_blur_lite_quality_drives_analysis_resolution() {
     assert_eq!(smart_motion_blur_analysis_size(1920, 1080, 0), (1920, 1080));
     assert_eq!(smart_motion_blur_analysis_size(1920, 1080, 1), (240, 135));
