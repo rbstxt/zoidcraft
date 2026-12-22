@@ -23,6 +23,16 @@ pub const TRAPCODE_FORM_BASE_TYPES: [&str; 8] = [
 pub const TRAPCODE_PLEXUS_PRIMITIVE_SHAPES: [&str; 5] =
     ["box", "sphere", "cylinder", "plane", "ring"];
 
+/// Plexus geometry source types (`geometryType`).
+pub const TRAPCODE_PLEXUS_GEOMETRY_TYPES: [&str; 6] = [
+    "layers",
+    "paths",
+    "obj",
+    "primitives",
+    "instances",
+    "slicer",
+];
+
 pub const TRAPCODE_PLEXUS_MAX_POINTS: u32 = 60_000;
 pub const TRAPCODE_PLEXUS_MAX_LINK_POINTS: usize = 12_000;
 pub const TRAPCODE_PLEXUS_MAX_CONNECTIONS: u32 = 10;
@@ -64,6 +74,23 @@ pub fn parse_form_base_type(text: &str, fallback: u32) -> u32 {
     }
 }
 
+/// Parses a Plexus geometry source string using the canonical Zoidium order.
+#[must_use]
+pub fn parse_plexus_geometry_type(text: &str, fallback: u32) -> u32 {
+    if let Some(index) = parse_numeric_option(text) {
+        return index.min(5);
+    }
+    match text.trim().to_ascii_lowercase().as_str() {
+        "layers" | "layer" | "image" | "images" => 0,
+        "paths" | "path" => 1,
+        "obj" | "object" | "mesh" => 2,
+        "primitives" | "primitive" => 3,
+        "instances" | "instance" => 4,
+        "slicer" | "slices" => 5,
+        _ => fallback.min(5),
+    }
+}
+
 /// Parses a Plexus primitive shape string using the canonical Zoidium order.
 #[must_use]
 pub fn parse_plexus_primitive_shape(text: &str, fallback: u32) -> u32 {
@@ -94,6 +121,9 @@ mod tests {
         }
         for (index, label) in TRAPCODE_PLEXUS_PRIMITIVE_SHAPES.iter().enumerate() {
             assert_eq!(parse_plexus_primitive_shape(label, 0), index as u32);
+        }
+        for (index, label) in TRAPCODE_PLEXUS_GEOMETRY_TYPES.iter().enumerate() {
+            assert_eq!(parse_plexus_geometry_type(label, 0), index as u32);
         }
     }
 

@@ -2708,6 +2708,10 @@ impl ProjectRenderEngine {
                 let size = base_size.to_array();
                 let base_shape = parse_form_base_shape(obj, env);
                 let per_axis = eval_obj_u32(obj, &["baseSizeMode"], 0, env) == 0;
+                let model_asset = eval_obj_str(obj, &["modelAsset", "model", "geometryAsset"], env);
+                let mask_asset =
+                    eval_obj_str(obj, &["maskAsset", "textMaskAsset", "imageLayer"], env);
+                let model_scale = eval_obj_f32(obj, &["modelScale"], 100.0, env);
                 let displace = eval_obj_f32(
                     obj,
                     &["displace", "fractalDisplace", "fractalAmplitude"],
@@ -2762,6 +2766,24 @@ impl ProjectRenderEngine {
                 for component in size {
                     base_h = hash_u64(base_h, u64::from(component.to_bits()));
                 }
+                if base_shape == 6 {
+                    base_h = hash_u64(base_h, u64::from(model_scale.to_bits()));
+                    if let Some(id) = model_asset.as_deref().filter(|id| !id.is_empty()) {
+                        base_h = hash_u64(base_h, fnv1a_hash64(id.as_bytes()));
+                        base_h = hash_u64(
+                            base_h,
+                            env.project.assets.get(id).map_or(0, hash_asset_record),
+                        );
+                    }
+                } else if base_shape == 7 {
+                    if let Some(id) = mask_asset.as_deref().filter(|id| !id.is_empty()) {
+                        base_h = hash_u64(base_h, fnv1a_hash64(id.as_bytes()));
+                        base_h = hash_u64(
+                            base_h,
+                            env.project.assets.get(id).map_or(0, hash_asset_record),
+                        );
+                    }
+                }
 
                 let params = FormDeformParams {
                     size,
@@ -2798,7 +2820,19 @@ impl ProjectRenderEngine {
                 let cached_strings = strings_key.and_then(|key| self.touch_cached_mesh(key));
                 let (instances, strings_mesh) = {
                     let workspace = self.form_workspaces.entry(obj.id).or_default();
-                    workspace.ensure_base(base_h, counts, size, per_axis, base_shape);
+                    workspace.ensure_base_with_assets(
+                        base_h,
+                        counts,
+                        size,
+                        per_axis,
+                        base_shape,
+                        FormAssetSource {
+                            project: Some(env.project),
+                            model_asset: model_asset.as_deref(),
+                            model_scale,
+                            mask_asset: mask_asset.as_deref(),
+                        },
+                    );
                     workspace.evaluate_positions(counts, params);
 
                     let alpha = opacity.clamp(0.0, 1.0);
@@ -2910,6 +2944,17 @@ impl ProjectRenderEngine {
                 let primitive_size =
                     eval_obj_vec3(obj, &["primitiveSize"], Vec3::splat(radius * 2.0), env);
                 let primitive_shape = parse_plexus_primitive_shape(obj, env);
+                let geometry_type = parse_plexus_geometry_type(obj, env);
+                let path_turns = eval_obj_f32(obj, &["pathTurns"], 3.0, env).max(0.0);
+                let geometry_offset = eval_obj_vec3(
+                    obj,
+                    &["geometryPosition", "plexusPosition", "position"],
+                    Vec3::ZERO,
+                    env,
+                );
+                let image_asset =
+                    eval_obj_str(obj, &["imageLayer", "layerImage", "imageAsset"], env);
+                let obj_asset = eval_obj_str(obj, &["objFile", "objAsset", "geometryAsset"], env);
                 let max_distance =
                     eval_obj_f32(obj, &["maxDistance", "distance"], radius * 0.85, env).max(0.0);
                 let max_connections = eval_obj_u32(obj, &["maxConnections", "connections"], 5, env)
@@ -2945,8 +2990,22 @@ impl ProjectRenderEngine {
                         time: t,
                         seed,
                     };
-                    let mut instances =
-                        build_trapcode_plexus_instances_ex(&cfg, &mut self.plexus_workspace);
+                    let geometry = PlexusGeometrySpec {
+                        count,
+                        geometry_type,
+                        primitive_shape,
+                        size: primitive_size.to_array(),
+                        path_turns,
+                        offset: geometry_offset.to_array(),
+                        project: Some(env.project),
+                        image_asset: image_asset.as_deref(),
+                        obj_asset: obj_asset.as_deref(),
+                    };
+                    let mut instances = build_trapcode_plexus_instances_with_geometry(
+                        &cfg,
+                        &mut self.plexus_workspace,
+                        geometry,
+                    );
                     let alpha = opacity.clamp(0.0, 1.0);
                     if alpha > 1e-4 && !instances.is_empty() {
                         let instance_size_scale = world_scale * 0.02;
@@ -4062,6 +4121,14 @@ pub(super) fn parse_form_base_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
         return zc_plugin::trapcode::parse_form_base_type(&s, 0);
     }
     eval_obj_u32(obj, &keys, 0, env).min(7)
+}
+
+fn parse_plexus_geometry_type(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
+    let keys = ["geometryType", "plexusGeometryType", "geometry"];
+    if let Some(s) = eval_obj_str(obj, &keys, env) {
+        return zc_plugin::trapcode::parse_plexus_geometry_type(&s, 3);
+    }
+    eval_obj_u32(obj, &keys, 3, env).min(5)
 }
 
 fn parse_plexus_primitive_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {

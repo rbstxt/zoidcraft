@@ -164,6 +164,26 @@ fn form_base_point(
     }
 }
 
+/// Optional decoded-asset inputs for Form model and text/mask base types.
+#[derive(Clone, Copy)]
+pub(super) struct FormAssetSource<'a> {
+    pub project: Option<&'a Project>,
+    pub model_asset: Option<&'a str>,
+    pub model_scale: f32,
+    pub mask_asset: Option<&'a str>,
+}
+
+impl Default for FormAssetSource<'_> {
+    fn default() -> Self {
+        Self {
+            project: None,
+            model_asset: None,
+            model_scale: 100.0,
+            mask_asset: None,
+        }
+    }
+}
+
 /// Cached static base lattice plus reusable deformed-position buffers.
 #[derive(Default)]
 pub(super) struct FormWorkspace {
@@ -185,6 +205,28 @@ impl FormWorkspace {
         per_axis: bool,
         shape: u32,
     ) {
+        self.ensure_base_with_assets(
+            signature,
+            counts,
+            size,
+            per_axis,
+            shape,
+            FormAssetSource::default(),
+        );
+    }
+
+    /// Fills the static lattice, sampling a 3D model or mask image for reference
+    /// base types 6 and 7 when the corresponding asset is available.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_base_with_assets(
+        &mut self,
+        signature: u64,
+        counts: [u32; 3],
+        size: [f32; 3],
+        per_axis: bool,
+        shape: u32,
+        assets: FormAssetSource<'_>,
+    ) {
         if self.base_signature == Some(signature)
             && self.base_positions.len()
                 == counts[0] as usize * counts[1] as usize * counts[2] as usize
@@ -194,22 +236,49 @@ impl FormWorkspace {
         let total = counts[0] as usize * counts[1] as usize * counts[2] as usize;
         self.base_positions.clear();
         self.base_positions.reserve(total);
-        if matches!(shape, 6 | 7) {
-            // Without a settled asset the reference samples deterministic random
-            // fallback points. Model fallback fills the volume; text/mask fallback
-            // stays in the XY plane.
-            for i in 0..total {
-                let f = i as f32;
-                let z = if shape == 6 {
-                    (form_sample_rand(f * 3.0 + 2.0) - 0.5) * size[2]
-                } else {
-                    0.0
-                };
-                self.base_positions.push(Vec3::new(
-                    (form_sample_rand(f * 3.0) - 0.5) * size[0],
-                    (form_sample_rand(f * 3.0 + 1.0) - 0.5) * size[1],
-                    z,
-                ));
+        if shape == 6 {
+            let vertices = assets.project.and_then(|project| {
+                assets
+                    .model_asset
+                    .filter(|id| !id.is_empty())
+                    .and_then(|id| load_trapcode_geometry_positions(project, id))
+            });
+            if let Some(vertices) = vertices.filter(|v| !v.is_empty()) {
+                let scale = assets.model_scale / 100.0;
+                for i in 0..total {
+                    let vi = (i * 7) % vertices.len();
+                    self.base_positions.push(vertices[vi] * scale);
+                }
+            } else {
+                for i in 0..total {
+                    let f = i as f32;
+                    self.base_positions.push(Vec3::new(
+                        (form_sample_rand(f * 3.0) - 0.5) * size[0],
+                        (form_sample_rand(f * 3.0 + 1.0) - 0.5) * size[1],
+                        (form_sample_rand(f * 3.0 + 2.0) - 0.5) * size[2],
+                    ));
+                }
+            }
+        } else if shape == 7 {
+            let sample = assets.project.and_then(|project| {
+                assets
+                    .mask_asset
+                    .filter(|id| !id.is_empty())
+                    .and_then(|id| decode_trapcode_image_sample(project, id, 256))
+            });
+            if let Some(sample) = sample {
+                self.base_positions
+                    .extend(sample_trapcode_image_positions(total, size, &sample));
+                self.base_positions.resize(total, Vec3::ZERO);
+            } else {
+                for i in 0..total {
+                    let f = i as f32;
+                    self.base_positions.push(Vec3::new(
+                        (form_sample_rand(f * 3.0) - 0.5) * size[0],
+                        (form_sample_rand(f * 3.0 + 1.0) - 0.5) * size[1],
+                        0.0,
+                    ));
+                }
             }
         } else {
             for z in 0..counts[2] {
@@ -321,6 +390,11 @@ impl FormWorkspace {
     #[cfg(test)]
     pub fn base_rebuilds(&self) -> usize {
         self.rebuilds
+    }
+
+    #[cfg(test)]
+    pub fn base_point(&self, index: usize) -> Vec3 {
+        self.base_positions[index]
     }
 }
 

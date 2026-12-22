@@ -2074,6 +2074,8 @@ impl ParticleDesignerBlock {
                 params.insert("opacity".into(), json!(1.0));
             }
             (ParticleDesignerKind::Plexus, "points") => {
+                params.insert("geometryType".into(), json!(3.0));
+                params.insert("pathTurns".into(), json!(3.0));
                 params.insert("primitiveShape".into(), json!(0.0));
                 params.insert("count".into(), json!(200.0));
                 params.insert("primitiveSize".into(), json!([500.0, 500.0, 500.0]));
@@ -2395,6 +2397,8 @@ pub fn sync_particle_blocks_to_live_props(
         }
         ParticleDesignerKind::Plexus => {
             let mut has_points = false;
+            let mut geometry_type = 3.0_f64;
+            let mut path_turns = 3.0_f64;
             let mut primitive_shape = 0.0_f64;
             let mut count_sum = 0.0_f64;
             let mut primitive_size = [500.0, 500.0, 500.0];
@@ -2412,6 +2416,10 @@ pub fn sync_particle_blocks_to_live_props(
                 match blk.kind.as_str() {
                     "points" => {
                         has_points = true;
+                        geometry_type = blk_f64(blk, "geometryType", geometry_type)
+                            .round()
+                            .clamp(0.0, 5.0);
+                        path_turns = blk_f64(blk, "pathTurns", path_turns).max(0.0);
                         primitive_shape = blk_f64(blk, "primitiveShape", primitive_shape)
                             .round()
                             .clamp(0.0, 4.0);
@@ -2453,6 +2461,8 @@ pub fn sync_particle_blocks_to_live_props(
                 }),
             ));
             if has_points {
+                out.push(("geometryType", json!(geometry_type)));
+                out.push(("pathTurns", json!(path_turns)));
                 out.push(("primitiveShape", json!(primitive_shape)));
                 out.push((
                     "primitiveCount",
@@ -3721,6 +3731,26 @@ pub fn show_particle_designer_window(
                                                     );
                                                 }
                                                 (ParticleDesignerKind::Plexus, "points") => {
+                                                    param_changed |= block_option_row(
+                                                        ui,
+                                                        &obj.id,
+                                                        blk,
+                                                        "geometryType",
+                                                        "Geometry",
+                                                        3,
+                                                        &zc_plugin::trapcode::TRAPCODE_PLEXUS_GEOMETRY_TYPES,
+                                                        theme,
+                                                    );
+                                                    param_changed |= block_num_row(
+                                                        ui,
+                                                        &obj.id,
+                                                        blk,
+                                                        "pathTurns",
+                                                        "Path turns",
+                                                        3.0,
+                                                        ScrubConfig::new(0.0, 10.0, 1.0, 0),
+                                                        theme,
+                                                    );
                                                     param_changed |= block_option_row(
                                                         ui,
                                                         &obj.id,

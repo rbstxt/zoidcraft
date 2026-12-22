@@ -14,6 +14,38 @@ pub(super) struct PlexusEdge {
     pub distance_squared: f32,
 }
 
+/// Geometry-source inputs for one Plexus evaluation. Asset references are used
+/// only when the cached source signature changes.
+#[derive(Clone, Copy)]
+pub(super) struct PlexusGeometrySpec<'a> {
+    pub count: u32,
+    /// `0 layers; 1 paths; 2 obj; 3 primitives; 4 instances; 5 slicer`.
+    pub geometry_type: u32,
+    pub primitive_shape: u32,
+    pub size: [f32; 3],
+    pub path_turns: f32,
+    pub offset: [f32; 3],
+    pub project: Option<&'a Project>,
+    pub image_asset: Option<&'a str>,
+    pub obj_asset: Option<&'a str>,
+}
+
+impl Default for PlexusGeometrySpec<'_> {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            geometry_type: 3,
+            primitive_shape: 0,
+            size: [500.0, 500.0, 500.0],
+            path_turns: 3.0,
+            offset: [0.0; 3],
+            project: None,
+            image_asset: None,
+            obj_asset: None,
+        }
+    }
+}
+
 /// Reusable CPU buffers for Plexus primitive points, the spatial hash, and links.
 ///
 /// The vectors only grow. Rebuilding another frame therefore does not allocate in
@@ -37,14 +69,50 @@ impl PlexusWorkspace {
     /// The static primitive is generated only when its inputs change; animated
     /// displacement starts from this cached base and writes into `points`.
     pub fn set_primitive_points(&mut self, count: u32, shape: u32, size: [f32; 3]) {
-        let count = count.min(PLEXUS_MAX_POINTS);
-        let mut signature = fnv1a_hash64(b"plexus_primitive_v1");
-        signature = hash_u64(signature, u64::from(count) ^ (u64::from(shape) << 32));
-        for component in size {
+        self.set_geometry_points(PlexusGeometrySpec {
+            count,
+            primitive_shape: shape,
+            size,
+            ..PlexusGeometrySpec::default()
+        });
+    }
+
+    /// Loads any reference Plexus geometry source. Procedural types are generated
+    /// directly; image and OBJ sources decode only when the content-hashed input
+    /// signature changes, then reuse the same cached base-point buffers as primitives.
+    pub fn set_geometry_points(&mut self, inputs: PlexusGeometrySpec<'_>) {
+        let count = inputs.count.min(PLEXUS_MAX_POINTS);
+        let mut signature = fnv1a_hash64(b"plexus_geometry_v2");
+        signature = hash_u64(
+            signature,
+            u64::from(count)
+                ^ (u64::from(inputs.geometry_type) << 20)
+                ^ (u64::from(inputs.primitive_shape) << 32),
+        );
+        for component in inputs.size {
             signature = hash_u64(signature, u64::from(component.to_bits()));
         }
-        if self.primitive_signature != Some(signature) || self.base_points.len() != count as usize {
-            self.generate_primitive_points(count, shape, size);
+        for component in inputs.offset {
+            signature = hash_u64(signature, u64::from(component.to_bits()));
+        }
+        signature = hash_u64(signature, u64::from(inputs.path_turns.to_bits()));
+        let mut hash_asset = |asset: Option<&str>| {
+            if let Some(id) = asset.filter(|id| !id.is_empty()) {
+                signature = hash_u64(signature, fnv1a_hash64(id.as_bytes()));
+                let content = inputs
+                    .project
+                    .and_then(|project| project.assets.get(id))
+                    .map_or(0, hash_asset_record);
+                signature = hash_u64(signature, content);
+            }
+        };
+        if inputs.geometry_type == 0 {
+            hash_asset(inputs.image_asset);
+        } else if inputs.geometry_type == 2 {
+            hash_asset(inputs.obj_asset);
+        }
+        if self.primitive_signature != Some(signature) {
+            self.generate_geometry_points(count, inputs);
             self.base_points.clone_from(&self.points);
             self.primitive_signature = Some(signature);
             self.primitive_rebuilds += 1;
@@ -53,6 +121,132 @@ impl PlexusWorkspace {
             self.points.copy_from_slice(&self.base_points);
         } else {
             self.points.copy_from_slice(&self.base_points);
+        }
+    }
+
+    fn generate_geometry_points(&mut self, count: u32, inputs: PlexusGeometrySpec<'_>) {
+        match inputs.geometry_type {
+            0 => {
+                let sample = inputs.project.and_then(|project| {
+                    inputs
+                        .image_asset
+                        .filter(|id| !id.is_empty())
+                        .and_then(|id| decode_trapcode_image_sample(project, id, 256))
+                });
+                if let Some(sample) = sample {
+                    let sampled =
+                        sample_trapcode_image_positions(count as usize, inputs.size, &sample);
+                    self.points.clear();
+                    self.points.extend(sampled);
+                } else {
+                    // Unsettled/missing image sources fall back to the reference sphere.
+                    self.generate_primitive_points(count, 1, inputs.size);
+                }
+            }
+            1 => {
+                self.points.clear();
+                self.points.reserve(count as usize);
+                let turns = inputs.path_turns.round().max(0.0);
+                let sx = inputs.size[0].abs();
+                let sy = inputs.size[1];
+                let sz = inputs.size[2].abs();
+                let mut radius = (sx + sz) * 0.25;
+                if radius <= 0.001 {
+                    radius = 100.0;
+                }
+                for i in 0..count as usize {
+                    let t = if count > 1 {
+                        i as f32 / (count - 1) as f32
+                    } else {
+                        0.0
+                    };
+                    let angle = t * TAU * turns;
+                    let r = radius * (0.4 + 0.6 * t);
+                    let (s, c) = angle.sin_cos();
+                    self.points.push(Vec3::new(c * r, (t - 0.5) * sy, s * r));
+                }
+            }
+            2 => {
+                let vertices = inputs.project.and_then(|project| {
+                    inputs
+                        .obj_asset
+                        .filter(|id| !id.is_empty())
+                        .and_then(|id| load_trapcode_geometry_positions(project, id))
+                });
+                if let Some(vertices) = vertices.filter(|v| !v.is_empty()) {
+                    let mut min = vertices[0];
+                    let mut max = vertices[0];
+                    for &v in &vertices[1..] {
+                        min = min.min(v);
+                        max = max.max(v);
+                    }
+                    let center = (min + max) * 0.5;
+                    let span = (max - min).max(Vec3::splat(0.0001));
+                    self.points.clear();
+                    self.points.reserve(count as usize);
+                    for i in 0..count as usize {
+                        let vi = (i * 7919) % vertices.len();
+                        let v = vertices[vi];
+                        self.points.push(Vec3::new(
+                            ((v.x - center.x) / span.x) * inputs.size[0],
+                            ((v.y - center.y) / span.y) * inputs.size[1],
+                            ((v.z - center.z) / span.z) * inputs.size[2],
+                        ));
+                    }
+                } else {
+                    // Unsettled/missing OBJ sources fall back to the reference sphere.
+                    self.generate_primitive_points(count, 1, inputs.size);
+                }
+            }
+            4 => {
+                self.points.clear();
+                self.points.reserve(count as usize);
+                let per_axis = ((count as f32).cbrt().round() as usize).max(1);
+                for i in 0..count as usize {
+                    let ix = i % per_axis;
+                    let iy = (i / per_axis) % per_axis;
+                    let iz = i / (per_axis * per_axis);
+                    let coord = |index: usize, extent: f32| {
+                        if per_axis > 1 {
+                            (index as f32 / (per_axis - 1) as f32 - 0.5) * extent
+                        } else {
+                            0.0
+                        }
+                    };
+                    self.points.push(Vec3::new(
+                        coord(ix, inputs.size[0]),
+                        coord(iy, inputs.size[1]),
+                        coord(iz, inputs.size[2]),
+                    ));
+                }
+            }
+            5 => {
+                self.points.clear();
+                let bands = ((count as f32).sqrt().round() as usize).max(1);
+                let per_band = (count as usize / bands).max(1);
+                self.points.reserve(bands * per_band);
+                for i in 0..bands {
+                    let y = (i as f32 / if bands > 1 { (bands - 1) as f32 } else { 1.0 } - 0.5)
+                        * inputs.size[1];
+                    for j in 0..per_band {
+                        let x = (j as f32
+                            / if per_band > 1 {
+                                (per_band - 1) as f32
+                            } else {
+                                1.0
+                            }
+                            - 0.5)
+                            * inputs.size[0];
+                        let z = (trapcode_rand((i * 31 + j) as f32) - 0.5) * inputs.size[2];
+                        self.points.push(Vec3::new(x, y, z));
+                    }
+                }
+            }
+            _ => self.generate_primitive_points(count, inputs.primitive_shape, inputs.size),
+        }
+        let offset = Vec3::from_array(inputs.offset);
+        for point in &mut self.points {
+            *point += offset;
         }
     }
 
@@ -367,7 +561,25 @@ pub(super) fn build_trapcode_plexus_instances_ex(
     cfg: &TrapcodePlexusConfig,
     workspace: &mut PlexusWorkspace,
 ) -> Vec<RenderParticleInstance> {
-    workspace.set_primitive_points(cfg.count, cfg.primitive_shape, cfg.size);
+    build_trapcode_plexus_instances_with_geometry(
+        cfg,
+        workspace,
+        PlexusGeometrySpec {
+            count: cfg.count,
+            primitive_shape: cfg.primitive_shape,
+            size: cfg.size,
+            ..PlexusGeometrySpec::default()
+        },
+    )
+}
+
+/// Builds Plexus instances from the full reference geometry-source set.
+pub(super) fn build_trapcode_plexus_instances_with_geometry(
+    cfg: &TrapcodePlexusConfig,
+    workspace: &mut PlexusWorkspace,
+    geometry: PlexusGeometrySpec<'_>,
+) -> Vec<RenderParticleInstance> {
+    workspace.set_geometry_points(geometry);
     let n = workspace.points.len();
     if n == 0 {
         return Vec::new();

@@ -1201,6 +1201,18 @@ pub(crate) fn insert_default_trapcode_properties(
                 SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
             );
             props.insert(
+                "modelAsset".to_owned(),
+                SessionProperty::static_value_with_kind(Value::Null, SessionValueKind::Asset),
+            );
+            props.insert(
+                "modelScale".to_owned(),
+                SessionProperty::static_value(json!(100.0)),
+            );
+            props.insert(
+                "maskAsset".to_owned(),
+                SessionProperty::static_value_with_kind(Value::Null, SessionValueKind::Asset),
+            );
+            props.insert(
                 "particlesX".to_owned(),
                 SessionProperty::static_value(json!(70)),
             );
@@ -1266,6 +1278,29 @@ pub(crate) fn insert_default_trapcode_properties(
             props.insert(
                 "primitiveShape".to_owned(),
                 SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
+            );
+            props.insert(
+                "geometryType".to_owned(),
+                SessionProperty::static_value_with_kind(json!(3), SessionValueKind::Option),
+            );
+            props.insert(
+                "position".to_owned(),
+                SessionProperty::static_value_with_kind(
+                    json!([0.0, 0.0, 0.0]),
+                    SessionValueKind::Vec3,
+                ),
+            );
+            props.insert(
+                "pathTurns".to_owned(),
+                SessionProperty::static_value(json!(3.0)),
+            );
+            props.insert(
+                "imageLayer".to_owned(),
+                SessionProperty::static_value_with_kind(Value::Null, SessionValueKind::Asset),
+            );
+            props.insert(
+                "objFile".to_owned(),
+                SessionProperty::static_value_with_kind(Value::Null, SessionValueKind::Asset),
             );
             props.insert(
                 "primitiveCount".to_owned(),

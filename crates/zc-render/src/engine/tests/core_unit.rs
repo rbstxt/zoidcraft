@@ -1305,3 +1305,122 @@ fn particular_fluid_vortex_and_swirl_are_deterministic() {
     assert_eq!(a, b);
     assert!(a.length() > 0.01);
 }
+
+fn insert_test_geometry_asset(project: &mut Project, id: &str, bytes: &'static [u8]) {
+    project.assets.insert(
+        id.to_owned(),
+        zc_project::AssetRecord {
+            id: id.to_owned(),
+            kind: zc_project::AssetKind::Geometry,
+            source: zc_project::AssetSource::File,
+            filename: format!("{id}.obj"),
+            url: None,
+            external: false,
+            bytes: Some(bytes.into()),
+            missing: false,
+            sha256: String::new(),
+            size: bytes.len() as u64,
+            preserved: Default::default(),
+        },
+    );
+}
+
+#[test]
+fn plexus_geometry_sources_match_reference_procedural_layouts() {
+    let mut workspace = PlexusWorkspace::default();
+    workspace.set_geometry_points(PlexusGeometrySpec {
+        count: 9,
+        geometry_type: 1,
+        size: [100.0, 200.0, 100.0],
+        path_turns: 1.0,
+        offset: [1.0, 2.0, 3.0],
+        ..PlexusGeometrySpec::default()
+    });
+    assert_eq!(workspace.points.len(), 9);
+    assert_eq!(workspace.points[0], Vec3::new(21.0, -98.0, 3.0));
+    assert!(
+        (workspace.points[8].x - 51.0).abs() < 1e-4
+            && (workspace.points[8].y - 102.0).abs() < 1e-4
+            && (workspace.points[8].z - 3.0).abs() < 1e-4
+    );
+
+    workspace.set_geometry_points(PlexusGeometrySpec {
+        count: 8,
+        geometry_type: 4,
+        size: [10.0, 20.0, 30.0],
+        ..PlexusGeometrySpec::default()
+    });
+    assert_eq!(workspace.points.len(), 8);
+    assert_eq!(workspace.points[0], Vec3::new(-5.0, -10.0, -15.0));
+    assert_eq!(workspace.points[7], Vec3::new(5.0, 10.0, 15.0));
+
+    workspace.set_geometry_points(PlexusGeometrySpec {
+        count: 9,
+        geometry_type: 5,
+        size: [100.0, 100.0, 20.0],
+        ..PlexusGeometrySpec::default()
+    });
+    assert_eq!(workspace.points.len(), 9);
+    assert_eq!(workspace.points[0].y, -50.0);
+    assert_eq!(workspace.points[3].y, 0.0);
+    assert_eq!(workspace.points[6].y, 50.0);
+}
+
+#[test]
+fn plexus_obj_geometry_normalizes_bounds_and_uses_prime_stride() {
+    let mut project = Project::new_cm3_default();
+    insert_test_geometry_asset(
+        &mut project,
+        "quad",
+        b"v -1 -1 -1\nv 1 -1 -1\nv -1 1 1\nv 1 1 1\nf 1 2 3\n",
+    );
+    let mut workspace = PlexusWorkspace::default();
+    workspace.set_geometry_points(PlexusGeometrySpec {
+        count: 5,
+        geometry_type: 2,
+        size: [100.0, 200.0, 300.0],
+        project: Some(&project),
+        obj_asset: Some("quad"),
+        ..PlexusGeometrySpec::default()
+    });
+    assert_eq!(workspace.points.len(), 5);
+    assert_eq!(workspace.points[0], Vec3::new(-50.0, -100.0, -150.0));
+    assert_eq!(workspace.points[1], Vec3::new(50.0, 100.0, 150.0));
+    assert_eq!(workspace.points[2], Vec3::new(-50.0, 100.0, 150.0));
+    assert_eq!(workspace.points[3], Vec3::new(50.0, -100.0, -150.0));
+}
+
+#[test]
+fn form_model_and_mask_assets_seed_reference_lattices() {
+    let mut project = Project::new_cm3_default();
+    insert_test_geometry_asset(
+        &mut project,
+        "form-model",
+        b"v -10 -20 -30\nv 10 -20 -30\nv -10 20 30\nv 10 20 30\nf 1 2 3\n",
+    );
+    let mut workspace = FormWorkspace::default();
+    workspace.ensure_base_with_assets(
+        11,
+        [2, 2, 1],
+        [100.0, 100.0, 100.0],
+        false,
+        6,
+        FormAssetSource {
+            project: Some(&project),
+            model_asset: Some("form-model"),
+            model_scale: 50.0,
+            mask_asset: None,
+        },
+    );
+    assert_eq!(workspace.base_point(0), Vec3::new(-5.0, -10.0, -15.0));
+    assert_eq!(workspace.base_point(1), Vec3::new(5.0, 10.0, 15.0));
+
+    let sample = TrapcodeImageSample {
+        width: 1,
+        height: 1,
+        data: vec![255, 0, 0, 255],
+    };
+    let sampled = sample_trapcode_image_positions(3, [100.0, 100.0, 100.0], &sample);
+    assert_eq!(sampled.len(), 3);
+    assert!(sampled.iter().all(|p| *p == Vec3::new(0.0, 0.0, 50.0)));
+}
