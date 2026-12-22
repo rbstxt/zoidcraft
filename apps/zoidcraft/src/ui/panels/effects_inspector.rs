@@ -805,7 +805,7 @@ pub(super) fn template_option_labels(effect_kind: &str, key: &str) -> &'static [
         ("smartmotionblur", "reconstruction") => &["automatic", "optical flow", "shutter samples"],
         ("smartmotionblur", "analysisFrames" | "analysis") => &["prev & next", "prev", "next"],
         ("smartmotionblur", "quality") => &["low", "medium", "high"],
-        ("smart-motion-blur-lite", "quality") => &["full", "1/2", "1/4", "1/8"],
+        ("smart-motion-blur-lite", "quality") => zc_project::ZSMB_QUALITY_ITEMS.as_slice(),
         ("smart-motion-blur-lite", "trackFrame") => &["previous", "next"],
         ("cardwipe", "flipAxis") => &["X", "Y", "Random"],
         ("cardwipe", "flipDirection") => &["Positive", "Negative", "Random"],

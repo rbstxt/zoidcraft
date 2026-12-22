@@ -288,6 +288,20 @@ fn ascii_uniforms_use_zoidium_choice_indices_and_band_glyphs() {
 }
 
 #[test]
+fn smart_motion_blur_lite_quality_drives_analysis_resolution() {
+    assert_eq!(smart_motion_blur_analysis_size(1920, 1080, 0), (1920, 1080));
+    assert_eq!(smart_motion_blur_analysis_size(1920, 1080, 1), (240, 135));
+    assert_eq!(smart_motion_blur_analysis_size(1920, 1080, 2), (120, 67));
+    assert_eq!(smart_motion_blur_analysis_size(1920, 1080, 3), (60, 33));
+
+    let params = EffectParams::new([1920.0, 1080.0], 0.0, 0.0)
+        .with_param("quality", EffectParamValue::String("1/4".to_owned()));
+    let u = pack_effect_uniforms("smart-motion-blur-lite", &params, true, true);
+    assert_eq!(u.p1[2], 2.0);
+    assert_eq!(u.p1[3], 16.0);
+}
+
+#[test]
 fn tracery_uniforms_use_shared_line_type_and_connection_shape_controls() {
     let params = EffectParams::new([320.0, 180.0], 0.0, 0.0)
         .with_param(

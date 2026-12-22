@@ -98,6 +98,10 @@ pub const ASCII_CHARSET_ITEMS: [&str; 5] = ["standard", "blocks", "detailed", "m
 /// zero-based index into this list.
 pub const TRACERY_LINE_TYPE_ITEMS: [&str; 4] = ["spline", "pcb traces", "smooth bend", "step bend"];
 
+/// Canonical Smart Motion Blur Lite analysis-quality choices. The numeric saved value is
+/// the zero-based index into this list.
+pub const ZSMB_QUALITY_ITEMS: [&str; 4] = ["full", "1/2", "1/4", "1/8"];
+
 /// Returns the canonical zero-based choice list for an effect option parameter.
 ///
 /// UI pickers, project defaults, import/export, and renderers must use this single source so
@@ -115,6 +119,7 @@ pub fn effect_option_items(effect_id: &str, key: &str) -> Option<&'static [&'sta
         ("ascii", "fontFamily") => Some(&ASCII_FONT_ITEMS),
         ("ascii", "charset") => Some(&ASCII_CHARSET_ITEMS),
         ("tracery", "lineType") => Some(&TRACERY_LINE_TYPE_ITEMS),
+        ("smart-motion-blur-lite", "quality") => Some(&ZSMB_QUALITY_ITEMS),
         _ => None,
     }
 }

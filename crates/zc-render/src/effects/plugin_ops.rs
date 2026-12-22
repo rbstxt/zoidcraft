@@ -204,8 +204,10 @@ impl EffectRegistry {
 
         let hdr_fmt = wgpu::TextureFormat::Rgba16Float;
         let _ = self.ensure_pipeline_for_format(device, "smartmotionblur", false, hdr_fmt)?;
+        let (flow_w, flow_h) =
+            smart_motion_blur_analysis_size(width, height, base_u.p1[2].round().max(0.0) as u32);
         let flow_tex =
-            self.create_temp_target_with_format(device, width, height, hdr_fmt, "zc-smb-flow");
+            self.create_temp_target_with_format(device, flow_w, flow_h, hdr_fmt, "zc-smb-flow");
 
         // Pass 0: Dynamic multi-scale optical flow estimation -> Rgba16Float (vel_x, vel_y, conf, 1)
         let mut u0 = base_u;
