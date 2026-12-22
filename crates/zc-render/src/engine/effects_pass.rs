@@ -1186,7 +1186,7 @@ impl ProjectRenderEngine {
             let mut sample_targets = Vec::new();
             let mut render_err = None;
             for step in 1..=steps {
-                let raw_delta = -f64::from(stride) * step as f64;
+                let raw_delta = -(stride as f64) * step as f64;
                 let delta = (env.frame + raw_delta).max(env.history_min_frame()) - env.frame;
                 if delta.abs() <= 1e-4 {
                     continue;
