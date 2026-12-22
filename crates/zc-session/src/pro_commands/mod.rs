@@ -1262,7 +1262,7 @@ impl Session {
             preserved.insert("step".to_owned(), json!(v));
         }
         if kind == zc_project::SequenceControlKind::Dropdown {
-            let labels = normalize_dropdown_items(items);
+            let labels = Self::normalize_dropdown_items(items);
             preserved.insert(
                 "items".to_owned(),
                 json!(zc_project::dropdown_items_metadata(&labels)),
@@ -1341,7 +1341,7 @@ impl Session {
         if ctl.kind == zc_project::SequenceControlKind::Dropdown
             && let Some(raw_items) = items
         {
-            let labels = normalize_dropdown_items(Some(raw_items));
+            let labels = Self::normalize_dropdown_items(Some(raw_items));
             ctl.preserved.insert(
                 "items".to_owned(),
                 json!(zc_project::dropdown_items_metadata(&labels)),

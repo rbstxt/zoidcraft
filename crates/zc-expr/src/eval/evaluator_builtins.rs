@@ -527,8 +527,8 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
                 return Ok(RuntimeValue::Number(cm3_random(f64::NAN)));
             }
             if args.len() >= 2 {
-                let a = self.export_arg(&args, 0)?;
-                let b = self.export_arg(&args, 1)?;
+                let a = self.export_arg(args, 0)?;
+                let b = self.export_arg(args, 1)?;
                 let u = self.next_random_stream_unit();
                 let res = lerp_value(&a, &b, u)?;
                 return self.intern_value(res);
