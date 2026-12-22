@@ -867,9 +867,7 @@ fn ortho_front_camera() -> CameraParams {
 }
 
 fn render_rect_lit_quad_center(light: &SceneLight) -> Option<[u8; 4]> {
-    let Some(ctx) = headless_ctx_or_skip() else {
-        return None;
-    };
+    let ctx = headless_ctx_or_skip()?;
     let mut renderer = Scene3DRenderer::new(&ctx).expect("scene3d renderer");
     let color = RenderTarget::new(&ctx, 16, 16, wgpu::TextureFormat::Rgba8Unorm, Some("color"))
         .expect("color");
@@ -939,7 +937,7 @@ fn render_rect_lit_quad_center(light: &SceneLight) -> Option<[u8; 4]> {
         .render(&ctx, &color, &depth, &input)
         .expect("render rect light");
     let rgba = readback_rgba8(&ctx, &color);
-    let center = ((8usize * 16 + 8) * 4) as usize;
+    let center = (8usize * 16 + 8) * 4;
     Some([
         rgba[center],
         rgba[center + 1],
