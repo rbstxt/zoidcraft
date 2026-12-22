@@ -1092,35 +1092,59 @@ fn vs_main(@builtin(vertex_index) vid: u32, inst: InstanceIn) -> VertexOut {
     var out: VertexOut;
     if (inst.inst_params.x > 0.5) {
         let end_mv = u_part.view * vec4<f32>(inst.inst_end_pos, 1.0);
-        let end_clip = u_part.proj * end_mv;
-        let a_ndc = clip_center.xy / max(abs(clip_center.w), 1e-5) * sign(clip_center.w);
-        let b_ndc = end_clip.xy / max(abs(end_clip.w), 1e-5) * sign(end_clip.w);
-        var line_dir = b_ndc - a_ndc;
-        let line_len = length(line_dir);
-        if (line_len > 1e-6) {
-            line_dir = line_dir / line_len;
+        let end_clip_raw = u_part.proj * end_mv;
+
+        // Clip the beam segment against the homogeneous near plane before the
+        // perspective divide. Dividing by a negative w for an endpoint behind
+        // the camera otherwise mirrors the line across the screen.
+        var a_clip = clip_center;
+        var b_clip = end_clip_raw;
+        let a_clipped = a_clip.z < 0.0;
+        let b_clipped = b_clip.z < 0.0;
+        var beam_visible = true;
+        if (a_clipped && b_clipped) {
+            beam_visible = false;
+        } else if (a_clipped) {
+            let t = -a_clip.z / (b_clip.z - a_clip.z);
+            a_clip = mix(a_clip, b_clip, vec4<f32>(t));
+        } else if (b_clipped) {
+            let t = -b_clip.z / (a_clip.z - b_clip.z);
+            b_clip = mix(b_clip, a_clip, vec4<f32>(t));
+        }
+
+        if (!beam_visible) {
+            out.clip_pos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+            out.uv = vec2<f32>(0.0);
         } else {
-            line_dir = vec2<f32>(1.0, 0.0);
+            let a_ndc = a_clip.xy / max(a_clip.w, 1e-5);
+            let b_ndc = b_clip.xy / max(b_clip.w, 1e-5);
+            var line_dir = b_ndc - a_ndc;
+            let line_len = length(line_dir);
+            if (line_len > 1e-6) {
+                line_dir = line_dir / line_len;
+            } else {
+                line_dir = vec2<f32>(1.0, 0.0);
+            }
+            let line_normal = vec2<f32>(-line_dir.y, line_dir.x);
+            let use_end = local.x > 0.0;
+            var base_clip = a_clip;
+            var base_mv = mv_pos;
+            var base_ndc = a_ndc;
+            if (use_end) {
+                base_clip = b_clip;
+                base_mv = end_mv;
+                base_ndc = b_ndc;
+            }
+            let base_dist = max(length(base_mv.xyz), 1e-4);
+            let width_px = inst.inst_size * res.x * 50.0 / base_dist;
+            let beam_offset = line_normal * local.y * (width_px * 2.0 / res);
+            out.clip_pos = vec4<f32>(
+                (base_ndc + beam_offset) * base_clip.w,
+                base_clip.z,
+                base_clip.w,
+            );
+            out.uv = vec2<f32>(local.x + 0.5, local.y + 0.5);
         }
-        let line_normal = vec2<f32>(-line_dir.y, line_dir.x);
-        let use_end = local.x > 0.0;
-        var base_clip = clip_center;
-        var base_mv = mv_pos;
-        var base_ndc = a_ndc;
-        if (use_end) {
-            base_clip = end_clip;
-            base_mv = end_mv;
-            base_ndc = b_ndc;
-        }
-        let base_dist = max(length(base_mv.xyz), 1e-4);
-        let width_px = inst.inst_size * res.x * 50.0 / base_dist;
-        let beam_offset = line_normal * local.y * (width_px * 2.0 / res);
-        out.clip_pos = vec4<f32>(
-            (base_ndc + beam_offset) * base_clip.w,
-            base_clip.z,
-            base_clip.w,
-        );
-        out.uv = vec2<f32>(local.x + 0.5, local.y + 0.5);
     } else {
         // Negate rotation so +angle spins visually clockwise, matching CM3 fragment UV rotation by -vAngle.
         let c = cos(-inst.inst_rot);
