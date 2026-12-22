@@ -4,7 +4,7 @@
 use super::*;
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicU8, AtomicU64};
 
 #[cfg(not(target_arch = "wasm32"))]
 static EXPORT_HW_ACCEL_IDX: AtomicU8 = AtomicU8::new(0);
@@ -13,20 +13,11 @@ static EXPORT_SPEED_PRESET_IDX: AtomicU8 = AtomicU8::new(1);
 #[cfg(not(target_arch = "wasm32"))]
 static HW_PROBE_STARTED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(target_arch = "wasm32"))]
-static HW_PROBE_BITS: AtomicU8 = AtomicU8::new(0);
+static HW_PROBE_BITS: AtomicU64 = AtomicU64::new(0);
 
+/// Bit 32 flags a completed probe; the low 32 bits are the opaque `AvailableHwEncoders` bitset.
 #[cfg(not(target_arch = "wasm32"))]
-const HW_BIT_PROBED: u8 = 1 << 7;
-#[cfg(not(target_arch = "wasm32"))]
-const HW_BIT_H264_VT: u8 = 1 << 0;
-#[cfg(not(target_arch = "wasm32"))]
-const HW_BIT_HEVC_VT: u8 = 1 << 1;
-#[cfg(not(target_arch = "wasm32"))]
-const HW_BIT_H264_NVENC: u8 = 1 << 2;
-#[cfg(not(target_arch = "wasm32"))]
-const HW_BIT_HEVC_NVENC: u8 = 1 << 3;
-#[cfg(not(target_arch = "wasm32"))]
-const HW_BIT_H264_VAAPI: u8 = 1 << 4;
+const HW_BIT_PROBED: u64 = 1 << 32;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn export_hardware_acceleration() -> zc_export::HardwareAcceleration {
@@ -35,6 +26,8 @@ pub(crate) fn export_hardware_acceleration() -> zc_export::HardwareAcceleration 
         2 => zc_export::HardwareAcceleration::VideoToolbox,
         3 => zc_export::HardwareAcceleration::Nvenc,
         4 => zc_export::HardwareAcceleration::Vaapi,
+        5 => zc_export::HardwareAcceleration::Qsv,
+        6 => zc_export::HardwareAcceleration::Amf,
         _ => zc_export::HardwareAcceleration::Off,
     }
 }
@@ -47,6 +40,8 @@ pub(crate) fn set_export_hardware_acceleration(hw: zc_export::HardwareAccelerati
         zc_export::HardwareAcceleration::VideoToolbox => 2,
         zc_export::HardwareAcceleration::Nvenc => 3,
         zc_export::HardwareAcceleration::Vaapi => 4,
+        zc_export::HardwareAcceleration::Qsv => 5,
+        zc_export::HardwareAcceleration::Amf => 6,
     };
     EXPORT_HW_ACCEL_IDX.store(idx, Ordering::Relaxed);
 }
@@ -76,13 +71,7 @@ pub(crate) fn ensure_hw_encoders_probed(
 ) -> Option<zc_export::AvailableHwEncoders> {
     let bits = HW_PROBE_BITS.load(Ordering::Acquire);
     if bits & HW_BIT_PROBED != 0 {
-        return Some(zc_export::AvailableHwEncoders {
-            h264_videotoolbox: bits & HW_BIT_H264_VT != 0,
-            hevc_videotoolbox: bits & HW_BIT_HEVC_VT != 0,
-            h264_nvenc: bits & HW_BIT_H264_NVENC != 0,
-            hevc_nvenc: bits & HW_BIT_HEVC_NVENC != 0,
-            h264_vaapi: bits & HW_BIT_H264_VAAPI != 0,
-        });
+        return Some(zc_export::AvailableHwEncoders::from_bits(bits as u32));
     }
     if !HW_PROBE_STARTED.swap(true, Ordering::AcqRel) {
         let owned_path = ffmpeg_path.map(Path::to_path_buf);
@@ -90,23 +79,7 @@ pub(crate) fn ensure_hw_encoders_probed(
             .name("zc-hw-encoder-probe".to_owned())
             .spawn(move || {
                 let probed = zc_export::probe_hardware_encoders(owned_path.as_deref());
-                let mut packed = HW_BIT_PROBED;
-                if probed.h264_videotoolbox {
-                    packed |= HW_BIT_H264_VT;
-                }
-                if probed.hevc_videotoolbox {
-                    packed |= HW_BIT_HEVC_VT;
-                }
-                if probed.h264_nvenc {
-                    packed |= HW_BIT_H264_NVENC;
-                }
-                if probed.hevc_nvenc {
-                    packed |= HW_BIT_HEVC_NVENC;
-                }
-                if probed.h264_vaapi {
-                    packed |= HW_BIT_H264_VAAPI;
-                }
-                HW_PROBE_BITS.store(packed, Ordering::Release);
+                HW_PROBE_BITS.store(u64::from(probed.to_bits()) | HW_BIT_PROBED, Ordering::Release);
             });
     }
     None

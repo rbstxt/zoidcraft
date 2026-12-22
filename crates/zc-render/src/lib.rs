@@ -5,6 +5,7 @@ pub mod compositor;
 pub mod context;
 pub mod effects;
 pub mod engine;
+pub mod readback;
 pub mod scene3d;
 pub mod shape_plus;
 pub mod text_plus_2d;
@@ -20,6 +21,7 @@ pub use context::{
     f32_to_f16_bits, readback_rgba8, readback_rgba8_async, readback_rgba8_with_staging,
 };
 pub use engine::*;
+pub use readback::{FrameFormat, FrameReadback};
 pub use scene3d::{
     CameraParams, CompatMode, CullSide, GpuMesh, LightKind, MAX_SCENE_LIGHTS, MaterialBlend,
     MaterialParams, MeshDrawCall, MeshVertex, ParticleBlend, ParticleDrawCall, ParticleInstance,

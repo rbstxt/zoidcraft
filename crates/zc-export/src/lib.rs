@@ -15,6 +15,7 @@ pub mod exporter;
 pub mod ffmpeg;
 pub mod installer;
 pub mod padding;
+mod process;
 pub mod settings;
 pub mod temp_audio;
 

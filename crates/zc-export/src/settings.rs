@@ -98,7 +98,11 @@ pub enum HardwareAcceleration {
     VideoToolbox,
     /// Prefer NVIDIA NVENC (`h264_nvenc` / `hevc_nvenc`), falling back to software.
     Nvenc,
-    /// Prefer Linux VA-API (`h264_vaapi`), falling back to software.
+    /// Prefer Intel Quick Sync Video (`h264_qsv` / `hevc_qsv`), falling back to software.
+    Qsv,
+    /// Prefer AMD AMF (`h264_amf` / `hevc_amf`), falling back to software.
+    Amf,
+    /// Prefer Linux VA-API (`h264_vaapi` / `hevc_vaapi`), falling back to software.
     Vaapi,
 }
 

@@ -1017,21 +1017,26 @@ pub(super) fn show_export_tab(
                                 ];
                                 let is_macos = cfg!(target_os = "macos");
                                 let is_linux = cfg!(target_os = "linux");
-                                let has_vt = probed_hw
-                                    .is_some_and(|p| p.h264_videotoolbox || p.hevc_videotoolbox);
-                                let has_nvenc =
-                                    probed_hw.is_some_and(|p| p.h264_nvenc || p.hevc_nvenc);
-                                let has_vaapi = probed_hw.is_some_and(|p| p.h264_vaapi);
-                                if is_macos || has_vt {
+                                let is_windows = cfg!(target_os = "windows");
+                                let has = |hw: zc_export::HardwareAcceleration| {
+                                    probed_hw.is_some_and(|p| p.supports(hw))
+                                };
+                                if is_macos || has(zc_export::HardwareAcceleration::VideoToolbox) {
                                     hw_opts.push((
                                         zc_export::HardwareAcceleration::VideoToolbox,
                                         "VideoToolbox",
                                     ));
                                 }
-                                if !is_macos || has_nvenc {
+                                if !is_macos || has(zc_export::HardwareAcceleration::Nvenc) {
                                     hw_opts.push((zc_export::HardwareAcceleration::Nvenc, "NVENC"));
                                 }
-                                if is_linux || has_vaapi {
+                                if is_windows || is_linux || has(zc_export::HardwareAcceleration::Qsv) {
+                                    hw_opts.push((zc_export::HardwareAcceleration::Qsv, "Quick Sync"));
+                                }
+                                if is_windows || is_linux || has(zc_export::HardwareAcceleration::Amf) {
+                                    hw_opts.push((zc_export::HardwareAcceleration::Amf, "AMD AMF"));
+                                }
+                                if is_linux || has(zc_export::HardwareAcceleration::Vaapi) {
                                     hw_opts.push((zc_export::HardwareAcceleration::Vaapi, "VAAPI"));
                                 }
                                 let current_hw = crate::export_worker::export_hardware_acceleration();

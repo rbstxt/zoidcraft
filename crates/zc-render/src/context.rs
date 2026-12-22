@@ -191,9 +191,16 @@ impl GpuContext {
             "acquired headless wgpu adapter"
         );
 
+        // The default limits stop large exports (8K RGBA) well below what desktop GPUs allow.
+        let adapter_limits = adapter.limits();
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("zc-render headless device"),
+                required_limits: wgpu::Limits {
+                    max_buffer_size: adapter_limits.max_buffer_size,
+                    max_storage_buffer_binding_size: adapter_limits.max_storage_buffer_binding_size,
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .await
