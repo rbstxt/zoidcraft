@@ -168,7 +168,7 @@ pub(super) fn particular_apply_fluid_forces(
         let ct = tilt.cos();
         let st = tilt.sin();
         let tx = fd.x;
-        let ty = fd.y * ct - fd.z * st;
+        let _ty = fd.y * ct - fd.z * st;
         let tz = fd.y * st + fd.z * ct;
         let vdist = (tx * tx + tz * tz).sqrt().max(1.0);
         let vrad = (cfg.radius * (cfg.vortex_core_size.max(0.0) / 50.0)).max(0.0001);
