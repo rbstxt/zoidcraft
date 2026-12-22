@@ -501,7 +501,7 @@ impl Session {
 
     /// Returns `false` without touching the project when the edit needs the full sync.
     fn sync_owning_clip(&mut self, target_id: &str) -> bool {
-        if !self.pending_clip_side_table_shifts.is_empty() {
+        if !self.pending_retimes.is_empty() {
             return false;
         }
         let group_children = &self.document.effect_group_children;
