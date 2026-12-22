@@ -2,7 +2,7 @@
 //! other per-layer side tables) together with their clip when it is cut or rate-stretched, and
 //! rescales sequence timing when the project frame rate changes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -218,47 +218,38 @@ fn scale_json_duration_keys_recursive(val: &mut Value, keys: &[&str], ratio: f64
     }
 }
 
+fn scale_echo_time_offset_params(
+    id: &str,
+    params: &mut BTreeMap<String, PropertyTrack>,
+    ratio: f64,
+) {
+    let lower = id.to_ascii_lowercase();
+    if lower == "echo" || lower == "echo-legacy" {
+        if let Some(delay) = params.get_mut("delay") {
+            scale_duration_track_values(delay, ratio);
+        }
+    } else if lower == "timeoffset" {
+        let is_seconds = params.get("units").is_some_and(|u| match &u.value {
+            PropertyValue::Option(1) => true,
+            PropertyValue::Number(n) => (*n - 1.0).abs() < 1e-6,
+            PropertyValue::Text(s) => {
+                s.eq_ignore_ascii_case("seconds") || s.eq_ignore_ascii_case("sec")
+            }
+            _ => false,
+        });
+        if !is_seconds && let Some(offset) = params.get_mut("offset") {
+            scale_duration_track_values(offset, ratio);
+        }
+    }
+}
+
 fn scale_effect_frame_durations(fx: &mut EffectInstance, ratio: f64) {
     match &mut fx.kind {
         EffectKind::Standard(id) => {
-            let lower = id.to_ascii_lowercase();
-            if lower == "echo" || lower == "echo-legacy" {
-                if let Some(delay) = fx.params.get_mut("delay") {
-                    scale_duration_track_values(delay, ratio);
-                }
-            } else if lower == "timeoffset" {
-                let is_seconds = fx.params.get("units").is_some_and(|u| match &u.value {
-                    PropertyValue::Option(1) => true,
-                    PropertyValue::Number(n) => (*n - 1.0).abs() < 1e-6,
-                    PropertyValue::Text(s) => {
-                        s.eq_ignore_ascii_case("seconds") || s.eq_ignore_ascii_case("sec")
-                    }
-                    _ => false,
-                });
-                if !is_seconds && let Some(offset) = fx.params.get_mut("offset") {
-                    scale_duration_track_values(offset, ratio);
-                }
-            }
+            scale_echo_time_offset_params(id.as_str(), &mut fx.params, ratio);
         }
         EffectKind::Plugin { effect_id, .. } => {
-            let lower = effect_id.to_ascii_lowercase();
-            if lower == "echo" || lower == "echo-legacy" {
-                if let Some(delay) = fx.params.get_mut("delay") {
-                    scale_duration_track_values(delay, ratio);
-                }
-            } else if lower == "timeoffset" {
-                let is_seconds = fx.params.get("units").is_some_and(|u| match &u.value {
-                    PropertyValue::Option(1) => true,
-                    PropertyValue::Number(n) => (*n - 1.0).abs() < 1e-6,
-                    PropertyValue::Text(s) => {
-                        s.eq_ignore_ascii_case("seconds") || s.eq_ignore_ascii_case("sec")
-                    }
-                    _ => false,
-                });
-                if !is_seconds && let Some(offset) = fx.params.get_mut("offset") {
-                    scale_duration_track_values(offset, ratio);
-                }
-            }
+            scale_echo_time_offset_params(effect_id.as_str(), &mut fx.params, ratio);
         }
         EffectKind::EffectGroup { children, .. } => {
             for child in children {

@@ -2665,29 +2665,39 @@ fn default_motion_blur_sensitivity() -> PropertyTrack {
     PropertyTrack::number(100.0)
 }
 
-fn deserialize_number_track_or_number<'de, D>(deserializer: D) -> Result<PropertyTrack, D::Error>
+fn deserialize_track_or_number<'de, D>(
+    deserializer: D,
+    plain: impl FnOnce(&serde_json::Value) -> Option<PropertyTrack>,
+) -> Result<PropertyTrack, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let value = serde_json::Value::deserialize(deserializer)?;
-    if let Some(n) = value.as_f64() {
-        return Ok(PropertyTrack::number(n));
+    if let Some(track) = plain(&value) {
+        return Ok(track);
     }
     serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
+fn deserialize_number_track_or_number<'de, D>(deserializer: D) -> Result<PropertyTrack, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_track_or_number(deserializer, |value| {
+        value.as_f64().map(PropertyTrack::number)
+    })
 }
 
 fn deserialize_option_track_or_number<'de, D>(deserializer: D) -> Result<PropertyTrack, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    if let Some(n) = value.as_f64() {
-        return Ok(PropertyTrack::option(n.round().max(0.0) as u32));
-    }
-    if let Some(b) = value.as_bool() {
-        return Ok(PropertyTrack::option(u32::from(b)));
-    }
-    serde_json::from_value(value).map_err(serde::de::Error::custom)
+    deserialize_track_or_number(deserializer, |value| {
+        value
+            .as_f64()
+            .map(|n| PropertyTrack::option(n.round().max(0.0) as u32))
+            .or_else(|| value.as_bool().map(|b| PropertyTrack::option(u32::from(b))))
+    })
 }
 
 const fn default_camera_mb_samples() -> u32 {

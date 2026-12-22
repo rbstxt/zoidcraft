@@ -536,6 +536,47 @@ pub(super) fn serialize_audio_track(track: &AudioTrack, remap: &BTreeMap<String,
     Value::Object(obj)
 }
 
+fn serialize_clip_properties_with_clock(
+    preserved: &BTreeMap<String, Value>,
+    name: &str,
+    media: Option<&String>,
+    time_curve: &PropertyTrack,
+    length: f64,
+    cut: [f64; 2],
+    remap: &BTreeMap<String, String>,
+) -> (Map<String, Value>, Option<f64>) {
+    let mut props = Map::new();
+    for (k, v) in preserved {
+        if let Some(pk) = k.strip_prefix("property.") {
+            if matches!(pk, "zoidiumClockOffset" | "zoidiumClockEnd") {
+                continue;
+            }
+            let mut cloned = v.clone();
+            remap_json_value(&mut cloned, remap);
+            props.insert(pk.to_owned(), cloned);
+        }
+    }
+    props.insert("name".to_owned(), Value::String(name.to_owned()));
+    if let Some(media) = media {
+        props.insert("media".to_owned(), Value::String(remap_str(media, remap)));
+    }
+    let mut time_val = serialize_property_track(time_curve, remap);
+    let [head, tail] = cut;
+    let head_opt = (head.is_finite() && head.abs() >= 1e-9).then(|| finite_f64(head));
+    if let Some(head_f) = head_opt {
+        props.insert("zoidiumClockOffset".to_owned(), json!(head_f));
+    }
+    sync_pz_clock_offset(&mut time_val, head_opt);
+    if tail.is_finite() && tail >= 1e-9 {
+        let clock_end = head + length + tail;
+        if clock_end.is_finite() && clock_end > 0.0 {
+            props.insert("zoidiumClockEnd".to_owned(), json!(finite_f64(clock_end)));
+        }
+    }
+    props.insert("time".to_owned(), time_val);
+    (props, head_opt)
+}
+
 pub(crate) fn serialize_video_clip(
     clip: &VideoClip,
     seq: &Sequence,
@@ -558,35 +599,15 @@ pub(crate) fn serialize_video_clip(
         obj.insert("link".to_owned(), json!(link));
     }
 
-    let mut props = Map::new();
-    for (k, v) in &clip.preserved {
-        if let Some(pk) = k.strip_prefix("property.") {
-            if matches!(pk, "zoidiumClockOffset" | "zoidiumClockEnd") {
-                continue;
-            }
-            let mut cloned = v.clone();
-            remap_json_value(&mut cloned, remap);
-            props.insert(pk.to_owned(), cloned);
-        }
-    }
-    props.insert("name".to_owned(), Value::String(clip.name.clone()));
-    if let Some(media) = &clip.media {
-        props.insert("media".to_owned(), Value::String(remap_str(media, remap)));
-    }
-    let mut time_val = serialize_property_track(&clip.time_curve, remap);
-    let [head, tail] = clip.cut();
-    let head_opt = (head.is_finite() && head.abs() >= 1e-9).then(|| finite_f64(head));
-    if let Some(head_f) = head_opt {
-        props.insert("zoidiumClockOffset".to_owned(), json!(head_f));
-    }
-    sync_pz_clock_offset(&mut time_val, head_opt);
-    if tail.is_finite() && tail >= 1e-9 {
-        let clock_end = head + clip.length + tail;
-        if clock_end.is_finite() && clock_end > 0.0 {
-            props.insert("zoidiumClockEnd".to_owned(), json!(finite_f64(clock_end)));
-        }
-    }
-    props.insert("time".to_owned(), time_val);
+    let (props, head_opt) = serialize_clip_properties_with_clock(
+        &clip.preserved,
+        &clip.name,
+        clip.media.as_ref(),
+        &clip.time_curve,
+        clip.length,
+        clip.cut(),
+        remap,
+    );
 
     let mut layer_val = serialize_layer(&clip.layer, seq, comp_str_ids, remap);
     sync_pz_clock_offset(&mut layer_val, head_opt);
@@ -614,35 +635,15 @@ pub(crate) fn serialize_audio_clip(clip: &AudioClip, remap: &BTreeMap<String, St
         obj.insert("link".to_owned(), json!(link));
     }
 
-    let mut props = Map::new();
-    for (k, v) in &clip.preserved {
-        if let Some(pk) = k.strip_prefix("property.") {
-            if matches!(pk, "zoidiumClockOffset" | "zoidiumClockEnd") {
-                continue;
-            }
-            let mut cloned = v.clone();
-            remap_json_value(&mut cloned, remap);
-            props.insert(pk.to_owned(), cloned);
-        }
-    }
-    props.insert("name".to_owned(), Value::String(clip.name.clone()));
-    if let Some(media) = &clip.media {
-        props.insert("media".to_owned(), Value::String(remap_str(media, remap)));
-    }
-    let mut time_val = serialize_property_track(&clip.time_curve, remap);
-    let [head, tail] = clip.cut();
-    let head_opt = (head.is_finite() && head.abs() >= 1e-9).then(|| finite_f64(head));
-    if let Some(head_f) = head_opt {
-        props.insert("zoidiumClockOffset".to_owned(), json!(head_f));
-    }
-    sync_pz_clock_offset(&mut time_val, head_opt);
-    if tail.is_finite() && tail >= 1e-9 {
-        let clock_end = head + clip.length + tail;
-        if clock_end.is_finite() && clock_end > 0.0 {
-            props.insert("zoidiumClockEnd".to_owned(), json!(finite_f64(clock_end)));
-        }
-    }
-    props.insert("time".to_owned(), time_val);
+    let (props, head_opt) = serialize_clip_properties_with_clock(
+        &clip.preserved,
+        &clip.name,
+        clip.media.as_ref(),
+        &clip.time_curve,
+        clip.length,
+        clip.cut(),
+        remap,
+    );
     obj.insert("properties".to_owned(), Value::Object(props));
 
     let mut audio_obj = Map::new();
