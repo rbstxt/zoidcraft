@@ -1940,8 +1940,8 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
 "#;
 
 /// ASCII (`ascii`, OpenZoid Legacy).
-/// Character-cell resampling with multiple selectable charsets (`0=standard`, `1=dense`,
-/// `2=blocks`, `3=binary`, `4=katakana/symbols`), font style modulation (`fontFamily`),
+/// Character-cell resampling with multiple selectable charsets (`0=standard`, `1=blocks`,
+/// `2=detailed`, `3=minimal`, `4=custom`), font family modulation (`fontFamily`),
 /// 5 color modes (`0=band` using black/white/grey/alpha colors, `1=footage`, `2=duotone`,
 /// `3=mono`, `4=invert`), plus sine wave, FBM/value noise, scroll trails, and glitch cuts!
 ///
@@ -2015,14 +2015,20 @@ fn ascii_raw_bit(charset: u32, band: u32, gx: u32, gy: u32) -> f32 {
         return 0.0;
     }
 
-    // Charset 5: Custom character ramp LUT packed into p6/p7/m0/m1 (5x7 bitmaps per band)
-    if (charset == 5u) {
-        return ascii_custom_bit(band, gx, gy);
+    // Charset 0 (standard): per-luminance-band fill characters packed into the glyph LUT.
+    // Slot order is alpha, black, grey, white and is packed on the CPU from the effect's text properties.
+    if (charset == 0u) {
+        return ascii_custom_bit(min(band, 7u), gx, gy);
     }
 
-    // Charset 2: Unicode shade blocks (space, 25%, 50%, 75%, full)
-    if (charset == 2u) {
-        let lvl = min(band / 2u, 4u);
+    // Charset 4 (custom): luminance ramp packed into the same glyph LUT.
+    if (charset == 4u) {
+        return ascii_custom_bit(min(band, 7u), gx, gy);
+    }
+
+    // Charset 1 (blocks): Unicode shade ramp (space, 25%, 50%, 75%, full).
+    if (charset == 1u) {
+        let lvl = min(band, 4u);
         if (lvl == 0u) {
             return 0.0;
         }
@@ -2038,84 +2044,30 @@ fn ascii_raw_bit(charset: u32, band: u32, gx: u32, gy: u32) -> f32 {
         return 1.0;
     }
 
-    // Charset 3: Binary (' ', '0', '1')
+    // Charset 3 (minimal): blank below half luminance, `@` at or above it.
     if (charset == 3u) {
-        if (band < 2u) {
+        if (band == 0u) {
             return 0.0;
         }
-        if (band < 5u) {
-            var rows0 = array<u32, 7>(14u, 17u, 19u, 21u, 25u, 17u, 14u);
-            return f32((rows0[gy] >> gx) & 1u);
-        }
-        var rows1 = array<u32, 7>(4u, 6u, 4u, 4u, 4u, 4u, 14u);
-        return f32((rows1[gy] >> gx) & 1u);
+        var rows_at = array<u32, 7>(14u, 17u, 23u, 21u, 23u, 16u, 14u);
+        return f32((rows_at[gy] >> (4u - gx)) & 1u);
     }
 
-    // Charset 4: Katakana / geometric symbols
-    if (charset == 4u) {
-        var bits: u32 = 0u;
-        switch (band) {
-            case 0u: { bits = 0u; }
-            case 1u: { var r = array<u32, 7>(0u, 0u, 0u, 4u, 0u, 0u, 0u); bits = r[gy]; }
-            case 2u: { var r = array<u32, 7>(0u, 0u, 31u, 0u, 0u, 0u, 0u); bits = r[gy]; }
-            case 3u: { var r = array<u32, 7>(0u, 14u, 0u, 31u, 0u, 0u, 0u); bits = r[gy]; }
-            case 4u: { var r = array<u32, 7>(31u, 16u, 8u, 4u, 4u, 2u, 1u); bits = r[gy]; }
-            case 5u: { var r = array<u32, 7>(31u, 4u, 4u, 31u, 4u, 8u, 16u); bits = r[gy]; }
-            case 6u: { var r = array<u32, 7>(17u, 31u, 17u, 17u, 31u, 17u, 17u); bits = r[gy]; }
-            default: { var r = array<u32, 7>(31u, 21u, 31u, 21u, 31u, 21u, 31u); bits = r[gy]; }
-        }
-        return f32((bits >> gx) & 1u);
+    // Charset 2 (detailed): Zoidium's ten-step `" .:-=+*#%@"` luminance ramp.
+    var bits: u32 = 0u;
+    switch (min(band, 9u)) {
+        case 0u: { bits = 0u; }
+        case 1u: { var r = array<u32, 7>(0u, 0u, 0u, 0u, 0u, 12u, 12u); bits = r[gy]; }
+        case 2u: { var r = array<u32, 7>(0u, 12u, 12u, 0u, 12u, 12u, 0u); bits = r[gy]; }
+        case 3u: { var r = array<u32, 7>(0u, 0u, 0u, 14u, 0u, 0u, 0u); bits = r[gy]; }
+        case 4u: { var r = array<u32, 7>(0u, 0u, 31u, 0u, 31u, 0u, 0u); bits = r[gy]; }
+        case 5u: { var r = array<u32, 7>(0u, 4u, 4u, 31u, 4u, 4u, 0u); bits = r[gy]; }
+        case 6u: { var r = array<u32, 7>(0u, 21u, 14u, 31u, 14u, 21u, 0u); bits = r[gy]; }
+        case 7u: { var r = array<u32, 7>(10u, 31u, 10u, 10u, 31u, 10u, 10u); bits = r[gy]; }
+        case 8u: { var r = array<u32, 7>(25u, 26u, 4u, 4u, 11u, 19u, 0u); bits = r[gy]; }
+        default: { var r = array<u32, 7>(14u, 17u, 23u, 21u, 23u, 16u, 14u); bits = r[gy]; }
     }
-
-    // Charset 1 (dense / detailed): high-density 5x7 ASCII characters (' ', '.', ':', '=', 'x', '%', '#', '@')
-    if (charset == 1u) {
-        var bits: u32 = 0u;
-        switch (band) {
-            case 0u: { bits = 0u; }
-            case 1u: { var r = array<u32, 7>(0u, 0u, 0u, 0u, 0u, 12u, 12u); bits = r[gy]; }
-            case 2u: { var r = array<u32, 7>(0u, 12u, 12u, 0u, 12u, 12u, 0u); bits = r[gy]; }
-            case 3u: { var r = array<u32, 7>(0u, 0u, 31u, 0u, 31u, 0u, 0u); bits = r[gy]; }
-            case 4u: { var r = array<u32, 7>(0u, 17u, 10u, 4u, 10u, 17u, 0u); bits = r[gy]; }
-            case 5u: { var r = array<u32, 7>(25u, 26u, 4u, 4u, 11u, 19u, 0u); bits = r[gy]; }
-            case 6u: { var r = array<u32, 7>(10u, 31u, 10u, 10u, 31u, 10u, 10u); bits = r[gy]; }
-            default: { var r = array<u32, 7>(14u, 17u, 23u, 21u, 23u, 16u, 14u); bits = r[gy]; }
-        }
-        return f32((bits >> (4u - gx)) & 1u);
-    }
-
-    // Charset 0 (standard): crisp 5x7 ASCII density ramp (' ', '.', ':', '-', '+', '*', '#', '@')
-    var row_bits: u32 = 0u;
-    switch (band) {
-        case 0u: {
-            row_bits = 0u;
-        }
-        case 1u: {
-            row_bits = select(0u, 1u, gx == 2u && gy == 5u);
-        }
-        case 2u: {
-            row_bits = select(0u, 1u, gx == 2u && (gy == 2u || gy == 5u));
-        }
-        case 3u: {
-            row_bits = select(0u, 1u, gy == 3u && gx >= 1u && gx <= 3u);
-        }
-        case 4u: {
-            row_bits = select(0u, 1u, (gy == 3u && gx >= 1u && gx <= 3u) || (gx == 2u && gy >= 2u && gy <= 4u));
-        }
-        case 5u: {
-            let diag = (gx == gy - 1u) || (gx + gy == 5u);
-            row_bits = select(0u, 1u, (gy == 3u || gx == 2u || diag) && gy >= 1u && gy <= 5u);
-        }
-        case 6u: {
-            row_bits = select(0u, 1u, ((gx == 1u || gx == 3u) && gy >= 1u && gy <= 5u) || gy == 2u || gy == 4u);
-        }
-        default: {
-            let border = (gy == 1u || gy == 5u) && gx >= 1u && gx <= 3u;
-            let sides = (gx == 0u || gx == 4u) && gy >= 2u && gy <= 4u;
-            let core = gx == 2u && gy == 3u;
-            row_bits = select(0u, 1u, border || sides || core);
-        }
-    }
-    return f32(row_bits);
+    return f32((bits >> (4u - gx)) & 1u);
 }
 
 fn ascii_glyph_bit(charset: u32, band: u32, gx: u32, gy: u32, font_style: u32) -> f32 {
@@ -2124,26 +2076,26 @@ fn ascii_glyph_bit(charset: u32, band: u32, gx: u32, gy: u32, font_style: u32) -
     }
     let base = ascii_raw_bit(charset, band, gx, gy);
 
-    // fontFamily 0: Sans / clean monospace
-    if (font_style == 0u) {
+    // The GPU representation is a compact 5x7 cell bitmap. Family branches preserve the
+    // saved OpenZoid family index while approximating each family's stroke character.
+    // 0 = consolas (plain), 1 = courier (typewriter terminals), 2 = monospace (plain),
+    // 3 = source code pro (lighter), 4 = serif.
+    if (font_style == 0u || font_style == 2u) {
         return base;
     }
-    // fontFamily 1: Bold / thick (horizontal stroke dilation)
     if (font_style == 1u) {
-        let left_b = select(0.0, ascii_raw_bit(charset, band, gx - 1u, gy), gx > 0u);
-        let up_b = select(0.0, ascii_raw_bit(charset, band, gx, gy - 1u), gy > 0u && band >= 5u);
-        return max(base, max(left_b, up_b));
+        if (base > 0.5) {
+            return 0.82;
+        }
+        if ((gy == 0u || gy == 6u) && band >= 1u) {
+            let near_y = select(5u, 1u, gy == 0u);
+            let stem = ascii_raw_bit(charset, band, gx, near_y);
+            let stem_l = select(0.0, ascii_raw_bit(charset, band, gx - 1u, near_y), gx > 0u);
+            let stem_r = select(0.0, ascii_raw_bit(charset, band, gx + 1u, near_y), gx + 1u < 5u);
+            return select(0.0, 0.82, stem > 0.5 || stem_l > 0.5 || stem_r > 0.5);
+        }
+        return 0.0;
     }
-    // fontFamily 2: Block / pixel (chunky 2x2 LCD pixel grid)
-    if (font_style == 2u) {
-        let qx = min((gx / 2u) * 2u, 4u);
-        let qy = min((gy / 2u) * 2u, 6u);
-        let b0 = ascii_raw_bit(charset, band, qx, qy);
-        let b1 = select(0.0, ascii_raw_bit(charset, band, qx + 1u, qy), qx + 1u < 5u);
-        let b2 = select(0.0, ascii_raw_bit(charset, band, qx, qy + 1u), qy + 1u < 7u);
-        return max(b0, max(b1, b2));
-    }
-    // fontFamily 3: Retro / thin CRT (slim centered hairline strokes with scanline modulation)
     if (font_style == 3u) {
         if (base < 0.5) {
             return 0.0;
@@ -2151,13 +2103,12 @@ fn ascii_glyph_bit(charset: u32, band: u32, gx: u32, gy: u32, font_style: u32) -
         let has_l = select(0.0, ascii_raw_bit(charset, band, gx - 1u, gy), gx > 0u);
         let has_r = select(0.0, ascii_raw_bit(charset, band, gx + 1u, gy), gx + 1u < 5u);
         let interior_h = has_l > 0.5 && has_r > 0.5 && (gy % 2u == 0u);
-        return select(select(0.72, 1.0, (gy % 2u) == 1u), 0.35, interior_h);
+        return select(select(0.68, 0.92, (gy % 2u) == 1u), 0.38, interior_h);
     }
-    // fontFamily 4: Serif (crisp top/bottom terminal feet on vertical stems)
     if (base > 0.5) {
         return 1.0;
     }
-    if ((gy == 0u || gy == 6u) && band >= 3u) {
+    if ((gy == 0u || gy == 6u) && band >= 1u) {
         let stem_near = select(ascii_raw_bit(charset, band, gx, 5u), ascii_raw_bit(charset, band, gx, 1u), gy == 0u);
         let stem_l = select(0.0, select(ascii_raw_bit(charset, band, gx - 1u, 5u), ascii_raw_bit(charset, band, gx - 1u, 1u), gy == 0u), gx > 0u);
         let stem_r = select(0.0, select(ascii_raw_bit(charset, band, gx + 1u, 5u), ascii_raw_bit(charset, band, gx + 1u, 1u), gy == 0u), gx + 1u < 5u);
@@ -2225,12 +2176,36 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     if (u.mode == 4u || (u.flags & 256u) != 0u) {
         lum = 1.0 - lum;
     }
-    var band = min(u32(floor(lum * 8.0)), 7u);
+    var charset = u32(round(u.p1.x));
+    var glyph_band = min(u32(floor(lum * 8.0)), 7u);
     if ((u.flags & 1u) != 0u) {
-        band = min(u32(floor(hash13(vec3<f32>(cell_id, floor(u.frame))) * 8.0)), 7u);
+        // Random symbols use the detailed bitmap set, while the cell hash chooses the symbol.
+        charset = 2u;
+        glyph_band = min(u32(floor(hash13(vec3<f32>(cell_id, floor(u.frame))) * 8.0)), 7u);
+    } else if (charset == 0u) {
+        // Standard: alpha, black, grey, white band fill characters.
+        if (lum < 0.03) {
+            glyph_band = 0u;
+        } else if (lum < 0.33) {
+            glyph_band = 1u;
+        } else if (lum < 0.66) {
+            glyph_band = 2u;
+        } else {
+            glyph_band = 3u;
+        }
+    } else if (charset == 1u) {
+        glyph_band = min(u32(floor(lum * 5.0)), 4u);
+    } else if (charset == 2u) {
+        glyph_band = min(u32(floor(lum * 10.0)), 9u);
+    } else if (charset == 3u) {
+        glyph_band = select(0u, 1u, lum >= 0.5);
+    } else {
+        glyph_band = min(u32(floor(lum * 8.0)), 7u);
     }
 
     var local = fract(px / cell_sz);
+    let char_fit = clamp(f32(u.extra & 255u) / max(min(cell_sz.x, cell_sz.y), 1.0), 0.15, 4.0);
+    local = (local - vec2<f32>(0.5)) / char_fit + vec2<f32>(0.5);
     if (u.p1.z > 1e-3) {
         let sc = 1.0 + (hash12(cell_id + vec2<f32>(floor(u.frame) * 0.25, 3.7)) - 0.5) * u.p1.z;
         local = (local - vec2<f32>(0.5)) / max(sc, 0.25) + vec2<f32>(0.5);
@@ -2238,9 +2213,8 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let in_glyph = local.x >= 0.0 && local.x < 1.0 && local.y >= 0.0 && local.y < 1.0;
     let gx = min(u32(floor(clamp(local.x, 0.0, 0.999) * 5.0)), 4u);
     let gy = min(u32(floor((1.0 - clamp(local.y, 0.0, 0.999)) * 7.0)), 6u);
-    let charset = u32(round(u.p1.x));
     let font_style = u32(round(u.p1.y));
-    let cov = select(0.0, ascii_glyph_bit(charset, band, gx, gy, font_style), in_glyph);
+    let cov = select(0.0, ascii_glyph_bit(charset, glyph_band, gx, gy, font_style), in_glyph);
 
     var fg = u.c0.xyz;
     var bg = u.c1.xyz;

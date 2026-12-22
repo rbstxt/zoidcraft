@@ -1181,32 +1181,60 @@ pub fn pack_effect_uniforms(
             };
             let black_col = params.vec3_or("blackColor", [0.15, 0.15, 0.18]);
             let grey_col = params.vec3_or("greyColor", [0.6, 0.6, 0.65]);
+            let charset_items = zc_project::effect_option_items("ascii", "charset")
+                .expect("ASCII charset choice list");
             let mut charset = match params.values.get("charset") {
-                Some(EffectParamValue::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
-                    "detailed" | "dense" => 1.0,
-                    "blocks" | "shade" => 2.0,
-                    "minimal" | "binary" => 3.0,
-                    "katakana" | "symbols" => 4.0,
-                    "custom" => 5.0,
-                    _ => 0.0,
-                },
-                _ => params.int_or("charset", 0).clamp(0, 5) as f32,
-            };
+                Some(EffectParamValue::String(s)) => {
+                    let canonical = zc_project::effect_option_index(charset_items, s, usize::MAX);
+                    if canonical != usize::MAX {
+                        canonical
+                    } else {
+                        // ZoidCraft once exposed renderer-internal Dense/Binary/Symbols names.
+                        match s.trim().to_ascii_lowercase().as_str() {
+                            "dense" => 2,
+                            "shade" => 1,
+                            "binary" => 3,
+                            "katakana" | "symbols" => 2,
+                            _ => 0,
+                        }
+                    }
+                }
+                _ => {
+                    let raw = params.int_or("charset", 0);
+                    if raw == 5 {
+                        // Pre-parity ZoidCraft builds used 5 for custom. Canonical Zoidium uses 4.
+                        charset_items.len() - 1
+                    } else {
+                        raw.clamp(0, charset_items.len() as i32 - 1) as usize
+                    }
+                }
+            } as f32;
             let custom_chars = params.string("customChars").unwrap_or("");
             let has_non_default_custom = !custom_chars.is_empty() && custom_chars != "@%#*+=-:. ";
             if has_non_default_custom && !params.values.contains_key("charset") {
-                charset = 5.0;
+                charset = 4.0;
             }
+            let font_items = zc_project::effect_option_items("ascii", "fontFamily")
+                .expect("ASCII font choice list");
             let font_family = match params.values.get("fontFamily") {
-                Some(EffectParamValue::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
-                    "bold" | "thick" => 1.0,
-                    "block" | "pixel" => 2.0,
-                    "retro" | "thin" | "crt" => 3.0,
-                    "serif" => 4.0,
-                    _ => 0.0,
-                },
-                _ => params.int_or("fontFamily", 0).clamp(0, 4) as f32,
-            };
+                Some(EffectParamValue::String(s)) => {
+                    let canonical = zc_project::effect_option_index(font_items, s, usize::MAX);
+                    if canonical != usize::MAX {
+                        canonical
+                    } else {
+                        // Legacy renderer style names map to their closest canonical family.
+                        match s.trim().to_ascii_lowercase().as_str() {
+                            "bold" | "thick" => 1,
+                            "block" | "pixel" => 2,
+                            "retro" | "thin" | "crt" => 3,
+                            _ => 0,
+                        }
+                    }
+                }
+                _ => params
+                    .int_or("fontFamily", 0)
+                    .clamp(0, font_items.len() as i32 - 1) as usize,
+            } as f32;
             let rand_scale_raw = params.float_or("randomScale", 0.0);
             let rand_scale = if rand_scale_raw > 1.5 {
                 rand_scale_raw / 100.0
@@ -1275,13 +1303,20 @@ pub fn pack_effect_uniforms(
                 norm_op("greyOpacity", 1.0),
                 norm_op("alphaOpacity", 0.0),
             ];
-            if charset >= 4.5 {
+            u.extra = params.float_or("charSize", 18.0).round().clamp(1.0, 255.0) as u32;
+            if charset >= 3.5 {
                 let ramp = if custom_chars.is_empty() {
                     "@%#*+=-:. "
                 } else {
                     custom_chars
                 };
                 let (p6, p7, m0, m1) = pack_ascii_custom_ramp_lut(ramp);
+                u.p6 = p6;
+                u.p7 = p7;
+                u.m0 = m0;
+                u.m1 = m1;
+            } else if charset < 0.5 {
+                let (p6, p7, m0, m1) = pack_ascii_standard_band_lut(params);
                 u.p6 = p6;
                 u.p7 = p7;
                 u.m0 = m0;
@@ -2328,23 +2363,10 @@ fn ascii_char_bitmap_5x7(ch: char) -> [u8; 7] {
     }
 }
 
-/// Packs up to 8 luminance-band 5x7 glyph bitmaps from `custom_chars` into `(p6, p7, m0, m1)`.
-/// Each band uses two exact-integer `f32`s: `lo` (rows 0..3, 20 bits) and `hi` (rows 4..6, 15 bits).
-pub(crate) fn pack_ascii_custom_ramp_lut(
-    custom_chars: &str,
-) -> ([f32; 4], [f32; 4], [f32; 4], [f32; 4]) {
-    let mut chars: Vec<char> = custom_chars.chars().collect();
-    if chars.is_empty() {
-        chars = " .:-=+*#%@".chars().collect();
-    } else if chars.len() >= 2 && *chars.last().unwrap_or(&' ') == ' ' && chars[0] != ' ' {
-        // Dark-to-bright band mapping: reverse ramps authored dense-to-space (e.g. `"@%#*+=-:. "`).
-        chars.reverse();
-    }
-    let n = chars.len();
+fn pack_ascii_glyph_slots(chars: [char; 8]) -> ([f32; 4], [f32; 4], [f32; 4], [f32; 4]) {
     let mut packed = [(0.0_f32, 0.0_f32); 8];
     for (band, slot) in packed.iter_mut().enumerate() {
-        let idx = if n <= 1 { 0 } else { (band * (n - 1)) / 7 };
-        let rows = ascii_char_bitmap_5x7(chars[idx]);
+        let rows = ascii_char_bitmap_5x7(chars[band]);
         let lo = u32::from(rows[0] & 31)
             | (u32::from(rows[1] & 31) << 5)
             | (u32::from(rows[2] & 31) << 10)
@@ -2360,6 +2382,48 @@ pub(crate) fn pack_ascii_custom_ramp_lut(
         [packed[4].0, packed[4].1, packed[5].0, packed[5].1],
         [packed[6].0, packed[6].1, packed[7].0, packed[7].1],
     )
+}
+
+fn ascii_fill_char(params: &EffectParams, key: &str, default: char) -> char {
+    params
+        .string(key)
+        .and_then(|text| text.chars().next())
+        .unwrap_or(default)
+}
+
+/// Packs Standard charset band fills in shader slot order alpha, black, grey, white.
+pub(crate) fn pack_ascii_standard_band_lut(
+    params: &EffectParams,
+) -> ([f32; 4], [f32; 4], [f32; 4], [f32; 4]) {
+    pack_ascii_glyph_slots([
+        ascii_fill_char(params, "alphaFill", ' '),
+        ascii_fill_char(params, "blackFill", '@'),
+        ascii_fill_char(params, "greyFill", '+'),
+        ascii_fill_char(params, "whiteFill", '#'),
+        ' ',
+        ' ',
+        ' ',
+        ' ',
+    ])
+}
+
+/// Packs up to 8 luminance-ramp 5x7 glyph bitmaps from `custom_chars` into `(p6, p7, m0, m1)`.
+/// Each band uses two exact-integer `f32`s: `lo` (rows 0..3, 20 bits) and `hi` (rows 4..6, 15 bits).
+pub(crate) fn pack_ascii_custom_ramp_lut(
+    custom_chars: &str,
+) -> ([f32; 4], [f32; 4], [f32; 4], [f32; 4]) {
+    let chars: Vec<char> = if custom_chars.is_empty() {
+        " .:-=+*#%@".chars().collect()
+    } else {
+        custom_chars.chars().collect()
+    };
+    let n = chars.len();
+    let mut slots = [' '; 8];
+    for (band, slot) in slots.iter_mut().enumerate() {
+        let idx = if n <= 1 { 0 } else { (band * (n - 1)) / 7 };
+        *slot = chars[idx];
+    }
+    pack_ascii_glyph_slots(slots)
 }
 
 /// FNV-1a 64-bit hash for deterministic custom WGSL shader pipeline caching.

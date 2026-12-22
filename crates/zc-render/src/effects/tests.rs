@@ -237,6 +237,57 @@ fn transform_identity_homography_maps_ndc_to_ndc() {
 }
 
 #[test]
+fn ascii_uniforms_use_zoidium_choice_indices_and_band_glyphs() {
+    let base = EffectParams::new([320.0, 180.0], 0.0, 0.0);
+    for (label, expected) in [
+        ("blocks", 1.0),
+        ("detailed", 2.0),
+        ("minimal", 3.0),
+        ("custom", 4.0),
+    ] {
+        let params = base
+            .clone()
+            .with_param("charset", EffectParamValue::String(label.to_owned()));
+        let u = pack_effect_uniforms("ascii", &params, false, false);
+        assert_eq!(u.p1[0], expected, "string charset {label}");
+    }
+
+    let numeric_custom = base.clone().with_param("charset", EffectParamValue::Int(4));
+    assert_eq!(
+        pack_effect_uniforms("ascii", &numeric_custom, false, false).p1[0],
+        4.0,
+        "numeric charset 4 must remain custom"
+    );
+    let legacy_custom = base.clone().with_param("charset", EffectParamValue::Int(5));
+    assert_eq!(
+        pack_effect_uniforms("ascii", &legacy_custom, false, false).p1[0],
+        4.0,
+        "legacy numeric charset 5 remaps to canonical custom"
+    );
+
+    let standard = base
+        .clone()
+        .with_param("charset", EffectParamValue::Int(0))
+        .with_param("blackFill", EffectParamValue::String("B".to_owned()))
+        .with_param("charSize", EffectParamValue::Float(18.0));
+    let u = pack_effect_uniforms("ascii", &standard, false, false);
+    assert_eq!(u.extra, 18);
+    assert_ne!(
+        u.p6[2], 0.0,
+        "black fill glyph must be packed for standard charset"
+    );
+
+    let font = base.clone().with_param(
+        "fontFamily",
+        EffectParamValue::String("source code pro".to_owned()),
+    );
+    assert_eq!(
+        pack_effect_uniforms("ascii", &font, false, false).p1[1],
+        3.0
+    );
+}
+
+#[test]
 fn blend_mode_parser_handles_all_43_cm3_modes() {
     let names = [
         ("BLEND_SRC_OVER", 0),
