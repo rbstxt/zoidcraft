@@ -1729,7 +1729,7 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
 
     let aux_feat = sample_aux(in_v.v_uv);
     let key_m = aux_feat.r;
-    if ((u.flags & 1u) != 0u) {
+    if ((u.flags & 1u) != 0u && (u.flags & 128u) != 0u) {
         return vec4<f32>(key_m, key_m, key_m, 1.0);
     }
 

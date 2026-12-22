@@ -19,7 +19,10 @@ pub(crate) const UNIFORM_ALIGN: usize = 256;
 #[derive(Debug, Default)]
 pub(crate) struct CommandBatch(Mutex<BatchState>);
 
-type PostSubmitCallback = Box<dyn FnOnce() + Send + 'static>;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type PostSubmitCallback = Box<dyn FnOnce() + Send + 'static>;
+#[cfg(target_arch = "wasm32")]
+pub(crate) type PostSubmitCallback = Box<dyn FnOnce() + 'static>;
 
 #[derive(Default)]
 struct BatchState {
@@ -276,7 +279,14 @@ impl GpuContext {
     /// Runs `callback` immediately after the next queue submission on this context.
     /// Effects use this to arm readback mapping only after the encoder containing their
     /// copy has actually been submitted, which WebGPU validation requires.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn after_next_submit(&self, callback: impl FnOnce() + Send + 'static) {
+        self.batch_state().post_submit.push(Box::new(callback));
+    }
+
+    /// WebAssembly runs single-threaded here and its WebGPU objects are not `Send`.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn after_next_submit(&self, callback: impl FnOnce() + 'static) {
         self.batch_state().post_submit.push(Box::new(callback));
     }
 }

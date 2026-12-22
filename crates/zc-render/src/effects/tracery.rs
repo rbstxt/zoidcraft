@@ -622,11 +622,15 @@ pub(crate) fn tracery_points_from_regions(
         .iter()
         .enumerate()
         .map(|(n, region)| {
-            let bw = ((region.max_x - region.min_x + 1) as f32 * (frame_wf / dw)).max(8.0);
-            let bh = ((region.max_y - region.min_y + 1) as f32 * (frame_hf / dh)).max(8.0);
+            let detected_bw = ((region.max_x - region.min_x + 1) as f32 * (frame_wf / dw)).max(8.0);
+            let detected_bh = ((region.max_y - region.min_y + 1) as f32 * (frame_hf / dh)).max(8.0);
             let cx = ((region.min_x + region.max_x + 1) as f32 * 0.5 / dw) * frame_wf;
             let cy = ((region.min_y + region.max_y + 1) as f32 * 0.5 / dh) * frame_hf;
-            let size = bw.max(bh) / scale.max(1e-4);
+            // Zoidium stores only the scalar point size. Overlay drawing then expands it
+            // to the standard 3:2 callout box, exactly as it does for manual points.
+            let size = detected_bw.max(detected_bh) / scale.max(1e-4);
+            let bw = size * 1.5 * scale;
+            let bh = size * scale;
             let dx = ((n % 3) as f32 - 1.0) * 180.0;
             let dy = if n % 2 == 1 { 90.0 } else { -90.0 };
             let lx = cx + dx * scale;
@@ -765,7 +769,7 @@ impl TraceryDetectionState {
     /// after the command encoder containing this frame's copy has been submitted.
     pub(crate) fn prepare_map_after_submit(
         &mut self,
-    ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
+    ) -> Option<crate::commands::PostSubmitCallback> {
         if self.pending {
             return None;
         }
@@ -799,6 +803,26 @@ mod tests {
         assert_eq!(tracery_min_area(64, 36), 4);
         assert_eq!(tracery_min_area(192, 108), 5);
         assert_eq!(tracery_min_area(320, 180), 14);
+    }
+
+    #[test]
+    fn detected_regions_use_zoidium_point_size_geometry() {
+        let region = TraceryRegion {
+            min_x: 2,
+            max_x: 5,
+            min_y: 1,
+            max_y: 3,
+            area: 12,
+        };
+        let points = tracery_points_from_regions(&[region], 10, 10, 1000, 1080, 1, 0);
+        assert_eq!(points.len(), 1);
+        let pt = &points[0];
+        assert!((pt.cx - 400.0).abs() < 0.01);
+        assert!((pt.cy - 270.0).abs() < 0.01);
+        assert!((pt.size - 400.0).abs() < 0.01);
+        assert!((pt.bw - 600.0).abs() < 0.01);
+        assert!((pt.bh - 400.0).abs() < 0.01);
+        assert_eq!(pt.label, "600 x 400");
     }
 
     #[test]

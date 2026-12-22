@@ -395,7 +395,7 @@ impl EffectRegistry {
         let quality = tracery_option(params, "detectionQuality", 2).clamp(0, 3);
         let (detect_w, detect_h) = tracery_detection_size(quality);
         let detect_enabled = params.bool_or("detectEnable", true);
-        let detection_needed = detect_enabled || params.bool_or("showMask", false);
+        let detection_needed = detect_enabled;
 
         let mut detection_rgba: Option<Vec<u8>> = None;
         let mut detection_view: Option<wgpu::TextureView> = None;
@@ -418,7 +418,7 @@ impl EffectRegistry {
         let u0 = pack_effect_uniforms("tracery", params, false, false);
         let mut ud = u0;
         ud.pass = 0;
-        ud.p6[2] = params.float_or("blurStrength", 5.0).clamp(0.0, 8.0);
+        ud.p6[2] = params.float_or("blurStrength", 5.0).clamp(0.0, 6.0);
         ud.p7 = [detect_w as f32, detect_h as f32, 1.0, 0.0];
 
         // Record the low-resolution detection pass in the frame's normal encoder so it
@@ -513,8 +513,11 @@ impl EffectRegistry {
         if self.tracery_data.is_none() {
             self.tracery_data = Some(TraceryDataTexture::new(device));
         }
-        let data_texture = self.tracery_data.as_mut().expect("tracery data texture");
-        data_texture.write(queue, params, &overlay_points);
+        let data_view = {
+            let data_texture = self.tracery_data.as_mut().expect("tracery data texture");
+            data_texture.write(queue, params, &overlay_points);
+            data_texture.view.clone()
+        };
 
         let mut u1 = u0;
         u1.pass = 1;
@@ -526,7 +529,7 @@ impl EffectRegistry {
             targets.input,
             targets.output,
             detection_view.as_ref(),
-            Some(&data_texture.view),
+            Some(&data_view),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
         Ok(())
