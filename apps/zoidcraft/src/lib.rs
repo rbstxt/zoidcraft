@@ -12,7 +12,11 @@ mod audio_playback;
 mod export_worker;
 #[cfg(not(target_arch = "wasm32"))]
 mod ffmpeg_setup;
+#[cfg(not(target_arch = "wasm32"))]
+mod media_clipboard;
 mod media_import;
+#[cfg(not(target_arch = "wasm32"))]
+mod media_sequence;
 mod preferences;
 mod preview_cache;
 mod preview_worker;
@@ -34,6 +38,8 @@ use export_worker::*;
 #[cfg(not(target_arch = "wasm32"))]
 use ffmpeg_setup::*;
 use media_import::*;
+#[cfg(not(target_arch = "wasm32"))]
+use media_sequence::*;
 use preferences::{
     UserPreferences, apply_default_project_fps, default_preferences_path, preferences_fingerprint,
 };
@@ -55,7 +61,7 @@ use std::process::{Command as ProcessCommand, Stdio};
 
 use std::sync::Arc;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -197,6 +203,12 @@ struct ZoidCraftApp {
     update_check: UpdateCheckState,
     /// In-flight background video imports processed off the UI thread.
     pending_media_imports: Vec<PendingMediaImport>,
+    /// Confirmed numbered-image sequences being encoded as APNG off the UI thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_image_sequence_imports: Vec<PendingImageSequenceImport>,
+    /// Numbered images waiting for the user's sequence/separate import choice.
+    #[cfg(not(target_arch = "wasm32"))]
+    image_sequence_import: Option<ImageSequenceImportState>,
     #[cfg(target_arch = "wasm32")]
     web: web::AppState,
     active_export: Option<ActiveExportJob>,
@@ -350,6 +362,7 @@ impl eframe::App for ZoidCraftApp {
             self.workspace.suppress_shortcuts |= self.failed_restore_point_backup.is_some();
             self.workspace.suppress_shortcuts |= self.ffmpeg_setup.open;
             self.workspace.suppress_shortcuts |= self.update_check.dialog_open;
+            self.workspace.suppress_shortcuts |= self.image_sequence_import.is_some();
             self.poll_ffmpeg_probe(&ctx);
             self.poll_ffmpeg_install(&ctx);
             self.poll_update_check(&ctx);
@@ -357,6 +370,8 @@ impl eframe::App for ZoidCraftApp {
         #[cfg(target_arch = "wasm32")]
         self.poll_web_tasks(&ctx);
         self.poll_pending_media_imports(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_pending_image_sequence_imports(&ctx);
         self.sync_timeline_audio_peaks();
         self.tick_playback_and_meter(&ctx);
         let was_playing = self.session.playback.is_playing();
@@ -454,6 +469,9 @@ impl eframe::App for ZoidCraftApp {
                     }
                 }
             } else {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.try_import_os_clipboard_media(&ctx);
+
                 // Guard unmodified `C` when Timeline has focus (and Graph Editor is not focused)
                 // so Timeline's razor/cut shortcut is not hijacked by the global Editing Camera toggle.
                 let graph_editor_focused =
@@ -720,6 +738,7 @@ impl eframe::App for ZoidCraftApp {
                         self.workspace.panels.pending_focus_text_clip_id = Some(clip_id);
                     }
                 }
+                UiAction::OpenSideTab(tab) => self.workspace.open_tab(tab),
                 UiAction::StartExport(cfg) => self.handle_start_export(cfg),
                 UiAction::AddToExportQueue(cfg) => self.handle_add_to_export_queue(cfg),
                 UiAction::RunExportQueue => self.handle_run_export_queue(),
@@ -865,6 +884,8 @@ impl eframe::App for ZoidCraftApp {
             self.show_ffmpeg_setup_modal(&ctx);
             self.show_update_banner(&ctx);
             self.show_update_modal(&ctx);
+            self.show_image_sequence_import_modal(&ctx);
+            self.show_image_sequence_import_progress(&ctx);
         }
         self.update_window_title(&ctx);
         self.save_user_preferences(false);
@@ -1106,6 +1127,10 @@ impl ZoidCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             update_check: UpdateCheckState::default(),
             pending_media_imports: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_image_sequence_imports: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            image_sequence_import: None,
             #[cfg(target_arch = "wasm32")]
             web: web::AppState::default(),
             active_export: None,
