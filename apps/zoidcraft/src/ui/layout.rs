@@ -912,6 +912,7 @@ pub enum UiAction {
         clip_id: String,
         focus_text: bool,
     },
+    OpenSideTab(SideTab),
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),
     RunExportQueue,
@@ -1098,6 +1099,7 @@ fn map_panel_action(act: PanelAction) -> UiAction {
             clip_id,
             focus_text,
         },
+        PanelAction::OpenSideTab(tab) => UiAction::OpenSideTab(tab),
         PanelAction::StatusMessage(msg) => UiAction::StatusMessage(msg),
         PanelAction::ImportThemeFile => UiAction::ImportThemeFile,
         PanelAction::ExportThemeFile { file_name, json } => {

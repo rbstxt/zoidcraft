@@ -544,6 +544,7 @@ pub enum PanelAction {
         clip_id: String,
         focus_text: bool,
     },
+    OpenSideTab(SideTab),
     StatusMessage(String),
     /// Theme Editor "Import…": pick a Zoidium theme JSON file.
     ImportThemeFile,
