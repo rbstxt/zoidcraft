@@ -18,6 +18,7 @@ fn disconnected_export_worker_reports_error_and_unblocks_session() {
         handle: None,
         started_at: Instant::now(),
         queue_job_id: None,
+        label: "test export".to_owned(),
     };
     let mut status = ExportStatus {
         exporting: true,
@@ -132,6 +133,7 @@ fn active_export_bounded_cancel_never_hangs_on_stalled_worker() {
         handle: Some(handle),
         started_at: Instant::now(),
         queue_job_id: None,
+        label: "test export".to_owned(),
     };
     let started = Instant::now();
     let joined = job.cancel_and_join_bounded(Duration::from_millis(25));
@@ -294,7 +296,7 @@ fn convert_export_settings_maps_gif_wav_m4a_and_transparent_alpha() {
 }
 
 #[test]
-fn render_export_frame_propagates_transparent_alpha_background() {
+fn readback_export_frame_propagates_transparent_alpha_background() {
     let Ok(mut engine) = ProjectRenderEngine::new_headless() else {
         // Skip GPU readback assertion on headless environments without an adapter.
         return;
@@ -303,37 +305,36 @@ fn render_export_frame_propagates_transparent_alpha_background() {
     // Clear video clips so the canvas background is directly visible.
     session.project.sequence.video_tracks.clear();
 
-    let mut transparent_rgba = Vec::new();
-    render_export_frame_into(
-        &mut engine,
-        &session,
-        0.0,
-        16,
-        16,
-        true,
-        &mut transparent_rgba,
-    )
-    .expect("transparent frame render");
-    assert_eq!(transparent_rgba.len(), 16 * 16 * 4);
-    assert!(
-        transparent_rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|&px| px == [0, 0, 0, 0]),
-        "transparent export background must be [0, 0, 0, 0], got first px {:?}",
-        &transparent_rgba[..4]
-    );
-
-    let mut opaque_rgba = Vec::new();
-    render_export_frame_into(&mut engine, &session, 0.0, 16, 16, false, &mut opaque_rgba)
-        .expect("opaque frame render");
-    assert_eq!(opaque_rgba.len(), 16 * 16 * 4);
-    assert!(
-        opaque_rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255),
-        "opaque export background must have alpha 255, got first px {:?}",
-        &opaque_rgba[..4]
-    );
+    for transparent in [true, false] {
+        engine.set_transparent_background(transparent);
+        let mut readback = zc_render::FrameReadback::new(
+            &engine.ctx,
+            (16, 16),
+            (16, 16),
+            zc_render::FrameFormat::Rgba8,
+            transparent,
+        )
+        .expect("create readback");
+        engine
+            .render_frame_to_readback(&session.project, &session.plugins, 0.0, &mut readback)
+            .expect("queue frame render");
+        let mut rgba = Vec::new();
+        readback.receive(&mut rgba).expect("receive frame");
+        assert_eq!(rgba.len(), 16 * 16 * 4);
+        if transparent {
+            assert!(
+                rgba.as_chunks::<4>().0.iter().all(|&px| px == [0, 0, 0, 0]),
+                "transparent export background must be [0, 0, 0, 0], got first px {:?}",
+                &rgba[..4]
+            );
+        } else {
+            assert!(
+                rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255),
+                "opaque export background must have alpha 255, got first px {:?}",
+                &rgba[..4]
+            );
+        }
+    }
 }
 
 #[test]

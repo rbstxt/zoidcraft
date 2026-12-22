@@ -659,6 +659,7 @@ fn qa4_set_active_composition_pure_navigation_does_not_dirty_and_friendly_split_
         .expect("return to main sequence");
     assert_eq!(session.history.undo_len(), undo_before + 2);
     assert_eq!(session.document.active_composition_id, None);
+    assert!(!session.is_dirty(), "looking around needs no saving");
 
     // Undo steps back into child comp, then back to main; Redo steps forward again.
     session.execute(Command::Undo).expect("undo back to main");
@@ -669,6 +670,23 @@ fn qa4_set_active_composition_pure_navigation_does_not_dirty_and_friendly_split_
     assert_eq!(session.document.active_composition_id, Some(comp_uuid));
     session.execute(Command::Redo).expect("redo back to main");
     assert_eq!(session.document.active_composition_id, None);
+    assert!(!session.is_dirty());
+
+    // Unsaved edits stay unsaved across a switch, and undoing them is clean again.
+    let rename = Command::SetProjectName {
+        name: "Renamed".to_owned(),
+    };
+    session.execute(rename).expect("rename");
+    session
+        .execute(Command::SetActiveComposition {
+            comp_id: Some(comp_uuid),
+        })
+        .expect("enter child comp");
+    assert!(session.is_dirty());
+    session.execute(Command::Undo).expect("undo enter comp");
+    assert!(session.is_dirty());
+    session.execute(Command::Undo).expect("undo rename");
+    assert!(!session.is_dirty());
 }
 
 #[test]

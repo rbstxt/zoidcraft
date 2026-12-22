@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use crate::commands::{Command, CommandMeta};
+use crate::commands::{Command, CommandMeta, SWITCH_COMPOSITION};
 use crate::document::{
     SessionClip, SessionDocument, SessionError, SessionProperty, SessionTrack, SessionValueKind,
     TrackKind, is_valid_namespaced_plugin_effect_id, track_locked_error,
@@ -331,10 +331,12 @@ impl Session {
                         "can_redo": self.history.can_redo(),
                     }));
                 }
+                let was_dirty = self.is_dirty();
                 let current = self.capture_history_snapshot();
                 match self.history.undo(current) {
                     Some((label, prev)) => {
-                        let restore_comp = label == "comp.set_active";
+                        let restore_comp = label == SWITCH_COMPOSITION;
+                        self.keep_clean_after_view_change(&label, was_dirty);
                         self.restore_snapshot(prev, restore_comp);
                         self.gc_asset_blobs();
                         Ok(json!({
@@ -367,10 +369,12 @@ impl Session {
                         "can_redo": false,
                     }));
                 }
+                let was_dirty = self.is_dirty();
                 let current = self.capture_history_snapshot();
                 match self.history.redo(current) {
                     Some((label, next)) => {
-                        let restore_comp = label == "comp.set_active";
+                        let restore_comp = label == SWITCH_COMPOSITION;
+                        self.keep_clean_after_view_change(&label, was_dirty);
                         self.restore_snapshot(next, restore_comp);
                         self.gc_asset_blobs();
                         Ok(json!({
