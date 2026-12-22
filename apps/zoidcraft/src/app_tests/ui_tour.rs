@@ -465,10 +465,10 @@ fn add_tour_mask(
     let clip_uuid = Uuid::parse_str(shape_clip_id).expect("shape clip uuid");
     let path = zc_session::path_model::new_path(
         &[
-            zc_session::path_model::PathVertex::corner([480.0, 270.0]),
-            zc_session::path_model::PathVertex::corner([1440.0, 270.0]),
-            zc_session::path_model::PathVertex::corner([1440.0, 810.0]),
-            zc_session::path_model::PathVertex::corner([480.0, 810.0]),
+            zc_session::path_model::PathVertex::corner([110.0, 84.0]),
+            zc_session::path_model::PathVertex::corner([510.0, 84.0]),
+            zc_session::path_model::PathVertex::corner([510.0, 285.0]),
+            zc_session::path_model::PathVertex::corner([110.0, 285.0]),
         ],
         vec!["corner".to_owned(); 4],
         true,
