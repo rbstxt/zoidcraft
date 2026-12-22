@@ -1094,10 +1094,17 @@ fn sync_saved_plugin_versions(
         let Some(desc) = plugins.get(id) else {
             continue;
         };
-        let keep_newer_saved = plugin_versions
-            .get(id)
-            .is_some_and(|saved| zc_plugin::is_saved_plugin_version_newer(saved, &desc.version));
-        if !keep_newer_saved {
+        // Keep existing saved versions that are newer semver OR use a foreign numbering
+        // scheme (such as Zoidium's bare integer versions like "57").
+        let keep_existing = plugin_versions.get(id).is_some_and(|saved| {
+            let trimmed = saved.trim();
+            !trimmed.is_empty()
+                && !matches!(
+                    zc_plugin::compare_semver_versions(trimmed, &desc.version),
+                    Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                )
+        });
+        if !keep_existing {
             plugin_versions.insert(id.clone(), desc.version.clone());
         }
     }

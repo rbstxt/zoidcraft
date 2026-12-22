@@ -304,23 +304,45 @@ fn whats_new_stays_silent_on_fresh_install_and_shows_once_after_update() {
 
 #[test]
 fn whats_new_filters_releases_since_last_version_and_opens_from_about_and_notice() {
+    // Future entries (0.2.8) exist in RELEASE_NOTES but are never shown while running 0.2.7,
+    // neither in the post-update delta view nor in the "all versions" (About) view.
+    assert_eq!(RELEASE_NOTES[0].version, "0.2.8");
+
     let since_025: Vec<&str> = releases_since(Some("0.2.5"), "0.2.7", RELEASE_NOTES)
         .into_iter()
         .map(|entry| entry.version)
         .collect();
     assert_eq!(since_025, vec!["0.2.7", "0.2.6"]);
+    assert!(!since_025.contains(&"0.2.8"));
 
     let earlier_025: Vec<&str> = earlier_releases(Some("0.2.5"), "0.2.7", RELEASE_NOTES)
         .into_iter()
         .map(|entry| entry.version)
         .collect();
     assert_eq!(earlier_025, vec!["0.2.5", "0.2.4"]);
+    assert!(!earlier_025.contains(&"0.2.8"));
 
     let all_up_to_027: Vec<&str> = releases_since(None, "0.2.7", RELEASE_NOTES)
         .into_iter()
         .map(|entry| entry.version)
         .collect();
     assert_eq!(all_up_to_027, vec!["0.2.7", "0.2.6", "0.2.5", "0.2.4"]);
+    assert!(!all_up_to_027.contains(&"0.2.8"));
+
+    // Once running 0.2.8, 0.2.8 appears in both views.
+    let since_027_on_028: Vec<&str> = releases_since(Some("0.2.7"), "0.2.8", RELEASE_NOTES)
+        .into_iter()
+        .map(|entry| entry.version)
+        .collect();
+    assert_eq!(since_027_on_028, vec!["0.2.8"]);
+    let all_up_to_028: Vec<&str> = releases_since(None, "0.2.8", RELEASE_NOTES)
+        .into_iter()
+        .map(|entry| entry.version)
+        .collect();
+    assert_eq!(
+        all_up_to_028,
+        vec!["0.2.8", "0.2.7", "0.2.6", "0.2.5", "0.2.4"]
+    );
 
     // Clicking What's New from notice hides the banner and opens the filtered dialog;
     // opening from About opens the full release history.

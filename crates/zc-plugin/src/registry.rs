@@ -101,7 +101,9 @@ fn parse_plugin_semver(raw: &str) -> Option<ParsedSemVer> {
     };
 
     let core_parts: Vec<&str> = core.split('.').collect();
-    if core_parts.is_empty() || core_parts.len() > 3 {
+    // Require at least `major.minor` (a dot) so bare-integer Zoidium plugin versions
+    // like "28" or "57" are treated as a separate numbering scheme rather than semver.
+    if core_parts.len() < 2 || core_parts.len() > 3 {
         return None;
     }
     let mut nums = [0u64; 3];
@@ -1194,10 +1196,6 @@ mod tests {
             Some(Ordering::Greater)
         );
         assert_eq!(
-            compare_semver_versions("2", "1.0.0"),
-            Some(Ordering::Greater)
-        );
-        assert_eq!(
             compare_semver_versions("1.2", "1.1.9"),
             Some(Ordering::Greater)
         );
@@ -1217,11 +1215,14 @@ mod tests {
         assert!(!is_saved_plugin_version_newer("1.0.0", "1.0.0"));
         assert!(!is_saved_plugin_version_newer("0.9.9", "1.0.0"));
 
-        for unknown in ["", "dev", "nightly", "1.2.x", "1.2.3.4", "1.0.0-", "1.0.0+"] {
+        // Bare-integer Zoidium plugin versions ("2", "28", "57") and unknown text must not compare.
+        for unknown in [
+            "", "2", "28", "57", "dev", "nightly", "1.2.x", "1.2.3.4", "1.0.0-", "1.0.0+",
+        ] {
             assert_eq!(
                 compare_semver_versions(unknown, "1.0.0"),
                 None,
-                "unknown version {unknown:?} must not parse as semver"
+                "foreign/unknown version {unknown:?} must not parse as semver"
             );
             assert!(!is_saved_plugin_version_newer(unknown, "1.0.0"));
         }

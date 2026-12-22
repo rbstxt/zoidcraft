@@ -22,40 +22,47 @@ pub(crate) struct ReleaseNoteEntry {
 
 /// Static release history (newest first). This repository has no standalone
 /// changelog file, so release highlights live in this single list.
+/// Entries newer than the running application version are filtered out before display.
 pub(crate) const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
     ReleaseNoteEntry {
-        version: "0.2.7",
-        title: "Update Notices, Bitrate & Plugin Compatibility",
+        version: "0.2.8",
+        title: "Shader Pack Import, Bitrate, Plugin Notices & What's New",
         highlights: &[
-            "Added non-blocking update notifications and a What's New dialog after updates.",
+            "Added declarative shader pack import (.zip and folder) with lazy startup loading.",
             "Video export completion now reports measured average total bitrate next to the requested bitrate.",
-            "Opening a project saved with a newer enabled plugin version now shows a non-blocking compatibility notice while keeping unknown saved data intact.",
+            "Opening a project saved with a newer enabled plugin version now shows a non-blocking notice while keeping unknown saved data intact.",
+            "Added this offline What's New notice and release history dialog, plus live preview thumbnails during browser exports.",
         ],
     },
     ReleaseNoteEntry {
+        version: "0.2.7",
+        title: "Desktop & Web Update Notifications",
+        highlights: &["Added desktop and web update notifications."],
+    },
+    ReleaseNoteEntry {
         version: "0.2.6",
-        title: "Web Edition, Shader Packs & Shape+ Upgrades",
+        title: "Web Edition, Shape+ & Built-in Shader Packs",
         highlights: &[
-            "Added the WebGPU, WebCodecs, and WebAudio browser edition.",
-            "Added declarative shader pack import (.zip and folder) with lazy startup loading.",
-            "Expanded Shape+ font and path editing, 3D materials, audio mixing, and desktop hardware-accelerated export.",
+            "Added the Web Edition (WebGPU, WebCodecs, WebAudio).",
+            "Added Shape+ fonts and animated inspector, plus built-in shader packs.",
+            "Upgraded 3D, effects, audio, and export pipelines.",
         ],
     },
     ReleaseNoteEntry {
         version: "0.2.5",
-        title: "Preview Quality & Persistent Preferences",
+        title: "Preview Quality & Preferences",
         highlights: &[
-            "Added 4x MSAA and full-resolution viewport preview rendering.",
             "Fixed zero-light PBR shading in 3D scenes.",
-            "Persisted default project FPS and plugin preferences across sessions.",
+            "Added 4x MSAA and full-resolution preview rendering.",
+            "Kept default FPS and plugin settings across sessions.",
         ],
     },
     ReleaseNoteEntry {
         version: "0.2.4",
-        title: "Project Safety & Interop",
+        title: "macOS Bundle, Video Rotation & Import Fixes",
         highlights: &[
-            "Added atomic project saves and crash-recovery restore points.",
-            "Improved ClipMaker 3 and Zoidium .pz project import and export compatibility.",
+            "Found ffmpeg/ffprobe from the macOS app bundle.",
+            "Fixed portrait video rotation and import repaint.",
         ],
     },
 ];
@@ -131,6 +138,7 @@ impl WhatsNewState {
 
 /// Returns static release notes newer than `previous_version` (when valid semver) and up to `current_version`.
 /// When `previous_version` is `None`, returns all releases up to `current_version`.
+/// Entries newer than `current_version` are never returned.
 #[must_use]
 pub(crate) fn releases_since<'a>(
     previous_version: Option<&str>,
@@ -140,9 +148,9 @@ pub(crate) fn releases_since<'a>(
     notes
         .iter()
         .filter(|entry| {
-            let not_future = !matches!(
+            let not_future = matches!(
                 zc_plugin::compare_semver_versions(entry.version, current_version),
-                Some(Ordering::Greater)
+                Some(Ordering::Less | Ordering::Equal)
             );
             let after_prev = match previous_version {
                 Some(prev) => {
@@ -156,7 +164,7 @@ pub(crate) fn releases_since<'a>(
         .collect()
 }
 
-/// Returns static release notes at or before `previous_version` (and not newer than `current_version`).
+/// Returns static release notes at or before `previous_version` (and never newer than `current_version`).
 #[must_use]
 pub(crate) fn earlier_releases<'a>(
     previous_version: Option<&str>,
@@ -169,9 +177,9 @@ pub(crate) fn earlier_releases<'a>(
     notes
         .iter()
         .filter(|entry| {
-            let not_future = !matches!(
+            let not_future = matches!(
                 zc_plugin::compare_semver_versions(entry.version, current_version),
-                Some(Ordering::Greater)
+                Some(Ordering::Less | Ordering::Equal)
             );
             let at_or_before_prev = matches!(
                 zc_plugin::compare_semver_versions(entry.version, prev),

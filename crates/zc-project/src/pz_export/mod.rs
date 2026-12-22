@@ -428,6 +428,42 @@ fn build_project_document(
     Value::Object(root)
 }
 
+/// Returns `true` when `ver` should be written to a `.pz` manifest entry:
+/// either a bare-integer Zoidium plugin version (e.g. `"57"`) or a semver version
+/// strictly newer than ZoidCraft's default `"1.0.0"`.
+fn should_write_pz_plugin_version(ver: &str) -> bool {
+    let trimmed = ver.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let without_build = stripped.split_once('+').map_or(stripped, |(base, _)| base);
+    let core = without_build
+        .split_once('-')
+        .map_or(without_build, |(c, _)| c);
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return false;
+    }
+    let mut nums = [0u64; 3];
+    for (idx, part) in parts.iter().enumerate() {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let Ok(n) = part.parse::<u64>() else {
+            return false;
+        };
+        nums[idx] = n;
+    }
+    (nums[0], nums[1], nums[2]) > (1, 0, 0)
+}
+
 fn build_plugins_manifest(project: &Project) -> Vec<Value> {
     let saved_features: BTreeMap<String, Vec<String>> = project
         .preserved
@@ -459,7 +495,7 @@ fn build_plugins_manifest(project: &Project) -> Vec<Value> {
                     .plugin_versions
                     .get(id)
                     .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| should_write_pz_plugin_version(s))
                 {
                     obj.insert("version".to_owned(), Value::String(ver.to_owned()));
                 }
@@ -484,7 +520,7 @@ fn build_plugins_manifest(project: &Project) -> Vec<Value> {
                 .plugin_versions
                 .get(id)
                 .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
+                .filter(|s| should_write_pz_plugin_version(s))
             {
                 obj.insert("version".to_owned(), Value::String(ver.to_owned()));
             }

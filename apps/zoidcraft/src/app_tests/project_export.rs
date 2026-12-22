@@ -1535,3 +1535,100 @@ fn web_export_preview_throttle_caps_thumbnails_to_two_per_second_and_feeds_panel
     assert_eq!((pw, ph), (EXPORT_PREVIEW_MAX_WIDTH, 135));
     assert_eq!(prgba[0], 200);
 }
+
+#[test]
+fn zoidium_integer_plugin_version_gives_no_notice_and_survives_zcraft_and_pz_export() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("zoidcraft-zoidium-ver-test-{}", Uuid::new_v4()));
+    fs::create_dir_all(&tmp_dir).expect("create temp dir");
+
+    // 1. Export a .pz whose manifest has {"id":"native-fx","version":"57"} (Zoidium integer scheme).
+    let mut zoidium_proj = Project::new_cm3_default();
+    zoidium_proj
+        .plugin_requirements
+        .insert("native-fx".to_owned());
+    zoidium_proj
+        .plugin_versions
+        .insert("native-fx".to_owned(), "57".to_owned());
+    let in_pz = tmp_dir.join("zoidium-native-fx.pz");
+    export_pz(&zoidium_proj, &in_pz).expect("export zoidium .pz");
+
+    // Opening in ZoidCraft (with native-fx enabled at "1.0.0") must produce NO notice.
+    let mut app = make_headless_app_for_test();
+    app.session
+        .plugins
+        .enable("native-fx")
+        .expect("enable native-fx");
+    assert!(app.session.plugins.is_enabled("native-fx"));
+    app.open_project_from_path(&in_pz);
+    assert!(
+        app.visible_newer_plugin_versions().is_empty(),
+        "Zoidium bare-integer version '57' must not trigger a newer-plugin notice"
+    );
+    assert_eq!(
+        app.session
+            .project
+            .plugin_versions
+            .get("native-fx")
+            .map(String::as_str),
+        Some("57")
+    );
+
+    // Saving as .zcraft must keep Zoidium's "57" rather than overwriting it with "1.0.0".
+    let prepared_zcraft = prepare_project_for_zcraft_save(&app.session);
+    assert_eq!(
+        prepared_zcraft
+            .plugin_versions
+            .get("native-fx")
+            .map(String::as_str),
+        Some("57")
+    );
+
+    // Exporting back to .pz must preserve {"id":"native-fx","version":"57"} in the manifest.
+    let out_pz = tmp_dir.join("roundtrip-native-fx.pz");
+    let prepared_pz = prepare_project_for_pz_export(&app.session);
+    export_pz(&prepared_pz, &out_pz).expect("re-export .pz");
+    let reimported = import_pz(&out_pz).expect("re-import .pz");
+    assert_eq!(
+        reimported
+            .project
+            .plugin_versions
+            .get("native-fx")
+            .map(String::as_str),
+        Some("57")
+    );
+    let preserved_plugins = reimported
+        .project
+        .preserved
+        .get("plugins")
+        .and_then(Value::as_array)
+        .expect("exported .pz must include plugins manifest");
+    assert!(
+        preserved_plugins.iter().any(|entry| {
+            entry.get("id").and_then(Value::as_str) == Some("native-fx")
+                && entry.get("version").and_then(Value::as_str) == Some("57")
+        }),
+        "exported .pz manifest must still carry native-fx version '57': {preserved_plugins:?}"
+    );
+
+    // 2. A ZoidCraft-authored project with installed version "1.0.0" must not emit "version": "1.0.0" into .pz.
+    let mut zc_proj = Project::new_cm3_default();
+    zc_proj
+        .plugin_requirements
+        .insert("expressions-plus".to_owned());
+    zc_proj
+        .plugin_versions
+        .insert("expressions-plus".to_owned(), "1.0.0".to_owned());
+    let zc_pz = tmp_dir.join("zc-authored.pz");
+    export_pz(&zc_proj, &zc_pz).expect("export zc .pz");
+    let reimported_zc = import_pz(&zc_pz).expect("re-import zc .pz");
+    assert!(
+        !reimported_zc
+            .project
+            .plugin_versions
+            .contains_key("expressions-plus"),
+        "export_pz must not write ZoidCraft's default 1.0.0 version into a .pz manifest"
+    );
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
