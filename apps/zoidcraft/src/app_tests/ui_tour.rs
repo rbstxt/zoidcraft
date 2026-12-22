@@ -666,6 +666,11 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     tour.app.workspace.graph_open = true;
     tour.capture_both("23-light-graph-editor", 16)?;
 
+    tour.clear_transient_ui();
+    tour.open_tab(SideTab::Objects);
+    tour.select_clip(&ids.shape_plus_clip_id, "zoidium:shape-plus/shape-layer");
+    tour.capture_both("24-shape-contents", 2)?;
+
     let mut names = fs::read_dir(&out_dir)
         .map_err(|err| format!("read {}: {err}", out_dir.display()))?
         .filter_map(std::result::Result::ok)
@@ -674,6 +679,6 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     names.sort();
     fs::write(out_dir.join("manifest.txt"), names.join("\n") + "\n")
         .map_err(|err| format!("write manifest: {err}"))?;
-    assert_eq!(names.len(), 46, "expected 46 UI tour PNGs, got {names:?}");
+    assert_eq!(names.len(), 48, "expected 48 UI tour PNGs, got {names:?}");
     Ok(())
 }
