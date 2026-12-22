@@ -10,9 +10,9 @@ use lyon_tessellation::{
 };
 use thiserror::Error;
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
-use zc_geom::{Vec2, Vec3};
+use zc_geom::{Aabb3, Vec2, Vec3};
 
-use crate::mesh::{MeshData, Vertex3D};
+use crate::mesh::{MeshData, UvReferenceFrame, Vertex3D};
 
 const MAX_FONT_CACHE_ENTRIES: usize = 2_048;
 
@@ -451,6 +451,8 @@ pub struct Text3DCharacterMesh {
     pub anchor_pos: Vec3,
     pub mesh_offset: Vec3,
     pub mesh_scale: Vec3,
+    /// Whole-word layout frame used by Material+ normalized UVs.
+    pub uv_reference: UvReferenceFrame,
     pub mesh: MeshData,
 }
 
@@ -868,6 +870,38 @@ pub fn build_text3d_mesh_with_fallback(
     extrude_oriented_contours_with_options(&all_contours, params, options, true, &mut tessellator)
 }
 
+/// Applies the Text+ whole-word layout offset to legacy WorldUVGenerator-style UVs.
+///
+/// Glyphs are extruded at the local origin, while CM3 extrudes the whole word in layout space.
+/// Top/bottom caps shift in X/Y. A side wall shifts only along the horizontal contour axis
+/// selected by the wall's first edge, matching Three.js `WorldUVGenerator`.
+fn apply_legacy_text_uv_offset(mesh: &mut MeshData, offset: Vec2) {
+    if offset.length_squared() <= 1e-12 {
+        return;
+    }
+    let wall_start = mesh
+        .vertices
+        .iter()
+        .position(|v| v.material_slot == 1)
+        .unwrap_or(mesh.vertices.len());
+    for v in &mut mesh.vertices[..wall_start] {
+        v.uv[0] += offset.x;
+        v.uv[1] += offset.y;
+    }
+    for quad in mesh.vertices[wall_start..].chunks_mut(4) {
+        if quad.len() < 4 {
+            continue;
+        }
+        let a = quad[0].position;
+        let b = quad[1].position;
+        let vertical = (a[0] - b[0]).abs() < (a[1] - b[1]).abs();
+        let shift = if vertical { offset.y } else { offset.x };
+        for v in quad {
+            v.uv[0] += shift;
+        }
+    }
+}
+
 /// Builds per-character 3D meshes and layout transforms matching Zoidium Text+
 /// (`plugins/text-plus/text-plus-geometry.js:336-535` & `legacy-text-scale.js`).
 ///
@@ -1079,6 +1113,11 @@ pub fn build_text3d_character_meshes_with_fallback(
     } else {
         Vec3::ZERO
     };
+    let uv_bounds = if has_bounds {
+        Aabb3::new(total_min, total_max)
+    } else {
+        Aabb3::EMPTY
+    };
 
     let eff_scale = match options.text_scale_mode {
         TextScaleMode::Current => text_scale,
@@ -1091,6 +1130,14 @@ pub fn build_text3d_character_meshes_with_fallback(
             0.5 * (item.mesh.bounds.min + item.mesh.bounds.max)
         } else {
             Vec3::new(item.advance * 0.5, 0.0, 0.0)
+        };
+        let mut mesh = item.mesh;
+        if params.uv_mode == UvMode::Legacy {
+            apply_legacy_text_uv_offset(&mut mesh, item.layout_pos);
+        }
+        let uv_reference = UvReferenceFrame {
+            offset: item.layout_pos,
+            bounds: uv_bounds,
         };
         let anchor_unscaled = Vec3::new(
             item.layout_pos.x + glyph_center.x + center_offset.x,
@@ -1107,7 +1154,8 @@ pub fn build_text3d_character_meshes_with_fallback(
             anchor_pos: anchor_unscaled * eff_scale,
             mesh_offset: -glyph_center * eff_scale,
             mesh_scale: eff_scale,
-            mesh: item.mesh,
+            uv_reference,
+            mesh,
         });
     }
 

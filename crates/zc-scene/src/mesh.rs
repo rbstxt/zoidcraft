@@ -1,7 +1,7 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bytemuck::{Pod, Zeroable};
-use zc_geom::{Aabb3, Mat4, Vec3, Vec4};
+use zc_geom::{Aabb3, Mat4, Vec2, Vec3, Vec4};
 
 /// GPU-ready 3D mesh vertex with material slot tagging (e.g. cap vs. wall/bevel).
 #[repr(C)]
@@ -48,6 +48,17 @@ pub fn compute_bounds(vertices: &[Vertex3D]) -> Aabb3 {
         max = max.max(p);
     }
     Aabb3 { min, max }
+}
+
+/// Whole-text UV frame for a mesh built as one glyph at the local origin.
+///
+/// `offset` is the glyph pen position in the unsplit text layout. `bounds` is the unsplit
+/// text geometry bounds in the same space. Material+ uses both so split Text+ glyphs keep
+/// the texture scale and placement of the whole word.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct UvReferenceFrame {
+    pub offset: Vec2,
+    pub bounds: Aabb3,
 }
 
 /// Indexed triangle mesh with axis-aligned bounds and optional per-vertex RGBA colors.

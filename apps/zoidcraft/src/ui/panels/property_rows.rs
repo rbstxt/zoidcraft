@@ -292,6 +292,59 @@ pub(super) fn eval_prop_u32(
         .map_or(fallback, |v| v as u32)
 }
 
+fn normalized_option_token(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+pub(super) fn session_option_state(
+    prop: Option<&SessionProperty>,
+    local_frame: f64,
+    fallback: u32,
+    options: &[&str],
+) -> (usize, bool) {
+    let current = eval_prop_value(prop, local_frame);
+    let text_valued = current.as_ref().is_some_and(Value::is_string)
+        || prop
+            .and_then(|p| p.keyframes.first())
+            .and_then(|kf| kf.value_kind)
+            .is_some_and(|kind| {
+                matches!(
+                    kind,
+                    zc_session::SessionValueKind::Text | zc_session::SessionValueKind::List
+                )
+            });
+    let fallback_idx = (fallback as usize).min(options.len().saturating_sub(1));
+    if let Some(Value::String(current)) = current {
+        let exact = options
+            .iter()
+            .position(|option| *option == current.as_str());
+        let idx = exact.or_else(|| {
+            let wanted = normalized_option_token(&current);
+            options
+                .iter()
+                .position(|option| normalized_option_token(option) == wanted)
+        });
+        return (idx.unwrap_or(fallback_idx), text_valued);
+    }
+    (
+        (eval_prop_u32(prop, local_frame, fallback) as usize).min(options.len().saturating_sub(1)),
+        text_valued,
+    )
+}
+
+pub(super) fn session_option_value(idx: usize, options: &[&str], text_valued: bool) -> Value {
+    let idx = idx.min(options.len().saturating_sub(1));
+    if text_valued {
+        json!(options[idx])
+    } else {
+        json!(idx)
+    }
+}
+
 pub(super) fn eval_prop_vec2(
     prop: Option<&SessionProperty>,
     local_frame: f64,
@@ -1853,7 +1906,7 @@ pub(super) fn show_session_option_prop_ex(
     let animated = animatable && prop.is_some_and(|p| p.animated);
     let existing_expr = prop.and_then(|p| p.expression.clone());
     let has_expr = animatable && existing_expr.is_some();
-    let base_idx = eval_prop_u32(prop, local_frame, default_idx) as usize;
+    let (base_idx, text_valued) = session_option_state(prop, local_frame, default_idx, options);
     let mut idx = if has_expr
         && let Some(expr_code) = existing_expr.as_deref()
         && let Some(live_n) = eval_session_expr_f64(
@@ -1902,6 +1955,7 @@ pub(super) fn show_session_option_prop_ex(
         },
     );
 
+    let selected_value = session_option_value(idx, options, text_valued);
     if animatable {
         maybe_open_stopwatch_context_menu(
             state,
@@ -1918,7 +1972,7 @@ pub(super) fn show_session_option_prop_ex(
             prop_key,
             existing_expr.as_deref(),
             local_frame,
-            json!(idx),
+            selected_value.clone(),
             sw_ev,
             state,
             viewport_rect,
@@ -1944,7 +1998,6 @@ pub(super) fn show_session_option_prop_ex(
             );
         }
     }
-    let _ = actions;
     if changed {
         let cmd = if animated {
             let frame = resolve_kf_write_frame(
@@ -1956,17 +2009,21 @@ pub(super) fn show_session_option_prop_ex(
                 target_id: target_id.to_owned(),
                 property: prop_key.to_owned(),
                 frame,
-                value: json!(idx),
+                value: selected_value.clone(),
                 tween: Some(0),
             }
         } else {
             Command::SetPropertyValue {
                 target_id: target_id.to_owned(),
                 property: prop_key.to_owned(),
-                value: json!(idx),
+                value: selected_value,
             }
         };
-        let _ = session.execute(cmd);
+        if let Err(err) = session.execute(cmd) {
+            actions.push(PanelAction::StatusMessage(format!(
+                "{label} could not be set: {err}"
+            )));
+        }
     }
 }
 

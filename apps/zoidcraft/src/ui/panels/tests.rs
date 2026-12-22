@@ -27,7 +27,8 @@ use super::property_rows::{
     EXPR_EDITOR_DEFAULT_SIZE, apply_color_picker_to_session, apply_kf_bar_event,
     apply_scrub_to_session, apply_scrub_to_session_with_owner_key, clear_property_expression,
     eval_prop_f64, eval_prop_str, eval_prop_vec2, eval_prop_vec3, find_clip_cached,
-    find_clip_clone, insert_expression_snippet, lookup_session_prop, show_session_text_prop,
+    find_clip_clone, insert_expression_snippet, lookup_session_prop, session_option_state,
+    session_option_value, show_session_text_prop,
 };
 use super::sequence_tab::{
     collect_mirrored_sequence_control_keys, sanitize_control_identifier,
@@ -45,6 +46,51 @@ use super::state::{
 };
 use super::*;
 use zc_session::SessionKeyframe;
+
+#[test]
+fn session_option_state_preserves_text_list_values() {
+    let options = ["Linear", "Cubic", "Akima", "B-Spline"];
+    let kf = SessionKeyframe {
+        frame: 0.0,
+        value: json!("B-Spline"),
+        tween: 1,
+        control_points: [[-10.0, 0.0], [10.0, 0.0]],
+        continuous_tangent: true,
+        value_kind: Some(zc_session::SessionValueKind::Text),
+    };
+    let prop = SessionProperty {
+        animated: false,
+        expression: None,
+        default_value: json!("B-Spline"),
+        keyframes: vec![kf],
+    };
+
+    assert_eq!(
+        session_option_state(Some(&prop), 0.0, 1, &options),
+        (3, true)
+    );
+    assert_eq!(session_option_value(3, &options, true), json!("B-Spline"));
+
+    let numeric_kf = SessionKeyframe {
+        frame: 0.0,
+        value: json!(2.0),
+        tween: 1,
+        control_points: [[-10.0, 0.0], [10.0, 0.0]],
+        continuous_tangent: true,
+        value_kind: Some(zc_session::SessionValueKind::Number),
+    };
+    let numeric = SessionProperty {
+        animated: false,
+        expression: None,
+        default_value: json!(2.0),
+        keyframes: vec![numeric_kf],
+    };
+    assert_eq!(
+        session_option_state(Some(&numeric), 0.0, 1, &options),
+        (2, false)
+    );
+    assert_eq!(session_option_value(2, &options, false), json!(2));
+}
 
 #[test]
 fn eval_prop_value_uses_incoming_b_tween_semantics() {
