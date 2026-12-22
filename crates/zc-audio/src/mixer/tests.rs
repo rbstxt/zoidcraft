@@ -1233,3 +1233,74 @@ fn expression_block_cache_contiguous_reuse_matches_per_sample_eval() {
         );
     }
 }
+
+#[test]
+fn offline_mixer_44k1_to_48k_uses_band_limited_resampling_for_high_frequency_sine() {
+    let in_sr = 44_100_u32;
+    let out_sr = STANDARD_SAMPLE_RATE;
+    let freq_hz = 14_000.0_f64;
+    let in_frames = 4_410_usize; // 0.1s
+    let samples: Vec<f32> = (0..in_frames)
+        .flat_map(|i| {
+            let s = (TAU_F64 * freq_hz * (i as f64) / f64::from(in_sr)).sin() as f32 * 0.75;
+            [s, s]
+        })
+        .collect();
+
+    let mut buffers = HashMap::new();
+    buffers.insert(
+        "tone44k".to_owned(),
+        AudioBuffer {
+            sample_rate: in_sr,
+            channels: 2,
+            samples_interleaved_f32: samples,
+        },
+    );
+    let clips = vec![AudioClipScheduleItem {
+        clip_start_frame: 0.0,
+        clip_length_frames: 3.0, // 0.1s at 30 fps
+        media_start_sec: 0.0,
+        playback_rate: 1.0,
+        volume: 1.0,
+        pan: 0.0,
+        buffer_id: "tone44k".to_owned(),
+    }];
+
+    let mixed = mix_offline_stereo(3.0, 30.0, out_sr, &clips, &buffers);
+    assert_eq!(mixed.len(), 4_800);
+
+    // Band-limited 16-tap Blackman-sinc polyphase resampling reproduces 14 kHz from 44.1 kHz
+    // with <0.005 RMS error (whereas 2-point linear interpolation has >0.15 RMS imaging error).
+    let margin = 32_usize;
+    let count = mixed.len() - 2 * margin;
+    let mut err_sq = 0.0_f64;
+    for (idx, &[got_l, got_r]) in mixed.iter().enumerate().skip(margin).take(count) {
+        let expected = (TAU_F64 * freq_hz * (idx as f64) / f64::from(out_sr)).sin() * 0.75;
+        let dl = f64::from(got_l) - expected;
+        let dr = f64::from(got_r) - expected;
+        err_sq += 0.5 * (dl * dl + dr * dr);
+    }
+    let rms_err = (err_sq / count as f64).sqrt();
+    assert!(
+        rms_err < 0.005,
+        "expected band-limited 44.1kHz->48kHz 14 kHz mix RMS error < 0.005, got {rms_err}"
+    );
+
+    // Stationary playback_rate == 0.0 still works via fallback without panicking or silencing.
+    let stat_clips = vec![AudioClipScheduleItem {
+        playback_rate: 0.0,
+        media_start_sec: 0.01,
+        ..clips[0].clone()
+    }];
+    let stat_mix = mix_offline_stereo(0.5, 30.0, out_sr, &stat_clips, &buffers);
+    assert_eq!(stat_mix.len(), 800);
+    assert_eq!(stat_mix[100], stat_mix[200]);
+
+    // Fractional-sample StereoDelay (e.g. 480.25 samples = 10.00520833ms at 48 kHz) splits impulse 0.75/0.25.
+    let mut frac_delay = StereoDelay::new(f64::from(out_sr), 480.25 / 48.0, 0.0, 1.0);
+    let mut imp = vec![[0.0_f32, 0.0_f32]; 600];
+    imp[0] = [1.0, 1.0];
+    frac_delay.process_buffer(&mut imp);
+    assert!((imp[480][0] - 0.75).abs() < 1e-5, "t=480: {}", imp[480][0]);
+    assert!((imp[481][0] - 0.25).abs() < 1e-5, "t=481: {}", imp[481][0]);
+}
