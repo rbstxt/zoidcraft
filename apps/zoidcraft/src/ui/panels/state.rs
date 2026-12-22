@@ -378,6 +378,10 @@ pub struct AppSettings {
     pub check_updates_on_startup: bool,
     /// Optional release version (e.g. `"0.2.7"`) skipped by the user for update banners.
     pub skipped_update_version: Option<String>,
+    /// Automatic restore-point interval in minutes (`0` disables automatic backups).
+    pub automatic_backup_interval_minutes: u32,
+    /// Minutes of unsaved work before the Save reminder dot turns accent (`0` disables the accent reminder).
+    pub save_reminder_minutes: u32,
 }
 
 impl Default for AppSettings {
@@ -393,11 +397,19 @@ impl Default for AppSettings {
             ffmpeg_setup_dismissed: false,
             check_updates_on_startup: true,
             skipped_update_version: None,
+            automatic_backup_interval_minutes: 5,
+            save_reminder_minutes: 10,
         }
     }
 }
 
 impl AppSettings {
+    pub(crate) fn automatic_backup_interval(&self) -> Option<std::time::Duration> {
+        (self.automatic_backup_interval_minutes > 0).then(|| {
+            std::time::Duration::from_secs(u64::from(self.automatic_backup_interval_minutes) * 60)
+        })
+    }
+
     pub(crate) fn undo_limits(&self) -> (usize, usize) {
         (
             self.undo_max_entries.clamp(1, 2000),
@@ -423,6 +435,8 @@ pub enum PanelAction {
     #[cfg(target_arch = "wasm32")]
     ImportWebSvg(zc_project::Uuid),
     NewProject,
+    DisablePlugins(Vec<String>),
+    DisableAllOptionalPlugins,
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),
     RunExportQueue,

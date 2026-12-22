@@ -125,6 +125,20 @@ pub fn write_atomic_with<F>(target: &Path, write_fn: F) -> Result<(), ProjectErr
 where
     F: FnOnce(&mut BufWriter<File>) -> Result<(), ProjectError>,
 {
+    write_atomic_with_pre_rename(target, write_fn, || Ok(()))
+}
+
+/// Atomically streams content like [`write_atomic_with`], additionally running
+/// `before_rename` after the temporary file is durable but before it replaces `target`.
+pub(crate) fn write_atomic_with_pre_rename<F, V>(
+    target: &Path,
+    write_fn: F,
+    before_rename: V,
+) -> Result<(), ProjectError>
+where
+    F: FnOnce(&mut BufWriter<File>) -> Result<(), ProjectError>,
+    V: FnOnce() -> Result<(), ProjectError>,
+{
     let (file, tmp_path) = create_unique_sibling(target)?;
     let mut guard = TempFileGuard::new(tmp_path.clone());
 
@@ -138,6 +152,7 @@ where
         .map_err(|err| err.into_error())?
         .sync_all()?;
 
+    before_rename()?;
     fs::rename(&tmp_path, target)?;
     guard.disarm();
     sync_parent_dir(target);

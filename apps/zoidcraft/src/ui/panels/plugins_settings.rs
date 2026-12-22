@@ -284,6 +284,68 @@ pub(super) fn show_restore_tab(
                         actions.push(PanelAction::NewProject);
                     }
 
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Automatic backup interval")
+                                .font(theme.font(FONT_SMALL))
+                                .color(TEXT_PRIMARY),
+                        )
+                        .on_hover_text("How often unsaved work is copied to a restore point");
+                        let current = state.app_settings.automatic_backup_interval_minutes;
+                        let selected = if current == 0 {
+                            "Off".to_owned()
+                        } else {
+                            format!("{current} min")
+                        };
+                        egui::ComboBox::from_id_salt("restore_backup_interval")
+                            .selected_text(selected)
+                            .show_ui(ui, |ui| {
+                                for minutes in [0, 1, 5, 10, 15, 30, 60] {
+                                    let label = if minutes == 0 {
+                                        "Off".to_owned()
+                                    } else {
+                                        format!("{minutes} min")
+                                    };
+                                    ui.selectable_value(
+                                        &mut state.app_settings.automatic_backup_interval_minutes,
+                                        minutes,
+                                        label,
+                                    );
+                                }
+                            });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Save reminder")
+                                .font(theme.font(FONT_SMALL))
+                                .color(TEXT_PRIMARY),
+                        )
+                        .on_hover_text("When the Save dot turns accent while work remains unsaved");
+                        let current = state.app_settings.save_reminder_minutes;
+                        let selected = if current == 0 {
+                            "Off".to_owned()
+                        } else {
+                            format!("{current} min")
+                        };
+                        egui::ComboBox::from_id_salt("restore_save_reminder")
+                            .selected_text(selected)
+                            .show_ui(ui, |ui| {
+                                for minutes in [0, 5, 10, 20, 30] {
+                                    let label = if minutes == 0 {
+                                        "Off".to_owned()
+                                    } else {
+                                        format!("{minutes} min")
+                                    };
+                                    ui.selectable_value(
+                                        &mut state.app_settings.save_reminder_minutes,
+                                        minutes,
+                                        label,
+                                    );
+                                }
+                            });
+                    });
+
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                     ui.add_space(6.0);
@@ -308,7 +370,7 @@ pub(super) fn show_restore_tab(
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(
-                                    "No disk recovery snapshots yet. Modified projects autosave every 60 seconds.",
+                                    "No disk recovery snapshots yet. Modified projects autosave at the selected interval.",
                                 )
                                 .font(theme.font(FONT_SMALL))
                                 .color(TEXT_OPTION_DESC),
@@ -688,6 +750,7 @@ pub(super) fn show_plugins_tab(
     session: &mut Session,
     theme: &Cm3Theme,
     state: &mut PanelsState,
+    actions: &mut Vec<PanelAction>,
 ) {
     let active_deps = session.active_plugin_dependencies();
 
@@ -951,7 +1014,7 @@ pub(super) fn show_plugins_tab(
                     paint_pill_toggle(&mut cat_pill_ui, cat_pill_state, false, theme);
                 if cat_toggle_resp.clicked() {
                     let enable_all = enabled_count < all_in_cat.len();
-                    let mut blocked = 0usize;
+                    let mut disable_ids = Vec::new();
                     for d in &all_in_cat {
                         if d.always_enabled {
                             continue;
@@ -960,23 +1023,14 @@ pub(super) fn show_plugins_tab(
                             let _ = session.execute(Command::EnablePlugin {
                                 plugin_id: d.id.clone(),
                             });
-                        } else if !enable_all
-                            && session.plugins.is_enabled(&d.id)
-                            && session
-                                .execute(Command::DisablePlugin {
-                                    plugin_id: d.id.clone(),
-                                })
-                                .is_err()
-                        {
-                            blocked += 1;
+                        } else if !enable_all && session.plugins.is_enabled(&d.id) {
+                            disable_ids.push(d.id.clone());
                         }
                     }
-                    if blocked > 0 {
-                        state.plugin_notice = Some(format!(
-                            "{blocked} plugin(s) remained enabled because they are in use by the active project."
-                        ));
-                    } else {
+                    if enable_all {
                         state.plugin_notice = None;
+                    } else if !disable_ids.is_empty() {
+                        actions.push(PanelAction::DisablePlugins(disable_ids));
                     }
                 }
 
@@ -1172,19 +1226,16 @@ pub(super) fn show_plugins_tab(
                         let toggle_resp =
                             paint_pill_toggle(&mut pill_ui, pill_state, locked, theme);
                         if toggle_resp.clicked() && !locked {
-                            let cmd = if enabled {
-                                Command::DisablePlugin {
-                                    plugin_id: desc.id.clone(),
-                                }
+                            if enabled {
+                                actions.push(PanelAction::DisablePlugins(vec![desc.id.clone()]));
                             } else {
-                                Command::EnablePlugin {
+                                match session.execute(Command::EnablePlugin {
                                     plugin_id: desc.id.clone(),
-                                }
-                            };
-                            match session.execute(cmd) {
-                                Ok(_) => state.plugin_notice = None,
-                                Err(err) => {
-                                    state.plugin_notice = Some(err.to_string());
+                                }) {
+                                    Ok(_) => state.plugin_notice = None,
+                                    Err(err) => {
+                                        state.plugin_notice = Some(err.to_string());
+                                    }
                                 }
                             }
                         }
@@ -1211,25 +1262,7 @@ pub(super) fn show_plugins_tab(
                             )
                             .clicked()
                             {
-                                match session.execute(Command::DisableAllOptionalPlugins) {
-                                    Ok(val) => {
-                                        let blocked_count = val
-                                            .get("blocked")
-                                            .and_then(Value::as_array)
-                                            .map_or(0, Vec::len);
-                                        if blocked_count > 0 {
-                                            state.plugin_notice = Some(format!(
-                                                "{blocked_count} plugin(s) remained enabled because they are in use by the active project."
-                                            ));
-                                        } else {
-                                            state.plugin_notice =
-                                                Some("Switched to Core Mode.".to_owned());
-                                        }
-                                    }
-                                    Err(err) => {
-                                        state.plugin_notice = Some(err.to_string());
-                                    }
-                                }
+                                actions.push(PanelAction::DisableAllOptionalPlugins);
                             }
                         });
                         ui.add_space(6.0);
