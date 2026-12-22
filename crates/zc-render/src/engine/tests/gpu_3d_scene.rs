@@ -1448,15 +1448,12 @@ fn gpu_node_material_gif_values_reference_animates_in_bake() {
     let mat_graph = serde_json::json!({
         "nodes": [
             { "id": "img", "type": "image", "values": { "asset": "gif_tex" } },
-            { "id": "ramp", "type": "colorRamp", "params": {
-                "interpolation": 1,
-                "stops": [[0.0, 0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0, 1.0]]
-            }},
+            { "id": "inv", "type": "invert", "params": { "strength": 0.0 } },
             { "id": "out", "type": "pbrOutput" }
         ],
         "links": [
-            { "from": "img", "fromPort": "out", "to": "ramp", "toPort": "factor" },
-            { "from": "ramp", "fromPort": "out", "to": "out", "toPort": "color" }
+            { "from": "img", "fromPort": "out", "to": "inv", "toPort": "a" },
+            { "from": "inv", "fromPort": "out", "to": "out", "toPort": "color" }
         ]
     });
     let mut cube = Object3D::new_shape_3d(
