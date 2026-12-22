@@ -60,6 +60,9 @@ zoidcraft-cli info project.zcraft
 # Run headless GPU verification across all 44 standard + 12 plugin effects
 zoidcraft-cli selftest-effects --width 128 --height 128
 
+# Time frame rendering over built-in scenes
+zoidcraft-cli bench
+
 # Start the JSON-Lines session control loop
 zoidcraft-cli control
 ```
