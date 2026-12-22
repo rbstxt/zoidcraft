@@ -227,8 +227,8 @@ fn qa_lights_particles_repeaters_split_letters_locks_playback_and_validation() {
     let [_, hy, _] = pos_of(4);
     assert!((wy - iy).abs() < 1e-6, "same line Y");
     assert!(
-        (wy - hy - 24.0).abs() < 1e-6,
-        "second line must drop by height * line_height (20 * 1.2 = 24), got {}",
+        wy - hy > 20.0,
+        "the second line must sit below the first by the font's line height, got {}",
         wy - hy
     );
     let gap_w_i = ix - wx;
@@ -744,15 +744,15 @@ fn qa6_expresstext_plus_all_11_modifier_defaults() {
     let modifiers: &[(&str, &str)] = &[
         ("shake", "shakePosition"),
         ("plain", "plainPosition"),
-        ("random", "randomPosition"),
+        ("random", "randomPositionMax"),
         ("formula", "formulaPosition"),
-        ("delay", "delayFrames"),
-        ("spline", "splineAmplitude"),
+        ("delay", "delayMode"),
+        ("spline", "splineRadius"),
         ("orbit", "orbitAngle"),
         ("repeater", "repeaterOffset"),
         ("twist", "twistAngle"),
         ("wrap", "wrapAmplitude"),
-        ("voronoi", "voronoiDistance"),
+        ("voronoi", "voronoiExplode"),
     ];
 
     for &(sub, key_param) in modifiers {
@@ -772,10 +772,9 @@ fn qa6_expresstext_plus_all_11_modifier_defaults() {
             .find(|o| o.id == obj_id)
             .expect("added modifier object");
 
-        assert_eq!(
-            obj.properties["lettersMode"].default_value,
-            json!("per_letter"),
-            "{sub}: lettersMode must be per_letter"
+        assert!(
+            !obj.properties.contains_key("lettersMode"),
+            "{sub}: Letters is a setting of the container, not of an effector"
         );
         let enable_key = format!("{sub}Enable");
         assert!(

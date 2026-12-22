@@ -32,6 +32,7 @@ use zc_session::{Command, Session, SessionClip, SessionObject3D, SessionProperty
 
 mod camera_3d;
 mod draw_tools;
+mod expresstext_fields;
 mod gizmos;
 mod hud_overlays;
 mod path_editor;

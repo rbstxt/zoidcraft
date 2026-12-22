@@ -63,6 +63,7 @@ mod edit_tab;
 mod effects_inspector;
 mod effects_tab;
 mod export_tab;
+mod expresstext_inspector;
 mod media_tab;
 mod objects_2d;
 mod objects_extended;

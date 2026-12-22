@@ -1,5 +1,14 @@
 use super::*;
 
+/// Evaluated Text+ Character Material group and the letters it holds.
+struct CharacterMaterial {
+    letters: Vec<usize>,
+    material: EvaluatedMaterial,
+    slots: HashMap<u32, EvaluatedMaterial>,
+    /// The bevel takes the front face's material.
+    bevel_front: bool,
+}
+
 impl ProjectRenderEngine {
     // -----------------------------------------------------------------------
     // 3D Scene Evaluation & Rendering
@@ -1390,21 +1399,11 @@ impl ProjectRenderEngine {
                             effector_kinds[i] == Some(SceneEffectorKind::VoronoiFracture)
                         });
 
-                        let (et_layers_owned, et_letters_mode, et_container_idx, et_rotation_order) =
-                            if expresstext_active {
-                                collect_expresstext_layers_for_node(
-                                    &eval_graph,
-                                    node_idx,
-                                    &node_env,
-                                )
-                            } else {
-                                (
-                                    Vec::new(),
-                                    ExpressTextLettersMode::PerText,
-                                    None,
-                                    GeomEulerOrder::XYZ,
-                                )
-                            };
+                        let express = if expresstext_active {
+                            collect_express_text(&eval_graph, node_idx, &node_env)
+                        } else {
+                            ExpressTextSetup::default()
+                        };
                         let text_plus_groups = if env.plugins.is_enabled("text-plus") {
                             collect_text_plus_3d_groups(&eval_graph, node_idx)
                         } else {
@@ -1425,7 +1424,7 @@ impl ProjectRenderEngine {
                             })
                             .collect();
 
-                        if !et_layers_owned.is_empty()
+                        if !express.layers.is_empty()
                             || !text_plus_groups.is_empty()
                             || !voronoi_char_configs.is_empty()
                         {
@@ -1439,131 +1438,45 @@ impl ProjectRenderEngine {
                                 node.local_scale,
                             );
                             if !char_meshes.is_empty() {
-                                let parent_mat = node
-                                    .parent
-                                    .map_or(parent_world, |p| eval_graph.nodes[p].world_mat);
-                                let container_world = match ext_opts.text_scale_mode {
-                                    TextScaleMode::Current => {
-                                        parent_mat
-                                            * Mat4::from_scale_rotation_translation(
-                                                Vec3::ONE,
-                                                node.local_rot,
-                                                node.local_pos,
-                                            )
-                                    }
-                                    TextScaleMode::Legacy => world,
-                                };
-
-                                // AcrossTexts indexing across sibling Text3D children under an ExpressText+ container.
-                                let (across_offset, across_total) = if !et_layers_owned.is_empty()
-                                    && et_letters_mode == ExpressTextLettersMode::AcrossTexts
-                                    && let Some(c_idx) = et_container_idx
-                                {
-                                    compute_across_texts_range(
-                                        &eval_graph,
-                                        c_idx,
-                                        node_idx,
-                                        char_meshes.len(),
-                                    )
-                                } else {
-                                    (0usize, char_meshes.len())
-                                };
-
+                                let container_world = text_frame(
+                                    &eval_graph,
+                                    node_idx,
+                                    parent_world,
+                                    ext_opts.text_scale_mode,
+                                );
+                                let run = self.express_letter_run(
+                                    &eval_graph,
+                                    &express,
+                                    node_idx,
+                                    container_world,
+                                    parent_world,
+                                    &char_meshes,
+                                    &node_env,
+                                );
                                 let index_offset =
                                     eval_f64(&text_data.character_index_offset, &node_env).round()
                                         as isize
-                                        + across_offset as isize;
+                                        + run.offset as isize;
                                 let count_override =
                                     eval_f64(&text_data.character_count_override, &node_env)
                                         .round()
                                         .max(0.0) as usize;
-                                let total = if count_override > 0 {
-                                    count_override
-                                } else {
-                                    across_total
-                                };
-                                let list = ExpressTextLetterList {
-                                    total,
-                                    order: (0..total).collect(),
-                                };
-
-                                let self_world_tf =
-                                    decompose_mat4_trs(container_world).map(|(p, q, s)| {
-                                        let e = zc_geom::quat_to_euler(q, GeomEulerOrder::XYZ);
-                                        ExpressTextTransform {
-                                            position: [
-                                                f64::from(p.x),
-                                                f64::from(p.y),
-                                                f64::from(p.z),
-                                            ],
-                                            rotation: [
-                                                f64::from(e.x),
-                                                f64::from(e.y),
-                                                f64::from(e.z),
-                                            ],
-                                            scale: [f64::from(s.x), f64::from(s.y), f64::from(s.z)],
-                                        }
+                                let overridden =
+                                    (count_override > 0).then(|| ExpressTextLetterList {
+                                        total: count_override,
+                                        order: (0..count_override).collect(),
                                     });
+                                let list = overridden.as_ref().unwrap_or(&run.list);
+                                let total = list.total;
+                                let aux = &run.aux;
 
-                                let mut min_x = f64::INFINITY;
-                                let mut max_x = f64::NEG_INFINITY;
-                                let mut world_bases = Vec::with_capacity(char_meshes.len());
-                                for ch in char_meshes.iter() {
-                                    let b = [
-                                        f64::from(ch.anchor_pos.x),
-                                        f64::from(ch.anchor_pos.y),
-                                        f64::from(ch.anchor_pos.z),
-                                    ];
-                                    min_x = min_x.min(b[0]);
-                                    max_x = max_x.max(b[0]);
-                                    world_bases.push(match self_world_tf {
-                                        Some(sw) => expresstext_world_base_of(b, sw),
-                                        None => b,
-                                    });
-                                }
-                                let extent = (min_x.is_finite() && max_x.is_finite())
-                                    .then_some((min_x, max_x));
-                                let aux = ExpressTextEvalAux {
-                                    rate: env.fps.max(1.0),
-                                    extent,
-                                    bases: Some(world_bases),
-                                    self_world: self_world_tf,
-                                };
-
-                                // Honor `randomAnimationSpeed > 0` across frames even when `randomMode`
-                                // stays at its static default (0 = Random), by switching effective mode
-                                // to smooth continuous Noise (2) while `randomAnimationSpeed > 0`.
-                                let mut et_layers_effective = et_layers_owned;
-                                for layer in &mut et_layers_effective {
-                                    if layer.kind == ExpressTextEffectorKind::Random {
-                                        let speed = layer
-                                            .props
-                                            .get("randomAnimationSpeed")
-                                            .map_or(0.0, |tr| eval_f64(tr, &node_env));
-                                        let mode = layer
-                                            .props
-                                            .get("randomMode")
-                                            .map_or(0.0, |tr| eval_f64(tr, &node_env))
-                                            .round()
-                                            as i32;
-                                        if speed > 0.0 && mode != 2 && mode != 3 {
-                                            layer.props.insert(
-                                                "randomMode".to_owned(),
-                                                PropertyTrack::number(2.0),
-                                            );
-                                        }
-                                    }
-                                }
-
-                                let readers: Vec<SceneEtPropReader<'_>> = et_layers_effective
+                                let readers: Vec<SceneEtPropReader<'_>> = express
+                                    .layers
                                     .iter()
-                                    .map(|layer| SceneEtPropReader {
-                                        base_env: &node_env,
-                                        prefix: layer.kind.as_str(),
-                                        props: &layer.props,
-                                    })
+                                    .map(|layer| layer.reader(&node_env, &run))
                                     .collect();
-                                let et_layers: Vec<ExpressTextLayer<'_>> = et_layers_effective
+                                let et_layers: Vec<ExpressTextLayer<'_>> = express
+                                    .layers
                                     .iter()
                                     .zip(readers.iter())
                                     .map(|(layer, reader)| ExpressTextLayer {
@@ -1590,11 +1503,7 @@ impl ProjectRenderEngine {
                                         .collect();
 
                                 // Pre-evaluate Character Material overrides from `zoidium:text-plus/character-material` groups.
-                                let mut tp_char_mats: Vec<(
-                                    Vec<usize>,
-                                    EvaluatedMaterial,
-                                    HashMap<u32, EvaluatedMaterial>,
-                                )> = Vec::new();
+                                let mut tp_char_mats: Vec<CharacterMaterial> = Vec::new();
                                 for &(g_idx, g_kind) in &text_plus_groups {
                                     if g_kind == TextPlus3DGroupKind::CharacterMaterial {
                                         let g_obj = eval_graph.nodes[g_idx].obj;
@@ -1624,7 +1533,14 @@ impl ProjectRenderEngine {
                                             self.evaluate_material(g_obj.material.as_ref(), &g_env);
                                         let gsm =
                                             self.evaluate_object_slot_materials(g_obj, &g_env);
-                                        tp_char_mats.push((sel, gm, gsm));
+                                        let bevel_front =
+                                            eval_obj_i32(g_obj, &["bevelMaterial"], 0, &g_env) != 1;
+                                        tp_char_mats.push(CharacterMaterial {
+                                            letters: sel,
+                                            material: gm,
+                                            slots: gsm,
+                                            bevel_front,
+                                        });
                                     }
                                 }
 
@@ -1648,7 +1564,7 @@ impl ProjectRenderEngine {
                                     let mut acc_scale = Vec3::ONE;
                                     if !et_layers.is_empty() {
                                         let ctrl = evaluate_expresstext_stack(
-                                            &et_layers, env.frame, eff_idx, &list, base_local, &aux,
+                                            &et_layers, env.frame, eff_idx, list, base_local, aux,
                                         );
                                         acc_pos += Vec3::new(
                                             ctrl.position[0] as f32,
@@ -1685,8 +1601,9 @@ impl ProjectRenderEngine {
                                     // Resolve per-character material override (`character-material` group).
                                     let mut ch_mat = mat_eval.clone();
                                     let mut ch_slot_mats = slot_mats.clone();
-                                    for (sel, gm, gsm) in &tp_char_mats {
-                                        if sel.contains(&ch.index) {
+                                    for group in &tp_char_mats {
+                                        if group.letters.contains(&ch.index) {
+                                            let gm = &group.material;
                                             if gm.albedo.is_some()
                                                 || gm.matcap.is_some()
                                                 || gm.custom_shader_key.is_some()
@@ -1695,14 +1612,15 @@ impl ProjectRenderEngine {
                                             {
                                                 ch_mat = gm.clone();
                                             }
-                                            for (slot_k, slot_m) in gsm {
+                                            for (slot_k, slot_m) in &group.slots {
                                                 ch_slot_mats.insert(*slot_k, slot_m.clone());
                                             }
                                         }
                                     }
 
                                     let char_pos = ch.anchor_pos + acc_pos;
-                                    let char_rot = euler_to_quat(acc_rot_euler, et_rotation_order);
+                                    let char_rot =
+                                        euler_to_quat(acc_rot_euler, express.rotation_order);
                                     let anchor_mat = Mat4::from_scale_rotation_translation(
                                         acc_scale, char_rot, char_pos,
                                     );
@@ -1710,6 +1628,23 @@ impl ProjectRenderEngine {
                                         * Mat4::from_scale(ch.mesh_scale);
                                     let char_world = container_world * anchor_mat * glyph_mat;
                                     let char_salt = (ch.index as u64).wrapping_add(1);
+                                    // The last Character Material holding the letter decides.
+                                    let bevel_front = text_data.bevel
+                                        && tp_char_mats
+                                            .iter()
+                                            .rev()
+                                            .find(|m| m.letters.contains(&ch.index))
+                                            .is_some_and(|m| m.bevel_front);
+                                    let glyph = || {
+                                        let mut mesh = ch.mesh.clone();
+                                        if bevel_front {
+                                            paint_bevel_as_front(
+                                                &mut mesh,
+                                                text_data.size[1].max(0.0) as f32,
+                                            );
+                                        }
+                                        mesh
+                                    };
 
                                     // Filter out any VoronoiFracture effector whose `characters`/`invertCharacters` range excludes this character.
                                     let filtered_chain: Vec<usize> = if voronoi_char_masks
@@ -1734,7 +1669,7 @@ impl ProjectRenderEngine {
 
                                     let et_voronoi_params = if !et_layers.is_empty() {
                                         evaluate_expresstext_voronoi_params(
-                                            &et_layers, env.frame, eff_idx, &list, base_local,
+                                            &et_layers, env.frame, eff_idx, list, base_local,
                                         )
                                         .filter(|vp| {
                                             vp.distance.abs() > 1e-5 || vp.scatter.abs() > 1e-5
@@ -1751,6 +1686,7 @@ impl ProjectRenderEngine {
                                             hash_text3d_and_effectors(text_data, obj, &node_env);
                                         h = hash_u64(h, 0xE7_0001);
                                         h = hash_u64(h, char_salt);
+                                        h = hash_u64(h, u64::from(bevel_front));
                                         let key = MeshCacheKey {
                                             object_id: obj.id,
                                             content_hash: h,
@@ -1759,11 +1695,8 @@ impl ProjectRenderEngine {
                                             if let Some(hit) = self.touch_cached_mesh(key) {
                                                 Some(hit)
                                             } else {
-                                                let mut ch_mesh = apply_object_effectors(
-                                                    ch.mesh.clone(),
-                                                    obj,
-                                                    &node_env,
-                                                );
+                                                let mut ch_mesh =
+                                                    apply_object_effectors(glyph(), obj, &node_env);
                                                 if object_uses_normalized_uv(obj) {
                                                     apply_normalized_uv_layout(&mut ch_mesh);
                                                 }
@@ -1794,8 +1727,8 @@ impl ProjectRenderEngine {
                                             if !et_layers.is_empty() {
                                                 let rep_insts =
                                                     evaluate_expresstext_repeater_instances(
-                                                        &et_layers, env.frame, eff_idx, &list,
-                                                        base_local, &aux,
+                                                        &et_layers, env.frame, eff_idx, list,
+                                                        base_local, aux,
                                                     );
                                                 for r_inst in rep_insts {
                                                     let r_pos = ch.anchor_pos
@@ -1810,7 +1743,7 @@ impl ProjectRenderEngine {
                                                             r_inst.controls.rotation[1] as f32,
                                                             r_inst.controls.rotation[2] as f32,
                                                         ),
-                                                        et_rotation_order,
+                                                        express.rotation_order,
                                                     );
                                                     let r_scale = Vec3::new(
                                                         r_inst.controls.scale[0] as f32,
@@ -1852,18 +1785,17 @@ impl ProjectRenderEngine {
                                     // 3. ExpressText+ Voronoi shatter effector (`shatter_glyph_triangles` + `apply_chunk_pose_to_positions`).
                                     // Keep the glyph completely intact when `distance == 0 && scatter == 0`.
                                     let mut ch_mesh =
-                                        apply_object_effectors(ch.mesh.clone(), obj, &node_env);
+                                        apply_object_effectors(glyph(), obj, &node_env);
+                                    if object_uses_normalized_uv(obj) {
+                                        apply_normalized_uv_layout(&mut ch_mesh);
+                                    }
                                     let mut et_voronoi_applied = false;
-                                    if let Some(vparams) = et_voronoi_params {
-                                        let shattered =
-                                            shatter_mesh_data_expresstext(&ch_mesh, &vparams);
+                                    if let Some(vparams) = &et_voronoi_params {
+                                        let shattered = shatter_letter(&ch_mesh, vparams);
                                         if !shattered.indices.is_empty() {
                                             ch_mesh = shattered;
                                             et_voronoi_applied = true;
                                         }
-                                    }
-                                    if object_uses_normalized_uv(obj) {
-                                        apply_normalized_uv_layout(&mut ch_mesh);
                                     }
                                     let ch_has_voronoi = et_voronoi_applied
                                         || filtered_chain.iter().any(|&i| {
@@ -1878,8 +1810,11 @@ impl ProjectRenderEngine {
                                             );
                                             h = hash_u64(h, 0xE7_0001);
                                             h = hash_u64(h, char_salt);
-                                            if et_voronoi_applied {
-                                                h = hash_f64(h, env.frame);
+                                            h = hash_u64(h, u64::from(bevel_front));
+                                            if let Some(vparams) = &et_voronoi_params
+                                                && et_voronoi_applied
+                                            {
+                                                h = hash_shatter(h, vparams);
                                             }
                                             let key = MeshCacheKey {
                                                 object_id: obj.id,
@@ -1909,8 +1844,8 @@ impl ProjectRenderEngine {
                                             if !et_layers.is_empty() {
                                                 let rep_insts =
                                                     evaluate_expresstext_repeater_instances(
-                                                        &et_layers, env.frame, eff_idx, &list,
-                                                        base_local, &aux,
+                                                        &et_layers, env.frame, eff_idx, list,
+                                                        base_local, aux,
                                                     );
                                                 for r_inst in rep_insts {
                                                     let r_pos = ch.anchor_pos
@@ -1925,7 +1860,7 @@ impl ProjectRenderEngine {
                                                             r_inst.controls.rotation[1] as f32,
                                                             r_inst.controls.rotation[2] as f32,
                                                         ),
-                                                        et_rotation_order,
+                                                        express.rotation_order,
                                                     );
                                                     let r_scale = Vec3::new(
                                                         r_inst.controls.scale[0] as f32,

@@ -1145,7 +1145,7 @@ fn find_property_map_ref<'a>(
     Err(SessionError::NotFound(format!("target '{target_id}'")))
 }
 
-fn find_video_clip_ref(
+pub(crate) fn find_video_clip_ref(
     seq: &zc_project::Sequence,
     clip_id: Uuid,
 ) -> Option<&zc_project::VideoClip> {
@@ -1237,7 +1237,7 @@ fn find_object3d_mut_recursive(
     None
 }
 
-fn find_object3d_in_clip<'a>(
+pub(crate) fn find_object3d_in_clip<'a>(
     seq: &'a zc_project::Sequence,
     vc: &'a zc_project::VideoClip,
     object_id: Uuid,

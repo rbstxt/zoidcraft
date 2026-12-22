@@ -44,9 +44,10 @@ pub use selection::{
 
 pub(crate) use document::track_locked_error;
 use plugin_deps::collect_plugin_deps_from_project;
+#[cfg(test)]
+pub(crate) use property_conv::prop_f64_static;
 pub(crate) use property_conv::{
-    eval_session_property_at, prop_f64_static, prop_str_static, property_track_to_session,
-    session_property_to_track,
+    eval_session_property_at, prop_str_static, property_track_to_session, session_property_to_track,
 };
 pub(crate) use sync_from_project::parse_uuid_or_new;
 pub(crate) use sync_to_project::regenerate_cloned_layer_ids;

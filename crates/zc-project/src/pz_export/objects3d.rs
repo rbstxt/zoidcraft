@@ -7,11 +7,71 @@ use crate::model::{
     ParticlesData, PropertyTrack, Shape3DKind, Text3DAlign, Text3DData,
 };
 
+use crate::pz_import::objects3d::normalize_preserved_plugin_prop;
+use crate::pz_import::tracks::{infer_default_value, parse_property_track};
+
 use super::effects::serialize_custom_properties;
 use super::tracks::{
     finite_array3, finite_array4, finite_f64, is_non_default_scalar, remap_json_value, remap_str,
     serialize_gradient_stops, serialize_property_track, serialize_static_or_animated_track,
 };
+
+/// A Zoidium plugin property block: the imported `bag` with the edited rows it owns written over
+/// it in CM3 track form. Unchanged rows keep their imported form.
+fn plugin_bag(
+    obj: &Object3D,
+    bag: &str,
+    owns: impl Fn(&str) -> bool,
+    remap: &BTreeMap<String, String>,
+) -> Map<String, Value> {
+    let saved = obj.preserved.get(bag).and_then(Value::as_object);
+    let mut out = saved.cloned().unwrap_or_default();
+    let row = |value: &Value| {
+        let track = value
+            .as_object()
+            .filter(|m| m.contains_key("value"))
+            .and_then(|_| serde_json::from_value::<PropertyTrack>(value.clone()).ok())
+            .unwrap_or_else(|| parse_property_track(value, infer_default_value(value)));
+        serialize_property_track(&track, remap)
+    };
+    for (k, v) in &obj.preserved {
+        let Some(key) = k.strip_prefix("property.").filter(|key| owns(key)) else {
+            continue;
+        };
+        let unchanged = saved
+            .and_then(|m| m.get(key))
+            .is_some_and(|old| normalize_preserved_plugin_prop(old) == *v);
+        if !unchanged {
+            out.insert(key.to_owned(), row(v));
+        }
+    }
+    out
+}
+
+/// `expressProperties` of an ExpressText+ object.
+fn express_properties(
+    obj: &Object3D,
+    container: bool,
+    remap: &BTreeMap<String, String>,
+) -> Map<String, Value> {
+    let mut out = plugin_bag(obj, "expressProperties", |_| true, remap);
+    if container {
+        // Without these Zoidium takes the container for one saved before the Letters setting.
+        let row =
+            |value: u32| serialize_property_track(&PropertyTrack::number(value.into()), remap);
+        if !out.contains_key("lettersMode") && !out.contains_key("lettersVersion") {
+            let across = obj
+                .preserved
+                .get("expressProperties")
+                .and_then(Value::as_object)
+                .is_some_and(|m| !m.is_empty());
+            out.insert("lettersMode".to_owned(), row(u32::from(across)));
+        }
+        out.entry("lettersVersion".to_owned())
+            .or_insert_with(|| row(1));
+    }
+    out
+}
 
 #[derive(Default)]
 pub(super) struct SceneConstraintExportCtx {
@@ -116,11 +176,24 @@ pub(super) fn serialize_object3d_with_ctx(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    for (k, v) in &obj.preserved {
-        if let Some(pk) = k.strip_prefix("property.") {
-            let mut cloned = v.clone();
-            remap_json_value(&mut cloned, remap);
-            props.insert(pk.to_owned(), cloned);
+    if let Some(sub) = plugin_obj_type.and_then(|t| t.strip_prefix("zoidium:expresstext-plus/")) {
+        let express = express_properties(obj, sub == "expresstext", remap);
+        out.insert("expressProperties".to_owned(), Value::Object(express));
+    } else if plugin_obj_type.is_some_and(|t| t.starts_with("zoidium:text-plus/")) {
+        let bevel = |key: &str| key == "bevelMaterial";
+        let character = plugin_bag(obj, "characterProperties", |key| !bevel(key), remap);
+        out.insert("characterProperties".to_owned(), Value::Object(character));
+        let bevel_rows = plugin_bag(obj, "bevelProperties", bevel, remap);
+        if !bevel_rows.is_empty() {
+            out.insert("bevelProperties".to_owned(), Value::Object(bevel_rows));
+        }
+    } else {
+        for (k, v) in &obj.preserved {
+            if let Some(pk) = k.strip_prefix("property.") {
+                let mut cloned = v.clone();
+                remap_json_value(&mut cloned, remap);
+                props.insert(pk.to_owned(), cloned);
+            }
         }
     }
 

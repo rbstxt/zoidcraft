@@ -91,6 +91,8 @@ pub struct ShatteredVoronoiChunk {
     pub normals: Vec<f32>,
     /// Original cell triangle vertex UVs (6 floats per triangle, if provided).
     pub uvs: Vec<f32>,
+    /// Index of each triangle in the source arrays.
+    pub source_triangles: Vec<usize>,
     /// Centroid of the cell in glyph-local space.
     pub center: [f64; 3],
     /// World/glyph-local displacement vector for this chunk.
@@ -415,6 +417,7 @@ pub fn shatter_glyph_triangles(
             positions: cell.positions,
             normals: cell.normals,
             uvs: cell.uvs,
+            source_triangles: cell.triangle_indices,
             center: cell.center,
             offset: pose.offset,
             rotation: pose.rotation,
