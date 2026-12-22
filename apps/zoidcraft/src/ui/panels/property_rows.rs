@@ -140,17 +140,41 @@ pub(super) fn eval_prop_value(prop: Option<&SessionProperty>, local_frame: f64) 
         return Some(last.value.clone());
     }
 
-    for pair in p.keyframes.windows(2) {
-        let a = &pair[0];
-        let b = &pair[1];
-        if local_frame >= a.frame - 1e-6 && local_frame <= b.frame + 1e-6 {
-            let (mode, _) = InterpolationMode::from_cm3_tween_code(b.tween);
-            if mode == InterpolationMode::Discrete {
-                return Some(a.value.clone());
+    // Keyframes are kept sorted by frame. Find the first segment end that can contain
+    // `local_frame` instead of scanning every keyframe for every inspector row on every frame.
+    let end_idx = p
+        .keyframes
+        .partition_point(|k| k.frame + 1e-6 < local_frame)
+        .max(1)
+        .min(p.keyframes.len() - 1);
+    let a = &p.keyframes[end_idx - 1];
+    let b = &p.keyframes[end_idx];
+    if local_frame >= a.frame - 1e-6 && local_frame <= b.frame + 1e-6 {
+        let (mode, _) = InterpolationMode::from_cm3_tween_code(b.tween);
+        if mode == InterpolationMode::Discrete {
+            return Some(a.value.clone());
+        }
+        match (&a.value, &b.value) {
+            (Value::Number(na), Value::Number(nb)) => {
+                if let (Some(va), Some(vb)) = (na.as_f64(), nb.as_f64()) {
+                    let v = eval_scalar_segment(
+                        a.frame,
+                        va,
+                        a.control_points[1],
+                        b.frame,
+                        vb,
+                        b.control_points[0],
+                        b.tween,
+                        local_frame,
+                    );
+                    return Some(json!(v));
+                }
             }
-            match (&a.value, &b.value) {
-                (Value::Number(na), Value::Number(nb)) => {
-                    if let (Some(va), Some(vb)) = (na.as_f64(), nb.as_f64()) {
+            (Value::Array(aa), Value::Array(ab)) if aa.len() == ab.len() => {
+                let mut out = Vec::with_capacity(aa.len());
+                let mut all_num = true;
+                for (ea, eb) in aa.iter().zip(ab.iter()) {
+                    if let (Some(va), Some(vb)) = (ea.as_f64(), eb.as_f64()) {
                         let v = eval_scalar_segment(
                             a.frame,
                             va,
@@ -161,38 +185,19 @@ pub(super) fn eval_prop_value(prop: Option<&SessionProperty>, local_frame: f64) 
                             b.tween,
                             local_frame,
                         );
-                        return Some(json!(v));
+                        out.push(json!(v));
+                    } else {
+                        all_num = false;
+                        break;
                     }
                 }
-                (Value::Array(aa), Value::Array(ab)) if aa.len() == ab.len() => {
-                    let mut out = Vec::with_capacity(aa.len());
-                    let mut all_num = true;
-                    for (ea, eb) in aa.iter().zip(ab.iter()) {
-                        if let (Some(va), Some(vb)) = (ea.as_f64(), eb.as_f64()) {
-                            let v = eval_scalar_segment(
-                                a.frame,
-                                va,
-                                a.control_points[1],
-                                b.frame,
-                                vb,
-                                b.control_points[0],
-                                b.tween,
-                                local_frame,
-                            );
-                            out.push(json!(v));
-                        } else {
-                            all_num = false;
-                            break;
-                        }
-                    }
-                    if all_num {
-                        return Some(Value::Array(out));
-                    }
+                if all_num {
+                    return Some(Value::Array(out));
                 }
-                _ => {}
             }
-            return Some(a.value.clone());
+            _ => {}
         }
+        return Some(a.value.clone());
     }
 
     Some(last.value.clone())
