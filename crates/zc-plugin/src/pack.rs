@@ -266,10 +266,13 @@ pub fn normalize_relative_pack_path(raw: &str) -> Result<String, PackImportError
     Ok(segments.join("/"))
 }
 
+type ResolvedPackFile<'a> = (String, &'a Arc<[u8]>);
+type SidecarControlsMap = BTreeMap<String, BTreeMap<String, Value>>;
+
 fn resolve_pack_file<'a>(
     files: &'a BTreeMap<String, Arc<[u8]>>,
     raw_ref: &str,
-) -> Result<Option<(String, &'a Arc<[u8]>)>, PackImportError> {
+) -> Result<Option<ResolvedPackFile<'a>>, PackImportError> {
     let normalized = normalize_relative_pack_path(raw_ref)?;
     if let Some(bytes) = files.get(&normalized) {
         return Ok(Some((normalized, bytes)));
@@ -383,9 +386,7 @@ fn read_sidecar_string_map(
         .unwrap_or_default()
 }
 
-fn read_sidecar_controls_map(
-    files: &BTreeMap<String, Arc<[u8]>>,
-) -> BTreeMap<String, BTreeMap<String, Value>> {
+fn read_sidecar_controls_map(files: &BTreeMap<String, Arc<[u8]>>) -> SidecarControlsMap {
     files
         .get("controls.json")
         .and_then(|bytes| {

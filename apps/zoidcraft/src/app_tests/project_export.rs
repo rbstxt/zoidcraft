@@ -1217,10 +1217,10 @@ void main() {
     assert_eq!(effects.len(), 1);
     assert_eq!(effects[0].kind, "customshader");
     assert_eq!(effects[0].name, "Dimmer");
-    assert_eq!(effects[0].properties["Mix"].value, json!(0.5));
+    assert_eq!(effects[0].properties["Mix"].default_value, json!(0.5));
     assert!(
         effects[0].properties["fragShader"]
-            .value
+            .default_value
             .as_str()
             .is_some_and(|s| s.contains("Mix"))
     );

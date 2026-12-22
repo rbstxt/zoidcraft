@@ -36,7 +36,7 @@ const fn effect_category_label(cat: EffectCategory) -> &'static str {
     }
 }
 
-pub(super) fn build_effect_picker_items(session: &Session) -> Vec<FuzzyItem> {
+pub(crate) fn build_effect_picker_items(session: &Session) -> Vec<FuzzyItem> {
     let mut items = Vec::with_capacity(64);
 
     // Custom Shader & Effect Group (CM3 native)

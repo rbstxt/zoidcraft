@@ -21,10 +21,12 @@ use crate::property_conv::property_track_to_session;
 use crate::sync_from_project::{effect_kind_to_session_id, effect_to_session};
 use crate::sync_objects_to_project::unique_object_3d_name;
 
+type EffectPropertyMetaMap = BTreeMap<String, BTreeMap<String, BTreeMap<String, Value>>>;
+
 struct BuiltSessionEffect {
     effect: SessionEffect,
     pack_meta: Vec<(String, BTreeMap<String, Value>)>,
-    extra_meta: BTreeMap<String, BTreeMap<String, BTreeMap<String, Value>>>,
+    extra_meta: EffectPropertyMetaMap,
     group_children: BTreeMap<String, Vec<SessionEffect>>,
     required_plugin: Option<String>,
     extra_required_plugins: BTreeSet<String>,

@@ -168,11 +168,11 @@ fn imported_effect_and_group_preset_insert_editable_and_undo_in_one_step() {
     assert_eq!(fx.name, "Soft Tint");
     assert!(
         fx.properties["fragShader"]
-            .value
+            .default_value
             .as_str()
             .is_some_and(|s| s.contains("TintColor"))
     );
-    assert_eq!(fx.properties["Amount"].value, json!(0.75));
+    assert_eq!(fx.properties["Amount"].default_value, json!(0.75));
     let amount_meta = session
         .document()
         .property_metadata(&fx_id, "Amount")
@@ -200,7 +200,7 @@ fn imported_effect_and_group_preset_insert_editable_and_undo_in_one_step() {
     let grp = session.document().find_effect(&grp_id).unwrap();
     assert_eq!(grp.kind, "effectgroup");
     assert_eq!(grp.name, "Tint & Blur Stack");
-    assert_eq!(grp.properties["MasterMix"].value, json!(0.6));
+    assert_eq!(grp.properties["MasterMix"].default_value, json!(0.6));
 
     let children = session
         .document()
@@ -216,7 +216,7 @@ fn imported_effect_and_group_preset_insert_editable_and_undo_in_one_step() {
     );
     assert!(
         children[0].properties["fragShader"]
-            .value
+            .default_value
             .as_str()
             .is_some_and(|s| s.contains("PulseTime"))
     );
@@ -233,7 +233,7 @@ fn imported_effect_and_group_preset_insert_editable_and_undo_in_one_step() {
         })
         .expect("child effect inside group preset must be editable");
     assert_eq!(
-        session.document().find_effect(&blur_id).unwrap().properties["strength"].value,
+        session.document().find_effect(&blur_id).unwrap().properties["strength"].default_value,
         json!(12.0)
     );
 
@@ -300,7 +300,7 @@ fn project_with_imported_pack_effects_round_trips_without_pack_installed() {
 
     // Save to `.zcraft` bytes and open on another computer (fresh PluginRegistry without the pack).
     let zcraft_bytes =
-        zc_project::save_zcraft_to_bytes(&author_session.project, true).expect("save .zcraft");
+        zc_project::save_zcraft_to_bytes(&author_session.project).expect("save .zcraft");
     let loaded_project = zc_project::load_zcraft_from_bytes(&zcraft_bytes).expect("load .zcraft");
 
     let fresh_registry = zc_plugin::PluginRegistry::new();
@@ -322,11 +322,14 @@ fn project_with_imported_pack_effects_round_trips_without_pack_installed() {
         effects[0].pack_plugin_id.as_deref(),
         Some("studio-test-pack")
     );
-    let carried_glsl = effects[0].properties["fragShader"].value.as_str().unwrap();
+    let carried_glsl = effects[0].properties["fragShader"]
+        .default_value
+        .as_str()
+        .unwrap();
     assert!(carried_glsl.contains("TintColor"));
     validate_pack_shader_glsl(carried_glsl)
         .expect("carried shader must compile on another machine");
-    assert_eq!(effects[0].properties["Amount"].value, json!(0.75));
+    assert_eq!(effects[0].properties["Amount"].default_value, json!(0.75));
     let meta = opened_session
         .document()
         .property_metadata(&effects[0].id, "Amount")
@@ -345,7 +348,10 @@ fn project_with_imported_pack_effects_round_trips_without_pack_installed() {
         .get(&effects[1].id)
         .expect("group children must survive save/load");
     assert_eq!(children.len(), 2);
-    let child_glsl = children[0].properties["fragShader"].value.as_str().unwrap();
+    let child_glsl = children[0].properties["fragShader"]
+        .default_value
+        .as_str()
+        .unwrap();
     validate_pack_shader_glsl(child_glsl).expect("group child shader must compile");
 
     // Re-syncing without the pack installed must never drop effects or plugin_requirements.

@@ -56,10 +56,13 @@ pub(crate) struct ShaderPackImportOutcome {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+type LazyPackLoadRx = Receiver<Result<InstalledShaderPack, String>>;
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct ShaderPackWorkerState {
     pub(crate) packs_dir: PathBuf,
     pub(crate) pending_startup_scan: Option<Receiver<Vec<InstalledPackSummary>>>,
-    pub(crate) pending_lazy_loads: HashMap<String, Receiver<Result<InstalledShaderPack, String>>>,
+    pub(crate) pending_lazy_loads: HashMap<String, LazyPackLoadRx>,
     pub(crate) pending_imports: Vec<Receiver<ShaderPackImportOutcome>>,
     /// Saved enabled plugin IDs from `UserPreferences` at launch, applied once background
     /// startup pack summaries arrive so user-imported packs remember their enabled state.
@@ -233,8 +236,9 @@ impl ZoidCraftApp {
             }
         }
 
+        let pending_imports = std::mem::take(&mut self.shader_packs.pending_imports);
         let mut remaining_imports = Vec::new();
-        for rx in self.shader_packs.pending_imports.drain(..) {
+        for rx in pending_imports {
             match rx.try_recv() {
                 Ok(outcome) => {
                     self.finish_imported_shader_pack(outcome.result, &outcome.source_label);
