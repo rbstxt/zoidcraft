@@ -23,6 +23,7 @@ pub(super) fn humanize_history_label(raw: &str) -> String {
         "project.set_name" => return "Rename project".to_owned(),
         "project.set_resolution" => return "Set resolution".to_owned(),
         "project.set_fps" => return "Set frame rate".to_owned(),
+        "timeline.set_work_area" => return "Set work area".to_owned(),
         "project.set_sequence_length" => return "Set sequence length".to_owned(),
         "scene.add_object_3d" => return "Add 3D object".to_owned(),
         "scene.delete_object_3d" => return "Delete 3D object".to_owned(),
@@ -2975,22 +2976,24 @@ pub(super) fn show_about_tab(ui: &mut Ui, session: &Session, theme: &Cm3Theme) {
                     section_banner(ui, "Key Shortcuts", theme);
                     ui.add_space(4.0);
                     #[cfg(target_os = "macos")]
-                    let shortcuts: [(&str, &str); 8] = [
+                    let shortcuts: [(&str, &str); 9] = [
                         ("Space", "Play / Pause"),
                         ("Home / End", "Jump to start / end"),
                         ("Left / Right", "Step -1 / +1 frame (Shift: +-5)"),
                         ("J / K / L", "Shuttle reverse / stop / forward"),
+                        ("B / N", "Work area start / end at playhead"),
                         ("C / T", "Editing Camera / 2D Transform"),
                         ("Cmd+Z / Cmd+Y", "Undo / Redo"),
                         ("Cmd+G", "Open Graph Editor"),
                         ("Backquote (`)", "Maximize / restore focused panel"),
                     ];
                     #[cfg(not(target_os = "macos"))]
-                    let shortcuts: [(&str, &str); 8] = [
+                    let shortcuts: [(&str, &str); 9] = [
                         ("Space", "Play / Pause"),
                         ("Home / End", "Jump to start / end"),
                         ("Left / Right", "Step -1 / +1 frame (Shift: +-5)"),
                         ("J / K / L", "Shuttle reverse / stop / forward"),
+                        ("B / N", "Work area start / end at playhead"),
                         ("C / T", "Editing Camera / 2D Transform"),
                         ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
                         ("Ctrl+G", "Open Graph Editor"),

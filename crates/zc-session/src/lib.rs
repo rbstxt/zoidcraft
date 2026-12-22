@@ -372,6 +372,32 @@ impl Session {
         self.history.mark_saved();
     }
 
+    /// Frames `[start, end)` of the work area, or of the whole composition when none is set.
+    #[must_use]
+    pub fn work_area(&self) -> [f64; 2] {
+        let length = self.document.sequence_length.max(1.0);
+        if let Some([start, end]) = self.active_sequence().work_area {
+            // The composition may have become shorter since.
+            let (start, end) = (start.max(0.0), end.min(length));
+            if end - start >= 1.0 {
+                return [start, end];
+            }
+        }
+        [0.0, length]
+    }
+
+    /// Frames `[start, end)` that playback runs through from the current one: the work area once
+    /// the playhead is inside it, the whole composition otherwise.
+    #[must_use]
+    pub fn play_range(&self) -> [f64; 2] {
+        let [start, end] = self.work_area();
+        if (start..end).contains(&self.playback.current_frame) {
+            [start, end]
+        } else {
+            [0.0, self.document.sequence_length.max(1.0)]
+        }
+    }
+
     /// Revision counter that changes on every edit, undo/redo, transaction edit, and plugin
     /// toggle. Undo returns to the earlier value, so compare it for equality only.
     #[must_use]

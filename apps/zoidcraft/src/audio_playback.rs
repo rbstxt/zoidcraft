@@ -174,7 +174,7 @@ pub(crate) struct AudioMixJobResult {
     pub(crate) win_start: u32,
     pub(crate) win_end: u32,
     pub(crate) window: Result<Option<AudioMixWindow>, String>,
-    pub(crate) loop_head: Option<Arc<Vec<[f32; 2]>>>,
+    pub(crate) loop_head: Option<AudioMixWindow>,
 }
 
 #[cfg(test)]
@@ -255,7 +255,7 @@ pub(crate) fn live_audio_should_prefetch(
     mix_hash: u64,
     cur_f: f64,
     speed: f64,
-    total_frames: u32,
+    [range_start, range_end]: [u32; 2],
 ) -> bool {
     if audio_mix_hash != mix_hash || audio_window_end <= audio_window_start {
         return false;
@@ -264,10 +264,10 @@ pub(crate) fn live_audio_should_prefetch(
     if span <= 1.0 {
         return false;
     }
-    if speed > 0.0 && audio_window_end < total_frames {
+    if speed > 0.0 && audio_window_end < range_end {
         let progress = (cur_f - f64::from(audio_window_start)) / span;
         progress >= 0.75
-    } else if speed < 0.0 && audio_window_start > 0 {
+    } else if speed < 0.0 && audio_window_start > range_start {
         let progress = (f64::from(audio_window_end) - cur_f) / span;
         progress >= 0.75
     } else {
@@ -426,26 +426,26 @@ pub(crate) fn execute_audio_mix_work(
 }
 
 /// Computes a bounded `[start_frame, end_frame)` live audio mix window covering `current_frame`
-/// without exceeding `window_frames`, supporting both forward and reverse playback on long timelines.
+/// inside the played range without exceeding `window_frames`, supporting both forward and reverse playback on long timelines.
 pub(crate) fn compute_live_audio_window(
     current_frame: f64,
     speed: f64,
-    total_frames: u32,
+    [range_start, range_end]: [u32; 2],
     window_frames: u32,
 ) -> (u32, u32) {
-    let total = total_frames.max(1);
+    let range_end = range_end.max(range_start + 1);
     let span = window_frames.max(1);
-    if total <= span {
-        return (0, total);
+    if range_end - range_start <= span {
+        return (range_start, range_end);
     }
-    let cur = (current_frame.floor().max(0.0) as u32).min(total.saturating_sub(1));
+    let cur = (current_frame.floor().max(0.0) as u32).clamp(range_start, range_end - 1);
     if speed < 0.0 {
-        let end = cur.saturating_add(1).min(total);
-        let start = end.saturating_sub(span);
+        let end = cur + 1;
+        let start = end.saturating_sub(span).max(range_start);
         (start, end.max(start + 1))
     } else {
         let start = cur;
-        let end = start.saturating_add(span).min(total);
+        let end = start.saturating_add(span).min(range_end);
         (start, end.max(start + 1))
     }
 }
@@ -797,7 +797,7 @@ impl ZoidCraftApp {
         win_start: u32,
         win_end: u32,
         fps: f64,
-        total_u32: u32,
+        [range_start, range_end]: [u32; 2],
         loop_enabled: bool,
     ) {
         let (clips, buffers, raw_assets) = collect_audio_mix_inputs(
@@ -806,12 +806,13 @@ impl ZoidCraftApp {
             f64::from(win_start),
             f64::from(win_end),
         );
-        let loop_head_inputs = if win_start > 0 && win_end >= total_u32 && loop_enabled {
-            let loop_head_end = ((2.0 * fps).round().max(1.0) as u32).min(total_u32);
+        let loop_head_inputs = if win_start > range_start && win_end >= range_end && loop_enabled {
+            let two_seconds = (2.0 * fps).round().max(1.0) as u32;
+            let loop_head_end = range_start.saturating_add(two_seconds).min(range_end);
             let (lh_clips, lh_buffers, lh_raw) = collect_audio_mix_inputs(
                 &self.session,
                 &self.decoded_audio,
-                0.0,
+                f64::from(range_start),
                 f64::from(loop_head_end),
             );
             Some((lh_clips, lh_buffers, lh_raw, loop_head_end))
@@ -827,10 +828,9 @@ impl ZoidCraftApp {
             let window =
                 execute_audio_mix_work(clips, buffers, raw_assets, win_start, win_end, fps);
             let loop_head = loop_head_inputs.and_then(|(lc, lb, lr, lend)| {
-                execute_audio_mix_work(lc, lb, lr, 0, lend, fps)
+                execute_audio_mix_work(lc, lb, lr, range_start, lend, fps)
                     .ok()
                     .flatten()
-                    .map(|w| w.samples)
             });
             let _ = tx.send(AudioMixJobResult {
                 mix_hash,
@@ -950,14 +950,13 @@ impl ZoidCraftApp {
 
         let fps = self.session.document().fps.max(1.0);
         let seq_len = self.session.document().sequence_length.max(1.0);
+        let range = self.session.play_range();
         let loop_enabled = self.session.playback.looping;
 
-        if (fps - self.last_audio_fps).abs() > 1e-6
-            || (seq_len - self.last_audio_seq_len).abs() > 1e-6
-        {
-            self.audio_clock.set_timeline_config(fps, seq_len);
+        if (fps, range) != (self.last_audio_fps, self.last_audio_range) {
+            self.audio_clock.set_timeline_config(fps, range);
             self.last_audio_fps = fps;
-            self.last_audio_seq_len = seq_len;
+            self.last_audio_range = range;
         }
         if loop_enabled != self.last_audio_loop {
             self.audio_clock.set_loop(loop_enabled);
@@ -986,7 +985,7 @@ impl ZoidCraftApp {
                 }
             } else {
                 let cur_f = self.session.playback.current_frame.max(0.0);
-                let total_u32 = seq_len.ceil().max(1.0) as u32;
+                let range = range.map(|frame| frame.ceil() as u32);
                 let window_frames = (LIVE_AUDIO_WINDOW_SECS * fps).round().max(1.0) as u32;
 
                 let needs_rebuild = live_audio_needs_rebuild(
@@ -1007,7 +1006,7 @@ impl ZoidCraftApp {
                         mix_hash,
                         cur_f,
                         speed,
-                        total_u32,
+                        range,
                     );
 
                 if needs_rebuild || should_prefetch {
@@ -1021,13 +1020,13 @@ impl ZoidCraftApp {
                     );
                     if !pending_covers_cur {
                         let (win_start, win_end) =
-                            compute_live_audio_window(cur_f, speed, total_u32, window_frames);
+                            compute_live_audio_window(cur_f, speed, range, window_frames);
                         self.spawn_live_audio_mix_job(
                             mix_hash,
                             win_start,
                             win_end,
                             fps,
-                            total_u32,
+                            range,
                             loop_enabled,
                         );
                     }
@@ -1069,25 +1068,25 @@ impl ZoidCraftApp {
 
         if is_playing {
             // The audio clock leads; the picture follows and drops frames when it has to.
-            let last_frame = (seq_len - 1.0).max(0.0);
+            let last_frame = (range[1] - 1.0).max(range[0]);
             if self.audio_output.is_some() && self.audio_clock.snapshot().hardware_clock_active {
                 let frame = self.audio_clock.exact_frame();
                 self.session.playback.current_frame = frame;
                 if !self.audio_clock.is_playing() {
-                    self.session.playback.current_frame = frame.round().clamp(0.0, last_frame);
+                    self.session.playback.current_frame = frame.round().clamp(range[0], last_frame);
                     self.session.playback.speed = 0.0;
                     self.last_audio_playing = false;
                     self.last_audio_speed = 0.0;
                 }
             } else {
-                self.session.playback.advance(dt, fps, seq_len);
+                self.session.playback.advance(dt, fps, range);
                 if !self.session.playback.is_playing() {
                     self.session.playback.current_frame = self
                         .session
                         .playback
                         .current_frame
                         .round()
-                        .clamp(0.0, last_frame);
+                        .clamp(range[0], last_frame);
                 }
             }
             let (rms_l, rms_r) = self

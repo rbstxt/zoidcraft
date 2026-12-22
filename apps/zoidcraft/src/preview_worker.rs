@@ -49,7 +49,7 @@ pub(crate) struct RenderJob {
 }
 
 pub(crate) enum Job {
-    Render(RenderJob),
+    Render(Box<RenderJob>),
     /// Moves a finished frame into packed main memory.
     #[cfg(not(target_arch = "wasm32"))]
     Pack {

@@ -79,7 +79,7 @@ impl MasterPlaybackClock {
                 &pull_shared,
                 mix,
                 origin,
-                state.active_loop_head.as_deref(),
+                state.active_loop_head.as_ref(),
                 f64::from(STANDARD_SAMPLE_RATE),
                 2,
                 delay_secs,

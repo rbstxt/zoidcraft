@@ -21,6 +21,42 @@ pub(crate) const PREFETCH_FRAMES: i64 = 8;
 /// Bookkeeping charged per frame so that empty pictures still count.
 const ENTRY_OVERHEAD_BYTES: usize = 512;
 
+/// An eighth of the computer's memory: 1 GiB with 8 GB.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn default_budget_mib() -> u32 {
+    static BUDGET: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| budget_mib_for(physical_memory_bytes().unwrap_or(8 << 30)))
+}
+
+/// Browsers limit a page to a few gigabytes and do not tell how much there is.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn default_budget_mib() -> u32 {
+    512
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn budget_mib_for(memory_bytes: u64) -> u32 {
+    (memory_bytes / 8 / (1024 * 1024)).clamp(512, 8192) as u32
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn physical_memory_bytes() -> Option<u64> {
+    if cfg!(target_os = "macos") {
+        let output = std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()?;
+        return String::from_utf8(output.stdout).ok()?.trim().parse().ok();
+    }
+    // Only Linux has this file; elsewhere the caller assumes a small computer.
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let total = info
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?;
+    let kib: u64 = total.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    Some(kib * 1024)
+}
+
 /// Where the transport is and where it is heading, in whole frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Focus {
@@ -599,6 +635,13 @@ mod tests {
 
     fn insert(cache: &mut PreviewCache<i64>, frame: i64, focus: &Focus) -> bool {
         cache.insert(key(frame), frame, true, frame, FRAME, focus)
+    }
+
+    #[test]
+    fn the_default_budget_follows_the_memory_of_the_computer() {
+        assert_eq!(budget_mib_for(8 << 30), 1024);
+        assert_eq!(budget_mib_for(2 << 30), 512);
+        assert_eq!(budget_mib_for(256 << 30), 8192);
     }
 
     #[test]

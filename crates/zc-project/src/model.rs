@@ -968,6 +968,9 @@ pub struct Sequence {
     pub motion_blur: MotionBlurSettings,
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// Frames `[start, end)` that the preview plays and caches; the whole sequence when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_area: Option<[f64; 2]>,
     #[serde(default)]
     pub controls: Vec<SequenceControl>,
     /// Rendered bottom-to-top (`index 0` is background, `N - 1` is foreground).

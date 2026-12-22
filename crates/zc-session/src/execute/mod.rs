@@ -1414,6 +1414,7 @@ impl Session {
             Command::SplitText3DIntoLetters { clip_id, object_id } => {
                 self.exec_split_text_3d_into_letters(clip_id, object_id)
             }
+            Command::SetWorkArea { range } => self.exec_set_work_area(range),
             Command::AddMarker { frame, name, color } => self.exec_add_marker(frame, name, color),
             Command::UpdateMarker {
                 index,

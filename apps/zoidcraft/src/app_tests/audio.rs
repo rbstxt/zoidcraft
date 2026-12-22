@@ -120,14 +120,15 @@ fn live_audio_window_bounds_long_timelines_within_mixer_cap() {
     // 12-minute 60fps timeline = 43,200 frames (exceeds 32 Mi full-sequence mix cap at 48 kHz).
     let total_frames = 12 * 60 * 60;
     let window_frames = (LIVE_AUDIO_WINDOW_SECS * 60.0) as u32;
-    let (start, end) = compute_live_audio_window(0.0, 1.0, total_frames, window_frames);
+    let (start, end) = compute_live_audio_window(0.0, 1.0, [0, total_frames], window_frames);
     assert_eq!((start, end), (0, window_frames));
 
-    let (start2, end2) = compute_live_audio_window(10_000.0, 1.0, total_frames, window_frames);
+    let (start2, end2) = compute_live_audio_window(10_000.0, 1.0, [0, total_frames], window_frames);
     assert_eq!((start2, end2), (10_000, 10_000 + window_frames));
 
     // Reverse playback anchors window ending at current frame.
-    let (rstart, rend) = compute_live_audio_window(10_000.0, -1.0, total_frames, window_frames);
+    let (rstart, rend) =
+        compute_live_audio_window(10_000.0, -1.0, [0, total_frames], window_frames);
     assert_eq!(rend, 10_001);
     assert_eq!(rend - rstart, window_frames);
 }
@@ -1033,21 +1034,51 @@ fn live_audio_prefetch_threshold_and_window_meter_read_o1() {
     let mix_hash = 42;
     // Short timeline fitting in one window never prefetches.
     assert!(!live_audio_should_prefetch(
-        mix_hash, 0, 1800, mix_hash, 1500.0, 1.0, 1800
+        mix_hash,
+        0,
+        1800,
+        mix_hash,
+        1500.0,
+        1.0,
+        [0, 1800]
     ));
     // Long timeline forward playback: below 75% does not prefetch; at/above 75% prefetches.
     assert!(!live_audio_should_prefetch(
-        mix_hash, 0, 1800, mix_hash, 1349.0, 1.0, 9000
+        mix_hash,
+        0,
+        1800,
+        mix_hash,
+        1349.0,
+        1.0,
+        [0, 9000]
     ));
     assert!(live_audio_should_prefetch(
-        mix_hash, 0, 1800, mix_hash, 1350.0, 1.0, 9000
+        mix_hash,
+        0,
+        1800,
+        mix_hash,
+        1350.0,
+        1.0,
+        [0, 9000]
     ));
     // Reverse playback prefetches once playhead passes 75% backwards toward win_start > 0.
     assert!(!live_audio_should_prefetch(
-        mix_hash, 1800, 3600, mix_hash, 2251.0, -1.0, 9000
+        mix_hash,
+        1800,
+        3600,
+        mix_hash,
+        2251.0,
+        -1.0,
+        [0, 9000]
     ));
     assert!(live_audio_should_prefetch(
-        mix_hash, 1800, 3600, mix_hash, 2250.0, -1.0, 9000
+        mix_hash,
+        1800,
+        3600,
+        mix_hash,
+        2250.0,
+        -1.0,
+        [0, 9000]
     ));
 
     // O(1) window meter reading returns exact stereo RMS and None outside window.

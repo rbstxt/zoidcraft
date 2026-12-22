@@ -58,7 +58,6 @@ struct Shown {
     key: u64,
     frame: i64,
     serial: u64,
-    provisional: bool,
     target: Arc<RenderTarget>,
 }
 
@@ -350,7 +349,6 @@ impl ViewportGpuPresenter {
                 key: rendered.key,
                 frame: rendered.frame,
                 serial: rendered.serial,
-                provisional: rendered.provisional,
                 target: rendered.target,
             });
         }
@@ -391,7 +389,6 @@ impl ViewportGpuPresenter {
                         key,
                         frame,
                         serial: self.serial,
-                        provisional: false,
                         target: picture,
                     });
                     return;
@@ -523,7 +520,7 @@ impl ViewportGpuPresenter {
         }
         let live = self.live.clone();
         let mut renders = renders.into_iter().filter_map(|(frame, size, serial)| {
-            Some(Job::Render(RenderJob {
+            Some(Job::Render(Box::new(RenderJob {
                 key: self.key(frame, size),
                 frame,
                 width: size[0],
@@ -531,7 +528,7 @@ impl ViewportGpuPresenter {
                 live: Arc::clone(live.as_ref()?),
                 overrides: render_overrides(session, viewport, target.view, frame, size),
                 serial,
-            }))
+            })))
         });
         plan.extend(renders.next());
         #[cfg(not(target_arch = "wasm32"))]
@@ -682,7 +679,13 @@ impl ZoidCraftApp {
         };
         let playback = &self.session.playback;
         let length = document.sequence_length.max(1.0).ceil() as i64;
-        let (start, end) = (0, length);
+        // While paused the fill keeps to the work area; playback may start outside it.
+        let range = if playback.is_playing() {
+            self.session.play_range()
+        } else {
+            self.session.work_area()
+        };
+        let [start, end] = range.map(|frame| frame.ceil() as i64);
         let direction = if !playback.is_playing() {
             0
         } else if playback.speed < 0.0 {

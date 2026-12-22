@@ -1180,6 +1180,29 @@ impl Session {
         }))
     }
 
+    pub(crate) fn exec_set_work_area(
+        &mut self,
+        range: Option<[f64; 2]>,
+    ) -> Result<Value, SessionError> {
+        let length = self.document.sequence_length.max(1.0);
+        let range = match range {
+            None => None,
+            Some([start, end]) => {
+                let start = start.round().max(0.0);
+                let end = end.round().min(length.ceil());
+                if !start.is_finite() || !end.is_finite() || end - start < 1.0 {
+                    return Err(SessionError::InvalidArgument(
+                        "work area must cover at least one frame of the sequence".to_owned(),
+                    ));
+                }
+                Some([start, end]).filter(|_| start > 0.0 || end < length)
+            }
+        };
+        self.active_sequence_mut().work_area = range;
+        self.doc_already_synced_with_project = true;
+        Ok(json!({ "range": range }))
+    }
+
     pub(crate) fn exec_add_marker(
         &mut self,
         frame: f64,

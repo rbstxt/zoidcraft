@@ -369,6 +369,9 @@ pub fn dispatch_shortcuts_with_clipboard(
                         Key::N => {
                             p.n.get_or_insert(m);
                         }
+                        Key::B => {
+                            p.b.get_or_insert(m);
+                        }
                         Key::G => {
                             p.g.get_or_insert(m);
                         }
@@ -632,6 +635,29 @@ pub fn dispatch_shortcuts_with_clipboard(
             &mut outcome,
         );
         return outcome;
+    }
+    if !graph_focused {
+        let playhead = session.playback.current_frame.round();
+        let [start, end] = session.work_area();
+        let edge = if pressed.b.is_some_and(no_mods) {
+            // Past the old end, the new start opens an area up to the end of the composition.
+            let end = if playhead < end {
+                end
+            } else {
+                session.document().sequence_length
+            };
+            Some((Key::B, [playhead, end]))
+        } else if pressed.n.is_some_and(no_mods) {
+            let start = if playhead >= start { start } else { 0.0 };
+            Some((Key::N, [start, playhead + 1.0]))
+        } else {
+            None
+        };
+        if let Some((key, range)) = edge {
+            let command = Command::SetWorkArea { range: Some(range) };
+            exec(session, command, key, &mut outcome);
+            return outcome;
+        }
     }
     if !graph_focused
         && let Some(m) = pressed.arrow_left
@@ -1664,6 +1690,7 @@ struct PressedSnapshot {
     o: Option<Modifiers>,
     m: Option<Modifiers>,
     n: Option<Modifiers>,
+    b: Option<Modifiers>,
     g: Option<Modifiers>,
     d: Option<Modifiers>,
     v: Option<Modifiers>,

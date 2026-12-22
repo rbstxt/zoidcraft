@@ -279,6 +279,12 @@ pub enum Command {
         #[serde(default)]
         color: Option<String>,
     },
+    /// Limits preview playback to `[start, end)`; `None` goes back to the whole sequence.
+    #[serde(rename = "timeline.set_work_area")]
+    SetWorkArea {
+        #[serde(default)]
+        range: Option<[f64; 2]>,
+    },
     #[serde(rename = "timeline.update_marker")]
     UpdateMarker {
         index: usize,
@@ -432,6 +438,7 @@ impl Command {
             Self::SetPresetShapeKind { .. } => "layer.set_preset_shape_kind",
             Self::SplitText3DIntoLetters { .. } => "scene.split_text_3d_into_letters",
             Self::AddMarker { .. } => "timeline.add_marker",
+            Self::SetWorkArea { .. } => "timeline.set_work_area",
             Self::UpdateMarker { .. } => "timeline.update_marker",
             Self::DeleteMarker { .. } => "timeline.delete_marker",
             Self::AddSequenceControl { .. } => "sequence.add_control",
@@ -501,6 +508,7 @@ impl Command {
                 | Self::SetPresetShapeKind { .. }
                 | Self::SplitText3DIntoLetters { .. }
                 | Self::AddMarker { .. }
+                | Self::SetWorkArea { .. }
                 | Self::UpdateMarker { .. }
                 | Self::DeleteMarker { .. }
                 | Self::AddSequenceControl { .. }
@@ -632,6 +640,7 @@ fn resolve_canonical_command_id(name: &str) -> Option<&'static str> {
             Some("scene.split_text_3d_into_letters")
         }
         "timeline.add_marker" | "AddMarker" => Some("timeline.add_marker"),
+        "timeline.set_work_area" | "SetWorkArea" => Some("timeline.set_work_area"),
         "timeline.update_marker" | "UpdateMarker" => Some("timeline.update_marker"),
         "timeline.delete_marker" | "DeleteMarker" => Some("timeline.delete_marker"),
         "sequence.add_control" | "AddSequenceControl" => Some("sequence.add_control"),
@@ -1542,6 +1551,24 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
                     "color": { "type": ["string", "null"] }
                 }),
                 &["frame", "name"],
+            ),
+        ),
+        CommandMeta::new(
+            "timeline.set_work_area",
+            "Timeline/Set Work Area",
+            "Limit preview playback to frames [start, end), or omit the range to reset it",
+            Some("B / N"),
+            true,
+            object_schema(
+                json!({
+                    "range": {
+                        "type": ["array", "null"],
+                        "items": { "type": "number", "minimum": 0.0 },
+                        "minItems": 2,
+                        "maxItems": 2
+                    }
+                }),
+                &[],
             ),
         ),
         CommandMeta::new(

@@ -789,6 +789,35 @@ pub(crate) fn process_active_drag_state(
                 action.clips_modified = true;
             }
         }
+        TimelineDragState::DraggingWorkArea { edge, mut preview } => {
+            let mut snap_targets = collect_clip_snap_targets(session, &BTreeSet::new());
+            snap_targets.push(session.playback.current_frame.round());
+            if let Some(pos) = pointer_pos {
+                let content_x = f64::from(pos.x - ruler_rect.left()) + state.scroll_x;
+                let raw_frame = px_to_frame(content_x.max(0.0), fps, state.zoom).round();
+                let (snapped, snap_hit) =
+                    snap_frame(raw_frame, &snap_targets, fps, state.zoom, snap_active);
+                if let Some(hit) = snap_hit {
+                    state.snap_guide_x = Some(
+                        ruler_rect.left()
+                            + (frame_to_px(hit, fps, state.zoom) - state.scroll_x) as f32,
+                    );
+                }
+                preview[edge] = if edge == 0 {
+                    snapped.clamp(0.0, (preview[1] - 1.0).max(0.0))
+                } else {
+                    snapped.max(preview[0] + 1.0).min(total_frames.max(1.0))
+                };
+            }
+            if primary_down {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                state.drag_state = TimelineDragState::DraggingWorkArea { edge, preview };
+            } else if preview != session.work_area() {
+                let _ = session.execute(Command::SetWorkArea {
+                    range: Some(preview),
+                });
+            }
+        }
         TimelineDragState::DraggingKeyframe(mut drag) => {
             let mut snap_targets = vec![0.0, session.playback.current_frame.round(), total_frames];
             for marker in &session.active_sequence().markers {
@@ -1256,7 +1285,7 @@ pub(crate) fn show_timeline_context_menu(
     let est_h = match &menu {
         TimelineContextMenu::Clip { .. } => 264.0,
         TimelineContextMenu::Lane { .. } => 126.0,
-        TimelineContextMenu::Ruler { .. } => 64.0,
+        TimelineContextMenu::Ruler { .. } => 124.0,
         TimelineContextMenu::Marker { .. } => 124.0,
     };
     let clamped_x = anchor
@@ -1591,6 +1620,26 @@ pub(crate) fn show_timeline_context_menu(
                             }
                         }
                         TimelineContextMenu::Ruler { clicked_frame, .. } => {
+                            let [area_start, area_end] = session.work_area();
+                            let has_area = session.active_sequence().work_area.is_some();
+                            for (label, enabled, range) in [
+                                (
+                                    "Start Work Area Here",
+                                    *clicked_frame < area_end,
+                                    Some([*clicked_frame, area_end]),
+                                ),
+                                (
+                                    "End Work Area Here",
+                                    *clicked_frame >= area_start,
+                                    Some([area_start, *clicked_frame + 1.0]),
+                                ),
+                                ("Reset Work Area", has_area, None),
+                            ] {
+                                if menu_item(ui, label, enabled, false) {
+                                    let _ = session.execute(Command::SetWorkArea { range });
+                                    close_menu = true;
+                                }
+                            }
                             if menu_item(ui, "Add Marker at Playhead", true, false) {
                                 let count = session.active_sequence().markers.len();
                                 if session

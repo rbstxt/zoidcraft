@@ -347,6 +347,11 @@ pub enum TimelineDragState {
         color: Option<String>,
         moved: bool,
     },
+    DraggingWorkArea {
+        /// `0` for the start, `1` for the end.
+        edge: usize,
+        preview: [f64; 2],
+    },
     InlineRenamingMarker {
         index: usize,
         frame: f64,

@@ -491,6 +491,12 @@ pub(crate) fn paint_and_interact_timecode(
     );
 }
 
+/// Grip of a work area edge at `x`, inside the area and below the cache bar.
+fn work_area_handle(ruler: Rect, x: f32, edge: usize) -> Rect {
+    let left = if edge == 0 { x } else { x - 6.0 };
+    Rect::from_min_size(pos2(left, ruler.top() + 4.0), vec2(6.0, 12.0))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_and_interact_ruler(
     ui: &mut Ui,
@@ -617,6 +623,47 @@ pub(crate) fn paint_and_interact_ruler(
         }
     }
 
+    // Work area edges, on top of the ruler so that grabbing one does not scrub.
+    let work_area = match &state.drag_state {
+        TimelineDragState::DraggingWorkArea { preview, .. } => Some(*preview),
+        _ => session
+            .active_sequence()
+            .work_area
+            .is_some()
+            .then(|| session.work_area()),
+    };
+    let edge_x = |frame: f64| {
+        (rect.left() + (frame_to_px(frame, fps, state.zoom) - state.scroll_x) as f32).round()
+    };
+    let work_area_x = work_area.map(|area| area.map(edge_x));
+    if let (Some(area), Some(area_x)) = (work_area, work_area_x) {
+        for (edge, x) in area_x.into_iter().enumerate() {
+            let handle = work_area_handle(rect, x, edge);
+            if !rect.intersects(handle) {
+                continue;
+            }
+            let handle_resp = ui
+                .interact(
+                    handle.intersect(rect),
+                    ui.scope_id().with(("work_area_edge", edge)),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_cursor(CursorIcon::ResizeHorizontal)
+                .on_hover_text(if edge == 0 {
+                    "Work area start (B)"
+                } else {
+                    "Work area end (N)"
+                });
+            if handle_resp.drag_started_by(PointerButton::Primary) {
+                state.drag_state = TimelineDragState::DraggingWorkArea {
+                    edge,
+                    preview: area,
+                };
+                state.focused = true;
+            }
+        }
+    }
+
     if !marker_handled
         && (resp.drag_started_by(PointerButton::Primary)
             || (resp.clicked_by(PointerButton::Primary)
@@ -690,6 +737,24 @@ pub(crate) fn paint_and_interact_ruler(
                 label,
                 FontId::monospace(14.0),
                 COLOR_RULER_LABEL,
+            );
+        }
+    }
+
+    if let Some(area_x) = work_area_x {
+        let shade = Color32::from_black_alpha(110);
+        let [start_x, end_x] = area_x.map(|x| x.clamp(rect.left(), rect.right()));
+        for outside in [
+            Rect::from_min_max(rect.min, pos2(start_x, rect.bottom())),
+            Rect::from_min_max(pos2(end_x, rect.top()), rect.max),
+        ] {
+            painter.rect_filled(outside, CornerRadius::ZERO, shade);
+        }
+        for (edge, x) in area_x.into_iter().enumerate() {
+            painter.rect_filled(
+                work_area_handle(rect, x, edge),
+                CornerRadius::same(1),
+                rgb_to_color32(palette.focus),
             );
         }
     }

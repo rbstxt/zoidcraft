@@ -1719,3 +1719,49 @@ fn add_clip_defaults_and_property_sync_and_toggle_tween_semantics() {
         .unwrap();
     assert!((r - 10.0).abs() < 1e-6, "expected held 10.0, got {r}");
 }
+
+#[test]
+fn the_work_area_limits_playback_is_one_undo_step_and_survives_saving() {
+    let mut session = Session::new();
+    let length = session.document().sequence_length;
+    assert_eq!(session.work_area(), [0.0, length]);
+
+    let set = |session: &mut Session, range| session.execute(Command::SetWorkArea { range });
+    set(&mut session, Some([10.2, 19.8])).expect("set");
+    assert_eq!(session.work_area(), [10.0, 20.0]);
+    session.execute(Command::Undo).expect("undo");
+    assert_eq!(session.work_area(), [0.0, length]);
+    session.execute(Command::Redo).expect("redo");
+    assert_eq!(session.work_area(), [10.0, 20.0]);
+    for empty in [[20.0, 20.0], [30.0, 10.0], [f64::NAN, f64::NAN], [1e9, 2e9]] {
+        assert!(set(&mut session, Some(empty)).is_err(), "{empty:?}");
+    }
+
+    let saved = serde_json::to_string(&session.project).expect("save");
+    let loaded: zc_project::Project = serde_json::from_str(&saved).expect("load");
+    assert_eq!(loaded.sequence.work_area, Some([10.0, 20.0]));
+
+    // Playback runs up to the area from outside and loops inside it from then on.
+    session.playback.looping = true;
+    assert_eq!(session.play_range(), [0.0, length]);
+    session.playback.set_frame(19.0, length);
+    assert_eq!(session.play_range(), [10.0, 20.0]);
+    session.playback.set_speed(1.0);
+    let range = session.play_range();
+    session.playback.advance(3.5 / 30.0, 30.0, range);
+    assert!((session.playback.current_frame - 12.5).abs() < 1e-9);
+    session.playback.set_speed(-1.0);
+    session.playback.advance(3.5 / 30.0, 30.0, range);
+    assert!((session.playback.current_frame - 19.0).abs() < 1e-9);
+    session.playback.looping = false;
+    session.playback.set_speed(1.0);
+    session.playback.advance(1.0, 30.0, range);
+    assert_eq!(session.playback.current_frame, 19.0);
+    assert!(!session.playback.is_playing());
+
+    // An area past the end of a shortened composition no longer applies.
+    session.project.sequence.work_area = Some([length + 5.0, length + 9.0]);
+    assert_eq!(session.work_area(), [0.0, length]);
+    set(&mut session, None).expect("reset");
+    assert_eq!(session.project.sequence.work_area, None);
+}
