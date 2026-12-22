@@ -1793,18 +1793,12 @@ pub fn paint_speed_curve_track(
         .keyframes
         .iter()
         .map(|k| {
-            let id = GraphKeyId::new(
-                &track.target_id,
-                &track.property,
-                track.channel_index,
-                k.local_frame,
-            );
-            let sel = state.selected_keys.contains(&id);
+            let sel = is_track_key_selected(state, track, k.local_frame);
             (
                 CurveKeyframe {
                     local_frame: k.local_frame + if sel { drag_df } else { 0.0 },
                     value: k.value,
-                    full_value: k.full_value.clone(),
+                    full_value: Value::Null,
                     tween: k.tween,
                     control_points: k.control_points,
                     continuous_tangent: k.continuous_tangent,
@@ -1813,7 +1807,13 @@ pub fn paint_speed_curve_track(
             )
         })
         .collect();
-    adjusted.sort_by(|a, b| a.0.local_frame.total_cmp(&b.0.local_frame));
+    if drag_df.abs() > 1e-9
+        && adjusted
+            .iter()
+            .any(|(kf, orig_f)| (kf.local_frame - *orig_f).abs() > 1e-9)
+    {
+        adjusted.sort_by(|a, b| a.0.local_frame.total_cmp(&b.0.local_frame));
+    }
 
     let zero_y = state.value_to_screen_y(0.0, rect);
     let first = &adjusted[0].0;
@@ -1833,10 +1833,44 @@ pub fn paint_speed_curve_track(
         );
     }
 
+    // Build the temporary handle map once per track while dragged keys preview new frames.
+    let shifted_handles = drag_df.abs() > 1e-9
+        && adjusted
+            .iter()
+            .any(|(kf, orig_f)| (kf.local_frame - *orig_f).abs() > 1e-9);
+    let owned_preview_handles;
+    let preview_handles: &BTreeMap<GraphKeyId, BezierHandlePair> = if shifted_handles {
+        let mut map = state.handles.clone();
+        for (kf, orig_f) in &adjusted {
+            if (kf.local_frame - *orig_f).abs() <= 1e-9 {
+                continue;
+            }
+            let old_id = GraphKeyId::new(
+                &track.target_id,
+                &track.property,
+                track.channel_index,
+                *orig_f,
+            );
+            if let Some(h) = state.handles.get(&old_id).copied() {
+                let new_id = GraphKeyId::new(
+                    &track.target_id,
+                    &track.property,
+                    track.channel_index,
+                    kf.local_frame,
+                );
+                map.insert(new_id, h);
+            }
+        }
+        owned_preview_handles = map;
+        &owned_preview_handles
+    } else {
+        &state.handles
+    };
+
     let mut prev_end_pt: Option<Pos2> = None;
     for pair in adjusted.windows(2) {
-        let (k0, orig_f0) = &pair[0];
-        let (k1, orig_f1) = &pair[1];
+        let (k0, _) = &pair[0];
+        let (k1, _) = &pair[1];
         let span = k1.local_frame - k0.local_frame;
         if span <= 1e-9 {
             continue;
@@ -1847,52 +1881,6 @@ pub fn paint_speed_curve_track(
             prev_end_pt = None;
             continue;
         }
-        // Only clone handle map when an endpoint is actively shifted during a drag preview.
-        let k0_shifted = drag_df.abs() > 1e-9 && (k0.local_frame - *orig_f0).abs() > 1e-9;
-        let k1_shifted = drag_df.abs() > 1e-9 && (k1.local_frame - *orig_f1).abs() > 1e-9;
-        let owned_preview_handles;
-        let preview_handles: &BTreeMap<GraphKeyId, BezierHandlePair> = if k0_shifted || k1_shifted {
-            let mut map = state.handles.clone();
-            if k0_shifted {
-                let old0 = GraphKeyId::new(
-                    &track.target_id,
-                    &track.property,
-                    track.channel_index,
-                    *orig_f0,
-                );
-                if let Some(h) = state.handles.get(&old0).copied() {
-                    let new0 = GraphKeyId::new(
-                        &track.target_id,
-                        &track.property,
-                        track.channel_index,
-                        k0.local_frame,
-                    );
-                    map.insert(new0, h);
-                }
-            }
-            if k1_shifted {
-                let old1 = GraphKeyId::new(
-                    &track.target_id,
-                    &track.property,
-                    track.channel_index,
-                    *orig_f1,
-                );
-                if let Some(h) = state.handles.get(&old1).copied() {
-                    let new1 = GraphKeyId::new(
-                        &track.target_id,
-                        &track.property,
-                        track.channel_index,
-                        k1.local_frame,
-                    );
-                    map.insert(new1, h);
-                }
-            }
-            owned_preview_handles = map;
-            &owned_preview_handles
-        } else {
-            &state.handles
-        };
-
         let steps = 48_usize;
         let mut pts = Vec::with_capacity(steps + 1);
         for s in 0..=steps {
@@ -1972,7 +1960,9 @@ pub fn paint_speed_keyframes_and_handles(
         if !state.is_track_visible(&track.track_key) || track.is_expression {
             continue;
         }
-        for (idx, kf) in track.keyframes.iter().enumerate() {
+        let (start_idx, end_idx) = visible_keyframe_index_range(state, track, rect, drag_df);
+        for idx in start_idx..end_idx {
+            let kf = &track.keyframes[idx];
             let key_id = GraphKeyId::new(
                 &track.target_id,
                 &track.property,
@@ -2086,18 +2076,12 @@ pub fn paint_curve_track(
         .keyframes
         .iter()
         .map(|k| {
-            let id = GraphKeyId::new(
-                &track.target_id,
-                &track.property,
-                track.channel_index,
-                k.local_frame,
-            );
-            let sel = state.selected_keys.contains(&id);
+            let sel = is_track_key_selected(state, track, k.local_frame);
             (
                 CurveKeyframe {
                     local_frame: k.local_frame + if sel { drag_df } else { 0.0 },
                     value: k.value + if sel { track_drag_dv } else { 0.0 },
-                    full_value: k.full_value.clone(),
+                    full_value: Value::Null,
                     tween: k.tween,
                     control_points: k.control_points,
                     continuous_tangent: k.continuous_tangent,
@@ -2106,7 +2090,13 @@ pub fn paint_curve_track(
             )
         })
         .collect();
-    adjusted.sort_by(|a, b| a.0.local_frame.total_cmp(&b.0.local_frame));
+    if drag_df.abs() > 1e-9
+        && adjusted
+            .iter()
+            .any(|(kf, orig_f)| (kf.local_frame - *orig_f).abs() > 1e-9)
+    {
+        adjusted.sort_by(|a, b| a.0.local_frame.total_cmp(&b.0.local_frame));
+    }
 
     // Leading/trailing constant extensions (dashed when expression-driven).
     let first = &adjusted[0].0;
@@ -2292,6 +2282,34 @@ pub fn effective_out_tangent(
     Some([hp.out_tangent[0] * s, hp.out_tangent[1] * s])
 }
 
+fn is_track_key_selected(state: &GraphEditorState, track: &CurveTrack, local_frame: f64) -> bool {
+    let frame_bits = canonical_bits(local_frame);
+    state.selected_keys.iter().any(|key| {
+        key.target_id == track.target_id
+            && key.property == track.property
+            && key.channel_index == track.channel_index
+            && key.frame_bits == frame_bits
+    })
+}
+
+fn visible_keyframe_index_range(
+    state: &GraphEditorState,
+    track: &CurveTrack,
+    rect: Rect,
+    drag_df: f64,
+) -> (usize, usize) {
+    let pad_frames = 96.0 * state.zoom_x + drag_df.abs();
+    let min_local = state.screen_x_to_frame(rect.left(), rect) - track.frame_offset - pad_frames;
+    let max_local = state.screen_x_to_frame(rect.right(), rect) - track.frame_offset + pad_frames;
+    let start = track
+        .keyframes
+        .partition_point(|kf| kf.local_frame < min_local);
+    let end = track
+        .keyframes
+        .partition_point(|kf| kf.local_frame <= max_local);
+    (start, end)
+}
+
 pub fn paint_keyframes_and_handles(
     painter: &egui::Painter,
     state: &GraphEditorState,
@@ -2306,7 +2324,9 @@ pub fn paint_keyframes_and_handles(
             continue;
         }
         let track_drag_dv = state.raw_delta_from_display(track, drag_dv);
-        for (idx, kf) in track.keyframes.iter().enumerate() {
+        let (start_idx, end_idx) = visible_keyframe_index_range(state, track, rect, drag_df);
+        for idx in start_idx..end_idx {
+            let kf = &track.keyframes[idx];
             let key_id = GraphKeyId::new(
                 &track.target_id,
                 &track.property,

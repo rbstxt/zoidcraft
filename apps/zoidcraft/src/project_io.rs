@@ -1353,6 +1353,7 @@ impl ZoidCraftApp {
         self.graph_editor.focused_property = None;
         self.graph_editor.selected_keys.clear();
         self.graph_editor.handles.clear();
+        self.graph_editor.track_cache = None;
         self.graph_editor.drag_state = GraphDragState::None;
         self.graph_editor.snap_guide_frame = None;
         self.graph_editor.solo_track = None;

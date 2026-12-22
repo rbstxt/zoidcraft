@@ -158,7 +158,7 @@ fn eval_channel_linear(ch: &zc_project::PropertyTrack, frame: f64) -> f64 {
 pub(crate) fn property_track_to_session(track: &zc_project::PropertyTrack) -> SessionProperty {
     let default_value = prop_value_to_json(&track.value);
     let default_kind = SessionValueKind::from_prop_value(&track.value);
-    let keyframes = if !track.keyframes.is_empty() {
+    let mut keyframes = if !track.keyframes.is_empty() {
         track
             .keyframes
             .iter()
@@ -224,6 +224,7 @@ pub(crate) fn property_track_to_session(track: &zc_project::PropertyTrack) -> Se
             value_kind: Some(default_kind),
         }]
     };
+    keyframes.sort_by(|a, b| a.frame.total_cmp(&b.frame));
     let animated = track.animated || track.channels.iter().any(|c| c.animated);
     SessionProperty {
         animated,
@@ -407,6 +408,17 @@ pub(crate) fn property_track_matches_session(
         && prop_value_matches_json(&track.value, &skf.value)
 }
 
+fn project_keyframe_near(
+    keyframes: &[zc_project::PropertyKeyframe],
+    frame: f64,
+) -> Option<&zc_project::PropertyKeyframe> {
+    let first = keyframes.partition_point(|k| k.frame < frame - 1e-6);
+    keyframes[first..]
+        .iter()
+        .take_while(|k| k.frame <= frame + 1e-6)
+        .next()
+}
+
 pub(crate) fn session_property_to_track(
     prop: &SessionProperty,
     fallback: Option<&zc_project::PropertyTrack>,
@@ -428,14 +440,23 @@ pub(crate) fn session_property_to_track(
                 json_to_prop_value_with_kind(&prop.default_value, None, val_template)
             })
     };
+    let fallback_sorted = fallback.is_none_or(|t| {
+        t.keyframes
+            .windows(2)
+            .all(|pair| pair[0].frame <= pair[1].frame)
+    });
     let keyframes = prop
         .keyframes
         .iter()
         .map(|kf| {
             let existing_kf = fallback.and_then(|t| {
-                t.keyframes
-                    .iter()
-                    .find(|existing| (existing.frame - kf.frame).abs() < 1e-6)
+                if fallback_sorted {
+                    project_keyframe_near(&t.keyframes, kf.frame)
+                } else {
+                    t.keyframes
+                        .iter()
+                        .find(|existing| (existing.frame - kf.frame).abs() < 1e-6)
+                }
             });
             let kf_template = existing_kf.map(|k| &k.value).or(val_template);
             zc_project::PropertyKeyframe::from_cm3_tween(
@@ -664,83 +685,93 @@ pub(crate) fn extract_media_length_frames(
     None
 }
 
-pub(crate) fn eval_session_property_at(entry: &SessionProperty, frame: f64) -> Value {
-    if entry.keyframes.is_empty() {
-        return entry.default_value.clone();
+fn eval_sorted_session_keyframes(sorted: &[SessionKeyframe], frame: f64) -> Value {
+    if sorted.is_empty() {
+        return Value::Null;
     }
-    let mut sorted = entry.keyframes.clone();
-    sorted.sort_by(|a, b| a.frame.total_cmp(&b.frame));
     if frame <= sorted[0].frame {
         return sorted[0].value.clone();
     }
     if frame >= sorted[sorted.len() - 1].frame {
         return sorted[sorted.len() - 1].value.clone();
     }
-    for pair in sorted.windows(2) {
-        let a = &pair[0];
-        let b = &pair[1];
-        if frame >= a.frame && frame <= b.frame {
-            if (frame - a.frame).abs() <= 1e-9 {
-                return a.value.clone();
-            }
-            if (frame - b.frame).abs() <= 1e-9 {
-                return b.value.clone();
-            }
-            let span = b.frame - a.frame;
-            if span.abs() <= 1e-9 {
-                return a.value.clone();
-            }
-            // CM3 / Spec 02 §1.5: incoming segment `[a, b]` is controlled by the right keyframe `b`.
-            let (mode, easing) = zc_anim::InterpolationMode::from_cm3_tween_code(b.tween);
-            if mode == zc_anim::InterpolationMode::Discrete {
-                return a.value.clone();
-            }
-            let u = ((frame - a.frame) / span).clamp(0.0, 1.0);
-            let eased = if mode == zc_anim::InterpolationMode::Interpolated {
-                zc_anim::eval_easing(easing, u)
-            } else {
-                u
-            };
-            let interp_scalar = |v0: f64, v1: f64| -> f64 {
-                if mode == zc_anim::InterpolationMode::Bezier {
-                    zc_anim::eval_segment_bezier(
-                        zc_anim::BezierSegment {
-                            start_frame: a.frame,
-                            start_value: v0,
-                            out_tangent: a.control_points[1],
-                            end_frame: b.frame,
-                            end_value: v1,
-                            in_tangent: b.control_points[0],
-                        },
-                        frame,
-                    )
-                } else {
-                    v0 + (v1 - v0) * eased
-                }
-            };
-            if let (Some(va), Some(vb)) = (a.value.as_f64(), b.value.as_f64()) {
-                return json!(interp_scalar(va, vb));
-            }
-            if let (Some(aa), Some(ab)) = (a.value.as_array(), b.value.as_array())
-                && aa.len() == ab.len()
-                && aa.iter().all(Value::is_number)
-                && ab.iter().all(Value::is_number)
-            {
-                let lerped: Vec<f64> = aa
-                    .iter()
-                    .zip(ab.iter())
-                    .map(|(x, y)| {
-                        let xf = x.as_f64().unwrap_or(0.0);
-                        let yf = y.as_f64().unwrap_or(xf);
-                        interp_scalar(xf, yf)
-                    })
-                    .collect();
-                return json!(lerped);
-            }
-            return a.value.clone();
-        }
+
+    // `SessionProperty::keyframes` are sorted by frame (Spec 02 §3.1), so evaluation is
+    // logarithmic even for properties with thousands of keys.
+    let exact_start = sorted.partition_point(|k| k.frame < frame - 1e-9);
+    if let Some(exact) = sorted[exact_start..]
+        .iter()
+        .take_while(|k| k.frame <= frame + 1e-9)
+        .next()
+    {
+        return exact.value.clone();
     }
-    sorted[0].value.clone()
+
+    let end_idx = sorted.partition_point(|k| k.frame <= frame);
+    if end_idx == 0 || end_idx >= sorted.len() {
+        return sorted[0].value.clone();
+    }
+    let a = &sorted[end_idx - 1];
+    let b = &sorted[end_idx];
+    let span = b.frame - a.frame;
+    if span.abs() <= 1e-9 {
+        return a.value.clone();
+    }
+    // CM3 / Spec 02 §1.5: incoming segment `[a, b]` is controlled by the right keyframe `b`.
+    let (mode, easing) = zc_anim::InterpolationMode::from_cm3_tween_code(b.tween);
+    if mode == zc_anim::InterpolationMode::Discrete {
+        return a.value.clone();
+    }
+    let u = ((frame - a.frame) / span).clamp(0.0, 1.0);
+    let eased = if mode == zc_anim::InterpolationMode::Interpolated {
+        zc_anim::eval_easing(easing, u)
+    } else {
+        u
+    };
+    let interp_scalar = |v0: f64, v1: f64| -> f64 {
+        if mode == zc_anim::InterpolationMode::Bezier {
+            zc_anim::eval_segment_bezier(
+                zc_anim::BezierSegment {
+                    start_frame: a.frame,
+                    start_value: v0,
+                    out_tangent: a.control_points[1],
+                    end_frame: b.frame,
+                    end_value: v1,
+                    in_tangent: b.control_points[0],
+                },
+                frame,
+            )
+        } else {
+            v0 + (v1 - v0) * eased
+        }
+    };
+    if let (Some(va), Some(vb)) = (a.value.as_f64(), b.value.as_f64()) {
+        return json!(interp_scalar(va, vb));
+    }
+    if let (Some(aa), Some(ab)) = (a.value.as_array(), b.value.as_array())
+        && aa.len() == ab.len()
+        && aa.iter().all(Value::is_number)
+        && ab.iter().all(Value::is_number)
+    {
+        let lerped: Vec<f64> = aa
+            .iter()
+            .zip(ab.iter())
+            .map(|(x, y)| {
+                let xf = x.as_f64().unwrap_or(0.0);
+                let yf = y.as_f64().unwrap_or(xf);
+                interp_scalar(xf, yf)
+            })
+            .collect();
+        return json!(lerped);
+    }
+    a.value.clone()
+}
+
+pub(crate) fn eval_session_property_at(entry: &SessionProperty, frame: f64) -> Value {
+    if entry.keyframes.is_empty() {
+        return entry.default_value.clone();
+    }
+    eval_sorted_session_keyframes(&entry.keyframes, frame)
 }
 
 pub(crate) fn prop_f64_static(props: &BTreeMap<String, SessionProperty>, key: &str) -> Option<f64> {

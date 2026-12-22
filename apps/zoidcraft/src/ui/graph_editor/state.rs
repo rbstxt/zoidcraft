@@ -4,6 +4,7 @@ use crate::ui::gestures::GestureClassifier;
 use egui::{Pos2, Rect, Vec2};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use zc_session::Session;
 
 use super::*;
@@ -259,6 +260,20 @@ impl CurveNormRange {
     }
 }
 
+/// Curve tracks built for one document revision and selection.
+#[derive(Debug, Clone)]
+pub struct TrackCache {
+    revision: u64,
+    clip_id: Option<String>,
+    object_ids: Vec<String>,
+    effect_ids: Vec<String>,
+    focused_property: Option<(String, String)>,
+    follow_selection: bool,
+    graph_plus: bool,
+    handle_drag: bool,
+    tracks: Arc<Vec<CurveTrack>>,
+}
+
 /// Persistent state for the dual-mode Graph Editor widget.
 #[derive(Debug, Clone)]
 pub struct GraphEditorState {
@@ -308,6 +323,8 @@ pub struct GraphEditorState {
     /// Cached sampled expression curves keyed by `(session_revision, track_key, min_f_bits, max_f_bits, steps, speed_mode)`.
     pub expr_curve_cache: BTreeMap<ExprCurveCacheKey, Vec<(f64, f64)>>,
     pub expr_curve_cache_rev: u64,
+    /// Set to `None` when the session is replaced; otherwise it follows the revision.
+    pub track_cache: Option<TrackCache>,
 }
 
 impl Default for GraphEditorState {
@@ -355,7 +372,66 @@ impl GraphEditorState {
             easing_css_input: String::new(),
             expr_curve_cache: BTreeMap::new(),
             expr_curve_cache_rev: 0,
+            track_cache: None,
         }
+    }
+
+    /// Curve tracks for the current selection. They are rebuilt, and the keyframe handles
+    /// re-read, only when the document, the selection or the shown property changes.
+    pub fn refresh_tracks(&mut self, session: &Session, graph_plus: bool) -> Arc<Vec<CurveTrack>> {
+        let selection = &session.selection;
+        // Handles being dragged are newer than the document's, so they are not re-read.
+        let handle_drag = matches!(
+            self.drag_state,
+            GraphDragState::DraggingHandle { .. } | GraphDragState::DraggingSpeedHandle { .. }
+        );
+        if let Some(cache) = &self.track_cache
+            && cache.revision == session.revision()
+            && cache.clip_id.as_ref() == selection.clip_ids.first()
+            && cache.object_ids == selection.object_3d_ids
+            && cache.effect_ids == selection.effect_ids
+            && cache.focused_property == self.focused_property
+            && cache.follow_selection == self.follow_selection
+            && cache.graph_plus == graph_plus
+            && cache.handle_drag == handle_drag
+        {
+            return Arc::clone(&cache.tracks);
+        }
+        let tracks = Arc::new(collect_curve_tracks(session, self, graph_plus));
+        if !handle_drag {
+            prune_stale_selected_keys(session, self);
+            sync_handles_from_tracks_preserving_channels(self, &tracks);
+        }
+        if let Some(solo) = &self.solo_track
+            && !tracks.iter().any(|t| &t.track_key == solo)
+        {
+            self.solo_track = None;
+        }
+        self.track_cache = Some(TrackCache {
+            revision: session.revision(),
+            clip_id: selection.clip_ids.first().cloned(),
+            object_ids: selection.object_3d_ids.clone(),
+            effect_ids: selection.effect_ids.clone(),
+            focused_property: self.focused_property.clone(),
+            follow_selection: self.follow_selection,
+            graph_plus,
+            handle_drag,
+            tracks: Arc::clone(&tracks),
+        });
+        tracks
+    }
+
+    /// Frame bits of the selected keyframes on `track`, for lookups while painting it.
+    pub(crate) fn selected_frames(&self, track: &CurveTrack) -> BTreeSet<u64> {
+        self.selected_keys
+            .iter()
+            .filter(|k| {
+                k.channel_index == track.channel_index
+                    && k.target_id == track.target_id
+                    && k.property == track.property
+            })
+            .map(|k| k.frame_bits)
+            .collect()
     }
 
     /// Cancels any active drag or open popup. Returns `true` if something was cancelled.
