@@ -1765,7 +1765,15 @@ fn split_and_trim_remember_the_cut_frames_so_clocks_continue() {
         .expect("split");
     assert_eq!(project_cuts(&session), vec![[0.0, 60.0], [40.0, 0.0]]);
 
-    let right = session.document().video_tracks[0].clips[1].id.clone();
+    let right = session
+        .document()
+        .video_tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| c.cut[0] > 0.0)
+        .expect("right split half")
+        .id
+        .clone();
     session
         .execute(Command::TrimClipLeft {
             clip_id: right,
