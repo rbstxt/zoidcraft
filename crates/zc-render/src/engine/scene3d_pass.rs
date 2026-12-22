@@ -4236,7 +4236,8 @@ pub(super) fn eval_obj_percent_or_fraction(
     let raw = eval_property_track(&track, env)
         .as_f64()
         .unwrap_or(f64::from(default_fraction)) as f32;
-    if track_has_percent_magnitude(&track) {
+    // An expression can return percent although no stored value is above 1.0.
+    if track_has_percent_magnitude(&track) || raw > 1.0 {
         raw / 100.0
     } else {
         raw
