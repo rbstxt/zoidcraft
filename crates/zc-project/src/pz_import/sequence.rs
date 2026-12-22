@@ -1500,7 +1500,7 @@ pub(crate) fn parse_layer_masks(val: &Value) -> Vec<LayerMask> {
     out
 }
 
-pub(super) fn parse_mask_path_track(val: &Value) -> PropertyTrack {
+pub(crate) fn parse_mask_path_track(val: &Value) -> PropertyTrack {
     if let Some(obj) = val.as_object()
         && let Some(channels_arr) = obj.get("objects").and_then(Value::as_array)
         && obj.get("keyframes").is_none()

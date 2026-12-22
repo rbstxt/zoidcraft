@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
-use std::f64::consts::{FRAC_PI_2 as FRAC_PI_2_F64, PI as PI_F64, TAU as TAU_F64};
+use std::f64::consts::{FRAC_PI_2 as FRAC_PI_2_F64, LOG2_10, PI as PI_F64, TAU as TAU_F64};
 use std::sync::Arc;
 
 use zc_project::{
@@ -285,10 +285,11 @@ impl ScalarTrack {
         if !self.is_keyframed || self.keyframes.is_empty() {
             return self.base_value;
         }
-        if !frame.is_finite() || self.keyframes.len() == 1 || frame <= self.keyframes[0].frame {
+        let len = self.keyframes.len();
+        if !frame.is_finite() || len == 1 || frame <= self.keyframes[0].frame {
             return self.keyframes[0].value;
         }
-        let last = &self.keyframes[self.keyframes.len() - 1];
+        let last = &self.keyframes[len - 1];
         if frame >= last.frame {
             return last.value;
         }
@@ -296,7 +297,7 @@ impl ScalarTrack {
         if idx == 0 {
             return self.keyframes[0].value;
         }
-        if idx >= self.keyframes.len() {
+        if idx >= len {
             return last.value;
         }
         let k0 = &self.keyframes[idx - 1];
@@ -379,14 +380,24 @@ fn eval_cm3_easing(index: u8, u: f64) -> f64 {
                 -0.5 * (d2 * d2 - 2.0)
             }
         }
-        11 => u.powi(5),
-        12 => (u - 1.0).powi(5) + 1.0,
+        11 => {
+            let u2 = u * u;
+            u2 * u2 * u
+        }
+        12 => {
+            let d = u - 1.0;
+            let d2 = d * d;
+            d2 * d2 * d + 1.0
+        }
         13 => {
             let w = 2.0 * u;
             if w < 1.0 {
-                0.5 * w.powi(5)
+                let w2 = w * w;
+                0.5 * w2 * w2 * w
             } else {
-                0.5 * ((w - 2.0).powi(5) + 2.0)
+                let d = w - 2.0;
+                let d2 = d * d;
+                0.5 * (d2 * d2 * d + 2.0)
             }
         }
         14 => 1.0 - (u * FRAC_PI_2_F64).cos(),
@@ -396,14 +407,14 @@ fn eval_cm3_easing(index: u8, u: f64) -> f64 {
             if u <= 0.0 {
                 0.0
             } else {
-                1024.0_f64.powf(u - 1.0)
+                (10.0 * (u - 1.0)).exp2()
             }
         }
         18 => {
             if u >= 1.0 {
                 1.0
             } else {
-                1.0 - 2.0_f64.powf(-10.0 * u)
+                1.0 - (-10.0 * u).exp2()
             }
         }
         19 => {
@@ -414,9 +425,9 @@ fn eval_cm3_easing(index: u8, u: f64) -> f64 {
             } else {
                 let w = 2.0 * u;
                 if w < 1.0 {
-                    0.5 * 1024.0_f64.powf(w - 1.0)
+                    0.5 * (10.0 * (w - 1.0)).exp2()
                 } else {
-                    0.5 * (2.0 - 2.0_f64.powf(-10.0 * (w - 1.0)))
+                    0.5 * (2.0 - (-10.0 * (w - 1.0)).exp2())
                 }
             }
         }
@@ -440,7 +451,7 @@ fn eval_cm3_easing(index: u8, u: f64) -> f64 {
             } else if u >= 1.0 {
                 1.0
             } else {
-                -2.0_f64.powf(10.0 * (u - 1.0)) * ((u - 1.1) * TAU_F64 / 0.4).sin()
+                -(10.0 * (u - 1.0)).exp2() * ((u - 1.1) * TAU_F64 / 0.4).sin()
             }
         }
         24 => {
@@ -449,7 +460,7 @@ fn eval_cm3_easing(index: u8, u: f64) -> f64 {
             } else if u >= 1.0 {
                 1.0
             } else {
-                2.0_f64.powf(-10.0 * u) * ((u - 0.1) * TAU_F64 / 0.4).sin() + 1.0
+                (-10.0 * u).exp2() * ((u - 0.1) * TAU_F64 / 0.4).sin() + 1.0
             }
         }
         25 => {
@@ -460,9 +471,9 @@ fn eval_cm3_easing(index: u8, u: f64) -> f64 {
             } else {
                 let w = 2.0 * u;
                 if w < 1.0 {
-                    -0.5 * 2.0_f64.powf(10.0 * (w - 1.0)) * ((w - 1.1) * TAU_F64 / 0.4).sin()
+                    -0.5 * (10.0 * (w - 1.0)).exp2() * ((w - 1.1) * TAU_F64 / 0.4).sin()
                 } else {
-                    0.5 * 2.0_f64.powf(-10.0 * (w - 1.0)) * ((w - 1.1) * TAU_F64 / 0.4).sin() + 1.0
+                    0.5 * (-10.0 * (w - 1.0)).exp2() * ((w - 1.1) * TAU_F64 / 0.4).sin() + 1.0
                 }
             }
         }
@@ -597,17 +608,17 @@ fn solve_bezier_param(x1: f64, x2: f64, t: f64) -> f64 {
     let cx = 3.0 * x1;
     let bx = 3.0 * (x2 - x1) - cx;
     let ax = 1.0 - cx - bx;
-
-    let sample_x = |u: f64| ((ax * u + bx) * u + cx) * u;
-    let sample_dx = |u: f64| (3.0 * ax * u + 2.0 * bx) * u + cx;
+    if ax.abs() <= 1e-12 && bx.abs() <= 1e-12 {
+        return t;
+    }
 
     const EPS: f64 = 1e-12;
     let mut lo = 0.0;
     let mut hi = 1.0;
     let mut u = t;
 
-    for _ in 0..10 {
-        let err = sample_x(u) - t;
+    for _ in 0..8 {
+        let err = ((ax * u + bx) * u + cx) * u - t;
         if err.abs() <= EPS {
             return u;
         }
@@ -616,21 +627,25 @@ fn solve_bezier_param(x1: f64, x2: f64, t: f64) -> f64 {
         } else {
             hi = u;
         }
-        let slope = sample_dx(u);
-        if slope.abs() > 1e-9 {
-            let next = u - err / slope;
-            if next > lo && next < hi {
-                u = next;
-            } else {
-                u = 0.5 * (lo + hi);
-            }
+        let dx = (3.0 * ax * u + 2.0 * bx) * u + cx;
+        let ddx = 6.0 * ax * u + 2.0 * bx;
+        let halley_denom = 2.0 * dx * dx - err * ddx;
+        let next = if halley_denom.abs() > 1e-18 {
+            u - (2.0 * err * dx) / halley_denom
+        } else if dx.abs() > 1e-9 {
+            u - err / dx
         } else {
-            u = 0.5 * (lo + hi);
-        }
+            0.5 * (lo + hi)
+        };
+        u = if next > lo && next < hi {
+            next
+        } else {
+            0.5 * (lo + hi)
+        };
     }
 
     for _ in 0..64 {
-        let err = sample_x(u) - t;
+        let err = ((ax * u + bx) * u + cx) * u - t;
         if err.abs() <= EPS || (hi - lo) <= EPS {
             break;
         }
@@ -1326,9 +1341,11 @@ impl Default for CompressorConfig {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DynamicsCompressor {
     threshold_db: f64,
-    ratio: f64,
+    slope: f64,
     knee_db: f64,
+    knee_start_lin: f64,
     makeup_gain_db: f64,
+    makeup_linear: f64,
     attack_coeff: f64,
     release_coeff: f64,
     soft_limit: bool,
@@ -1374,12 +1391,16 @@ impl DynamicsCompressor {
         } else {
             0.1
         };
+        let knee_start_lin = ((threshold_db - 0.5 * knee_db) * (LOG2_10 / 20.0)).exp2();
+        let makeup_linear = (makeup_gain_db * (LOG2_10 / 20.0)).exp2();
 
         Self {
             threshold_db,
-            ratio,
+            slope: 1.0 - 1.0 / ratio,
             knee_db,
+            knee_start_lin,
             makeup_gain_db,
+            makeup_linear,
             attack_coeff: (-1.0 / (attack_sec * sr)).exp(),
             release_coeff: (-1.0 / (release_sec * sr)).exp(),
             soft_limit: config.soft_limit,
@@ -1400,14 +1421,13 @@ impl DynamicsCompressor {
 
     #[inline]
     fn compute_gain_reduction_db(&self, level_db: f64) -> f64 {
-        let slope = 1.0 - 1.0 / self.ratio;
         let half_knee = 0.5 * self.knee_db;
         let over = level_db - self.threshold_db;
         if self.knee_db > 0.0 && over.abs() <= half_knee {
             let x = over + half_knee;
-            -slope * (x * x) / (2.0 * self.knee_db)
+            -self.slope * (x * x) / (2.0 * self.knee_db)
         } else if over > 0.0 {
-            -slope * over
+            -self.slope * over
         } else {
             0.0
         }
@@ -1428,21 +1448,23 @@ impl DynamicsCompressor {
             0.0
         };
         let peak = l.abs().max(r.abs());
-        let level_db = if peak > 1e-9 {
-            20.0 * peak.log10()
+        let target_gr_db = if peak <= self.knee_start_lin {
+            0.0
         } else {
-            -180.0
+            self.compute_gain_reduction_db(20.0 * peak.log10())
         };
 
-        let target_gr_db = self.compute_gain_reduction_db(level_db);
-        let coeff = if target_gr_db < self.env_gr_db {
-            self.attack_coeff
+        let linear_gain = if target_gr_db == 0.0 && self.env_gr_db == 0.0 {
+            self.makeup_linear
         } else {
-            self.release_coeff
+            let coeff = if target_gr_db < self.env_gr_db {
+                self.attack_coeff
+            } else {
+                self.release_coeff
+            };
+            self.env_gr_db = coeff * self.env_gr_db + (1.0 - coeff) * target_gr_db;
+            ((self.env_gr_db + self.makeup_gain_db) * (LOG2_10 / 20.0)).exp2()
         };
-        self.env_gr_db = coeff * self.env_gr_db + (1.0 - coeff) * target_gr_db;
-
-        let linear_gain = 10.0_f64.powf((self.env_gr_db + self.makeup_gain_db) / 20.0);
         let mut out_l = l * linear_gain;
         let mut out_r = r * linear_gain;
 
@@ -1480,8 +1502,10 @@ pub struct StereoDelay {
     buf_r: Vec<f32>,
     write_idx_l: usize,
     write_idx_r: usize,
-    delay_samples_l: f64,
-    delay_samples_r: f64,
+    delay_ceil_l: usize,
+    delay_ceil_r: usize,
+    delay_frac_l: f32,
+    delay_frac_r: f32,
     feedback: f32,
     wet_mix: f32,
     ping_pong: bool,
@@ -1521,8 +1545,19 @@ impl StereoDelay {
         };
         let delay_samples_l = (dl_ms * 1e-3 * sr).max(1.0);
         let delay_samples_r = (dr_ms * 1e-3 * sr).max(1.0);
-        let len_l = (delay_samples_l.ceil() as usize + 2).max(4);
-        let len_r = (delay_samples_r.ceil() as usize + 2).max(4);
+        let split_delay = |d: f64| -> (usize, f32) {
+            let floor = d.floor();
+            let rem = d - floor;
+            if rem == 0.0 {
+                (floor as usize, 0.0)
+            } else {
+                (floor as usize + 1, (1.0 - rem) as f32)
+            }
+        };
+        let (delay_ceil_l, delay_frac_l) = split_delay(delay_samples_l);
+        let (delay_ceil_r, delay_frac_r) = split_delay(delay_samples_r);
+        let len_l = (delay_ceil_l + 2).max(4);
+        let len_r = (delay_ceil_r + 2).max(4);
         let fb = if feedback.is_finite() {
             feedback.clamp(-0.98, 0.98) as f32
         } else {
@@ -1539,8 +1574,10 @@ impl StereoDelay {
             buf_r: vec![0.0_f32; len_r],
             write_idx_l: 0,
             write_idx_r: 0,
-            delay_samples_l,
-            delay_samples_r,
+            delay_ceil_l,
+            delay_ceil_r,
+            delay_frac_l,
+            delay_frac_r,
             feedback: fb,
             wet_mix: wet,
             ping_pong,
@@ -1556,15 +1593,17 @@ impl StereoDelay {
     }
 
     #[inline]
-    fn read_line(buf: &[f32], write_idx: usize, delay_samples: f64) -> f32 {
+    fn read_line(buf: &[f32], write_idx: usize, delay_ceil: usize, frac: f32) -> f32 {
         let len = buf.len();
-        let read_pos = (write_idx as f64 - delay_samples).rem_euclid(len as f64);
-        let i0 = (read_pos.floor() as usize) % len;
-        let frac = (read_pos - read_pos.floor()) as f32;
+        let i0 = if write_idx >= delay_ceil {
+            write_idx - delay_ceil
+        } else {
+            write_idx + len - delay_ceil
+        };
         if frac == 0.0 {
             buf[i0]
         } else {
-            let i1 = (i0 + 1) % len;
+            let i1 = if i0 + 1 < len { i0 + 1 } else { 0 };
             buf[i0] + (buf[i1] - buf[i0]) * frac
         }
     }
@@ -1584,8 +1623,18 @@ impl StereoDelay {
             0.0
         };
 
-        let delayed_l = Self::read_line(&self.buf_l, self.write_idx_l, self.delay_samples_l);
-        let delayed_r = Self::read_line(&self.buf_r, self.write_idx_r, self.delay_samples_r);
+        let delayed_l = Self::read_line(
+            &self.buf_l,
+            self.write_idx_l,
+            self.delay_ceil_l,
+            self.delay_frac_l,
+        );
+        let delayed_r = Self::read_line(
+            &self.buf_r,
+            self.write_idx_r,
+            self.delay_ceil_r,
+            self.delay_frac_r,
+        );
 
         let (fb_l, fb_r) = if self.ping_pong {
             (delayed_r * self.feedback, delayed_l * self.feedback)
@@ -1970,6 +2019,9 @@ pub fn analyze_audio_spectrum(
     let mut sum_sq = 0.0_f64;
     let mut peak = 0.0_f64;
     let inv_n = 1.0 / (n as f64);
+    let (w_sin_step, w_cos_step) = (TAU_F64 * inv_n).sin_cos();
+    let mut w_cos = 1.0_f64;
+    let mut w_sin = 0.0_f64;
 
     for (i, slot) in re.iter_mut().enumerate() {
         let idx = start + i as isize;
@@ -1991,9 +2043,14 @@ pub fn analyze_audio_spectrum(
         };
         sum_sq += mono * mono;
         peak = peak.max(mono.abs());
-        // Periodic Hann window (coherent gain = 0.5).
-        let hann = 0.5 * (1.0 - (TAU_F64 * (i as f64) * inv_n).cos());
+        // Periodic Hann window (coherent gain = 0.5) via oscillator recurrence.
+        let hann = 0.5 * (1.0 - w_cos);
         *slot = mono * hann;
+
+        let next_cos = w_cos * w_cos_step - w_sin * w_sin_step;
+        let next_sin = w_sin * w_cos_step + w_cos * w_sin_step;
+        w_cos = next_cos;
+        w_sin = next_sin;
     }
 
     fft_radix2_in_place(&mut re, &mut im);

@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
+use std::sync::OnceLock;
 
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
@@ -390,8 +391,8 @@ impl PremulRgba {
         if a <= 0.0 {
             return Rgba::TRANSPARENT;
         }
-        let denom = a.max(UNPREMUL_EPS);
-        Rgba([self.0[0] / denom, self.0[1] / denom, self.0[2] / denom, a])
+        let inv = 1.0 / a.max(UNPREMUL_EPS);
+        Rgba([self.0[0] * inv, self.0[1] * inv, self.0[2] * inv, a])
     }
 
     /// Scales all four premultiplied channels by layer `opacity` (Spec 03 §2.5).
@@ -470,10 +471,15 @@ pub fn contrast_ratio(a: Rgb, b: Rgb) -> f32 {
 
 /// Chooses the higher-contrast CM3 clip label color (`#2c323f` vs `#f4f4f4`) per Spec 01 §2.6 C.
 pub fn choose_clip_label_color(background: Rgb) -> Rgb {
-    let y = relative_luminance(background);
-    let y_dark = relative_luminance(CLIP_LABEL_DARK);
-    let y_light = relative_luminance(CLIP_LABEL_LIGHT);
-    if (y + 0.05) / (y_dark + 0.05) >= (y_light + 0.05) / (y + 0.05) {
+    static LABEL_LUMS: OnceLock<(f32, f32)> = OnceLock::new();
+    let &(y_dark_05, y_light_05) = LABEL_LUMS.get_or_init(|| {
+        (
+            relative_luminance(CLIP_LABEL_DARK) + 0.05,
+            relative_luminance(CLIP_LABEL_LIGHT) + 0.05,
+        )
+    });
+    let y_05 = relative_luminance(background) + 0.05;
+    if y_05 / y_dark_05 >= y_light_05 / y_05 {
         CLIP_LABEL_DARK
     } else {
         CLIP_LABEL_LIGHT
@@ -1103,11 +1109,19 @@ where
 {
     let [dr, dg, db, da] = dst.0;
     let [sr, sg, sb, sa] = src.0;
-    let cd = dst.to_straight().0;
-    let cs = src.to_straight().0;
     let inv_da = 1.0 - da;
     let inv_sa = 1.0 - sa;
     let overlap = sa * da;
+    if overlap <= 0.0 {
+        return PremulRgba([
+            inv_da * sr + inv_sa * dr,
+            inv_da * sg + inv_sa * dg,
+            inv_da * sb + inv_sa * db,
+            sa + da * inv_sa,
+        ]);
+    }
+    let cd = dst.to_straight().0;
+    let cs = src.to_straight().0;
     PremulRgba([
         inv_da * sr + inv_sa * dr + overlap * blend(cd[0], cs[0]),
         inv_da * sg + inv_sa * dg + overlap * blend(cd[1], cs[1]),
@@ -1122,12 +1136,20 @@ where
 {
     let [dr, dg, db, da] = dst.0;
     let [sr, sg, sb, sa] = src.0;
-    let cd = dst.to_straight().rgb().0;
-    let cs = src.to_straight().rgb().0;
-    let b = blend(cd, cs);
     let inv_da = 1.0 - da;
     let inv_sa = 1.0 - sa;
     let overlap = sa * da;
+    if overlap <= 0.0 {
+        return PremulRgba([
+            inv_da * sr + inv_sa * dr,
+            inv_da * sg + inv_sa * dg,
+            inv_da * sb + inv_sa * db,
+            sa + da * inv_sa,
+        ]);
+    }
+    let cd = dst.to_straight().rgb().0;
+    let cs = src.to_straight().rgb().0;
+    let b = blend(cd, cs);
     PremulRgba([
         inv_da * sr + inv_sa * dr + overlap * b[0],
         inv_da * sg + inv_sa * dg + overlap * b[1],

@@ -44,9 +44,64 @@ pub(super) fn find_clip_cached(
     Some(clip)
 }
 
+pub(super) fn find_effect_cached(
+    session: &Session,
+    state: &mut PanelsState,
+    clip: &SessionClip,
+    effect_id: &str,
+) -> Option<std::sync::Arc<SessionEffect>> {
+    let rev = session.revision();
+    if let Some((cached_rev, cached_id, cached_effect)) = &state.cached_selected_effect
+        && *cached_rev == rev
+        && cached_id == effect_id
+    {
+        return Some(std::sync::Arc::clone(cached_effect));
+    }
+    let effect = std::sync::Arc::new(clip.effects.iter().find(|e| e.id == effect_id)?.clone());
+    state.cached_selected_effect =
+        Some((rev, effect_id.to_owned(), std::sync::Arc::clone(&effect)));
+    Some(effect)
+}
+
+pub(super) fn find_object_cached(
+    session: &Session,
+    state: &mut PanelsState,
+    clip: &SessionClip,
+    object_id: &str,
+) -> Option<std::sync::Arc<SessionObject3D>> {
+    let rev = session.revision();
+    if let Some((cached_rev, cached_id, cached_object)) = &state.cached_selected_object
+        && *cached_rev == rev
+        && cached_id == object_id
+    {
+        return Some(std::sync::Arc::clone(cached_object));
+    }
+    let object = std::sync::Arc::new(clip.objects_3d.iter().find(|o| o.id == object_id)?.clone());
+    state.cached_selected_object =
+        Some((rev, object_id.to_owned(), std::sync::Arc::clone(&object)));
+    Some(object)
+}
+
 #[cfg(test)]
 pub(super) fn find_clip_clone(session: &Session, clip_id: &str) -> Option<SessionClip> {
     find_clip_ref(session, clip_id).cloned()
+}
+
+fn lookup_clip_prop_ref<'a>(
+    clip: &'a SessionClip,
+    target_id: &str,
+    property: &str,
+) -> Option<&'a SessionProperty> {
+    if clip.id == target_id {
+        return clip.properties.get(property);
+    }
+    if let Some(obj) = clip.objects_3d.iter().find(|o| o.id == target_id) {
+        return obj.properties.get(property);
+    }
+    if let Some(fx) = clip.effects.iter().find(|e| e.id == target_id) {
+        return fx.properties.get(property);
+    }
+    None
 }
 
 pub(super) fn lookup_session_prop_ref<'a>(
@@ -57,22 +112,32 @@ pub(super) fn lookup_session_prop_ref<'a>(
     if target_id == "sequence" {
         return session.document().sequence_properties.get(property);
     }
-    for track in session
-        .document()
-        .video_tracks
-        .iter()
-        .chain(session.document().audio_tracks.iter())
-    {
-        for clip in &track.clips {
-            if clip.id == target_id {
-                return clip.properties.get(property);
-            }
-            if let Some(obj) = clip.objects_3d.iter().find(|o| o.id == target_id) {
-                return obj.properties.get(property);
-            }
-            if let Some(fx) = clip.effects.iter().find(|e| e.id == target_id) {
-                return fx.properties.get(property);
-            }
+    let doc = session.document();
+    let clips = || {
+        doc.video_tracks
+            .iter()
+            .chain(doc.audio_tracks.iter())
+            .flat_map(|track| track.clips.iter())
+    };
+
+    // Inspector rows almost always target the selected clip or one of its objects/effects.
+    // Scanning every object and effect of every unselected clip for each row made large
+    // timelines cost quadratic time per frame. Clip ids themselves are still matched everywhere.
+    for clip in clips() {
+        if clip.id == target_id {
+            return clip.properties.get(property);
+        }
+        if session.selection.clip_ids.iter().any(|id| id == &clip.id)
+            && let Some(prop) = lookup_clip_prop_ref(clip, target_id, property)
+        {
+            return Some(prop);
+        }
+    }
+    for clip in clips() {
+        if clip.id != target_id
+            && let Some(prop) = lookup_clip_prop_ref(clip, target_id, property)
+        {
+            return Some(prop);
         }
     }
     None
@@ -140,17 +205,41 @@ pub(super) fn eval_prop_value(prop: Option<&SessionProperty>, local_frame: f64) 
         return Some(last.value.clone());
     }
 
-    for pair in p.keyframes.windows(2) {
-        let a = &pair[0];
-        let b = &pair[1];
-        if local_frame >= a.frame - 1e-6 && local_frame <= b.frame + 1e-6 {
-            let (mode, _) = InterpolationMode::from_cm3_tween_code(b.tween);
-            if mode == InterpolationMode::Discrete {
-                return Some(a.value.clone());
+    // Keyframes are kept sorted by frame. Find the first segment end that can contain
+    // `local_frame` instead of scanning every keyframe for every inspector row on every frame.
+    let end_idx = p
+        .keyframes
+        .partition_point(|k| k.frame + 1e-6 < local_frame)
+        .max(1)
+        .min(p.keyframes.len() - 1);
+    let a = &p.keyframes[end_idx - 1];
+    let b = &p.keyframes[end_idx];
+    if local_frame >= a.frame - 1e-6 && local_frame <= b.frame + 1e-6 {
+        let (mode, _) = InterpolationMode::from_cm3_tween_code(b.tween);
+        if mode == InterpolationMode::Discrete {
+            return Some(a.value.clone());
+        }
+        match (&a.value, &b.value) {
+            (Value::Number(na), Value::Number(nb)) => {
+                if let (Some(va), Some(vb)) = (na.as_f64(), nb.as_f64()) {
+                    let v = eval_scalar_segment(
+                        a.frame,
+                        va,
+                        a.control_points[1],
+                        b.frame,
+                        vb,
+                        b.control_points[0],
+                        b.tween,
+                        local_frame,
+                    );
+                    return Some(json!(v));
+                }
             }
-            match (&a.value, &b.value) {
-                (Value::Number(na), Value::Number(nb)) => {
-                    if let (Some(va), Some(vb)) = (na.as_f64(), nb.as_f64()) {
+            (Value::Array(aa), Value::Array(ab)) if aa.len() == ab.len() => {
+                let mut out = Vec::with_capacity(aa.len());
+                let mut all_num = true;
+                for (ea, eb) in aa.iter().zip(ab.iter()) {
+                    if let (Some(va), Some(vb)) = (ea.as_f64(), eb.as_f64()) {
                         let v = eval_scalar_segment(
                             a.frame,
                             va,
@@ -161,38 +250,19 @@ pub(super) fn eval_prop_value(prop: Option<&SessionProperty>, local_frame: f64) 
                             b.tween,
                             local_frame,
                         );
-                        return Some(json!(v));
+                        out.push(json!(v));
+                    } else {
+                        all_num = false;
+                        break;
                     }
                 }
-                (Value::Array(aa), Value::Array(ab)) if aa.len() == ab.len() => {
-                    let mut out = Vec::with_capacity(aa.len());
-                    let mut all_num = true;
-                    for (ea, eb) in aa.iter().zip(ab.iter()) {
-                        if let (Some(va), Some(vb)) = (ea.as_f64(), eb.as_f64()) {
-                            let v = eval_scalar_segment(
-                                a.frame,
-                                va,
-                                a.control_points[1],
-                                b.frame,
-                                vb,
-                                b.control_points[0],
-                                b.tween,
-                                local_frame,
-                            );
-                            out.push(json!(v));
-                        } else {
-                            all_num = false;
-                            break;
-                        }
-                    }
-                    if all_num {
-                        return Some(Value::Array(out));
-                    }
+                if all_num {
+                    return Some(Value::Array(out));
                 }
-                _ => {}
             }
-            return Some(a.value.clone());
+            _ => {}
         }
+        return Some(a.value.clone());
     }
 
     Some(last.value.clone())
@@ -295,6 +365,17 @@ pub(super) fn eval_prop_str(
         .unwrap_or_else(|| fallback.to_owned())
 }
 
+fn exact_keyframe(
+    keyframes: &[zc_session::SessionKeyframe],
+    local_frame: f64,
+) -> Option<&zc_session::SessionKeyframe> {
+    let first = keyframes.partition_point(|k| k.frame < local_frame - 1e-4);
+    keyframes[first..]
+        .iter()
+        .take_while(|k| k.frame <= local_frame + 1e-4)
+        .next()
+}
+
 fn build_kf_bar_state(
     prop: Option<&SessionProperty>,
     local_frame: f64,
@@ -313,12 +394,15 @@ fn build_kf_bar_state(
             viewport_rect,
         };
     };
-    let has_prev = p.keyframes.iter().any(|k| k.frame < local_frame - 1e-4);
-    let has_next = p.keyframes.iter().any(|k| k.frame > local_frame + 1e-4);
-    let exact = p
+    let has_prev = p
         .keyframes
-        .iter()
-        .find(|k| (k.frame - local_frame).abs() < 1e-4);
+        .first()
+        .is_some_and(|k| k.frame < local_frame - 1e-4);
+    let has_next = p
+        .keyframes
+        .last()
+        .is_some_and(|k| k.frame > local_frame + 1e-4);
+    let exact = exact_keyframe(&p.keyframes, local_frame);
     KeyframeBarState {
         has_prev,
         is_keyed: exact.is_some(),
@@ -377,10 +461,7 @@ pub(super) fn resolve_kf_write_frame(
     local_frame: f64,
 ) -> f64 {
     if let Some(p) = prop
-        && let Some(kf) = p
-            .keyframes
-            .iter()
-            .find(|k| (k.frame - local_frame).abs() < 1e-4)
+        && let Some(kf) = exact_keyframe(&p.keyframes, local_frame)
     {
         return kf.frame;
     }
@@ -401,11 +482,11 @@ pub(super) fn apply_kf_bar_event(
 ) {
     if ev.prev_kf
         && let Some(p) = prop
-        && let Some(prev) = p
+        && let Some(prev_idx) = p
             .keyframes
-            .iter()
-            .rev()
-            .find(|k| k.frame < local_frame - 1e-4)
+            .partition_point(|k| k.frame < local_frame - 1e-4)
+            .checked_sub(1)
+        && let Some(prev) = p.keyframes.get(prev_idx)
     {
         let _ = session.execute(Command::SetFrame {
             frame: prev.frame + clip_start,
@@ -413,18 +494,17 @@ pub(super) fn apply_kf_bar_event(
     }
     if ev.next_kf
         && let Some(p) = prop
-        && let Some(next) = p.keyframes.iter().find(|k| k.frame > local_frame + 1e-4)
+        && let Some(next) = p.keyframes.get(
+            p.keyframes
+                .partition_point(|k| k.frame <= local_frame + 1e-4),
+        )
     {
         let _ = session.execute(Command::SetFrame {
             frame: next.frame + clip_start,
         });
     }
     if ev.toggle_kf {
-        let exact_kf = prop.and_then(|p| {
-            p.keyframes
-                .iter()
-                .find(|k| (k.frame - local_frame).abs() < 1e-4)
-        });
+        let exact_kf = prop.and_then(|p| exact_keyframe(&p.keyframes, local_frame));
         if let Some(kf) = exact_kf {
             let _ = session.execute(Command::DeleteKeyframe {
                 target_id: target_id.to_owned(),
@@ -443,10 +523,7 @@ pub(super) fn apply_kf_bar_event(
     }
     if ev.toggle_interp
         && let Some(p) = prop
-        && let Some(kf) = p
-            .keyframes
-            .iter()
-            .find(|k| (k.frame - local_frame).abs() < 1e-4)
+        && let Some(kf) = exact_keyframe(&p.keyframes, local_frame)
     {
         let toggled = if (kf.tween & 0xFF) == 0 {
             (1 << 8) | 1

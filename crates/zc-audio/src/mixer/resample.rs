@@ -4,10 +4,11 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 
 use crate::decode::{
-    AudioBuffer, SincResampleKernel, clean_sample, downmix_frame_to_stereo, sample_stereo_sinc,
+    AudioBuffer, BlackmanSincUpsampleKernel, SincPolyphaseTable, SincResampleKernel, clean_sample,
+    downmix_frame_to_stereo,
 };
 
-use super::effects::{apply_gain_and_pan, gain_pan_matrix};
+use super::effects::gain_pan_matrix;
 use super::{AudioClipScheduleItem, ClipAudioSampleParams};
 
 /// Computes the effective offline clip playback rate from `time(0)` and `time(clip_length_frames)`
@@ -110,8 +111,12 @@ pub(super) fn mix_single_clip_animated<F>(
     // resampled buffer copies so long clips at any sample rate (e.g. 44.1 kHz)
     // never hit a secondary resampling cap or get silently muted.
     let src_sr_f64 = f64::from(raw_buf.sample_rate);
+    let inv_sr_fps = fps / sr_f64;
     let base_rate_ratio = clip.playback_rate.abs() * (src_sr_f64 / sr_f64);
+    let upsample_table = BlackmanSincUpsampleKernel::table();
     let mut prev_media_time: Option<f64> = None;
+    let mut cached_sinc: Option<(f64, SincResampleKernel)> = None;
+    let mut cached_gain_pan: Option<(f32, f32, [f32; 4])> = None;
 
     for (sample_idx, out_frame) in output
         .iter_mut()
@@ -119,9 +124,7 @@ pub(super) fn mix_single_clip_animated<F>(
         .take(end_sample)
         .skip(start_sample)
     {
-        let timeline_sec = sample_idx as f64 / sr_f64;
-        let timeline_frame = timeline_sec * fps;
-        let local_frame = timeline_frame - clip.clip_start_frame;
+        let local_frame = (sample_idx as f64) * inv_sr_fps - clip.clip_start_frame;
 
         if local_frame < 0.0 || local_frame >= clip.clip_length_frames {
             prev_media_time = None;
@@ -154,13 +157,28 @@ pub(super) fn mix_single_clip_animated<F>(
         }
 
         let src_sample = if local_ratio > 1.02 {
-            sample_stereo_sinc(raw_buf, src_pos, local_ratio)
+            let kernel = match cached_sinc {
+                Some((prev_r, k)) if (local_ratio - prev_r).abs() <= 1e-4 => k,
+                _ => {
+                    let k = SincResampleKernel::new(local_ratio);
+                    cached_sinc = Some((local_ratio, k));
+                    k
+                }
+            };
+            kernel.sample_stereo(raw_buf, src_pos)
         } else {
-            sample_audio_buffer_stereo_linear(raw_buf, src_pos)
+            upsample_table.sample_stereo(raw_buf, src_pos)
         };
-        let mixed = apply_gain_and_pan(src_sample, params.volume, params.pan);
-        out_frame[0] += mixed[0];
-        out_frame[1] += mixed[1];
+        let [g_ll, g_lr, g_rl, g_rr] = match cached_gain_pan {
+            Some((v, p, m)) if v == params.volume && p == params.pan => m,
+            _ => {
+                let m = gain_pan_matrix(params.volume, params.pan);
+                cached_gain_pan = Some((params.volume, params.pan, m));
+                m
+            }
+        };
+        out_frame[0] += src_sample[0] * g_ll + src_sample[1] * g_lr;
+        out_frame[1] += src_sample[0] * g_rl + src_sample[1] * g_rr;
     }
 }
 
@@ -354,104 +372,47 @@ pub(super) fn mix_static_linear_clip(
         }
     }
 
-    // Fast path 2: hoisted linear interpolation with precomputed 2×2 pan/gain matrix.
+    // Fast path 2: band-limited 16-tap Blackman-windowed sinc polyphase upsampling / slow-mo
+    // with precomputed 2×2 pan/gain matrix (suppresses imaging >55 dB vs 2-point linear).
     if local_ratio <= 1.02 {
-        let last_frame = frames - 1;
-        match ch {
-            1 => {
-                let ml = g_ll + g_lr;
-                let mr = g_rl + g_rr;
-                for (k, out_frame) in out_slice.iter_mut().enumerate() {
-                    let src_pos = src_pos_base + (k as f64) * src_pos_step;
-                    if src_pos < 0.0 {
-                        continue;
-                    }
-                    let idx0 = src_pos.floor() as usize;
-                    if idx0 >= frames {
-                        continue;
-                    }
-                    let idx1 = (idx0 + 1).min(last_frame);
-                    let frac = (src_pos - idx0 as f64).clamp(0.0, 1.0) as f32;
-                    let a = clean_sample(samples[idx0]);
-                    let b = clean_sample(samples[idx1]);
-                    let m = a + (b - a) * frac;
-                    out_frame[0] += m * ml;
-                    out_frame[1] += m * mr;
-                }
+        let upsample_table = BlackmanSincUpsampleKernel::table();
+        if g_lr == 0.0 && g_rl == 0.0 {
+            for (k, out_frame) in out_slice.iter_mut().enumerate() {
+                let src_pos = src_pos_base + (k as f64) * src_pos_step;
+                let s = upsample_table.sample_stereo(raw_buf, src_pos);
+                out_frame[0] += s[0] * g_ll;
+                out_frame[1] += s[1] * g_rr;
             }
-            2 => {
-                for (k, out_frame) in out_slice.iter_mut().enumerate() {
-                    let src_pos = src_pos_base + (k as f64) * src_pos_step;
-                    if src_pos < 0.0 {
-                        continue;
-                    }
-                    let idx0 = src_pos.floor() as usize;
-                    if idx0 >= frames {
-                        continue;
-                    }
-                    let idx1 = (idx0 + 1).min(last_frame);
-                    let frac = (src_pos - idx0 as f64).clamp(0.0, 1.0) as f32;
-                    let b0 = idx0 * 2;
-                    let b1 = idx1 * 2;
-                    let a0 = clean_sample(samples[b0]);
-                    let a1 = clean_sample(samples[b0 + 1]);
-                    let c0 = clean_sample(samples[b1]);
-                    let c1 = clean_sample(samples[b1 + 1]);
-                    let l = a0 + (c0 - a0) * frac;
-                    let r = a1 + (c1 - a1) * frac;
-                    out_frame[0] += l * g_ll + r * g_lr;
-                    out_frame[1] += l * g_rl + r * g_rr;
-                }
-            }
-            _ => {
-                for (k, out_frame) in out_slice.iter_mut().enumerate() {
-                    let src_pos = src_pos_base + (k as f64) * src_pos_step;
-                    if src_pos < 0.0 {
-                        continue;
-                    }
-                    let idx0 = src_pos.floor() as usize;
-                    if idx0 >= frames {
-                        continue;
-                    }
-                    let idx1 = (idx0 + 1).min(last_frame);
-                    let frac = (src_pos - idx0 as f64).clamp(0.0, 1.0) as f32;
-                    let a = downmix_frame_to_stereo(raw_buf, idx0);
-                    let b = downmix_frame_to_stereo(raw_buf, idx1);
-                    let l = a[0] + (b[0] - a[0]) * frac;
-                    let r = a[1] + (b[1] - a[1]) * frac;
-                    out_frame[0] += l * g_ll + r * g_lr;
-                    out_frame[1] += l * g_rl + r * g_rr;
-                }
+        } else {
+            for (k, out_frame) in out_slice.iter_mut().enumerate() {
+                let src_pos = src_pos_base + (k as f64) * src_pos_step;
+                let s = upsample_table.sample_stereo(raw_buf, src_pos);
+                out_frame[0] += s[0] * g_ll + s[1] * g_lr;
+                out_frame[1] += s[0] * g_rl + s[1] * g_rr;
             }
         }
         return;
     }
 
-    // Fast path 3: downsampling with precomputed Hann-windowed sinc oscillator steps & 2×2 matrix.
-    let sinc_kernel = SincResampleKernel::new(local_ratio);
-    for (k, out_frame) in out_slice.iter_mut().enumerate() {
-        let src_pos = src_pos_base + (k as f64) * src_pos_step;
-        let s = sinc_kernel.sample_stereo(raw_buf, src_pos);
-        out_frame[0] += s[0] * g_ll + s[1] * g_lr;
-        out_frame[1] += s[0] * g_rl + s[1] * g_rr;
+    // Fast path 3: downsampling with precomputed 256-phase Hann-windowed sinc polyphase table
+    // (or oscillator kernel for short slices) & 2×2 pan/gain matrix.
+    if count >= 512 {
+        let table = SincPolyphaseTable::new(local_ratio);
+        for (k, out_frame) in out_slice.iter_mut().enumerate() {
+            let src_pos = src_pos_base + (k as f64) * src_pos_step;
+            let s = table.sample_stereo(raw_buf, src_pos);
+            out_frame[0] += s[0] * g_ll + s[1] * g_lr;
+            out_frame[1] += s[0] * g_rl + s[1] * g_rr;
+        }
+    } else {
+        let sinc_kernel = SincResampleKernel::new(local_ratio);
+        for (k, out_frame) in out_slice.iter_mut().enumerate() {
+            let src_pos = src_pos_base + (k as f64) * src_pos_step;
+            let s = sinc_kernel.sample_stereo(raw_buf, src_pos);
+            out_frame[0] += s[0] * g_ll + s[1] * g_lr;
+            out_frame[1] += s[0] * g_rl + s[1] * g_rr;
+        }
     }
-}
-
-#[inline]
-fn sample_audio_buffer_stereo_linear(buf: &AudioBuffer, sample_pos: f64) -> [f32; 2] {
-    let frames = buf.frame_count();
-    if !sample_pos.is_finite() || sample_pos < 0.0 || frames == 0 {
-        return [0.0, 0.0];
-    }
-    let idx0 = sample_pos.floor() as usize;
-    if idx0 >= frames {
-        return [0.0, 0.0];
-    }
-    let idx1 = (idx0 + 1).min(frames - 1);
-    let frac = (sample_pos - idx0 as f64).clamp(0.0, 1.0) as f32;
-    let a = downmix_frame_to_stereo(buf, idx0);
-    let b = downmix_frame_to_stereo(buf, idx1);
-    [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac]
 }
 
 #[inline]

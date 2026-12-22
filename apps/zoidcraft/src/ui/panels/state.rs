@@ -378,6 +378,10 @@ pub struct AppSettings {
     pub check_updates_on_startup: bool,
     /// Optional release version (e.g. `"0.2.7"`) skipped by the user for update banners.
     pub skipped_update_version: Option<String>,
+    /// Automatic restore-point interval in minutes (`0` disables automatic backups).
+    pub automatic_backup_interval_minutes: u32,
+    /// Minutes of unsaved work before the Save reminder dot turns accent (`0` disables the accent reminder).
+    pub save_reminder_minutes: u32,
 }
 
 impl Default for AppSettings {
@@ -393,11 +397,19 @@ impl Default for AppSettings {
             ffmpeg_setup_dismissed: false,
             check_updates_on_startup: true,
             skipped_update_version: None,
+            automatic_backup_interval_minutes: 5,
+            save_reminder_minutes: 10,
         }
     }
 }
 
 impl AppSettings {
+    pub(crate) fn automatic_backup_interval(&self) -> Option<std::time::Duration> {
+        (self.automatic_backup_interval_minutes > 0).then(|| {
+            std::time::Duration::from_secs(u64::from(self.automatic_backup_interval_minutes) * 60)
+        })
+    }
+
     pub(crate) fn undo_limits(&self) -> (usize, usize) {
         (
             self.undo_max_entries.clamp(1, 2000),
@@ -423,6 +435,8 @@ pub enum PanelAction {
     #[cfg(target_arch = "wasm32")]
     ImportWebSvg(zc_project::Uuid),
     NewProject,
+    DisablePlugins(Vec<String>),
+    DisableAllOptionalPlugins,
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),
     RunExportQueue,
@@ -462,6 +476,10 @@ pub enum PanelAction {
     OpenGraphForProperty {
         target_id: String,
         property: String,
+    },
+    EditPath {
+        clip_id: String,
+        source: crate::ui::viewport::PathContourSource,
     },
     StatusMessage(String),
     /// Theme Editor "Import…": pick a Zoidium theme JSON file.
@@ -630,6 +648,9 @@ pub struct PanelsState {
     /// Cached selected clip snapshot keyed by `(session.revision(), clip_id)` so Objects/Effects/Edit
     /// tabs avoid deep-cloning `SessionClip` twice per 60Hz frame when the document hasn't changed.
     pub(super) cached_selected_clip: Option<(u64, String, std::sync::Arc<SessionClip>)>,
+    /// Cached selected effect and object snapshots keyed by `(session.revision(), target_id)`.
+    pub(super) cached_selected_effect: Option<(u64, String, std::sync::Arc<SessionEffect>)>,
+    pub(super) cached_selected_object: Option<(u64, String, std::sync::Arc<SessionObject3D>)>,
 }
 
 impl Default for PanelsState {
@@ -722,6 +743,8 @@ impl Default for PanelsState {
             cached_compiled_exprs: BTreeMap::new(),
             cached_expr_controls: None,
             cached_selected_clip: None,
+            cached_selected_effect: None,
+            cached_selected_object: None,
         }
     }
 }
@@ -939,6 +962,37 @@ pub(super) fn paste_pz_json_text(
     target_property: Option<String>,
 ) -> bool {
     commit_inspector_tx_if_open(session, state);
+    if matches!(hint, "masks" | "shape_plus" | "any")
+        && let Some(uuid) = target_clip_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        match session.paste_paths(uuid, &json) {
+            Ok(Some(paths)) => {
+                let count = paths.len();
+                let noun = if paths
+                    .iter()
+                    .all(|p| matches!(p, zc_session::PathTarget::LayerMask { .. }))
+                {
+                    "mask"
+                } else {
+                    "path"
+                };
+                actions.push(PanelAction::StatusMessage(format!(
+                    "Pasted {count} {noun}{}",
+                    if count == 1 { "" } else { "s" }
+                )));
+                return true;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                actions.push(PanelAction::StatusMessage(format!(
+                    "Paste path failed: {err}"
+                )));
+                return false;
+            }
+        }
+    }
     // When pasting into the Layer Masks section, normalize mask objects that serialize with
     // `"kind": "path"` so `zc-project`'s clipboard classifier doesn't mistake them for Shape+
     // vector path items before running `parse_layer_masks`.

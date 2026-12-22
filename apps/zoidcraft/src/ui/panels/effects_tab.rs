@@ -328,43 +328,77 @@ pub(super) fn show_effects_tab(
 
                     // Pre-compute visible flattened order (top-level effects + expanded EffectGroup
                     // children) so Shift-click range selection works across all visible rows.
-                    let group_children_per_fx: Vec<Vec<EffectGroupChildRow>> = clip
-                        .effects
-                        .iter()
-                        .map(|fx| {
-                            if fx.kind == "group" {
-                                collect_effect_group_child_rows(
-                                    session,
-                                    &clip_id,
-                                    &fx.id,
-                                    &state.collapsed_effect_groups,
-                                )
-                            } else {
-                                Vec::new()
-                            }
-                        })
-                        .collect();
-                    let mut visible_effects: Vec<(String, String)> =
-                        Vec::with_capacity(clip.effects.len());
-                    for (i, fx) in clip.effects.iter().enumerate() {
-                        visible_effects.push((fx.id.clone(), fx.kind.clone()));
-                        if !group_children_per_fx[i].is_empty()
-                            && !state.collapsed_effect_groups.contains(&fx.id)
-                        {
-                            for child in &group_children_per_fx[i] {
-                                visible_effects.push((child.id.clone(), child.kind_id.clone()));
-                            }
-                        }
-                    }
+                    let group_children_per_fx: Vec<Vec<EffectGroupChildRow>> = {
+                        let has_expanded_groups = clip.effects.iter().any(|fx| {
+                            fx.kind == "group" && !state.collapsed_effect_groups.contains(&fx.id)
+                        });
+                        let project_clip = has_expanded_groups
+                            .then(|| find_project_video_clip(session, &clip_id))
+                            .flatten();
+                        clip.effects
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, fx)| {
+                                if fx.kind != "group"
+                                    || state.collapsed_effect_groups.contains(&fx.id)
+                                {
+                                    return Vec::new();
+                                }
+                                let project_fx = project_clip.and_then(|vc| {
+                                    vc.layer
+                                        .effects
+                                        .get(idx)
+                                        .filter(|project_fx| project_fx.id.to_string() == fx.id)
+                                        .or_else(|| {
+                                            vc.layer.effects.iter().find(|project_fx| {
+                                                project_fx.id.to_string() == fx.id
+                                            })
+                                        })
+                                });
+                                project_fx.map_or_else(Vec::new, |project_fx| {
+                                    collect_effect_group_rows(
+                                        project_fx,
+                                        &state.collapsed_effect_groups,
+                                    )
+                                })
+                            })
+                            .collect()
+                    };
 
                     for (idx, fx) in clip.effects.iter().enumerate() {
-                        let selected = session.selection.effect_ids.contains(&fx.id);
-                        let enabled =
-                            eval_prop_u32(fx.properties.get("enabled"), local_frame, 1) != 0;
-
                         let row_w = ui.available_width();
                         let (row_rect, row_resp) =
                             ui.allocate_exact_size(Vec2::new(row_w, 27.0), Sense::click_and_drag());
+
+                        // Rows outside the scroll viewport only reserve their fixed height. Text
+                        // layout, interaction wiring and group child rows are visible-row work.
+                        let group_children = &group_children_per_fx[idx];
+                        let has_group_children =
+                            !session.document().effect_children(&fx.id).is_empty();
+                        let group_expanded =
+                            has_group_children && !state.collapsed_effect_groups.contains(&fx.id);
+                        let child_rows = if group_expanded {
+                            group_children.len()
+                        } else {
+                            0
+                        };
+                        let group_block = Rect::from_min_max(
+                            row_rect.left_top(),
+                            Pos2::new(
+                                row_rect.right(),
+                                row_rect.bottom() + child_rows as f32 * 24.0,
+                            ),
+                        );
+                        if !group_block.intersects(ui.clip_rect()) {
+                            for _ in 0..child_rows {
+                                ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::click());
+                            }
+                            continue;
+                        }
+
+                        let selected = session.selection.effect_ids.contains(&fx.id);
+                        let enabled =
+                            eval_prop_u32(fx.properties.get("enabled"), local_frame, 1) != 0;
                         let pointer_in_row = ui
                             .input(|i| i.pointer.hover_pos().is_some_and(|p| row_rect.contains(p)));
 
@@ -384,10 +418,6 @@ pub(super) fn show_effects_tab(
                         );
 
                         // If this top-level effect is an EffectGroup with children, draw expand/collapse tree box.
-                        let group_children = &group_children_per_fx[idx];
-                        let has_group_children = !group_children.is_empty();
-                        let group_expanded =
-                            has_group_children && !state.collapsed_effect_groups.contains(&fx.id);
                         let mut toggled_group_expand = false;
                         if has_group_children {
                             let tri_center =
@@ -500,6 +530,8 @@ pub(super) fn show_effects_tab(
                             let (shift, ctrl_cmd) = ui.input(|i| {
                                 (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command)
                             });
+                            let visible_effects =
+                                visible_effect_order(clip.as_ref(), &group_children_per_fx);
                             apply_effect_list_click(
                                 ui.ctx(),
                                 session,
@@ -621,6 +653,9 @@ pub(super) fn show_effects_tab(
                                     Vec2::new(ui.available_width(), 24.0),
                                     Sense::click(),
                                 );
+                                if !c_rect.intersects(ui.clip_rect()) {
+                                    continue;
+                                }
                                 let c_ptr_in = ui.input(|i| {
                                     i.pointer.hover_pos().is_some_and(|p| c_rect.contains(p))
                                 });
@@ -734,6 +769,8 @@ pub(super) fn show_effects_tab(
                                     let (shift, ctrl_cmd) = ui.input(|i| {
                                         (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command)
                                     });
+                                    let visible_effects =
+                                        visible_effect_order(clip.as_ref(), &group_children_per_fx);
                                     apply_effect_list_click(
                                         ui.ctx(),
                                         session,
@@ -993,10 +1030,8 @@ fn effect_track_bool(track: &PropertyTrack, default: bool) -> bool {
     }
 }
 
-pub(super) fn collect_effect_group_child_rows(
-    session: &Session,
-    clip_id: &str,
-    group_effect_id: &str,
+fn collect_effect_group_rows(
+    group_fx: &EffectInstance,
     collapsed: &BTreeSet<String>,
 ) -> Vec<EffectGroupChildRow> {
     fn push_children(
@@ -1028,6 +1063,19 @@ pub(super) fn collect_effect_group_child_rows(
         }
     }
 
+    let mut out = Vec::new();
+    if let EffectKind::EffectGroup { children, .. } = &group_fx.kind {
+        push_children(children, 1, collapsed, &mut out);
+    }
+    out
+}
+
+pub(super) fn collect_effect_group_child_rows(
+    session: &Session,
+    clip_id: &str,
+    group_effect_id: &str,
+    collapsed: &BTreeSet<String>,
+) -> Vec<EffectGroupChildRow> {
     let Some(vc) = find_project_video_clip(session, clip_id) else {
         return Vec::new();
     };
@@ -1039,11 +1087,21 @@ pub(super) fn collect_effect_group_child_rows(
     else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    if let EffectKind::EffectGroup { children, .. } = &group_fx.kind {
-        push_children(children, 1, collapsed, &mut out);
+    collect_effect_group_rows(group_fx, collapsed)
+}
+
+fn visible_effect_order(
+    clip: &SessionClip,
+    group_children_per_fx: &[Vec<EffectGroupChildRow>],
+) -> Vec<(String, String)> {
+    let mut visible = Vec::with_capacity(clip.effects.len());
+    for (i, fx) in clip.effects.iter().enumerate() {
+        visible.push((fx.id.clone(), fx.kind.clone()));
+        for child in &group_children_per_fx[i] {
+            visible.push((child.id.clone(), child.kind_id.clone()));
+        }
     }
-    out
+    visible
 }
 
 pub(super) fn find_effect_group_child(

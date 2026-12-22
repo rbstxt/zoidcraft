@@ -11,6 +11,7 @@ pub mod model;
 pub mod pz_clipboard;
 pub mod pz_export;
 pub mod pz_import;
+mod sanitize;
 pub mod sha256;
 pub mod zcraft;
 
@@ -38,12 +39,13 @@ pub use model::{
 };
 pub use pz_clipboard::{
     MAX_CLIPBOARD_JSON_BYTES, PzClipboardClip, PzClipboardHint, PzClipboardParseResult,
-    PzClipboardPayload, parse_pz_clipboard_text, serialize_pz_clips_json,
-    serialize_pz_effects_json, serialize_pz_masks_json, serialize_pz_material_json,
-    serialize_pz_objects3d_json, serialize_pz_property_track_json,
+    PzClipboardPayload, parse_path_track_json, parse_pz_clipboard_text, serialize_path_track_json,
+    serialize_pz_clips_json, serialize_pz_effects_json, serialize_pz_masks_json,
+    serialize_pz_material_json, serialize_pz_objects3d_json, serialize_pz_property_track_json,
 };
 pub use pz_export::{export_pz, export_pz_to_bytes, export_pz_to_writer};
 pub use pz_import::{PzImportResult, import_pz, import_pz_from_bytes};
+pub use sanitize::sanitize_loaded_project;
 pub use sha256::{
     cm3_asset_key, cm3_asset_key_from_bytes, sha256_bytes, sha256_hex, sha256_hex_from_bytes,
 };
@@ -51,8 +53,8 @@ pub use uuid::Uuid;
 pub use zcraft::{
     IntegrityEntry, MAX_ARCHIVE_ENTRIES, MAX_JSON_ENTRY_BYTES, MAX_JSON_NESTING_DEPTH,
     MAX_RETAINED_ASSET_BYTES, MAX_UNCOMPRESSED_ARCHIVE_BYTES, ManifestPluginRequirement,
-    ZcraftMeta, load_zcraft, load_zcraft_from_bytes, save_zcraft, save_zcraft_to_bytes,
-    save_zcraft_to_writer,
+    ZcraftMeta, load_zcraft, load_zcraft_from_bytes, save_zcraft, save_zcraft_cancellable,
+    save_zcraft_to_bytes, save_zcraft_to_writer,
 };
 
 /// Errors produced by project serialization, atomic I/O, archive validation, and `.pz` import.
@@ -94,4 +96,7 @@ pub enum ProjectError {
 
     #[error("unsupported or malformed project format: {0}")]
     UnsupportedFormat(String),
+
+    #[error("operation cancelled")]
+    Cancelled,
 }

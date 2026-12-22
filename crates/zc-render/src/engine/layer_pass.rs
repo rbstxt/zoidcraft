@@ -735,12 +735,7 @@ impl ProjectRenderEngine {
         ));
         uniforms.mode = mode as u32;
 
-        let mut encoder = self
-            .ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-track-matte-encoder"),
-            });
+        let mut encoder = self.ctx.encoder();
         let targets = EffectTargets {
             input: &fill.view,
             output: &dst.view,
@@ -755,7 +750,7 @@ impl ProjectRenderEngine {
             &targets,
         ) {
             Ok(()) => {
-                self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                drop(encoder);
                 Ok(dst)
             }
             Err(err) => {

@@ -928,12 +928,28 @@ pub(crate) fn eval_segment_factor(k0: &Value, k1: &Value, frame: f64) -> Option<
     if frame >= f1 {
         return Some(1.0);
     }
+    let u = ((frame - f0) / span).clamp(0.0, 1.0);
+    let normalized_bezier = parse_normalized_bezier(k0);
+    // CM3 tween codes live on the arriving key; named easings live on the departing key.
+    if let Some(code) = k1.get("tween").and_then(Value::as_u64)
+        && !["tween", "easing"]
+            .iter()
+            .any(|key| k0.get(*key).is_some_and(Value::is_string))
+    {
+        let (mode, easing) =
+            InterpolationMode::from_cm3_tween_code(code.min(u64::from(u16::MAX)) as u16);
+        return match (mode, normalized_bezier) {
+            (InterpolationMode::Discrete, _) => Some(0.0),
+            (_, Some([x1, y1, x2, y2])) => Some(eval_cubic_bezier(x1, y1, x2, y2, u)),
+            (InterpolationMode::Bezier, None) => None,
+            (InterpolationMode::Interpolated, None) => Some(eval_easing(easing, u)),
+        };
+    }
     let (mode, easing) = parse_keyframe_mode_easing(k0);
     if mode == InterpolationMode::Discrete || easing == EasingKind::Hold {
         return Some(0.0);
     }
-    let u = ((frame - f0) / span).clamp(0.0, 1.0);
-    if let Some([x1, y1, x2, y2]) = parse_normalized_bezier(k0) {
+    if let Some([x1, y1, x2, y2]) = normalized_bezier {
         return Some(eval_cubic_bezier(x1, y1, x2, y2, u));
     }
     if mode == InterpolationMode::Bezier
@@ -1131,6 +1147,20 @@ pub fn eval_prop_vec2(
         return eval_prop_vec2(Some(inner), frame, default, eval_expr);
     }
     default
+}
+
+/// Evaluates the transform a Shape+ `group` item applies to its contents at `frame`.
+#[must_use]
+pub fn shape_plus_group_matrix(group: &Value, frame: f64, eval_expr: ExprEval<'_>) -> Mat2D {
+    let props = group.get("properties").unwrap_or(group);
+    group_matrix(
+        eval_prop_vec2(props.get("anchor"), frame, [0.0, 0.0], eval_expr),
+        eval_prop_vec2(props.get("position"), frame, [0.0, 0.0], eval_expr),
+        eval_prop_vec2(props.get("scale"), frame, [1.0, 1.0], eval_expr),
+        eval_prop_f64(props.get("rotation"), frame, 0.0, eval_expr),
+        eval_prop_f64(props.get("skew"), frame, 0.0, eval_expr),
+        eval_prop_f64(props.get("skewAxis"), frame, 0.0, eval_expr),
+    )
 }
 
 /// Evaluates a variable-length numeric vector Shape+ property track (array, `{ objects }`, or keyframes).
@@ -1723,7 +1753,16 @@ pub fn rasterize_masks_aa(masks: &[EvaluatedMask], width: u32, height: u32) -> V
     let mut first = true;
 
     for mask in masks.iter().take(32) {
-        if !mask.enabled || mask.vertices.len() < 3 {
+        // Two vertices only enclose an area when a handle bends one of the edges; a point or a
+        // straight line (a path still being drawn) must not blank the layer.
+        let encloses_area = match mask.vertices.as_slice() {
+            [] | [_] => false,
+            [a, b] => [a[2], a[3], a[4], a[5], b[2], b[3], b[4], b[5]]
+                .iter()
+                .any(|h| h.abs() > 1e-4),
+            _ => true,
+        };
+        if !mask.enabled || !encloses_area {
             continue;
         }
         scratch.fill(0.0);

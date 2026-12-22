@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- A Z that is an easing curve: the bars are its two Bezier handles, the diamond a keyframe on it.
+       Bars sit on a 64-unit grid so their edges are pixel-exact at 16 and 32 px. Rebuild with generate.py. -->
+  <linearGradient id="plate" x2="0" y2="1"><stop stop-color="#ffd047"/><stop offset="1" stop-color="#ffb515"/></linearGradient>
+  <rect width="1024" height="1024" rx="230" fill="url(#plate)"/>
+  <path d="M192 256H832M192 768H832M192 768C542 768 482 256 832 256" fill="none" stroke="#17151f" stroke-width="128"/>
+  <path id="keyframe" d="M512 448L576 512 512 576 448 512Z" fill="#fff"/>
+</svg>

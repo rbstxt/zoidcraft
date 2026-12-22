@@ -563,14 +563,15 @@ pub(crate) fn paint_and_interact_ruler(
     // Draggable Work Area start / end handles along the top band of the ruler.
     let [wa_start, wa_end] = session.work_area();
     let wa_handle_h = 15.0_f32.min(rect.height() * 0.5);
-    let wa_x_of =
-        |frame: f64| rect.left() + (frame_to_px(frame, fps, state.zoom) - state.scroll_x) as f32;
+    let wa_x_of = |state: &TimelineViewState, frame: f64| {
+        rect.left() + (frame_to_px(frame, fps, state.zoom) - state.scroll_x) as f32
+    };
     let wa_start_rect = {
-        let sx = wa_x_of(wa_start).clamp(rect.left(), (rect.right() - 8.0).max(rect.left()));
+        let sx = wa_x_of(state, wa_start).clamp(rect.left(), (rect.right() - 8.0).max(rect.left()));
         Rect::from_min_size(pos2(sx - 2.0, rect.top()), vec2(12.0, wa_handle_h + 2.0))
     };
     let wa_end_rect = {
-        let ex = wa_x_of(wa_end).clamp(rect.left() + 8.0, rect.right());
+        let ex = wa_x_of(state, wa_end).clamp(rect.left() + 8.0, rect.right());
         Rect::from_min_size(pos2(ex - 10.0, rect.top()), vec2(12.0, wa_handle_h + 2.0))
     };
 
@@ -837,8 +838,8 @@ pub(crate) fn paint_and_interact_ruler(
         _ => (wa_start, wa_end),
     };
     let wa_trimmed = draw_wa_start > 0.0 || draw_wa_end < total_frames;
-    let wa_x0 = wa_x_of(draw_wa_start);
-    let wa_x1 = wa_x_of(draw_wa_end);
+    let wa_x0 = wa_x_of(state, draw_wa_start);
+    let wa_x1 = wa_x_of(state, draw_wa_end);
     // Dim ruler outside the active work area when trimmed.
     if draw_wa_start > 0.0 {
         let dim_l = Rect::from_min_max(rect.min, pos2(wa_x0.min(rect.right()), rect.bottom()))

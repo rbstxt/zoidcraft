@@ -514,7 +514,7 @@ pub(super) fn paste_keyframes(
             let frame = playhead + key.offset - offset;
             let sample = &prop.default_value;
             if frame >= 0.0 && frame.is_finite() && comparable_values(sample, &key.value) {
-                operations.push((target, name, frame, key));
+                operations.push((target.to_owned(), name.to_owned(), frame, key));
             }
         }
     }
@@ -528,22 +528,22 @@ pub(super) fn paste_keyframes(
     let mut selected = Vec::new();
     for (target, name, frame, key) in operations {
         match session.execute(Command::SetKeyframe {
-            target_id: target.to_owned(),
-            property: name.to_owned(),
+            target_id: target.clone(),
+            property: name.clone(),
             frame,
             value: key.value.clone(),
             tween: Some(key.tween),
         }) {
             Ok(_) => {
                 let _ = session.set_keyframe_bezier_handles(
-                    target,
-                    name,
+                    &target,
+                    &name,
                     frame,
                     key.points,
                     key.continuous,
                     Some(key.tween),
                 );
-                selected.push(KeyframeRef::new(target, name, None, frame));
+                selected.push(KeyframeRef::new(&target, &name, None, frame));
             }
             Err(err) => outcome.last_error = Some(err.to_string()),
         }

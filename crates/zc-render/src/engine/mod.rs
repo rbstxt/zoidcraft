@@ -578,9 +578,12 @@ impl ProjectRenderEngine {
 
     /// Creates a [`ProjectRenderEngine`] from an existing [`GpuContext`].
     pub fn from_context(ctx: GpuContext) -> Result<Self, RenderError> {
+        let ctx = ctx.with_own_batch();
         let scene3d = Scene3DRenderer::new(&ctx)?;
         let compositor = Compositor2D::new(&ctx);
-        let effects = EffectRegistry::new(&ctx.device, &ctx.queue, wgpu::TextureFormat::Rgba8Unorm);
+        let mut effects =
+            EffectRegistry::new(&ctx.device, &ctx.queue, wgpu::TextureFormat::Rgba8Unorm);
+        effects.batch_ctx = Some(ctx.clone());
 
         let custom_vs_module = ctx
             .device
@@ -793,7 +796,8 @@ impl ProjectRenderEngine {
         let mut visited_comps = Vec::with_capacity(4);
         visited_comps.push(project.sequence.id);
         let mut visited_tracks = Vec::with_capacity(4);
-        let final_target = self.render_sequence(
+        self.ctx.begin_batch();
+        let rendered = self.render_sequence(
             project,
             &project.sequence,
             plugins,
@@ -805,7 +809,9 @@ impl ProjectRenderEngine {
             0,
             overrides,
             transparent_background,
-        )?;
+        );
+        self.ctx.end_batch();
+        let final_target = rendered?;
 
         self.targets.trim_stale(4);
         self.effects.trim_scratch_stale(4);
@@ -972,12 +978,7 @@ impl ProjectRenderEngine {
                     .acquire(&self.ctx, width, height, wgpu::TextureFormat::Rgba8Unorm)?;
 
             let params = build_selftest_effect_params(effect_id, width, height);
-            let mut encoder =
-                self.ctx
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("zc-selftest-effect-encoder"),
-                    });
+            let mut encoder = self.ctx.encoder();
             let aux_view = match effect_id {
                 "overlay" | "displacementmap" | "datamosh" | "smartmotionblur" | "echo" => {
                     Some(&aux_target.view)
@@ -1007,7 +1008,7 @@ impl ProjectRenderEngine {
             let entry = match run_res {
                 Ok(executed) => {
                     if executed {
-                        self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                        drop(encoder);
                         match readback_rgba8(&self.ctx, &dst, &mut readback_buf) {
                             Ok(()) => {
                                 let non_zero = count_non_zero_pixels(&readback_buf);

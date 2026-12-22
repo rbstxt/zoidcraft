@@ -215,6 +215,18 @@ struct ZoidCraftApp {
     /// In-flight background periodic autosave worker channel returning the saved revision.
     #[cfg(not(target_arch = "wasm32"))]
     pending_autosave: Option<Receiver<Result<u64, String>>>,
+    /// In-flight background explicit project save. Completion is applied on the UI thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_project_save: Option<PendingProjectSave>,
+    /// Destructive action deferred until a background save from the unsaved-changes dialog finishes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_post_save_action: Option<PendingUnsavedAction>,
+    /// In-flight restore point captured before replacing dirty in-memory work.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_restore_point_backup: Option<PendingRestorePointBackup>,
+    /// Backup failure waiting for the user's keep/continue choice.
+    #[cfg(not(target_arch = "wasm32"))]
+    failed_restore_point_backup: Option<(String, RestorePointContinuation)>,
     /// Optional non-blocking crash-recovery banner offered on launch when a recovery snapshot exists.
     startup_recovery_banner: Option<RecoverySnapshotInfo>,
     /// Whether `egui-winit`'s in-memory clipboard stub has been seeded with `CLIPBOARD_SENTINEL`.
@@ -259,6 +271,8 @@ impl Drop for ZoidCraftApp {
             let _ = job.cancel_and_join_bounded(Duration::from_millis(50));
         }
         self.renderer = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        write_clean_shutdown_marker(&self.recovery_dir);
     }
 }
 
@@ -300,16 +314,34 @@ impl eframe::App for ZoidCraftApp {
         }
 
         // 2. Real-time playback tick, audio peak sync, close guard, drag-drop, and export worker polling.
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.needs_confirmation_before_replace_or_close()
-            && !self.allow_close_now
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.pending_unsaved_dialog = Some(PendingUnsavedAction::CloseWindow);
+            self.poll_pending_restore_point_backup(&ctx);
+            self.poll_pending_project_save(&ctx);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close_now {
+            #[cfg(not(target_arch = "wasm32"))]
+            let restore_backup_busy = self.pending_restore_point_backup.is_some()
+                || self.failed_restore_point_backup.is_some();
+            #[cfg(target_arch = "wasm32")]
+            let restore_backup_busy = false;
+            if restore_backup_busy || self.needs_confirmation_before_replace_or_close() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(pending) = self.pending_restore_point_backup.as_mut() {
+                    pending.continuation =
+                        RestorePointContinuation::UnsavedAction(PendingUnsavedAction::CloseWindow);
+                }
+                if !restore_backup_busy {
+                    self.pending_unsaved_dialog = Some(PendingUnsavedAction::CloseWindow);
+                }
+            }
         }
         self.workspace.suppress_shortcuts = self.pending_unsaved_dialog.is_some();
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.workspace.suppress_shortcuts |= self.pending_restore_point_backup.is_some();
+            self.workspace.suppress_shortcuts |= self.failed_restore_point_backup.is_some();
             self.workspace.suppress_shortcuts |= self.ffmpeg_setup.open;
             self.workspace.suppress_shortcuts |= self.update_check.dialog_open;
             self.poll_ffmpeg_probe(&ctx);
@@ -619,6 +651,8 @@ impl eframe::App for ZoidCraftApp {
             match action {
                 UiAction::NewProject => self.handle_new_project(),
                 UiAction::OpenProject => self.handle_open_project(),
+                UiAction::DisablePlugins(plugin_ids) => self.handle_disable_plugins(plugin_ids),
+                UiAction::DisableAllOptionalPlugins => self.handle_disable_all_optional_plugins(),
                 UiAction::SaveProject { include_assets } => {
                     let _ = self.handle_save_project(include_assets);
                 }
@@ -656,6 +690,11 @@ impl eframe::App for ZoidCraftApp {
                     self.graph_editor.open = true;
                     self.graph_editor.window_focused = true;
                     self.workspace.panels.floating_windows.clear_focus();
+                }
+                UiAction::EditPath { clip_id, source } => {
+                    self.viewport.active_draw_tool = Some(1);
+                    self.workspace.viewport_draw_tool = Some(1);
+                    self.viewport.select_single_path_vertex(clip_id, source, 0);
                 }
                 UiAction::StartExport(cfg) => self.handle_start_export(cfg),
                 UiAction::AddToExportQueue(cfg) => self.handle_add_to_export_queue(cfg),
@@ -814,6 +853,11 @@ impl eframe::App for ZoidCraftApp {
         // (The single canonical FPS pill lives in `viewport.rs` and is driven by
         // `self.viewport.show_fps_overlay`.)
         self.show_unsaved_changes_modal(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.show_restore_point_backup_modals(&ctx);
+            self.show_project_save_progress(&ctx);
+        }
         self.show_status_overlays(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -885,8 +929,21 @@ pub fn run_desktop() -> eframe::Result {
         .map(PathBuf::from)
         .filter(|path| path.is_file());
 
+    // An empty icon keeps the sharper bundled .icns in the macOS Dock; without one eframe shows its own logo.
+    let icon = if cfg!(target_os = "macos") {
+        egui::IconData::default()
+    } else {
+        eframe::icon_data::from_png_bytes(include_bytes!(
+            "../../../packaging/icons/zoidcraft-256.png"
+        ))
+        .expect("bundled icon is a valid PNG")
+    };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
+            // Matches zoidcraft.desktop, which is where Wayland gets the icon from.
+            .with_app_id("zoidcraft")
             .with_inner_size([1280.0, 720.0])
             .with_min_inner_size([800.0, 540.0])
             .with_title("ZoidCraft"),
@@ -1001,7 +1058,7 @@ impl ZoidCraftApp {
         let (recovery_dir, startup_recovery_banner) = {
             let dir = default_recovery_dir();
             let snapshots = list_recovery_snapshots_in_dir(&dir);
-            let banner = snapshots.first().cloned();
+            let banner = latest_crash_recovery_snapshot_in_dir(&dir);
             workspace.panels.recovery_snapshots = snapshots;
             (dir, banner)
         };
@@ -1066,6 +1123,14 @@ impl ZoidCraftApp {
             last_autosave_revision: init_revision,
             #[cfg(not(target_arch = "wasm32"))]
             pending_autosave: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_project_save: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_post_save_action: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_restore_point_backup: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            failed_restore_point_backup: None,
             startup_recovery_banner,
             #[cfg(not(target_arch = "wasm32"))]
             clipboard_bridge_seeded: false,

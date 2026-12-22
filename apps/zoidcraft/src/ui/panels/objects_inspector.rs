@@ -5,11 +5,11 @@ use super::objects_particles::show_particles_3d_inspector;
 use super::objects_tab::is_container_object;
 use super::property_rows::{
     apply_scrub_to_session, eval_prop_f64, eval_prop_str, eval_prop_u32, eval_prop_vec3,
-    lookup_session_prop_ref, open_expression_window, panel_property_row, show_session_color_prop,
-    show_session_color_rgba_prop, show_session_number_prop, show_session_option_prop,
-    show_session_option_prop_ex, show_session_text_prop, show_session_text_prop_ex,
-    show_session_vec2_prop, show_session_vec3_prop, show_session_vec4_prop,
-    show_session_vec4_prop_ex,
+    find_object_cached, lookup_session_prop_ref, open_expression_window, panel_property_row,
+    show_session_color_prop, show_session_color_rgba_prop, show_session_number_prop,
+    show_session_option_prop, show_session_option_prop_ex, show_session_text_prop,
+    show_session_text_prop_ex, show_session_vec2_prop, show_session_vec3_prop,
+    show_session_vec4_prop, show_session_vec4_prop_ex,
 };
 use super::shared_widgets::{
     apply_paired_scalar_scrub, empty_panel_message, eval_session_expr_f64,
@@ -36,7 +36,7 @@ pub(super) fn show_object_inspector(
         empty_panel_message(ui, "select an object", theme);
         return;
     };
-    let Some(obj) = clip.objects_3d.iter().find(|o| o.id == obj_id).cloned() else {
+    let Some(obj) = find_object_cached(session, state, clip, &obj_id) else {
         empty_panel_message(ui, "select an object", theme);
         return;
     };

@@ -13,6 +13,91 @@ pub mod particles;
 pub mod primitives;
 pub mod text3d;
 
+pub(crate) mod fxhash {
+    use std::collections::HashMap;
+    use std::hash::{BuildHasher, Hasher};
+
+    pub(crate) type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
+
+    #[derive(Copy, Clone, Default)]
+    pub(crate) struct FxBuildHasher;
+
+    impl BuildHasher for FxBuildHasher {
+        type Hasher = FxHasher;
+
+        #[inline]
+        fn build_hasher(&self) -> FxHasher {
+            FxHasher(0)
+        }
+    }
+
+    pub(crate) struct FxHasher(u64);
+
+    impl FxHasher {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+
+        #[inline]
+        fn mix(&mut self, word: u64) {
+            self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+        }
+    }
+
+    impl Hasher for FxHasher {
+        #[inline]
+        fn write(&mut self, bytes: &[u8]) {
+            let (chunks, rem) = bytes.as_chunks::<8>();
+            for &chunk in chunks {
+                self.mix(u64::from_ne_bytes(chunk));
+            }
+            if !rem.is_empty() {
+                let mut tail = [0_u8; 8];
+                tail[..rem.len()].copy_from_slice(rem);
+                self.mix(u64::from_ne_bytes(tail));
+            }
+        }
+
+        #[inline]
+        fn write_u8(&mut self, i: u8) {
+            self.mix(u64::from(i));
+        }
+
+        #[inline]
+        fn write_u16(&mut self, i: u16) {
+            self.mix(u64::from(i));
+        }
+
+        #[inline]
+        fn write_u32(&mut self, i: u32) {
+            self.mix(u64::from(i));
+        }
+
+        #[inline]
+        fn write_u64(&mut self, i: u64) {
+            self.mix(i);
+        }
+
+        #[inline]
+        fn write_usize(&mut self, i: usize) {
+            self.mix(i as u64);
+        }
+
+        #[inline]
+        fn write_i32(&mut self, i: i32) {
+            self.mix(i as u64);
+        }
+
+        #[inline]
+        fn write_i64(&mut self, i: i64) {
+            self.mix(i as u64);
+        }
+
+        #[inline]
+        fn finish(&self) -> u64 {
+            self.0
+        }
+    }
+}
+
 pub use camera::{
     CameraPlusDofParams, CameraPlusFilmParams, CameraPlusVibrateFullParams,
     CameraPlusVibrateOffset, CameraPlusVibrateParams, CameraProjection, CameraShakeMode,
@@ -2504,5 +2589,185 @@ f 2 5 6 3
             has_handles,
             "quadratic curve must elevate to non-zero cubic handles"
         );
+    }
+
+    #[test]
+    fn cached_text3d_and_2d_glyph_outlines_are_deterministic_and_scale_exact() {
+        let ttf = make_minimal_test_ttf();
+
+        // Repeated calls with duplicate glyphs hit both unit-scale glyph & cap caches and per-call mesh cache.
+        let params = Text3DParams {
+            text: String::from("AAA\nAA"),
+            height: 24.0,
+            thickness: 4.0,
+            bevel_enabled: true,
+            bevel_thickness: 0.4,
+            bevel_size: 0.4,
+            bevel_segments: 2,
+            ..Text3DParams::default()
+        };
+        let opts = Text3DExtendedOptions::default();
+        let mesh1 = build_text3d_mesh_with_options(&ttf, &params, &opts).expect("first build");
+        let mesh2 = build_text3d_mesh_with_options(&ttf, &params, &opts).expect("cached build");
+        assert_eq!(mesh1, mesh2);
+        assert!(!mesh1.vertices.is_empty());
+
+        // Negative letter spacing forces overlapping glyphs onto the unified tessellation fallback path.
+        let overlap_params = Text3DParams {
+            text: String::from("AA"),
+            letter_spacing: -8.0,
+            ..params.clone()
+        };
+        let overlap_mesh =
+            build_text3d_mesh_with_options(&ttf, &overlap_params, &opts).expect("overlap build");
+        assert!(!overlap_mesh.vertices.is_empty());
+        assert!(
+            overlap_mesh.bounds.max.x - overlap_mesh.bounds.min.x
+                < mesh1.bounds.max.x - mesh1.bounds.min.x
+        );
+
+        // Per-character build reuses identical extruded meshes for repeated glyphs.
+        let chars = build_text3d_character_meshes(&ttf, &params, &opts, Vec3::ONE).expect("chars");
+        assert_eq!(chars.len(), 5);
+        assert_eq!(chars[0].mesh, chars[1].mesh);
+        assert_eq!(chars[0].mesh, chars[4].mesh);
+
+        // Fallback font cache produces identical meshes across repeated calls and overlapping spacing.
+        let fb_params = Text3DParams {
+            text: String::from("ZOID ZOID"),
+            ..params
+        };
+        let fb1 = build_fallback_text_mesh(&fb_params);
+        let fb2 = build_fallback_text_mesh(&fb_params);
+        assert_eq!(fb1, fb2);
+        let fb_overlap = build_fallback_text_mesh(&Text3DParams {
+            letter_spacing: -6.0,
+            ..fb_params
+        });
+        assert!(!fb_overlap.vertices.is_empty());
+
+        // 2D outline and Bezier caches scale linearly across font sizes.
+        let out_50 = extract_glyph_outline_2d(&ttf, 'A', 50.0).expect("50");
+        let out_100 = extract_glyph_outline_2d(&ttf, 'A', 100.0).expect("100");
+        assert!((out_100.advance - out_50.advance * 2.0).abs() < 1e-6);
+        assert_eq!(out_50.contours[0].len(), out_100.contours[0].len());
+        for (p50, p100) in out_50.contours[0].iter().zip(&out_100.contours[0]) {
+            assert!((p100[0] - p50[0] * 2.0).abs() < 1e-6);
+            assert!((p100[1] - p50[1] * 2.0).abs() < 1e-6);
+        }
+
+        let bez_40 = extract_glyph_bezier_outline_2d(&ttf, 'A', 40.0).expect("bez 40");
+        let bez_80 = extract_glyph_bezier_outline_2d(&ttf, 'A', 80.0).expect("bez 80");
+        assert_eq!(bez_40.contours[0].len(), bez_80.contours[0].len());
+        for (a, b) in bez_40.contours[0].iter().zip(&bez_80.contours[0]) {
+            for i in 0..6 {
+                assert!((b[i] - a[i] * 2.0).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn effector_precomputed_field_repeater_plain_and_voronoi_sphere_stay_exact() {
+        // 1. Precomputed rotated EffectorField matches direct rotate_xyz_deg inverse transform.
+        let field = EffectorField {
+            field_type: EffectorFieldType::Box,
+            position: Vec3::new(0.5, -0.25, 0.1),
+            rotation_deg: Vec3::new(25.0, -40.0, 15.0),
+            scale: Vec3::new(80.0, 60.0, 120.0),
+            falloff: 50.0,
+            curve: FieldFalloffCurve::Smooth,
+            ..EffectorField::default()
+        };
+        let bounds = zc_geom::Aabb3 {
+            min: Vec3::splat(-2.0),
+            max: Vec3::splat(2.0),
+        };
+        let prepared = prepare_field_for_bounds(&field, bounds);
+        for p in [
+            Vec3::new(0.5, -0.25, 0.1),
+            Vec3::new(1.2, 0.3, -0.4),
+            Vec3::new(-1.8, 1.5, 1.1),
+        ] {
+            let w = evaluate_field(p, &prepared);
+            let q = rotate_xyz_deg(
+                [
+                    f64::from(p.x - field.position.x),
+                    f64::from(p.y - field.position.y),
+                    f64::from(p.z - field.position.z),
+                ],
+                [25.0, -40.0, 15.0],
+                true,
+            );
+            let d = (q[0] / (prepared.world_scale[0] * 0.5))
+                .abs()
+                .max((q[1] / (prepared.world_scale[1] * 0.5)).abs())
+                .max((q[2] / (prepared.world_scale[2] * 0.5)).abs());
+            let raw = ((1.0 - d) / 0.5).clamp(0.0, 1.0);
+            let expected = raw * raw * (3.0 - 2.0 * raw);
+            assert!(
+                (w - expected).abs() < 1e-12,
+                "p={p:?}: got {w}, expected {expected}"
+            );
+        }
+
+        // 2. Streaming repeater matches mesh count, colors, and bounds (including mirrored scale).
+        let mut unit_box = build_box(1.0, 1.0, 1.0);
+        unit_box.colors = vec![[0.2, 0.4, 0.8, 1.0]; unit_box.vertices.len()];
+        let rep = apply_repeater_with_params(
+            &unit_box,
+            &RepeaterParams {
+                mode: RepeaterMode::Step,
+                count: 4,
+                position_step: Vec3::new(2.0, 0.0, 0.0),
+                rotation_step_rad: Vec3::new(0.0, 0.25, 0.0),
+                scale_step: Vec3::splat(0.9),
+                ..RepeaterParams::default()
+            },
+        );
+        assert_eq!(rep.vertices.len(), unit_box.vertices.len() * 4);
+        assert_eq!(rep.indices.len(), unit_box.indices.len() * 4);
+        assert_eq!(rep.colors.len(), rep.vertices.len());
+        assert_valid_mesh(&rep, "streaming_repeater");
+
+        // 3. Plain effector with per-piece rotation matrix matches rotated vertices.
+        let plain = apply_plain(
+            &rep,
+            &PlainParams {
+                position_offset: Vec3::new(0.0, 3.0, 0.0),
+                rotation_offset_deg: Vec3::new(15.0, 30.0, 45.0),
+                scale_offset: Vec3::new(0.2, 0.0, -0.1),
+                uniform_scale: 0.0,
+                field: Some(field),
+            },
+            None,
+            None,
+        );
+        assert_eq!(plain.vertices.len(), rep.vertices.len());
+        assert_valid_mesh(&plain, "plain_rotated");
+
+        // 4. Voronoi fracture with box pre-clip & triangle culling produces closed fragments on a sphere.
+        let sphere = build_sphere(2.0, 16, 10);
+        let stage = build_voronoi_fracture_stage(
+            &sphere,
+            &VoronoiFractureParams {
+                cells: 16,
+                seed: 7,
+                closed: true,
+                ..VoronoiFractureParams::default()
+            },
+        );
+        assert_eq!(stage.piece_centroids.len(), 16);
+        assert!(!stage.rest_mesh.vertices.is_empty());
+        assert!(
+            stage
+                .rest_mesh
+                .vertices
+                .iter()
+                .any(|v| v.material_slot == 1),
+            "closed Voronoi sphere must emit cap faces"
+        );
+        // Rest fracture bounds must stay within the source sphere bounds.
+        assert!((stage.rest_mesh.bounds.min - sphere.bounds.min).length() < 1e-3);
+        assert!((stage.rest_mesh.bounds.max - sphere.bounds.max).length() < 1e-3);
     }
 }

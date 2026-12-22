@@ -31,10 +31,12 @@ use crate::model::{
     PropertyTrack, SceneBackdrop, Sequence, VideoClip,
 };
 use crate::pz_export::{
-    serialize_audio_clip, serialize_effect, serialize_layer_mask, serialize_material,
-    serialize_object3d, serialize_property_track, serialize_video_clip,
+    serialize_audio_clip, serialize_effect, serialize_layer_mask, serialize_mask_path_track,
+    serialize_material, serialize_object3d, serialize_property_track, serialize_video_clip,
 };
-use crate::pz_import::{SequenceSideTables, parse_effect, parse_layer_masks, parse_object3d};
+use crate::pz_import::{
+    SequenceSideTables, parse_effect, parse_layer_masks, parse_mask_path_track, parse_object3d,
+};
 
 /// Maximum accepted clipboard text payload size (8 MiB).
 pub const MAX_CLIPBOARD_JSON_BYTES: usize = 8 * 1024 * 1024;
@@ -462,6 +464,36 @@ pub fn serialize_pz_property_track_json(track: &PropertyTrack) -> String {
     let remap = BTreeMap::new();
     let val = serialize_property_track(track, &remap);
     serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// Parses the `path` property of a mask or Shape+ path item: a flat number array, a keyframed
+/// array track, or per-number channels.
+#[must_use]
+pub fn parse_path_track_json(val: &Value) -> PropertyTrack {
+    // `{ value }` without live keyframes is a static wrapper around the flat array.
+    if let Some(obj) = val.as_object()
+        && let Some(inner) = obj.get("value")
+        && !obj.contains_key("objects")
+        && (obj.get("animated").and_then(Value::as_bool) == Some(false)
+            || obj
+                .get("keyframes")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty))
+    {
+        let mut track = parse_mask_path_track(inner);
+        track.expression = obj
+            .get("expression")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        return track;
+    }
+    parse_mask_path_track(val)
+}
+
+/// Serializes a path track in the form [`parse_path_track_json`] reads.
+#[must_use]
+pub fn serialize_path_track_json(track: &PropertyTrack) -> Value {
+    serialize_mask_path_track(track, &BTreeMap::new())
 }
 
 /// Serializes one or more layer masks into Zoidium LayerMask JSON (object for 1 mask,

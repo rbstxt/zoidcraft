@@ -2,6 +2,8 @@
 
 use super::*;
 
+static NEXT_MESH_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// Shadow-bias compatibility mode matching Spec 03 §3.6.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CompatMode {
@@ -612,6 +614,8 @@ pub struct GpuMesh {
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
     pub index_count: u32,
+    /// Unique identity of this immutable upload, used by render-pass cache keys.
+    pub(crate) mesh_id: u64,
     /// Per-vertex RGBA color buffer (`@location(5)`, defaults to `[1, 1, 1, 1]` per vertex).
     pub color_buffer: wgpu::Buffer,
 }
@@ -688,6 +692,7 @@ impl GpuMesh {
             vertex_buffer,
             index_buffer,
             index_count: indices.len() as u32,
+            mesh_id: NEXT_MESH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             color_buffer,
         }
     }

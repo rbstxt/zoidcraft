@@ -9,8 +9,8 @@ use super::shared_widgets::{
     panel_top_header, show_font_selector_row,
 };
 use super::state::{
-    WidgetTxTracker, apply_widget_tx_command, header_compact_action_button,
-    paste_pz_json_from_clipboard,
+    WidgetTxTracker, apply_widget_tx_command, copy_pz_json_to_clipboard,
+    header_compact_action_button, paste_pz_json_from_clipboard,
 };
 use super::*;
 
@@ -467,6 +467,10 @@ fn show_shape_plus_objects_tab(
             // Convert to Path, and inline rename.
             let doc = parse_shape_plus_document(&payload);
             let scope = compute_shape_plus_paint_scope(&doc.contents, local_frame);
+            let mask_targets =
+                session.path_conversion_targets(&zc_session::PathTarget::ShapePlus {
+                    item_id: String::new(),
+                });
             let mut tree_action: Option<ShapePlusTreeAction> = None;
             ScrollArea::vertical()
                 .id_salt("shape_plus_tree_scroll")
@@ -482,6 +486,7 @@ fn show_shape_plus_objects_tab(
                         state: &mut PanelsState,
                         rename_state: &mut Option<(String, String, bool)>,
                         theme: &Cm3Theme,
+                        mask_targets: &[(Uuid, String)],
                         action: &mut Option<ShapePlusTreeAction>,
                     ) {
                         let count = items.len();
@@ -813,6 +818,37 @@ fn show_shape_plus_objects_tab(
                                         ui.close();
                                     }
                                 }
+                                if ctx_kind == "path" {
+                                    if ui.button("Copy Path").clicked() {
+                                        *action =
+                                            Some(ShapePlusTreeAction::CopyPath(ctx_id.clone()));
+                                        ui.close();
+                                    }
+                                    if ui.button("Paste Path").clicked() {
+                                        *action = Some(ShapePlusTreeAction::PastePath);
+                                        ui.close();
+                                    }
+                                    if ui.button("Edit Path").clicked() {
+                                        *action =
+                                            Some(ShapePlusTreeAction::EditPath(ctx_id.clone()));
+                                        ui.close();
+                                    }
+                                    if !mask_targets.is_empty() {
+                                        ui.menu_button("Convert to Mask", |ui| {
+                                            for (dest, dest_name) in mask_targets {
+                                                if ui.button(dest_name).clicked() {
+                                                    *action =
+                                                        Some(ShapePlusTreeAction::ConvertToMask(
+                                                            ctx_id.clone(),
+                                                            *dest,
+                                                        ));
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                    }
+                                    ui.separator();
+                                }
                                 if ui.button("Duplicate").clicked() {
                                     *action = Some(ShapePlusTreeAction::Duplicate(ctx_id.clone()));
                                     ui.close();
@@ -857,6 +893,7 @@ fn show_shape_plus_objects_tab(
                                     state,
                                     rename_state,
                                     theme,
+                                    mask_targets,
                                     action,
                                 );
                             }
@@ -871,6 +908,7 @@ fn show_shape_plus_objects_tab(
                         state,
                         &mut rename_state,
                         theme,
+                        &mask_targets,
                         &mut tree_action,
                     );
                 });
@@ -932,6 +970,55 @@ fn show_shape_plus_objects_tab(
                                 props.insert("name".to_owned(), json!(new_name));
                             }
                             payload_dirty = true;
+                        }
+                    }
+                    ShapePlusTreeAction::CopyPath(item_id) => {
+                        let target = zc_session::PathTarget::ShapePlus { item_id };
+                        let res = session.copy_path_json(cid, &target);
+                        copy_pz_json_to_clipboard(
+                            ui.ctx(),
+                            res,
+                            "Copied path JSON to clipboard",
+                            actions,
+                        );
+                    }
+                    ShapePlusTreeAction::PastePath => {
+                        paste_pz_json_from_clipboard(
+                            session,
+                            state,
+                            actions,
+                            "shape_plus",
+                            Some(clip.id.clone()),
+                            None,
+                            None,
+                            None,
+                            "path JSON",
+                        );
+                    }
+                    ShapePlusTreeAction::EditPath(item_id) => {
+                        actions.push(PanelAction::EditPath {
+                            clip_id: clip.id.clone(),
+                            source: crate::ui::viewport::PathContourSource::ShapePlus { item_id },
+                        });
+                    }
+                    ShapePlusTreeAction::ConvertToMask(item_id, dest) => {
+                        let target = zc_session::PathTarget::ShapePlus {
+                            item_id: item_id.clone(),
+                        };
+                        match session.convert_path(cid, &target, Some(dest)) {
+                            Ok(_) => {
+                                if state.shape_plus_selected.as_deref() == Some(item_id.as_str()) {
+                                    state.shape_plus_selected = None;
+                                }
+                                actions.push(PanelAction::StatusMessage(
+                                    "Converted Shape+ path to layer mask".to_owned(),
+                                ));
+                            }
+                            Err(err) => {
+                                actions.push(PanelAction::StatusMessage(format!(
+                                    "Convert to Mask failed: {err}"
+                                )));
+                            }
                         }
                     }
                     ShapePlusTreeAction::ConvertToPath(item_id) => {
@@ -1473,6 +1560,10 @@ enum ShapePlusTreeAction {
     ToggleEnabled(String),
     RenameCommit(String, String),
     ConvertToPath(String),
+    CopyPath(String),
+    PastePath,
+    EditPath(String),
+    ConvertToMask(String, Uuid),
 }
 
 // ---------------------------------------------------------------------------

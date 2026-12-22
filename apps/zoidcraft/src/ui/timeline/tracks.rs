@@ -1552,7 +1552,8 @@ pub(crate) fn paint_track_header(
         });
     }
 
-    let apply_swipe_toggle = |session: &mut Session,
+    let apply_swipe_toggle = |ui: &egui::Ui,
+                              session: &mut Session,
                               state: &mut TimelineViewState,
                               kind: TrackToggleKind,
                               track_id: &str,
@@ -1610,6 +1611,7 @@ pub(crate) fn paint_track_header(
         true,
     );
     apply_swipe_toggle(
+        ui,
         session,
         state,
         TrackToggleKind::Locked,
@@ -1630,6 +1632,7 @@ pub(crate) fn paint_track_header(
         true,
     );
     apply_swipe_toggle(
+        ui,
         session,
         state,
         TrackToggleKind::Solo,
@@ -1654,6 +1657,7 @@ pub(crate) fn paint_track_header(
         true,
     );
     apply_swipe_toggle(
+        ui,
         session,
         state,
         TrackToggleKind::Enabled,
@@ -1674,6 +1678,7 @@ pub(crate) fn paint_track_header(
         true,
     );
     apply_swipe_toggle(
+        ui,
         session,
         state,
         TrackToggleKind::Shy,

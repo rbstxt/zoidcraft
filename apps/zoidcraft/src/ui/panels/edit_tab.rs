@@ -744,6 +744,21 @@ pub(super) fn default_layer_mask(index: usize, seq_w: u32, seq_h: u32) -> LayerM
     }
 }
 
+fn target_for_menu(mask_id: &str) -> zc_session::PathTarget {
+    zc_session::PathTarget::LayerMask {
+        mask_id: mask_id.to_owned(),
+    }
+}
+
+fn toggle_mask_path_keyframe_at(mask: &mut LayerMask, frame: f64) -> bool {
+    let mut path = zc_session::path_model::EditablePath::from_mask(mask);
+    if path.toggle_key(frame).is_err() {
+        return false;
+    }
+    mask.path = path.track;
+    true
+}
+
 fn show_edit_layer_masks_section(
     ui: &mut Ui,
     session: &mut Session,
@@ -758,6 +773,9 @@ fn show_edit_layer_masks_section(
     let masks: Vec<LayerMask> = layer_id
         .and_then(|lid| session.active_sequence().layer_masks.get(&lid).cloned())
         .unwrap_or_default();
+    let local_frame = find_project_video_clip(session, clip_id)
+        .map(|vc| session.playback.current_frame - vc.start)
+        .unwrap_or(0.0);
 
     let mask_w = ui.available_width();
     let (masks_hdr, _) = ui.allocate_exact_size(Vec2::new(mask_w, 24.0), Sense::hover());
@@ -877,6 +895,47 @@ fn show_edit_layer_masks_section(
                     {
                         changed = true;
                     }
+                    let has_path_keyframe = mask
+                        .path
+                        .keyframes
+                        .iter()
+                        .any(|k| (k.frame - local_frame).abs() < 1e-4);
+                    if cm3_icon_button_enabled(
+                        ui,
+                        if has_path_keyframe {
+                            Cm3Icon::KeyframeSolid
+                        } else {
+                            Cm3Icon::KeyframeHollow
+                        },
+                        13.0,
+                        if has_path_keyframe {
+                            theme.accent()
+                        } else {
+                            TEXT_MUTED
+                        },
+                        if has_path_keyframe {
+                            "Remove Mask Path keyframe at the playhead"
+                        } else {
+                            "Add Mask Path keyframe at the playhead"
+                        },
+                        !mask.locked,
+                        theme,
+                    ) && toggle_mask_path_keyframe_at(&mut mask, local_frame)
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .small_button("Edit")
+                        .on_hover_text("Edit this mask path in the viewport")
+                        .clicked()
+                    {
+                        actions.push(PanelAction::EditPath {
+                            clip_id: clip_id.to_owned(),
+                            source: crate::ui::viewport::PathContourSource::LayerMask {
+                                mask_id: mask.id.clone(),
+                            },
+                        });
+                    }
                     let btn_count = 2 + usize::from(idx + 1 < total) + usize::from(idx > 0);
                     let buttons_w = btn_count as f32 * 24.0 + 4.0;
                     let name_w = (ui.available_width() - buttons_w).max(32.0);
@@ -938,6 +997,69 @@ fn show_edit_layer_masks_section(
                             name_galley,
                             TEXT_PRIMARY,
                         );
+                        let ctx_mask_id = mask.id.clone();
+                        name_resp.context_menu(|ui| {
+                            if ui.button("Copy Path").clicked() {
+                                if let Some(cid) = clip_uuid {
+                                    let target = zc_session::PathTarget::LayerMask {
+                                        mask_id: ctx_mask_id.clone(),
+                                    };
+                                    let res = session.copy_path_json(cid, &target);
+                                    copy_pz_json_to_clipboard(
+                                        ui.ctx(),
+                                        res,
+                                        "Copied path JSON to clipboard",
+                                        actions,
+                                    );
+                                }
+                                ui.close();
+                            }
+                            if let Some(cid) = clip_uuid {
+                                ui.menu_button("Convert to Shape+", |ui| {
+                                    if ui.button("New Shape+ Layer").clicked() {
+                                        let target = zc_session::PathTarget::LayerMask {
+                                            mask_id: ctx_mask_id.clone(),
+                                        };
+                                        match session.convert_path(cid, &target, None) {
+                                            Ok(_) => actions.push(PanelAction::StatusMessage(
+                                                "Converted mask to Shape+ path".to_owned(),
+                                            )),
+                                            Err(err) => actions.push(PanelAction::StatusMessage(
+                                                format!("Convert to Shape+ failed: {err}"),
+                                            )),
+                                        }
+                                        ui.close();
+                                    }
+                                    let targets = session
+                                        .path_conversion_targets(&target_for_menu(&ctx_mask_id));
+                                    if !targets.is_empty() {
+                                        ui.separator();
+                                        for (dest, dest_name) in targets {
+                                            if ui.button(dest_name).clicked() {
+                                                let target = zc_session::PathTarget::LayerMask {
+                                                    mask_id: ctx_mask_id.clone(),
+                                                };
+                                                match session.convert_path(cid, &target, Some(dest))
+                                                {
+                                                    Ok(_) => {
+                                                        actions.push(PanelAction::StatusMessage(
+                                                            "Converted mask to Shape+ path"
+                                                                .to_owned(),
+                                                        ))
+                                                    }
+                                                    Err(err) => actions.push(
+                                                        PanelAction::StatusMessage(format!(
+                                                            "Convert to Shape+ failed: {err}"
+                                                        )),
+                                                    ),
+                                                }
+                                                ui.close();
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        });
                         if name_resp.double_clicked() {
                             state.rename_state = Some(InlineRenameState {
                                 target_id: mask_rename_id,
@@ -1043,7 +1165,7 @@ fn show_edit_layer_masks_section(
                         );
                         let expand_resp = ui.add(
                             egui::DragValue::new(&mut mask.expansion)
-                                .range(-500.0..=500.0)
+                                .range(-128.0..=128.0)
                                 .speed(0.5),
                         );
                         if tx_tracker.observe(&expand_resp) {

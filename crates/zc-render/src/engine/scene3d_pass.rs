@@ -111,12 +111,7 @@ impl ProjectRenderEngine {
                     } else {
                         &acc_out.view
                     };
-                    let mut encoder =
-                        self.ctx
-                            .device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("zc-camera-mb-shutter-accum"),
-                            });
+                    let mut encoder = self.ctx.encoder();
                     let res = self.effects.run_shutter_accumulate(
                         &self.ctx.device,
                         &mut encoder,
@@ -137,7 +132,7 @@ impl ProjectRenderEngine {
                         self.targets.release(final_dst);
                         return Err(RenderError::Effect(err.to_string()));
                     }
-                    self.ctx.queue.submit(std::iter::once(encoder.finish()));
+                    drop(encoder);
                     self.targets.release(sample_target);
                     if !is_last {
                         std::mem::swap(&mut acc_in, &mut acc_out);

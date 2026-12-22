@@ -126,6 +126,61 @@ pub fn offline_total_samples(total_frames: f64, fps: f64, sample_rate: u32) -> u
     }
 }
 
+fn mix_offline_stereo_static_inner(
+    total_samples: usize,
+    fps: f64,
+    sample_rate: u32,
+    clips: &[AudioClipScheduleItem],
+    buffers: &HashMap<String, AudioBuffer>,
+) -> Vec<[f32; 2]> {
+    let mut output = vec![[0.0_f32; 2]; total_samples];
+    if total_samples == 0 || clips.is_empty() {
+        return output;
+    }
+
+    for clip in clips {
+        let Some(raw_buf) = buffers.get(&clip.buffer_id) else {
+            continue;
+        };
+        if clip.playback_rate.is_finite() && clip.playback_rate.abs() > 1e-9 {
+            mix_static_linear_clip(
+                &mut output,
+                fps,
+                sample_rate,
+                StaticLinearClipParams {
+                    clip_start_frame: clip.clip_start_frame,
+                    clip_length_frames: clip.clip_length_frames,
+                    media_start_sec: clip.media_start_sec,
+                    playback_rate: clip.playback_rate,
+                    volume: clip.volume,
+                    pan: clip.pan,
+                },
+                raw_buf,
+            );
+        } else {
+            mix_single_clip_animated(
+                &mut output,
+                fps,
+                sample_rate,
+                clip,
+                raw_buf,
+                |local_frame| ClipAudioSampleParams {
+                    media_time_sec: clip.media_start_sec + (local_frame / fps) * clip.playback_rate,
+                    volume: clip.volume,
+                    pan: clip.pan,
+                },
+                false,
+            );
+        }
+    }
+
+    for frame in &mut output {
+        frame[0] = sanitize_and_clamp(frame[0]);
+        frame[1] = sanitize_and_clamp(frame[1]);
+    }
+    output
+}
+
 /// Fallible version of [`mix_offline_stereo`] that returns a clear [`AudioError::InvalidFormat`]
 /// when the requested duration exceeds [`MAX_OFFLINE_MIX_SAMPLES`] instead of silently returning
 /// an empty buffer.
@@ -136,18 +191,14 @@ pub fn try_mix_offline_stereo(
     clips: &[AudioClipScheduleItem],
     buffers: &HashMap<String, AudioBuffer>,
 ) -> Result<Vec<[f32; 2]>, AudioError> {
-    try_mix_offline_stereo_animated(
-        total_frames,
+    let total_samples = try_offline_total_samples(total_frames, fps, sample_rate)?;
+    Ok(mix_offline_stereo_static_inner(
+        total_samples,
         fps,
         sample_rate,
         clips,
         buffers,
-        |_clip_idx, clip, local_frame| ClipAudioSampleParams {
-            media_time_sec: clip.media_start_sec + (local_frame / fps) * clip.playback_rate,
-            volume: clip.volume,
-            pan: clip.pan,
-        },
-    )
+    ))
 }
 
 /// Mixes static [`AudioClipScheduleItem`] entries into a deterministic stereo output buffer
@@ -166,18 +217,8 @@ pub fn mix_offline_stereo(
     clips: &[AudioClipScheduleItem],
     buffers: &HashMap<String, AudioBuffer>,
 ) -> Vec<[f32; 2]> {
-    mix_offline_stereo_animated(
-        total_frames,
-        fps,
-        sample_rate,
-        clips,
-        buffers,
-        |_clip_idx, clip, local_frame| ClipAudioSampleParams {
-            media_time_sec: clip.media_start_sec + (local_frame / fps) * clip.playback_rate,
-            volume: clip.volume,
-            pan: clip.pan,
-        },
-    )
+    let total_samples = offline_total_samples(total_frames, fps, sample_rate);
+    mix_offline_stereo_static_inner(total_samples, fps, sample_rate, clips, buffers)
 }
 
 /// Fallible version of [`mix_offline_stereo_animated`] that rejects excessive sample counts
