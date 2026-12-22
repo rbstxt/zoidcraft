@@ -109,6 +109,7 @@ mod mesh_builders;
 mod raster_2d;
 mod scene3d_graph;
 mod scene3d_pass;
+mod trapcode_particular;
 
 #[cfg(test)]
 mod tests;
@@ -125,6 +126,7 @@ use mesh_builders::*;
 use raster_2d::*;
 use scene3d_graph::*;
 use scene3d_pass::*;
+use trapcode_particular::*;
 
 /// Computes the key passed to the WebCodecs bridge for a project video asset.
 #[cfg(target_arch = "wasm32")]

@@ -2425,36 +2425,10 @@ impl ProjectRenderEngine {
                     let r6 = text_seeded_random(p_seed, idx as i32, 7) as f32 * 2.0 - 1.0;
                     let r7 = text_seeded_random(p_seed, idx as i32, 8) as f32 * 2.0 - 1.0;
 
-                    // Spawn position according to emitter shape.
-                    let mut pos = match emitter_shape {
-                        // 1 = Box
-                        1 => Vec3::new(r1 * spread.x, r2 * spread.y, r3 * spread.z) * 0.5,
-                        // 2 = Disk / Circle (XZ plane)
-                        2 => {
-                            let ang = r4 * TAU;
-                            let rad = (r1 * 0.5 + 0.5).sqrt();
-                            Vec3::new(
-                                ang.cos() * rad * spread.x * 0.5,
-                                r2 * spread.y * 0.05,
-                                ang.sin() * rad * spread.z * 0.5,
-                            )
-                        }
-                        // 3 = Grid / Plane
-                        3 => {
-                            let side = (pool_count as f32).sqrt().ceil().max(1.0) as u32;
-                            let gx =
-                                (idx % side) as f32 / (side.saturating_sub(1).max(1)) as f32 - 0.5;
-                            let gz =
-                                (idx / side) as f32 / (side.saturating_sub(1).max(1)) as f32 - 0.5;
-                            Vec3::new(gx * spread.x, r2 * spread.y * 0.05, gz * spread.z)
-                        }
-                        // 0 = Sphere (default)
-                        _ => {
-                            let dir = Vec3::new(r1, r2, r3).normalize_or_zero();
-                            let rad = r4.cbrt();
-                            dir * (spread * 0.55 * rad)
-                        }
-                    };
+                    // Spawn position according to the reference emitter indexes:
+                    // 0 = point, 1 = box volume, 2 = sphere volume.
+                    let mut pos =
+                        particular_spawn_offset(emitter_shape, Vec3::new(r1, r2, r3), r4, spread);
 
                     // Initial velocity (radial + directional + random jitter).
                     let radial_dir = if pos.length_squared() > 1e-6 {
@@ -3605,12 +3579,11 @@ fn parse_particular_emitter_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
     if let Some(s) = eval_obj_str(obj, &["emitterType", "emitterShape", "shape"], env) {
         match s.trim().to_ascii_lowercase().as_str() {
             "1" | "box" | "cube" => return 1,
-            "2" | "disk" | "disc" | "circle" | "ring" => return 2,
-            "3" | "grid" | "plane" => return 3,
+            "2" | "sphere" | "ball" => return 2,
             _ => return 0,
         }
     }
-    eval_obj_u32(obj, &["emitterType", "emitterShape", "shape"], 0, env).min(3)
+    eval_obj_u32(obj, &["emitterType", "emitterShape", "shape"], 0, env).min(2)
 }
 
 fn parse_particular_blend_mode(obj: &Object3D, env: &EvalEnv<'_>) -> ParticleBlend {

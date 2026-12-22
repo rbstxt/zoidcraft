@@ -923,3 +923,31 @@ fn expression_frame_and_clip_time_continue_across_a_cut() {
         1.0
     );
 }
+
+#[test]
+fn particular_emitter_indexes_match_reference_shapes() {
+    let jitter = Vec3::new(0.6, -0.4, 0.8);
+    let size = Vec3::new(20.0, 10.0, 30.0);
+
+    assert_eq!(
+        particular_spawn_offset(0, jitter, 1.0, size),
+        Vec3::ZERO,
+        "emitter type 0 must be a point"
+    );
+
+    let box_p = particular_spawn_offset(1, jitter, 1.0, size);
+    assert_eq!(box_p, Vec3::new(6.0, -2.0, 12.0));
+
+    let shell_p = particular_spawn_offset(2, jitter, 1.0, size);
+    let center_p = particular_spawn_offset(2, jitter, 0.001, size);
+    assert!(
+        shell_p.length() > center_p.length() * 5.0,
+        "sphere emission must fill the volume instead of staying on one radius"
+    );
+    assert!(
+        shell_p.x.abs() <= size.x * 0.5 + 1e-4
+            && shell_p.y.abs() <= size.y * 0.5 + 1e-4
+            && shell_p.z.abs() <= size.z * 0.5 + 1e-4,
+        "sphere emission must stay inside the emitter ellipsoid"
+    );
+}
