@@ -1200,6 +1200,7 @@ fn gpu_node_material_constant_opacity_not_applied_twice() {
         active_effect_id: None,
         active_property_id: None,
         expr_stack: &expr_stack,
+        cut: [0.0; 2],
     };
     let evaluated = engine.evaluate_material(Some(&spec), &env);
     assert!(

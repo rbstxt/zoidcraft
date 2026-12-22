@@ -3547,6 +3547,7 @@ mod motion_path_tests {
             time_animated: false,
             media_length: None,
             source_clip_id: None,
+            cut: [0.0; 2],
             properties: BTreeMap::new(),
             objects_3d: vec![SessionObject3D {
                 id: "ortho-cam".to_owned(),

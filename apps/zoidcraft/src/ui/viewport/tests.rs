@@ -659,6 +659,7 @@ pub(crate) fn resolved_camera_3d_handles_camera_plus_focal_length_film_gate_and_
         time_animated: false,
         media_length: None,
         source_clip_id: None,
+        cut: [0.0; 2],
         properties: BTreeMap::new(),
         objects_3d: vec![cam_obj, cam_obj2],
         effects: Vec::new(),

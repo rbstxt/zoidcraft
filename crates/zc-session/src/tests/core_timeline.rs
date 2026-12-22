@@ -1719,3 +1719,95 @@ fn add_clip_defaults_and_property_sync_and_toggle_tween_semantics() {
         .unwrap();
     assert!((r - 10.0).abs() < 1e-6, "expected held 10.0, got {r}");
 }
+
+fn session_with_clip(kind: &str, start: f64, length: f64) -> (Session, String, String) {
+    let mut session = Session::new();
+    let track_id = session
+        .execute(Command::AddVideoTrack { name: None })
+        .expect("track")["track_id"]
+        .as_str()
+        .expect("track id")
+        .to_owned();
+    let clip_id = session
+        .execute(Command::AddClip {
+            track_id: track_id.clone(),
+            kind: kind.to_owned(),
+            name: None,
+            start,
+            length,
+        })
+        .expect("clip")["clip_id"]
+        .as_str()
+        .expect("clip id")
+        .to_owned();
+    (session, track_id, clip_id)
+}
+
+fn project_cuts(session: &Session) -> Vec<[f64; 2]> {
+    session
+        .active_sequence()
+        .video_tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .map(zc_project::VideoClip::cut)
+        .collect()
+}
+
+#[test]
+fn split_and_trim_remember_the_cut_frames_so_clocks_continue() {
+    let (mut session, _, clip_id) = session_with_clip("scene", 10.0, 100.0);
+    session
+        .execute(Command::SplitClip {
+            clip_id: clip_id.clone(),
+            at_frame: 50.0,
+        })
+        .expect("split");
+    assert_eq!(project_cuts(&session), vec![[0.0, 60.0], [40.0, 0.0]]);
+
+    let right = session.document().video_tracks[0].clips[1].id.clone();
+    session
+        .execute(Command::TrimClipLeft {
+            clip_id: right,
+            delta_frames: 5.0,
+            rate_stretch: false,
+        })
+        .expect("trim");
+    assert_eq!(project_cuts(&session), vec![[0.0, 60.0], [45.0, 0.0]]);
+
+    // The cut survives a save and load.
+    let bytes = session.save_zcraft_bytes().expect("save");
+    let loaded = Session::load_zcraft_bytes(&bytes).expect("load");
+    assert_eq!(project_cuts(&loaded), vec![[0.0, 60.0], [45.0, 0.0]]);
+}
+
+#[test]
+fn a_clip_trimmed_by_its_neighbour_moves_its_mask_keys_with_it() {
+    let (mut session, track_id, clip_id) = session_with_clip("scene", 0.0, 100.0);
+    let layer_id = session.active_sequence().video_tracks[0].clips[0].layer.id;
+    let mut mask = zc_project::LayerMask::default();
+    mask.id = "m".to_owned();
+    mask.path.keyframes = vec![zc_project::PropertyKeyframe::linear(
+        60.0,
+        zc_project::PropertyValue::Number(1.0),
+    )];
+    session
+        .execute(Command::AddLayerMask {
+            clip_id: zc_project::Uuid::parse_str(&clip_id).expect("uuid"),
+            mask,
+        })
+        .expect("mask");
+
+    // Drop a second clip over the first 30 frames.
+    session
+        .execute(Command::AddClip {
+            track_id,
+            kind: "scene".to_owned(),
+            name: None,
+            start: 0.0,
+            length: 30.0,
+        })
+        .expect("overwrite");
+
+    let masks = &session.active_sequence().layer_masks[&layer_id];
+    assert_eq!(masks[0].path.keyframes[0].frame, 30.0);
+}

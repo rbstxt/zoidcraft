@@ -172,6 +172,8 @@ pub fn evaluate_text_plus_2d_chars(
     text_plus_json: &Value,
     char_count: usize,
     frame: f64,
+    // Frames cut from the clip start; delays and shakes count from the old start.
+    clock: f64,
     fps: f64,
     eval_expr: Option<ExprEvalFn<'_>>,
 ) -> Vec<Char2DTransform> {
@@ -219,6 +221,7 @@ pub fn evaluate_text_plus_2d_chars(
                 char_count,
                 selected_indices.as_deref(),
                 frame,
+                clock,
                 eval_expr,
             );
             if !step.is_neutral() {
@@ -300,6 +303,7 @@ fn evaluate_category_for_char(
     count: usize,
     selected: Option<&[usize]>,
     frame: f64,
+    clock: f64,
     eval_expr: Option<ExprEvalFn<'_>>,
 ) -> Char2DTransform {
     match mode {
@@ -309,10 +313,10 @@ fn evaluate_category_for_char(
         }
         TextPlus2DMode::RandomScatter => eval_random_scatter(props, index, frame, eval_expr),
         TextPlus2DMode::CharacterTransform => {
-            eval_character_transform(props, index, count, frame, eval_expr)
+            eval_character_transform(props, index, count, frame, clock, eval_expr)
         }
         TextPlus2DMode::CharacterShake => {
-            eval_character_shake(props, index, count, frame, eval_expr)
+            eval_character_shake(props, index, count, frame, clock, eval_expr)
         }
         TextPlus2DMode::SelectedTransform => {
             let Some(sel) = selected else {
@@ -321,7 +325,7 @@ fn evaluate_category_for_char(
             let Some(pos) = sel.iter().position(|&i| i == index) else {
                 return Char2DTransform::neutral();
             };
-            eval_character_transform(props, pos, sel.len(), frame, eval_expr)
+            eval_character_transform(props, pos, sel.len(), frame, clock, eval_expr)
         }
         TextPlus2DMode::SelectedShake => {
             let Some(sel) = selected else {
@@ -330,7 +334,7 @@ fn evaluate_category_for_char(
             let Some(pos) = sel.iter().position(|&i| i == index) else {
                 return Char2DTransform::neutral();
             };
-            eval_character_shake(props, pos, sel.len(), frame, eval_expr)
+            eval_character_shake(props, pos, sel.len(), frame, clock, eval_expr)
         }
     }
 }
@@ -340,6 +344,7 @@ fn eval_character_transform(
     index: usize,
     count: usize,
     frame: f64,
+    clock: f64,
     eval_expr: Option<ExprEvalFn<'_>>,
 ) -> Char2DTransform {
     let delay = configured_character_offset(
@@ -352,7 +357,8 @@ fn eval_character_transform(
         "randomSeed",
         eval_expr,
     );
-    let t_frame = (frame - delay).max(0.0);
+    // Delays count from the clip start before any split or trim.
+    let t_frame = (frame + clock - delay).max(0.0) - clock;
     let pos = eval_anim_vec2(props.get("charPosition"), t_frame, [0.0, 0.0], eval_expr);
     let scale = eval_anim_vec2(props.get("charScale"), t_frame, [1.0, 1.0], eval_expr);
     let rot = eval_anim_rot_z(props.get("charRotation"), t_frame, 0.0, eval_expr);
@@ -411,6 +417,7 @@ fn eval_character_shake(
     index: usize,
     count: usize,
     frame: f64,
+    clock: f64,
     eval_expr: Option<ExprEvalFn<'_>>,
 ) -> Char2DTransform {
     let phase_offset = configured_character_offset(
@@ -425,8 +432,8 @@ fn eval_character_shake(
     );
     let amplitude = eval_anim_f64(props.get("shakeAmplitude"), frame, 0.0, eval_expr);
     let period = eval_anim_f64(props.get("shakePeriod"), frame, 24.0, eval_expr);
-    let phase =
-        frame + eval_anim_f64(props.get("shakePhase"), frame, 0.0, eval_expr) - phase_offset;
+    let phase = frame + clock + eval_anim_f64(props.get("shakePhase"), frame, 0.0, eval_expr)
+        - phase_offset;
     let angle = shake_angle(amplitude, period, phase);
 
     Char2DTransform {
@@ -974,7 +981,7 @@ mod tests {
             }
         });
 
-        let out = evaluate_text_plus_2d_chars(&payload, 3, 10.0, 30.0, None);
+        let out = evaluate_text_plus_2d_chars(&payload, 3, 10.0, 0.0, 30.0, None);
         assert_eq!(out.len(), 3);
         // Char 0: delayed frame 10 -> x=100
         assert!((out[0].offset[0] - 100.0).abs() < 1e-4);
@@ -988,14 +995,14 @@ mod tests {
         // Reverse order: char 2 moves first (frame 10 -> x=100), char 0 stays at 0
         let mut rev = payload.clone();
         rev["characterProperties"]["delayOrder"] = json!(1);
-        let out_rev = evaluate_text_plus_2d_chars(&rev, 3, 10.0, 30.0, None);
+        let out_rev = evaluate_text_plus_2d_chars(&rev, 3, 10.0, 0.0, 30.0, None);
         assert!(out_rev[0].offset[0].abs() < 1e-4);
         assert!((out_rev[2].offset[0] - 100.0).abs() < 1e-4);
 
         // Center-out order: char 1 is center (rank 0 -> x=100)
         let mut mid = payload.clone();
         mid["characterProperties"]["delayOrder"] = json!(2);
-        let out_mid = evaluate_text_plus_2d_chars(&mid, 3, 10.0, 30.0, None);
+        let out_mid = evaluate_text_plus_2d_chars(&mid, 3, 10.0, 0.0, 30.0, None);
         assert!((out_mid[1].offset[0] - 100.0).abs() < 1e-4);
         assert!((out_mid[2].offset[0] - 25.0).abs() < 1e-4);
         assert!(out_mid[0].offset[0].abs() < 1e-4);
@@ -1015,7 +1022,7 @@ mod tests {
                 "lastRotation": 0.4
             }
         });
-        let out = evaluate_text_plus_2d_chars(&payload, 5, 0.0, 30.0, None);
+        let out = evaluate_text_plus_2d_chars(&payload, 5, 0.0, 0.0, 30.0, None);
         assert_eq!(out.len(), 5);
         assert!((out[0].offset[0] + 40.0).abs() < 1e-4);
         assert!((out[2].offset[0]).abs() < 1e-4);
@@ -1040,7 +1047,7 @@ mod tests {
                 "shakeDelayPerCharacter": 6.0
             }
         });
-        let out = evaluate_text_plus_2d_chars(&shake, 3, 0.0, 30.0, None);
+        let out = evaluate_text_plus_2d_chars(&shake, 3, 0.0, 0.0, 30.0, None);
         assert!((out[0].rotation_rad - 1.0).abs() < 1e-4);
         assert!(out[1].rotation_rad.abs() < 1e-4);
         assert!((out[2].rotation_rad + 1.0).abs() < 1e-4);
@@ -1054,7 +1061,7 @@ mod tests {
                 "charPosition": [0.0, 30.0]
             }
         });
-        let out_sel = evaluate_text_plus_2d_chars(&sel_tf, 5, 0.0, 30.0, None);
+        let out_sel = evaluate_text_plus_2d_chars(&sel_tf, 5, 0.0, 0.0, 30.0, None);
         assert!(out_sel[0].is_neutral());
         assert!((out_sel[1].offset[1] - 30.0).abs() < 1e-4);
         assert!(out_sel[2].is_neutral());
@@ -1072,7 +1079,7 @@ mod tests {
                 "shakePhase": 6.0
             }
         });
-        let out_ss = evaluate_text_plus_2d_chars(&sel_shake, 4, 0.0, 30.0, None);
+        let out_ss = evaluate_text_plus_2d_chars(&sel_shake, 4, 0.0, 0.0, 30.0, None);
         assert!(out_ss[0].is_neutral());
         assert!(out_ss[1].is_neutral());
         assert!((out_ss[2].rotation_rad - 0.5).abs() < 1e-4);
@@ -1123,8 +1130,8 @@ mod tests {
             }
         };
 
-        let a = evaluate_text_plus_2d_chars(&scatter, 4, 5.0, 30.0, Some(&eval_cb));
-        let b = evaluate_text_plus_2d_chars(&scatter, 4, 5.0, 30.0, Some(&eval_cb));
+        let a = evaluate_text_plus_2d_chars(&scatter, 4, 5.0, 0.0, 30.0, Some(&eval_cb));
+        let b = evaluate_text_plus_2d_chars(&scatter, 4, 5.0, 0.0, 30.0, Some(&eval_cb));
         assert_eq!(a, b);
         // Scatter produces distinct offsets per character, category 2 adds [10, 10],
         // category 3 rotates outermost by +0.25 rad.
@@ -1134,7 +1141,7 @@ mod tests {
         // Verify stacked category 3 frame-driven shake rotation composes onto 2-category result.
         let mut two_cats = scatter.clone();
         two_cats["extraCharacterProperties"][1]["mode"] = json!(0);
-        let two = evaluate_text_plus_2d_chars(&two_cats, 4, 5.0, 30.0, Some(&eval_cb));
+        let two = evaluate_text_plus_2d_chars(&two_cats, 4, 5.0, 0.0, 30.0, Some(&eval_cb));
         let expected_shake = shake_angle(0.25, 24.0, 5.0 + 6.0) as f32;
         assert!((a[0].rotation_rad - (two[0].rotation_rad + expected_shake)).abs() < 1e-4);
     }
@@ -1163,7 +1170,7 @@ mod tests {
                 }
             }
         });
-        let out = evaluate_text_plus_2d_chars(&payload, 1, 5.0, 30.0, None);
+        let out = evaluate_text_plus_2d_chars(&payload, 1, 5.0, 0.0, 30.0, None);
         // X is Hold (tween=0): stays at 10.0 until frame 10.
         assert!((out[0].offset[0] - 10.0).abs() < 1e-4);
         // Y is fast-out cubic Bezier (0,1,0,1): at t=0.5, value is significantly > 50.
@@ -1186,10 +1193,10 @@ mod tests {
                 "shakeDelayPerCharacter": 3.0
             }
         });
-        let f0 = evaluate_text_plus_2d_chars(&shake, 4, 0.0, 30.0, None);
-        let f5 = evaluate_text_plus_2d_chars(&shake, 4, 5.0, 30.0, None);
-        let f15 = evaluate_text_plus_2d_chars(&shake, 4, 15.0, 30.0, None);
-        let f30 = evaluate_text_plus_2d_chars(&shake, 4, 30.0, 30.0, None);
+        let f0 = evaluate_text_plus_2d_chars(&shake, 4, 0.0, 0.0, 30.0, None);
+        let f5 = evaluate_text_plus_2d_chars(&shake, 4, 5.0, 0.0, 30.0, None);
+        let f15 = evaluate_text_plus_2d_chars(&shake, 4, 15.0, 0.0, 30.0, None);
+        let f30 = evaluate_text_plus_2d_chars(&shake, 4, 30.0, 0.0, 30.0, None);
 
         // Character 0 must produce distinct angles at frames 0, 5, 15, 30.
         let r = [
@@ -1228,9 +1235,9 @@ mod tests {
                 "shakePhase": 0.0
             }
         });
-        let s0 = evaluate_text_plus_2d_chars(&sel_shake, 3, 0.0, 30.0, None);
-        let s5 = evaluate_text_plus_2d_chars(&sel_shake, 3, 5.0, 30.0, None);
-        let s15 = evaluate_text_plus_2d_chars(&sel_shake, 3, 15.0, 30.0, None);
+        let s0 = evaluate_text_plus_2d_chars(&sel_shake, 3, 0.0, 0.0, 30.0, None);
+        let s5 = evaluate_text_plus_2d_chars(&sel_shake, 3, 5.0, 0.0, 30.0, None);
+        let s15 = evaluate_text_plus_2d_chars(&sel_shake, 3, 15.0, 0.0, 30.0, None);
         assert!(s5[0].is_neutral() && s5[2].is_neutral());
         assert!(s0[1].rotation_rad.abs() < 1e-4);
         assert!((s5[1].rotation_rad - 0.6).abs() < 1e-4);

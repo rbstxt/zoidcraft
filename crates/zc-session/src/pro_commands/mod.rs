@@ -18,9 +18,7 @@ use freeze_expr::{
     FreezeExprState, FreezeTimeExprContext, offset_property_track_expressions_time_origin,
     reverse_session_keyframes,
 };
-pub(crate) use helpers::{
-    clone_layer_masks_shifted, scale_property_track_keyframes, shift_property_track_keyframes,
-};
+pub(crate) use helpers::shift_property_track_keyframes;
 use helpers::{
     collect_sequence_asset_refs, find_video_clip_layer_id_checked, find_video_clip_mut_checked,
     proportional_char_advance_ratio, refresh_sequence_controls_in_document,

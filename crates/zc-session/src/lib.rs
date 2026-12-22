@@ -10,6 +10,7 @@ mod plugin_deps;
 mod pro_commands;
 mod property_conv;
 mod pz_clipboard;
+mod retime;
 pub mod selection;
 mod sync_from_project;
 mod sync_objects_to_project;
@@ -210,7 +211,7 @@ pub struct Session {
     /// Monotonic counter bumped on non-history session state mutations (e.g. plugin toggles).
     pub(crate) plugin_revision: u64,
     /// Keyframe shifts to apply when cloning `layer_masks` for newly split clips on sync.
-    pub(crate) pending_clip_side_table_shifts: BTreeMap<String, f64>,
+    pub(crate) pending_retimes: BTreeMap<String, (f64, f64)>,
     /// Set by command handlers that mutate `self.project` directly (and rebuild `self.document`
     /// from `self.project` if needed) so `Session::execute` can skip a redundant
     /// `sync_document_to_project()` pass.
@@ -265,7 +266,7 @@ impl Session {
             prev_doc_plugin_deps,
             external_plugin_requirements,
             plugin_revision: 0,
-            pending_clip_side_table_shifts: BTreeMap::new(),
+            pending_retimes: BTreeMap::new(),
             doc_already_synced_with_project: false,
             next_id,
         }
