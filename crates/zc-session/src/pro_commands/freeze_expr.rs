@@ -1162,7 +1162,7 @@ impl zc_expr::ExprContext for FreezeTimeExprContext<'_> {
                 | HandleRef::Layer(hid)
                 | HandleRef::Clip(hid)
                 | HandleRef::Property(hid) => self.parent_of(hid, 1)?,
-                HandleRef::Sequence | HandleRef::Controls => None,
+                HandleRef::Sequence | HandleRef::Controls | HandleRef::Marker => None,
             };
         }
         Ok(current)
@@ -1637,7 +1637,7 @@ impl zc_expr::ExprContext for FreezeTimeExprContext<'_> {
                     | zc_expr::HandleRef::Effect(h)
                     | zc_expr::HandleRef::Property(h) => Some(h),
                     zc_expr::HandleRef::Sequence => Some(zc_expr::HandleId::new("seq")),
-                    zc_expr::HandleRef::Controls => None,
+                    zc_expr::HandleRef::Controls | zc_expr::HandleRef::Marker => None,
                 };
                 return self.property(parent_id.as_ref(), rel);
             }
