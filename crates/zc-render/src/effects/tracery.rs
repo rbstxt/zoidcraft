@@ -598,7 +598,12 @@ pub(crate) fn tracery_detect_regions(
             area: s.count,
         })
         .collect();
-    regions.sort_by_key(|region| std::cmp::Reverse(region.area));
+    regions.sort_by(|a, b| {
+        b.area
+            .cmp(&a.area)
+            .then_with(|| a.min_y.cmp(&b.min_y))
+            .then_with(|| a.min_x.cmp(&b.min_x))
+    });
     regions.truncate(max_regions);
     regions
 }
@@ -652,18 +657,25 @@ pub(crate) fn tracery_points_from_regions(
         .collect()
 }
 
-/// Nonblocking small-target detection readback state. At most one tiny RGBA8 buffer is
-/// mapped at a time; rendering never waits for it.
+/// Small-target detection resources for one Tracery effect instance. Native rendering
+/// maps this tiny buffer synchronously immediately after its copy submission, which keeps
+/// one project and one frame deterministic. Browser WebGPU cannot block on a queue
+/// submission; the wasm32 path therefore keeps the older best-effort asynchronous readback
+/// behind `cfg`, and detection there may be empty or trail fast motion.
 pub(crate) struct TraceryDetectionState {
     pub(crate) texture: Option<wgpu::Texture>,
     pub(crate) view: Option<wgpu::TextureView>,
     buffer: Option<wgpu::Buffer>,
     width: u32,
     height: u32,
-    pending: bool,
-    issued_generation: u64,
-    completed_generation: std::sync::Arc<std::sync::Mutex<(u64, bool)>>,
     data: Vec<u8>,
+    #[cfg(target_arch = "wasm32")]
+    pending: bool,
+    #[cfg(target_arch = "wasm32")]
+    issued_generation: u64,
+    #[cfg(target_arch = "wasm32")]
+    completed_generation: std::sync::Arc<std::sync::Mutex<(u64, bool)>>,
+    #[cfg(target_arch = "wasm32")]
     valid: bool,
 }
 
@@ -681,10 +693,14 @@ impl TraceryDetectionState {
             buffer: None,
             width: 0,
             height: 0,
-            pending: false,
-            issued_generation: 0,
-            completed_generation: std::sync::Arc::new(std::sync::Mutex::new((0, false))),
             data: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            pending: false,
+            #[cfg(target_arch = "wasm32")]
+            issued_generation: 0,
+            #[cfg(target_arch = "wasm32")]
+            completed_generation: std::sync::Arc::new(std::sync::Mutex::new((0, false))),
+            #[cfg(target_arch = "wasm32")]
             valid: false,
         }
     }
@@ -722,13 +738,12 @@ impl TraceryDetectionState {
         self.buffer = Some(buffer);
         self.width = width;
         self.height = height;
-        self.pending = false;
-        self.valid = false;
         self.data = vec![0; size as usize];
-    }
-
-    pub(crate) fn busy(&self) -> bool {
-        self.pending
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.pending = false;
+            self.valid = false;
+        }
     }
 
     pub(crate) fn copy_parts(&self) -> Option<(wgpu::Texture, wgpu::Buffer)> {
@@ -738,8 +753,54 @@ impl TraceryDetectionState {
         ))
     }
 
+    /// Maps the copy buffer after `submission` and returns tightly packed RGBA8 bytes.
+    /// Detection widths are multiples of 64, so their 4-byte rows already satisfy WebGPU's
+    /// 256-byte copy row alignment and no padding needs to be stripped.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn read_blocking(
+        &mut self,
+        device: &wgpu::Device,
+        submission: wgpu::SubmissionIndex,
+    ) -> Result<&[u8], EffectError> {
+        let Some(buffer) = self.buffer.as_ref() else {
+            return Err(EffectError::GpuReadback(
+                "tracery detection readback buffer is missing".to_owned(),
+            ));
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: None,
+            })
+            .map_err(|err| EffectError::GpuReadback(err.to_string()))?;
+        rx.recv()
+            .map_err(|err| EffectError::GpuReadback(err.to_string()))?
+            .map_err(|err| EffectError::GpuReadback(err.to_string()))?;
+        {
+            let mapped = buffer
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|err| EffectError::GpuReadback(err.to_string()))?;
+            self.data.copy_from_slice(&mapped);
+        }
+        buffer.unmap();
+        Ok(self.data.as_slice())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn busy(&self) -> bool {
+        self.pending
+    }
+
     /// Polls without blocking and harvests a completed map. Returns the newest tightly
     /// packed RGBA8 detection target when one is available.
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn poll_latest(&mut self, device: &wgpu::Device) -> Option<&[u8]> {
         let _ = device.poll(wgpu::PollType::Poll);
         if self.pending {
@@ -765,6 +826,7 @@ impl TraceryDetectionState {
 
     /// Prepares an asynchronous map request. The returned closure must be invoked only
     /// after the command encoder containing this frame's copy has been submitted.
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn prepare_map_after_submit(
         &mut self,
     ) -> Option<crate::commands::PostSubmitCallback> {
@@ -790,6 +852,26 @@ impl TraceryDetectionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn region_sort_ties_use_vertical_then_horizontal_position() {
+        let mut data = vec![0u8; 4];
+        data[1] = 255; // x=1, y=0
+        data[2] = 255; // x=0, y=1
+        let regions = tracery_detect_regions(&data, 2, 2, 0.5, 1, 24);
+        assert_eq!(regions.len(), 2);
+        assert_eq!((regions[0].min_y, regions[0].min_x), (0, 1));
+        assert_eq!((regions[1].min_y, regions[1].min_x), (1, 0));
+
+        // Separated cells in one row compare horizontal order without merging.
+        let mut wide = vec![0u8; 9];
+        wide[2] = 255;
+        wide[0] = 255;
+        let wide_regions = tracery_detect_regions(&wide, 3, 3, 0.5, 1, 24);
+        assert_eq!(wide_regions.len(), 2);
+        assert_eq!(wide_regions[0].min_x, 0);
+        assert_eq!(wide_regions[1].min_x, 2);
+    }
 
     #[test]
     fn detection_sizes_and_min_area_match_zoidium() {

@@ -165,7 +165,7 @@ impl UniformSlice {
 }
 
 impl BatchState {
-    fn submit(&mut self, queue: &wgpu::Queue) {
+    fn write_pending_uniforms(&mut self, queue: &wgpu::Queue) {
         self.encoders_recorded = 0;
         for chunk in &mut self.uniform_chunks {
             queue.write_buffer(&chunk.buffer, 0, &chunk.bytes);
@@ -173,12 +173,40 @@ impl BatchState {
         }
         // Writes are ordered with submissions, so the first chunk can be refilled right away.
         self.uniform_chunks.truncate(1);
+    }
+
+    fn run_post_submit_callbacks(&mut self) {
+        for callback in self.post_submit.drain(..) {
+            callback();
+        }
+    }
+
+    fn submit(&mut self, queue: &wgpu::Queue) {
+        self.write_pending_uniforms(queue);
         if let Some(encoder) = self.encoder.take() {
             queue.submit([encoder.finish()]);
-            for callback in self.post_submit.drain(..) {
-                callback();
-            }
+            self.run_post_submit_callbacks();
         }
+    }
+
+    /// Submits a checked-out encoder together with any encoder that already rejoined the
+    /// batch. The checked-out encoder is normally the batch encoder itself, temporarily
+    /// owned by a `FrameEncoder`; effects that need a mid-frame readback finish it, leave
+    /// a fresh encoder in its place, and continue recording after the blocking read.
+    fn submit_checked_out(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: wgpu::CommandEncoder,
+    ) -> wgpu::SubmissionIndex {
+        self.write_pending_uniforms(queue);
+        let mut commands = Vec::with_capacity(2);
+        if let Some(existing) = self.encoder.take() {
+            commands.push(existing.finish());
+        }
+        commands.push(encoder.finish());
+        let submission = queue.submit(commands);
+        self.run_post_submit_callbacks();
+        submission
     }
 
     fn push_uniform(&mut self, device: &wgpu::Device, bytes: &[u8]) -> UniformSlice {
@@ -265,6 +293,23 @@ impl GpuContext {
         let mut encoder = self.encoder();
         encoder.isolated = isolated;
         encoder
+    }
+
+    /// Finishes and submits a command encoder that is currently checked out through a
+    /// `FrameEncoder`, replacing it with a fresh encoder so recording can continue. This
+    /// is the mid-frame flush used when an effect must consume GPU output deterministically
+    /// before encoding the rest of the frame.
+    pub(crate) fn submit_checked_out_encoder(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> wgpu::SubmissionIndex {
+        let fresh = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("zc-render frame encoder"),
+            });
+        let finished = std::mem::replace(encoder, fresh);
+        self.batch_state().submit_checked_out(&self.queue, finished)
     }
 
     /// Stores `bytes` where the next submitted passes can read them as a uniform buffer.

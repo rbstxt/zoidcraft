@@ -2387,13 +2387,17 @@ impl ProjectRenderEngine {
             aux2: None,
         };
 
-        let run_res = self.effects.run_effect(
+        let instance_key = env
+            .active_effect_id
+            .map_or(0, |effect_uuid| effect_uuid.as_u128());
+        let run_res = self.effects.run_effect_for_instance(
             &self.ctx.device,
             &self.ctx.queue,
             &mut encoder,
             effect_id,
             &reg_params,
             &targets,
+            instance_key,
         );
 
         match run_res {

@@ -193,6 +193,8 @@ pub enum EffectError {
     InvalidDimensions { width: u32, height: u32 },
     #[error("custom WGSL shader rejected: {0}")]
     CustomShaderInvalid(String),
+    #[error("GPU readback failed: {0}")]
+    GpuReadback(String),
 }
 
 /// Maps any of the 43 CM3 `PZ.layer.blendModes` names or indices to its WGSL blend mode code (`0..=42`).

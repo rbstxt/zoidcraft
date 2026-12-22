@@ -376,9 +376,11 @@ impl EffectRegistry {
     }
 
     /// Quality-sized Zoidium key-match detection plus feature-overlay pipeline for
-    /// `tracery`. Detection copies into a small RGBA8 target and polls a mapped
-    /// staging buffer without blocking the render thread; fresh detection pass and
-    /// copy are encoded in their own submission before the visible overlay pass.
+    /// `tracery`. Native builds synchronously flush the frame batch after the tiny
+    /// detection copy and wait for exactly that submission before labelling regions, so
+    /// one project at one frame always produces identical pixels. Browser WebGPU cannot
+    /// block; there alone the per-instance asynchronous path remains a documented
+    /// best-effort preview fallback.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_tracery(
         &mut self,
@@ -389,31 +391,13 @@ impl EffectRegistry {
         targets: &EffectTargets<'_>,
         width: u32,
         height: u32,
+        instance_key: u128,
     ) -> Result<(), EffectError> {
         let canonical = self.ensure_pipeline(device, "tracery", false)?;
         let detect_format = wgpu::TextureFormat::Rgba8Unorm;
         let quality = tracery_option(params, "detectionQuality", 2).clamp(0, 3);
         let (detect_w, detect_h) = tracery_detection_size(quality);
         let detect_enabled = params.bool_or("detectEnable", true);
-        let detection_needed = detect_enabled;
-
-        let mut detection_rgba: Option<Vec<u8>> = None;
-        let mut detection_view: Option<wgpu::TextureView> = None;
-        let mut detection_parts: Option<(wgpu::Texture, wgpu::Buffer)> = None;
-        let mut detection_can_copy = false;
-        if detection_needed {
-            let _ = self.ensure_pipeline_for_format(device, "tracery", false, detect_format)?;
-            let state = self
-                .tracery_detection
-                .get_or_insert_with(TraceryDetectionState::default);
-            state.ensure(device, detect_w, detect_h);
-            detection_view = state.view.clone();
-            detection_parts = state.copy_parts();
-            if let Some(data) = state.poll_latest(device) {
-                detection_rgba = Some(data.to_vec());
-            }
-            detection_can_copy = !state.busy();
-        }
 
         let u0 = pack_effect_uniforms("tracery", params, false, false);
         let mut ud = u0;
@@ -421,59 +405,135 @@ impl EffectRegistry {
         ud.p6[2] = params.float_or("blurStrength", 5.0).clamp(0.0, 6.0);
         ud.p7 = [detect_w as f32, detect_h as f32, 1.0, 0.0];
 
-        // Record the low-resolution detection pass in the frame's normal encoder so it
-        // remains correctly ordered after any earlier effect in the batch. The map request
-        // is armed by a post-submit callback because WebGPU rejects submissions that use a
-        // buffer whose mapping is already pending.
-        let post_map = if detection_can_copy {
-            match self.batch_ctx.clone() {
-                Some(ctx) => self
-                    .tracery_detection
-                    .as_mut()
-                    .and_then(TraceryDetectionState::prepare_map_after_submit)
-                    .map(|arm| (ctx, arm)),
-                None => None,
-            }
-        } else {
-            None
-        };
-        if let (Some(view), Some((texture, buffer))) =
-            (detection_view.as_ref(), detection_parts.as_ref())
-        {
+        let mut detection_rgba: Option<Vec<u8>> = None;
+        let mut detection_view: Option<wgpu::TextureView> = None;
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if detect_enabled {
+            let _ = self.ensure_pipeline_for_format(device, "tracery", false, detect_format)?;
+            let (view, texture, buffer) = {
+                let state = self.tracery_detection.entry(instance_key).or_default();
+                state.ensure(device, detect_w, detect_h);
+                let view = state.view.clone().expect("tracery detection view");
+                let (texture, buffer) = state.copy_parts().expect("tracery detection copy");
+                (view, texture, buffer)
+            };
+
             self.encode_pass(
                 device,
                 encoder,
                 (canonical, false, detect_format),
                 &ud,
                 targets.input,
-                view,
+                &view,
                 None,
                 None,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             );
-            if let Some((ctx, arm_map)) = post_map {
-                encoder.copy_texture_to_buffer(
-                    wgpu::TexelCopyTextureInfo {
-                        texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(detect_w * 4),
+                        rows_per_image: Some(detect_h),
                     },
-                    wgpu::TexelCopyBufferInfo {
-                        buffer,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(detect_w * 4),
-                            rows_per_image: Some(detect_h),
-                        },
-                    },
-                    wgpu::Extent3d {
-                        width: detect_w,
-                        height: detect_h,
-                        depth_or_array_layers: 1,
-                    },
+                },
+                wgpu::Extent3d {
+                    width: detect_w,
+                    height: detect_h,
+                    depth_or_array_layers: 1,
+                },
+            );
+
+            // Finish everything recorded so far, including this detection pass and copy,
+            // while leaving a fresh encoder in place for the overlay and following effects.
+            // When frame batching is active this goes through the batch so deferred uniform
+            // writes are flushed in the same queue submission.
+            let submission = if let Some(ctx) = self.batch_ctx.clone() {
+                ctx.submit_checked_out_encoder(encoder)
+            } else {
+                let fresh = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("zc-tracery post-detection encoder"),
+                });
+                let finished = std::mem::replace(encoder, fresh);
+                queue.submit([finished.finish()])
+            };
+            let data = {
+                let state = self
+                    .tracery_detection
+                    .get_mut(&instance_key)
+                    .expect("tracery detection state");
+                state.read_blocking(device, submission)?.to_vec()
+            };
+            detection_rgba = Some(data);
+            detection_view = Some(view);
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        if detect_enabled {
+            let _ = self.ensure_pipeline_for_format(device, "tracery", false, detect_format)?;
+            let mut copy_parts = None;
+            let mut post_map = None;
+            {
+                let state = self.tracery_detection.entry(instance_key).or_default();
+                state.ensure(device, detect_w, detect_h);
+                detection_view = state.view.clone();
+                detection_rgba = state.poll_latest(device).map(<[u8]>::to_vec);
+                if !state.busy()
+                    && let Some(ctx) = self.batch_ctx.clone()
+                    && let Some(arm) = state.prepare_map_after_submit()
+                {
+                    copy_parts = state.copy_parts();
+                    post_map = Some((ctx, arm));
+                }
+            }
+            if let Some(view) = detection_view.as_ref() {
+                self.encode_pass(
+                    device,
+                    encoder,
+                    (canonical, false, detect_format),
+                    &ud,
+                    targets.input,
+                    view,
+                    None,
+                    None,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 );
-                ctx.after_next_submit(arm_map);
+                if let (Some((texture, buffer)), Some((ctx, arm_map))) =
+                    (copy_parts.as_ref(), post_map)
+                {
+                    encoder.copy_texture_to_buffer(
+                        wgpu::TexelCopyTextureInfo {
+                            texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyBufferInfo {
+                            buffer,
+                            layout: wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(detect_w * 4),
+                                rows_per_image: Some(detect_h),
+                            },
+                        },
+                        wgpu::Extent3d {
+                            width: detect_w,
+                            height: detect_h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    // WebGPU rejects a submission using a buffer whose map is already
+                    // pending, so the request is armed only after the copy submission.
+                    ctx.after_next_submit(arm_map);
+                }
             }
         }
 
@@ -508,14 +568,13 @@ impl EffectRegistry {
             ));
         }
         overlay_points.truncate(TRACERY_MAX_POINTS);
-        if self.tracery_data.is_none() {
-            self.tracery_data = Some(TraceryDataTexture::new(device));
-        }
-        let data_view = {
-            let data_texture = self.tracery_data.as_mut().expect("tracery data texture");
-            data_texture.write(queue, params, &overlay_points);
-            data_texture.view.clone()
-        };
+
+        // Point and label data are queue-written before the batched submit. A shared
+        // texture would therefore let a later Tracery run overwrite an earlier overlay in
+        // the same frame, so every run owns its data texture until its pass is encoded.
+        let mut data_texture = TraceryDataTexture::new(device);
+        data_texture.write(queue, params, &overlay_points);
+        let data_view = data_texture.view.clone();
 
         let mut u1 = u0;
         u1.pass = 1;
