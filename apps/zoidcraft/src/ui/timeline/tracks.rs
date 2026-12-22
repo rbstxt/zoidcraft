@@ -1569,8 +1569,8 @@ pub(crate) fn paint_track_header(
     let icon_cy = if is_clipped { cy.round() } else { cy.ceil() };
     let inner_right = row_rect.right() - 1.0;
 
-    // 1. Delete track '×' icon (rightmost, center at inner_right - 15.0 -> x=571.0).
-    let del_rect = Rect::from_center_size(pos2(inner_right - 15.0, icon_cy), icon_size);
+    // 1. Delete track '×' icon (rightmost; 16 px toggles on an 18 px grid).
+    let del_rect = Rect::from_center_size(pos2(inner_right - 10.0, icon_cy), icon_size);
     if paint_track_icon_button(
         ui,
         del_rect,
@@ -1633,8 +1633,8 @@ pub(crate) fn paint_track_header(
         }
     };
 
-    // 2. Lock icon (center at inner_right - 35.0 -> x=551.0).
-    let lock_rect = Rect::from_center_size(pos2(inner_right - 35.0, icon_cy), icon_size);
+    // 2. Lock icon.
+    let lock_rect = Rect::from_center_size(pos2(inner_right - 28.0, icon_cy), icon_size);
     let _ = paint_track_icon_button(
         ui,
         lock_rect,
@@ -1654,8 +1654,8 @@ pub(crate) fn paint_track_header(
         lock_rect,
     );
 
-    // 3. Solo circle icon (center at inner_right - 55.0 -> x=531.0).
-    let solo_rect = Rect::from_center_size(pos2(inner_right - 55.0, icon_cy), icon_size);
+    // 3. Solo circle icon.
+    let solo_rect = Rect::from_center_size(pos2(inner_right - 46.0, icon_cy), icon_size);
     let _ = paint_track_icon_button(
         ui,
         solo_rect,
@@ -1675,8 +1675,8 @@ pub(crate) fn paint_track_header(
         solo_rect,
     );
 
-    // 4. Eye (Video) or Speaker (Audio) enable toggle (center at inner_right - 75.0 -> x=511.0).
-    let en_rect = Rect::from_center_size(pos2(inner_right - 75.0, icon_cy), icon_size);
+    // 4. Eye (Video) or Speaker (Audio) enable toggle.
+    let en_rect = Rect::from_center_size(pos2(inner_right - 64.0, icon_cy), icon_size);
     let en_icon = match kind {
         TrackKind::Video => TrackIcon::Eye(track.enabled),
         TrackKind::Audio => TrackIcon::Speaker(track.enabled),
@@ -1700,8 +1700,8 @@ pub(crate) fn paint_track_header(
         en_rect,
     );
 
-    // 5. Shy toggle icon (center at inner_right - 95.0).
-    let shy_rect = Rect::from_center_size(pos2(inner_right - 95.0, icon_cy), icon_size);
+    // 5. Shy toggle icon.
+    let shy_rect = Rect::from_center_size(pos2(inner_right - 82.0, icon_cy), icon_size);
     let _ = paint_track_icon_button(
         ui,
         shy_rect,
@@ -1725,7 +1725,7 @@ pub(crate) fn paint_track_header(
     // 5. Optional Camera+ '3D' badge (Video tracks only when camera-plus plugin is enabled).
     if kind == TrackKind::Video && session.plugins.is_enabled("camera-plus") {
         let badge_h = icon_side.min(17.0);
-        let badge_size = vec2(22.0, badge_h);
+        let badge_size = vec2(20.0, badge_h);
         cursor_x -= badge_size.x;
         let r = Rect::from_center_size(pos2(cursor_x + badge_size.x * 0.5, cy), badge_size);
         let is_3d = track.is_3d;

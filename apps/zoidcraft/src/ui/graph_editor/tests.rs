@@ -7,6 +7,24 @@ use zc_color::ThemePalette;
 use zc_session::{Command, Session};
 
 #[test]
+fn focus_contrast_color_stays_legible_on_light_and_dark_accents() {
+    let mut palette = ThemePalette::default();
+    palette.focus = zc_color::Rgb::from_u8(0xd8, 0xe4, 0xff);
+    let on_light = focus_contrast_color(&palette);
+    assert!(
+        on_light.r() < 0x60 && on_light.g() < 0x60 && on_light.b() < 0x60,
+        "light focus chips need dark text, got {on_light:?}"
+    );
+
+    palette.focus = zc_color::Rgb::from_u8(0x38, 0x46, 0x68);
+    let on_dark = focus_contrast_color(&palette);
+    assert!(
+        on_dark.r() > 0xc0 && on_dark.g() > 0xc0 && on_dark.b() > 0xc0,
+        "dark focus chips need light text, got {on_dark:?}"
+    );
+}
+
+#[test]
 fn graph_coordinate_roundtrip() {
     let state = GraphEditorState::new();
     let rect = Rect::from_min_size(pos2(100.0, 50.0), vec2(600.0, 400.0));

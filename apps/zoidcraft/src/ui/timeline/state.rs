@@ -945,14 +945,14 @@ pub(crate) fn track_header_visible_layout(
     };
     let cy = (inner_top + inner_bot) * 0.5;
     let icon_side = if is_clipped {
-        (vis_rect.height() - 2.0).clamp(14.0, 18.0)
+        (vis_rect.height() - 2.0).clamp(13.0, 16.0)
     } else {
-        18.0
+        16.0
     };
     let font_px = if is_clipped && vis_rect.height() < 22.0 {
-        13.5
+        13.0
     } else {
-        15.0
+        14.0
     };
     Some((cy, icon_side, font_px))
 }

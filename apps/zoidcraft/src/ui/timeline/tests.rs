@@ -1915,13 +1915,13 @@ pub(crate) fn track_header_visible_layout_prevents_mid_glyph_slicing_and_keeps_s
         vis_partial.bottom()
     );
 
-    // 3. Full 30 px row: preserves exact standard 18 px icons & 15 px font.
+    // 3. Full 30 px row: preserves exact standard 16 px icons & 14 px font.
     let full_row = Rect::from_min_size(pos2(0.0, 95.0), vec2(HEADER_WIDTH, 30.0));
     let (_, full_icon, full_font) =
         track_header_visible_layout(TrackKind::Video, full_row, clip_rect)
             .expect("full row layout");
-    assert_eq!(full_icon, 18.0);
-    assert_eq!(full_font, 15.0);
+    assert_eq!(full_icon, 16.0);
+    assert_eq!(full_font, 14.0);
 
     // 4. Overflowing 3-4 video tracks at 800x540 always yields valid persistent vertical scrollbar geometry.
     let lanes_800 = Rect::from_min_size(pos2(HEADER_WIDTH, 55.0), vec2(600.0, 48.0));

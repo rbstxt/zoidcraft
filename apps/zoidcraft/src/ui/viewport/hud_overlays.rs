@@ -3458,32 +3458,35 @@ pub(crate) fn paint_and_interact_viewport_hud(
                 sep_stroke,
             );
             x += 1.0;
-            let btn_w = 29.0;
-            for (id, label, tooltip, point, decrease) in [
+            for (id, label, btn_w, tooltip, point, decrease) in [
                 (
                     "vp_hud_point_minus",
-                    "P−",
+                    "Point −",
+                    54.0,
                     "Smaller path anchor points",
                     true,
                     true,
                 ),
                 (
                     "vp_hud_point_plus",
-                    "P+",
+                    "Point +",
+                    54.0,
                     "Larger path anchor points",
                     true,
                     false,
                 ),
                 (
                     "vp_hud_handle_minus",
-                    "H−",
+                    "Handle −",
+                    62.0,
                     "Smaller tangent handles",
                     false,
                     true,
                 ),
                 (
                     "vp_hud_handle_plus",
-                    "H+",
+                    "Handle +",
+                    62.0,
                     "Larger tangent handles",
                     false,
                     false,

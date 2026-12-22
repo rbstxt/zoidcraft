@@ -9,7 +9,7 @@ use egui::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use zc_anim::{EasingKind, eval_easing};
-use zc_color::{Hsl, Rgb, ThemePalette};
+use zc_color::{Hsl, Rgb, ThemePalette, choose_clip_label_color};
 use zc_session::{Command, Session};
 
 use super::*;
@@ -1919,7 +1919,7 @@ pub fn show_plot_mode_toggle(
                 label,
                 FontId::monospace(10.5),
                 if active {
-                    COLOR_TEXT_BRIGHT
+                    focus_contrast_color(palette)
                 } else {
                     COLOR_TEXT
                 },
@@ -2210,14 +2210,14 @@ pub fn toolbar_chip(ui: &mut Ui, label: &str, active: bool, palette: &ThemePalet
     } else {
         COLOR_TILE_BG
     };
-    let btn = egui::Button::new(
-        egui::RichText::new(label)
-            .monospace()
-            .size(11.0)
-            .color(COLOR_TEXT_BRIGHT),
-    )
-    .fill(fill)
-    .corner_radius(CornerRadius::ZERO);
+    let fg = if active {
+        focus_contrast_color(palette)
+    } else {
+        COLOR_TEXT_BRIGHT
+    };
+    let btn = egui::Button::new(egui::RichText::new(label).monospace().size(11.0).color(fg))
+        .fill(fill)
+        .corner_radius(CornerRadius::ZERO);
     ui.add(btn).clicked()
 }
 
@@ -2335,6 +2335,11 @@ pub fn short_easing_name(kind: EasingKind) -> &'static str {
 pub fn rgb_color(rgb: Rgb) -> Color32 {
     let [r, g, b] = rgb.to_u8();
     Color32::from_rgb(r, g, b)
+}
+
+/// Foreground color with WCAG contrast against the theme focus/accent fill.
+pub fn focus_contrast_color(palette: &ThemePalette) -> Color32 {
+    rgb_color(choose_clip_label_color(palette.focus))
 }
 
 pub fn rgb_alpha(rgb: Rgb, a: u8) -> Color32 {
