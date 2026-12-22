@@ -1006,7 +1006,6 @@ impl ProjectRenderEngine {
             }
             Some(report)
         })();
-        drop(slice);
         readback.unmap();
         if parsed
             .as_ref()
