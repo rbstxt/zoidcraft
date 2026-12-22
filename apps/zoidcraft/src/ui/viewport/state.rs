@@ -556,6 +556,7 @@ pub struct ViewportAction {
     pub force_refresh: bool,
     pub canvas_rect: Option<Rect>,
     pub panel_rect: Option<Rect>,
+    pub edit_text_clip_id: Option<String>,
 }
 
 /// Persistent UI state for the main 3D/2D Viewport panel.

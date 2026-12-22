@@ -903,6 +903,10 @@ pub enum UiAction {
         clip_id: String,
         source: super::viewport::PathContourSource,
     },
+    OpenTextInspector {
+        clip_id: String,
+        focus_text: bool,
+    },
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),
     RunExportQueue,
@@ -1077,6 +1081,13 @@ fn map_panel_action(act: PanelAction) -> UiAction {
             property,
         },
         PanelAction::EditPath { clip_id, source } => UiAction::EditPath { clip_id, source },
+        PanelAction::OpenTextInspector {
+            clip_id,
+            focus_text,
+        } => UiAction::OpenTextInspector {
+            clip_id,
+            focus_text,
+        },
         PanelAction::StatusMessage(msg) => UiAction::StatusMessage(msg),
         PanelAction::ImportThemeFile => UiAction::ImportThemeFile,
         PanelAction::ExportThemeFile { file_name, json } => {

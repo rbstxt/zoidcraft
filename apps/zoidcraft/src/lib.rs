@@ -557,6 +557,8 @@ impl eframe::App for ZoidCraftApp {
         // 5. Render pixel-exact Workspace shell inside CentralPanel (eframe 0.37 API).
         let mut ui_actions = Vec::new();
         let mut open_graph_target: Option<(String, String)> = None;
+        let mut vp_edit_text_clip: Option<String> = None;
+        let mut tl_edit_text_clip: Option<(String, bool)> = None;
         let mut canvas_rect_this_frame: Option<Rect> = None;
         let mut viewport_rect_this_frame: Option<Rect> = None;
         let mut viewport_force_refresh = false;
@@ -592,12 +594,20 @@ impl eframe::App for ZoidCraftApp {
                         if vp_action.force_refresh {
                             viewport_force_refresh = true;
                         }
+                        if let Some(cid) = vp_action.edit_text_clip_id {
+                            vp_edit_text_clip = Some(cid);
+                        }
                     },
                     |tl_ui, _tl_rect, focused, session| {
                         timeline_state.focused = focused && !graph_focused_for_timeline;
                         let tl_action = show_timeline(tl_ui, session, timeline_state, &palette);
                         if tl_action.open_graph_editor_for.is_some() {
                             open_graph_target = tl_action.open_graph_editor_for;
+                        }
+                        if let Some(cid) = tl_action.edit_text_clip_id {
+                            tl_edit_text_clip = Some((cid, true));
+                        } else if let Some(cid) = tl_action.selected_text_clip_id {
+                            tl_edit_text_clip = Some((cid, false));
                         }
                     },
                 );
@@ -645,6 +655,18 @@ impl eframe::App for ZoidCraftApp {
             self.graph_editor.open = true;
             self.graph_editor.window_focused = true;
             self.workspace.panels.floating_windows.clear_focus();
+        }
+
+        let edit_text_clip = vp_edit_text_clip
+            .map(|cid| (cid, true))
+            .or(tl_edit_text_clip);
+        if let Some((cid, focus_text)) = edit_text_clip {
+            if focus_text || self.workspace.is_tab_shown(SideTab::Media) {
+                self.workspace.open_tab(SideTab::Edit);
+            }
+            if focus_text {
+                self.workspace.panels.pending_focus_text_clip_id = Some(cid);
+            }
         }
 
         for action in ui_actions {
@@ -695,6 +717,15 @@ impl eframe::App for ZoidCraftApp {
                     self.viewport.active_draw_tool = Some(1);
                     self.workspace.viewport_draw_tool = Some(1);
                     self.viewport.select_single_path_vertex(clip_id, source, 0);
+                }
+                UiAction::OpenTextInspector {
+                    clip_id,
+                    focus_text,
+                } => {
+                    self.workspace.open_tab(SideTab::Edit);
+                    if focus_text {
+                        self.workspace.panels.pending_focus_text_clip_id = Some(clip_id);
+                    }
                 }
                 UiAction::StartExport(cfg) => self.handle_start_export(cfg),
                 UiAction::AddToExportQueue(cfg) => self.handle_add_to_export_queue(cfg),

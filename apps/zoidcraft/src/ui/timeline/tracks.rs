@@ -1298,6 +1298,25 @@ pub(crate) fn paint_and_interact_tracks(
                 return;
             }
 
+            if clip_double_clicked
+                && kind == TrackKind::Video
+                && let Some(text_kind) = session
+                    .document()
+                    .video_tracks
+                    .iter()
+                    .find(|t| t.id == track.id)
+                    .and_then(|t| t.clips.iter().find(|c| c.id == clip.id))
+                    .filter(|c| matches!(c.kind.as_str(), "text" | "text_2d"))
+                    .map(|c| c.kind.clone())
+            {
+                let _ = session
+                    .selection
+                    .select_clip(&clip.id, Some(&text_kind), false);
+                state.clip_selection_anchor = Some(clip.id.clone());
+                action.edit_text_clip_id = Some(clip.id.clone());
+                return;
+            }
+
             // Clip selection click: plain click selects one, Shift+Click selects a visual range
             // from the anchor clip, and Ctrl/Cmd+Click toggles membership. Always surrenders stale
             // TextEdit/popup focus and claims timeline focus even when clicking an already-selected clip.
@@ -1314,6 +1333,21 @@ pub(crate) fn paint_and_interact_tracks(
                     modifiers.shift,
                     modifiers.ctrl || modifiers.command,
                 );
+                if !modifiers.shift
+                    && !modifiers.ctrl
+                    && !modifiers.command
+                    && kind == TrackKind::Video
+                    && session.selection.clip_ids.len() == 1
+                    && session
+                        .document()
+                        .video_tracks
+                        .iter()
+                        .find(|t| t.id == track.id)
+                        .and_then(|t| t.clips.iter().find(|c| c.id == clip.id))
+                        .is_some_and(|c| matches!(c.kind.as_str(), "text" | "text_2d"))
+                {
+                    action.selected_text_clip_id = Some(clip.id.clone());
+                }
             } else if body_resp.drag_started_by(PointerButton::Primary)
                 && !modifiers.ctrl
                 && !modifiers.command

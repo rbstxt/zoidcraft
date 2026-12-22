@@ -732,11 +732,22 @@ fn show_shape_plus_objects_tab(
                                 } else {
                                     TEXT_PRIMARY
                                 };
-                                let name_galley = ui.painter().layout_no_wrap(
+                                let mut name_job = egui::text::LayoutJob::single_section(
                                     name.clone(),
-                                    theme.font(FONT_SMALL),
-                                    name_color,
+                                    egui::TextFormat {
+                                        font_id: theme.font(FONT_SMALL),
+                                        color: name_color,
+                                        ..Default::default()
+                                    },
                                 );
+                                name_job.wrap = egui::text::TextWrapping {
+                                    max_width: label_rect.width().max(8.0),
+                                    max_rows: 1,
+                                    break_anywhere: true,
+                                    overflow_character: Some('…'),
+                                };
+                                let name_galley = ui.painter().layout_job(name_job);
+                                let name_truncated = name_galley.elided;
                                 let name_w = name_galley.size().x;
                                 let text_y = label_rect.center().y - name_galley.size().y * 0.5;
                                 ui.painter().with_clip_rect(label_rect).galley(
@@ -744,6 +755,13 @@ fn show_shape_plus_objects_tab(
                                     name_galley,
                                     name_color,
                                 );
+                                if name_truncated && row_resp.hovered() && !sub_clicked {
+                                    egui::Tooltip::for_enabled(&row_resp)
+                                        .at_pointer()
+                                        .show(|ui| {
+                                            ui.label(&name);
+                                        });
+                                }
 
                                 let mut after_x = label_rect.left() + name_w + 6.0;
                                 if is_shape_plus_paint_kind(&item.kind)
@@ -779,11 +797,25 @@ fn show_shape_plus_objects_tab(
                                     } else {
                                         TEXT_MUTED
                                     };
-                                    ui.painter().with_clip_rect(hint_rect).text(
-                                        Pos2::new(hint_rect.left(), hint_rect.center().y),
-                                        Align2::LEFT_CENTER,
-                                        hint,
-                                        theme.font(FONT_COMPACT),
+                                    let mut hint_job = egui::text::LayoutJob::single_section(
+                                        hint.to_owned(),
+                                        egui::TextFormat {
+                                            font_id: theme.font(FONT_COMPACT),
+                                            color: hint_col,
+                                            ..Default::default()
+                                        },
+                                    );
+                                    hint_job.wrap = egui::text::TextWrapping {
+                                        max_width: hint_rect.width().max(0.0),
+                                        max_rows: 1,
+                                        break_anywhere: true,
+                                        overflow_character: Some('…'),
+                                    };
+                                    let hint_galley = ui.painter().layout_job(hint_job);
+                                    let hint_y = hint_rect.center().y - hint_galley.size().y * 0.5;
+                                    ui.painter().with_clip_rect(hint_rect).galley(
+                                        Pos2::new(hint_rect.left(), hint_y),
+                                        hint_galley,
                                         hint_col,
                                     );
                                 }
@@ -1116,24 +1148,57 @@ fn show_shape_plus_objects_tab(
                         .and_then(Value::as_array)
                         .map(Vec::len);
 
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} Properties",
-                                shape_plus_kind_title(&kind).unwrap_or(&kind)
-                            ))
-                            .font(theme.font(FONT_TITLE))
-                            .color(TEXT_STRONG),
-                        );
-                        if is_shape_plus_convertible_kind(&kind) {
+                    let title_text = format!(
+                        "{} Properties",
+                        shape_plus_kind_title(&kind).unwrap_or(&kind)
+                    );
+                    let convertible = is_shape_plus_convertible_kind(&kind);
+                    let btn_lbl = if kind == "text" {
+                        "Shapes from Text"
+                    } else {
+                        "Convert to Path"
+                    };
+                    let header_avail_w = ui.available_width().max(40.0);
+                    let title_measure = ui
+                        .painter()
+                        .layout_no_wrap(title_text.clone(), theme.font(FONT_TITLE), TEXT_STRONG)
+                        .size()
+                        .x;
+                    let btn_measure = if convertible {
+                        ui.painter()
+                            .layout_no_wrap(
+                                btn_lbl.to_owned(),
+                                ui.style()
+                                    .text_styles
+                                    .get(&egui::TextStyle::Button)
+                                    .cloned()
+                                    .unwrap_or_else(|| theme.font(FONT_SMALL)),
+                                TEXT_PRIMARY,
+                            )
+                            .size()
+                            .x
+                            + 16.0
+                    } else {
+                        0.0
+                    };
+                    let single_row = convertible && title_measure + 8.0 + btn_measure <= header_avail_w;
+                    let title_max_w = if single_row {
+                        (header_avail_w - btn_measure - 8.0).max(24.0)
+                    } else {
+                        header_avail_w
+                    };
+                    if single_row {
+                        ui.horizontal(|ui| {
+                            let _ = super::super::controls::cm3_ellipsized_label(
+                                ui,
+                                &title_text,
+                                theme.font(FONT_TITLE),
+                                TEXT_STRONG,
+                                title_max_w,
+                            );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let btn_lbl = if kind == "text" {
-                                        "Shapes from Text"
-                                    } else {
-                                        "Convert to Path"
-                                    };
                                     if ui
                                         .small_button(btn_lbl)
                                         .on_hover_text(
@@ -1145,8 +1210,28 @@ fn show_shape_plus_objects_tab(
                                     }
                                 },
                             );
+                        });
+                    } else {
+                        let _ = super::super::controls::cm3_ellipsized_label(
+                            ui,
+                            &title_text,
+                            theme.font(FONT_TITLE),
+                            TEXT_STRONG,
+                            title_max_w,
+                        );
+                        if convertible {
+                            ui.add_space(2.0);
+                            if ui
+                                .small_button(btn_lbl)
+                                .on_hover_text(
+                                    "Convert this item into editable Bezier Path geometry",
+                                )
+                                .clicked()
+                            {
+                                pending_convert_id = Some(sel_id.clone());
+                            }
                         }
-                    });
+                    }
                     ui.separator();
 
                     let Some(props) = item_obj
@@ -1202,6 +1287,7 @@ fn show_shape_plus_objects_tab(
                                     local_frame,
                                     clip_start,
                                     easing_plus_enabled,
+                                    state.prop_columns,
                                     viewport_rect,
                                     theme,
                                     &mut expr_open_set,
@@ -1235,6 +1321,7 @@ fn show_shape_plus_objects_tab(
                                     local_frame,
                                     clip_start,
                                     easing_plus_enabled,
+                                    state.prop_columns,
                                     viewport_rect,
                                     theme,
                                     &mut shape_tx_tracker,
@@ -1264,26 +1351,30 @@ fn show_shape_plus_objects_tab(
                                     || val_snapshot.get("value").is_some_and(Value::is_boolean);
                                 let mut checked =
                                     sp_eval_f64(Some(&val_snapshot), local_frame, 0.0) >= 0.5;
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    ui.label(
-                                        egui::RichText::new(&label)
-                                            .font(theme.font(FONT_SMALL))
-                                            .color(TEXT_PRIMARY),
-                                    );
-                                    let toggle_label = if checked { "On" } else { "Off" };
-                                    if ui.checkbox(&mut checked, toggle_label).changed() {
-                                        let new_val = if was_bool {
-                                            json!(checked)
-                                        } else {
-                                            json!(i32::from(checked))
-                                        };
-                                        let mut prop_val = val_snapshot;
-                                        sp_prop_set_value(&mut prop_val, local_frame, new_val, 0);
-                                        props.insert(key, prop_val);
-                                        payload_dirty = true;
-                                    }
-                                });
+                                let changed = cm3_property_row_inner(
+                                    ui,
+                                    &label,
+                                    state.prop_columns,
+                                    super::super::controls::PROPERTY_ROW_BASE_INDENT_PX,
+                                    true,
+                                    theme,
+                                    |_| {},
+                                    |ui| {
+                                        let toggle_label = if checked { "On" } else { "Off" };
+                                        ui.checkbox(&mut checked, toggle_label).changed()
+                                    },
+                                );
+                                if changed {
+                                    let new_val = if was_bool {
+                                        json!(checked)
+                                    } else {
+                                        json!(i32::from(checked))
+                                    };
+                                    let mut prop_val = val_snapshot;
+                                    sp_prop_set_value(&mut prop_val, local_frame, new_val, 0);
+                                    props.insert(key, prop_val);
+                                    payload_dirty = true;
+                                }
                             }
                             ShapePlusPropKind::String => {
                                 let mut s = sp_eval_str(Some(&val_snapshot), local_frame, "");
@@ -1292,53 +1383,60 @@ fn show_shape_plus_objects_tab(
                                         .iter()
                                         .position(|o| o.eq_ignore_ascii_case(&s))
                                         .unwrap_or(0);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        ui.label(
-                                            egui::RichText::new(&label)
-                                                .font(theme.font(FONT_SMALL))
-                                                .color(TEXT_PRIMARY),
-                                        );
-                                        if cm3_dropdown(
-                                            ui,
-                                            Id::unique(("sp_prop_dd", &sel_id, &key)),
-                                            &mut idx,
-                                            opts,
-                                            false,
-                                            viewport_rect,
-                                            theme,
-                                        ) {
-                                            let mut prop_val = val_snapshot;
-                                            sp_prop_set_value(
-                                                &mut prop_val,
-                                                local_frame,
-                                                json!(opts[idx]),
-                                                0,
-                                            );
-                                            props.insert(key, prop_val);
-                                            payload_dirty = true;
-                                        }
-                                    });
-                                } else if let Some(summary) = oversized_text_summary(&s) {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        ui.label(
-                                            egui::RichText::new(&label)
-                                                .font(theme.font(FONT_SMALL))
-                                                .color(TEXT_PRIMARY),
-                                        );
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(&summary)
-                                                    .font(theme.font(FONT_SMALL))
-                                                    .color(TEXT_MUTED),
+                                    let changed = cm3_property_row_inner(
+                                        ui,
+                                        &label,
+                                        state.prop_columns,
+                                        super::super::controls::PROPERTY_ROW_BASE_INDENT_PX,
+                                        true,
+                                        theme,
+                                        |_| {},
+                                        |ui| {
+                                            cm3_dropdown(
+                                                ui,
+                                                Id::unique(("sp_prop_dd", &sel_id, &key)),
+                                                &mut idx,
+                                                opts,
+                                                false,
+                                                viewport_rect,
+                                                theme,
                                             )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(
-                                            "Text exceeds 8,192 characters; inline editing disabled.",
+                                        },
+                                    );
+                                    if changed {
+                                        let mut prop_val = val_snapshot;
+                                        sp_prop_set_value(
+                                            &mut prop_val,
+                                            local_frame,
+                                            json!(opts[idx]),
+                                            0,
                                         );
-                                    });
+                                        props.insert(key, prop_val);
+                                        payload_dirty = true;
+                                    }
+                                } else if let Some(summary) = oversized_text_summary(&s) {
+                                    cm3_property_row_inner(
+                                        ui,
+                                        &label,
+                                        state.prop_columns,
+                                        super::super::controls::PROPERTY_ROW_BASE_INDENT_PX,
+                                        true,
+                                        theme,
+                                        |_| {},
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&summary)
+                                                        .font(theme.font(FONT_SMALL))
+                                                        .color(TEXT_MUTED),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(
+                                                "Text exceeds 8,192 characters; inline editing disabled.",
+                                            );
+                                        },
+                                    );
                                 } else if key == "sourceText" {
                                     ui.label(
                                         egui::RichText::new(&label)
@@ -1360,35 +1458,36 @@ fn show_shape_plus_objects_tab(
                                         payload_dirty = true;
                                     }
                                 } else {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        ui.label(
-                                            egui::RichText::new(&label)
-                                                .font(theme.font(FONT_SMALL))
-                                                .color(TEXT_PRIMARY),
-                                        );
-                                        if ui
-                                            .add(
+                                    let changed = cm3_property_row_inner(
+                                        ui,
+                                        &label,
+                                        state.prop_columns,
+                                        super::super::controls::PROPERTY_ROW_BASE_INDENT_PX,
+                                        true,
+                                        theme,
+                                        |_| {},
+                                        |ui| {
+                                            let w = ui.available_width().max(24.0);
+                                            let resp = ui.add(
                                                 TextEdit::singleline(&mut s)
                                                     .font(theme.font(FONT_SMALL))
-                                                    .desired_width(
-                                                        (ui.available_width() - 8.0)
-                                                            .clamp(80.0, 160.0),
-                                                    ),
-                                            )
-                                            .changed()
-                                        {
-                                            let mut prop_val = val_snapshot;
-                                            sp_prop_set_value(
-                                                &mut prop_val,
-                                                local_frame,
-                                                json!(s),
-                                                0,
+                                                    .desired_width(w),
                                             );
-                                            props.insert(key, prop_val);
-                                            payload_dirty = true;
-                                        }
-                                    });
+                                            if !resp.has_focus() && !s.is_empty() {
+                                                let ch = resp.changed();
+                                                resp.on_hover_text(s.as_str());
+                                                ch
+                                            } else {
+                                                resp.changed()
+                                            }
+                                        },
+                                    );
+                                    if changed {
+                                        let mut prop_val = val_snapshot;
+                                        sp_prop_set_value(&mut prop_val, local_frame, json!(s), 0);
+                                        props.insert(key, prop_val);
+                                        payload_dirty = true;
+                                    }
                                 }
                             }
                             ShapePlusPropKind::Number => {
@@ -1404,6 +1503,7 @@ fn show_shape_plus_objects_tab(
                                     local_frame,
                                     clip_start,
                                     easing_plus_enabled,
+                                    state.prop_columns,
                                     viewport_rect,
                                     theme,
                                     &mut shape_tx_tracker,
@@ -1425,6 +1525,7 @@ fn show_shape_plus_objects_tab(
                                     local_frame,
                                     clip_start,
                                     easing_plus_enabled,
+                                    state.prop_columns,
                                     viewport_rect,
                                     theme,
                                     &mut shape_tx_tracker,
@@ -1446,6 +1547,7 @@ fn show_shape_plus_objects_tab(
                                     local_frame,
                                     clip_start,
                                     easing_plus_enabled,
+                                    state.prop_columns,
                                     viewport_rect,
                                     theme,
                                     &mut shape_tx_tracker,
@@ -1478,6 +1580,7 @@ fn show_shape_plus_objects_tab(
                                     local_frame,
                                     clip_start,
                                     easing_plus_enabled,
+                                    state.prop_columns,
                                     viewport_rect,
                                     theme,
                                     &mut shape_tx_tracker,
@@ -2858,6 +2961,7 @@ fn show_sp_number_row(
     local_frame: f64,
     clip_start: f64,
     easing_plus_enabled: bool,
+    col_state: PropertyColumnState,
     viewport_rect: Rect,
     theme: &Cm3Theme,
     tx_tracker: &mut WidgetTxTracker,
@@ -2876,42 +2980,50 @@ fn show_sp_number_row(
     let expr_key = (sel_id.to_owned(), key.to_owned());
     let expr_open = expr_open_set.contains(&expr_key);
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let sw = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
-        if sw.toggled {
-            sp_prop_toggle_animated(prop_val, local_frame, json!(stored), 1);
-            dirty = true;
-        }
-        if sw.alt_expression && !expr_open_set.remove(&expr_key) {
-            expr_open_set.insert(expr_key.clone());
-        }
-        ui.label(
-            egui::RichText::new(label)
-                .font(theme.font(FONT_SMALL))
-                .color(TEXT_PRIMARY),
-        );
-        let mut dv = egui::DragValue::new(&mut display).speed(meta.speed);
-        if !meta.suffix.is_empty() {
-            dv = dv.suffix(meta.suffix);
-        }
-        if let Some((lo, hi)) = meta.range {
-            dv = dv.range(lo..=hi);
-        }
-        let resp = ui.add(dv);
-        if tx_tracker.observe(&resp) {
-            let next_stored = if meta.is_radians {
-                display.to_radians()
-            } else {
-                display
-            };
-            sp_prop_set_value(prop_val, local_frame, json!(next_stored), 1);
-            dirty = true;
-        }
-        if show_sp_fx_button(ui, has_expr, expr_open, theme) && !expr_open_set.remove(&expr_key) {
-            expr_open_set.insert(expr_key.clone());
-        }
-    });
+    let mut sw_ev = super::super::controls::StopwatchEvent::default();
+    let mut fx_clicked = false;
+    cm3_property_row(
+        ui,
+        label,
+        col_state,
+        0,
+        theme,
+        |ui| {
+            sw_ev = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
+        },
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                let mut dv = egui::DragValue::new(&mut display).speed(meta.speed);
+                if !meta.suffix.is_empty() {
+                    dv = dv.suffix(meta.suffix);
+                }
+                if let Some((lo, hi)) = meta.range {
+                    dv = dv.range(lo..=hi);
+                }
+                let resp = ui.add(dv);
+                if tx_tracker.observe(&resp) {
+                    let next_stored = if meta.is_radians {
+                        display.to_radians()
+                    } else {
+                        display
+                    };
+                    sp_prop_set_value(prop_val, local_frame, json!(next_stored), 1);
+                    dirty = true;
+                }
+                if show_sp_fx_button(ui, has_expr, expr_open, theme) {
+                    fx_clicked = true;
+                }
+            });
+        },
+    );
+    if sw_ev.toggled {
+        sp_prop_toggle_animated(prop_val, local_frame, json!(stored), 1);
+        dirty = true;
+    }
+    if (sw_ev.alt_expression || fx_clicked) && !expr_open_set.remove(&expr_key) {
+        expr_open_set.insert(expr_key.clone());
+    }
 
     let cur_stored = sp_eval_f64(Some(prop_val), local_frame, stored);
     if show_sp_kf_and_expr_subrows(
@@ -2945,6 +3057,7 @@ fn show_sp_vec2_row(
     local_frame: f64,
     clip_start: f64,
     easing_plus_enabled: bool,
+    col_state: PropertyColumnState,
     viewport_rect: Rect,
     theme: &Cm3Theme,
     tx_tracker: &mut WidgetTxTracker,
@@ -2961,33 +3074,41 @@ fn show_sp_vec2_row(
     let expr_open = expr_open_set.contains(&expr_key);
     let speed = if key == "scale" { 0.02 } else { 1.0 };
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let sw = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
-        if sw.toggled {
-            sp_prop_toggle_animated(prop_val, local_frame, json!([cur[0], cur[1]]), 1);
-            dirty = true;
-        }
-        if sw.alt_expression && !expr_open_set.remove(&expr_key) {
-            expr_open_set.insert(expr_key.clone());
-        }
-        ui.label(
-            egui::RichText::new(label)
-                .font(theme.font(FONT_SMALL))
-                .color(TEXT_PRIMARY),
-        );
-        let cx = ui.add(egui::DragValue::new(&mut x).speed(speed).prefix("X "));
-        let cy = ui.add(egui::DragValue::new(&mut y).speed(speed).prefix("Y "));
-        let ch_x = tx_tracker.observe(&cx);
-        let ch_y = tx_tracker.observe(&cy);
-        if ch_x || ch_y {
-            sp_prop_set_value(prop_val, local_frame, json!([x, y]), 1);
-            dirty = true;
-        }
-        if show_sp_fx_button(ui, has_expr, expr_open, theme) && !expr_open_set.remove(&expr_key) {
-            expr_open_set.insert(expr_key.clone());
-        }
-    });
+    let mut sw_ev = super::super::controls::StopwatchEvent::default();
+    let mut fx_clicked = false;
+    cm3_property_row(
+        ui,
+        label,
+        col_state,
+        0,
+        theme,
+        |ui| {
+            sw_ev = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
+        },
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                let cx = ui.add(egui::DragValue::new(&mut x).speed(speed).prefix("X "));
+                let cy = ui.add(egui::DragValue::new(&mut y).speed(speed).prefix("Y "));
+                let ch_x = tx_tracker.observe(&cx);
+                let ch_y = tx_tracker.observe(&cy);
+                if ch_x || ch_y {
+                    sp_prop_set_value(prop_val, local_frame, json!([x, y]), 1);
+                    dirty = true;
+                }
+                if show_sp_fx_button(ui, has_expr, expr_open, theme) {
+                    fx_clicked = true;
+                }
+            });
+        },
+    );
+    if sw_ev.toggled {
+        sp_prop_toggle_animated(prop_val, local_frame, json!([cur[0], cur[1]]), 1);
+        dirty = true;
+    }
+    if (sw_ev.alt_expression || fx_clicked) && !expr_open_set.remove(&expr_key) {
+        expr_open_set.insert(expr_key.clone());
+    }
 
     let cur_now = sp_eval_vec2(Some(prop_val), local_frame, [x, y]);
     if show_sp_kf_and_expr_subrows(
@@ -3021,6 +3142,7 @@ fn show_sp_rgb_row(
     local_frame: f64,
     clip_start: f64,
     easing_plus_enabled: bool,
+    col_state: PropertyColumnState,
     viewport_rect: Rect,
     theme: &Cm3Theme,
     tx_tracker: &mut WidgetTxTracker,
@@ -3035,35 +3157,43 @@ fn show_sp_rgb_row(
     let expr_key = (sel_id.to_owned(), key.to_owned());
     let expr_open = expr_open_set.contains(&expr_key);
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let sw = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
-        if sw.toggled {
-            sp_prop_toggle_animated(prop_val, local_frame, json!([cur[0], cur[1], cur[2]]), 1);
-            dirty = true;
-        }
-        if sw.alt_expression && !expr_open_set.remove(&expr_key) {
-            expr_open_set.insert(expr_key.clone());
-        }
-        ui.label(
-            egui::RichText::new(label)
-                .font(theme.font(FONT_SMALL))
-                .color(TEXT_PRIMARY),
-        );
-        let resp = ui.color_edit_button_rgb(&mut rgb);
-        if tx_tracker.observe(&resp) {
-            sp_prop_set_value(
-                prop_val,
-                local_frame,
-                json!([f64::from(rgb[0]), f64::from(rgb[1]), f64::from(rgb[2])]),
-                1,
-            );
-            dirty = true;
-        }
-        if show_sp_fx_button(ui, has_expr, expr_open, theme) && !expr_open_set.remove(&expr_key) {
-            expr_open_set.insert(expr_key.clone());
-        }
-    });
+    let mut sw_ev = super::super::controls::StopwatchEvent::default();
+    let mut fx_clicked = false;
+    cm3_property_row(
+        ui,
+        label,
+        col_state,
+        0,
+        theme,
+        |ui| {
+            sw_ev = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
+        },
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                let resp = ui.color_edit_button_rgb(&mut rgb);
+                if tx_tracker.observe(&resp) {
+                    sp_prop_set_value(
+                        prop_val,
+                        local_frame,
+                        json!([f64::from(rgb[0]), f64::from(rgb[1]), f64::from(rgb[2])]),
+                        1,
+                    );
+                    dirty = true;
+                }
+                if show_sp_fx_button(ui, has_expr, expr_open, theme) {
+                    fx_clicked = true;
+                }
+            });
+        },
+    );
+    if sw_ev.toggled {
+        sp_prop_toggle_animated(prop_val, local_frame, json!([cur[0], cur[1], cur[2]]), 1);
+        dirty = true;
+    }
+    if (sw_ev.alt_expression || fx_clicked) && !expr_open_set.remove(&expr_key) {
+        expr_open_set.insert(expr_key.clone());
+    }
 
     let cur_now = sp_eval_rgb(Some(prop_val), local_frame, cur);
     if show_sp_kf_and_expr_subrows(
@@ -3099,6 +3229,7 @@ fn show_sp_path_row(
     local_frame: f64,
     clip_start: f64,
     easing_plus_enabled: bool,
+    col_state: PropertyColumnState,
     viewport_rect: Rect,
     theme: &Cm3Theme,
     expr_open_set: &mut BTreeSet<(String, String)>,
@@ -3111,43 +3242,51 @@ fn show_sp_path_row(
     let expr_open = expr_open_set.contains(&expr_key);
     let kf_count = sp_prop_keyframe_frames(prop_val).len();
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let sw = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
-        if sw.toggled {
-            sp_prop_toggle_animated(prop_val, local_frame, current_val.clone(), 1);
-            dirty = true;
-        }
-        if sw.alt_expression && !expr_open_set.remove(&expr_key) {
-            expr_open_set.insert(expr_key.clone());
-        }
-        ui.label(
-            egui::RichText::new("Path")
-                .font(theme.font(FONT_SMALL))
-                .color(TEXT_PRIMARY),
-        );
-        let summary = if animated {
-            format!("{vertex_count}v · {kf_count}k")
-        } else {
-            format!(
-                "{vertex_count} {}",
-                if vertex_count == 1 {
-                    "vertex"
+    let mut sw_ev = super::super::controls::StopwatchEvent::default();
+    let mut fx_clicked = false;
+    cm3_property_row(
+        ui,
+        "Path",
+        col_state,
+        0,
+        theme,
+        |ui| {
+            sw_ev = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
+        },
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 2.0);
+                let summary = if animated {
+                    format!("{vertex_count}v · {kf_count}k")
                 } else {
-                    "vertices"
+                    format!(
+                        "{vertex_count} {}",
+                        if vertex_count == 1 {
+                            "vertex"
+                        } else {
+                            "vertices"
+                        }
+                    )
+                };
+                ui.label(
+                    egui::RichText::new(summary)
+                        .font(theme.font(FONT_COMPACT))
+                        .color(theme.value()),
+                );
+                ui.checkbox(closed, "Closed");
+                if show_sp_fx_button(ui, has_expr, expr_open, theme) {
+                    fx_clicked = true;
                 }
-            )
-        };
-        ui.label(
-            egui::RichText::new(summary)
-                .font(theme.font(FONT_COMPACT))
-                .color(theme.value()),
-        );
-        ui.checkbox(closed, "Closed");
-        if show_sp_fx_button(ui, has_expr, expr_open, theme) && !expr_open_set.remove(&expr_key) {
-            expr_open_set.insert(expr_key.clone());
-        }
-    });
+            });
+        },
+    );
+    if sw_ev.toggled {
+        sp_prop_toggle_animated(prop_val, local_frame, current_val.clone(), 1);
+        dirty = true;
+    }
+    if (sw_ev.alt_expression || fx_clicked) && !expr_open_set.remove(&expr_key) {
+        expr_open_set.insert(expr_key.clone());
+    }
 
     if show_sp_kf_and_expr_subrows(
         ui,
@@ -3180,6 +3319,7 @@ fn show_sp_gradient_stops_editor(
     local_frame: f64,
     clip_start: f64,
     easing_plus_enabled: bool,
+    col_state: PropertyColumnState,
     viewport_rect: Rect,
     theme: &Cm3Theme,
     tx_tracker: &mut WidgetTxTracker,
@@ -3193,28 +3333,33 @@ fn show_sp_gradient_stops_editor(
     let expr_key = (sel_id.to_owned(), key.to_owned());
     let expr_open = expr_open_set.contains(&expr_key);
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let sw = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
-        if sw.toggled {
-            sp_prop_toggle_animated(prop_val, local_frame, sp_stops_to_json(&stops), 0);
-            dirty = true;
-        }
-        if sw.alt_expression && !expr_open_set.remove(&expr_key) {
-            expr_open_set.insert(expr_key.clone());
-        }
-        ui.label(
-            egui::RichText::new(label)
-                .font(theme.font(FONT_SMALL))
-                .color(TEXT_PRIMARY),
-        );
-        if show_sp_fx_button(ui, has_expr, expr_open, theme) && !expr_open_set.remove(&expr_key) {
-            expr_open_set.insert(expr_key.clone());
-        }
-    });
+    let mut sw_ev = super::super::controls::StopwatchEvent::default();
+    let mut fx_clicked = false;
+    cm3_property_row(
+        ui,
+        label,
+        col_state,
+        0,
+        theme,
+        |ui| {
+            sw_ev = cm3_stopwatch_button(ui, key, animated, has_expr, theme);
+        },
+        |ui| {
+            if show_sp_fx_button(ui, has_expr, expr_open, theme) {
+                fx_clicked = true;
+            }
+        },
+    );
+    if sw_ev.toggled {
+        sp_prop_toggle_animated(prop_val, local_frame, sp_stops_to_json(&stops), 0);
+        dirty = true;
+    }
+    if (sw_ev.alt_expression || fx_clicked) && !expr_open_set.remove(&expr_key) {
+        expr_open_set.insert(expr_key.clone());
+    }
 
     // Live gradient preview bar + stop position markers
-    let bar_w = (ui.available_width() - 8.0).clamp(120.0, 260.0);
+    let bar_w = (ui.available_width() - 4.0).max(24.0);
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 20.0), Sense::hover());
     ui.painter()
         .rect_filled(bar_rect, CornerRadius::ZERO, BG_SUNKEN);
@@ -3240,8 +3385,8 @@ fn show_sp_gradient_stops_editor(
     let can_remove = stops.len() > 2;
 
     for (idx, stop) in stops.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
             ui.label(
                 egui::RichText::new(format!("#{}", idx + 1))
                     .font(theme.font(FONT_COMPACT))
@@ -3446,6 +3591,7 @@ fn show_sp_stroke_dashes_section(
     local_frame: f64,
     clip_start: f64,
     easing_plus_enabled: bool,
+    col_state: PropertyColumnState,
     viewport_rect: Rect,
     theme: &Cm3Theme,
     tx_tracker: &mut WidgetTxTracker,
@@ -3554,6 +3700,7 @@ fn show_sp_stroke_dashes_section(
         local_frame,
         clip_start,
         easing_plus_enabled,
+        col_state,
         viewport_rect,
         theme,
         tx_tracker,
@@ -5292,6 +5439,7 @@ fn show_tp2d_number_row(
         local_frame,
         clip_start,
         easing_plus_enabled,
+        PropertyColumnState::default(),
         viewport_rect,
         theme,
         tx_tracker,

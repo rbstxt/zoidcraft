@@ -1,6 +1,6 @@
 use super::objects_2d::show_non_scene_objects_tab;
 use super::objects_inspector::show_object_inspector;
-use super::property_rows::find_clip_cached;
+use super::property_rows::{find_clip_cached, with_docked_keyframe_bar};
 use super::shared_widgets::{empty_panel_message, paint_crisp_panel_border};
 use super::state::{
     InlineRenameState, TreeDragState, TreeDropMode, commit_inspector_tx_if_open,
@@ -456,6 +456,14 @@ pub(super) fn build_object_picker_items(session: &Session) -> Vec<FuzzyItem> {
     items
 }
 
+/// Returns `(plugin_id, plugin_display_name)` when adding an object kind requires an optional plugin.
+pub(super) fn required_plugin_for_object(kind: &str) -> Option<(&'static str, &'static str)> {
+    match kind {
+        "particles" => Some(("particles-plus", "Particles+")),
+        _ => None,
+    }
+}
+
 /// Full-height inline fuzzy picker with wrapped descriptions and fresh scroll-to-top per open.
 pub(super) fn show_panel_fuzzy_picker(
     ui: &mut Ui,
@@ -465,6 +473,32 @@ pub(super) fn show_panel_fuzzy_picker(
     items: &[FuzzyItem],
     state: &mut FuzzyPickerState,
     theme: &Cm3Theme,
+) -> FuzzyPickerEvent {
+    let mut enable_plugin = None;
+    show_panel_fuzzy_picker_with_plugins(
+        ui,
+        panel_rect,
+        id,
+        open_seq,
+        items,
+        state,
+        theme,
+        |_| None,
+        &mut enable_plugin,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_panel_fuzzy_picker_with_plugins(
+    ui: &mut Ui,
+    panel_rect: Rect,
+    id: Id,
+    open_seq: u64,
+    items: &[FuzzyItem],
+    state: &mut FuzzyPickerState,
+    theme: &Cm3Theme,
+    disabled_plugin_for: impl Fn(&str) -> Option<(&'static str, &'static str)>,
+    enable_plugin_out: &mut Option<String>,
 ) -> FuzzyPickerEvent {
     let mut event = FuzzyPickerEvent::None;
     let inner = panel_rect.shrink(1.0);
@@ -590,6 +624,7 @@ pub(super) fn show_panel_fuzzy_picker(
 
                     let avail_w = ui.available_width();
                     let text_wrap_w = (avail_w - 16.0).max(80.0);
+                    let disabled_plugin = disabled_plugin_for(&item.id);
                     let has_desc = !item.desc.is_empty();
                     let desc_galley = has_desc.then(|| {
                         ui.painter().layout(
@@ -599,10 +634,11 @@ pub(super) fn show_panel_fuzzy_picker(
                             text_wrap_w,
                         )
                     });
+                    let warn_bar_h = if disabled_plugin.is_some() { 24.0 } else { 0.0 };
                     let row_h = if let Some(ref g) = desc_galley {
-                        (26.0 + g.size().y + 6.0).max(42.0)
+                        (26.0 + g.size().y + 6.0 + warn_bar_h).max(42.0 + warn_bar_h)
                     } else {
-                        28.0
+                        28.0 + warn_bar_h
                     };
                     let (row_rect, row_resp) =
                         ui.allocate_exact_size(Vec2::new(avail_w, row_h), Sense::click());
@@ -640,7 +676,7 @@ pub(super) fn show_panel_fuzzy_picker(
                     row_clip.text(
                         Pos2::new(
                             row_rect.left() + 8.0,
-                            if has_desc {
+                            if has_desc || disabled_plugin.is_some() {
                                 row_rect.top() + 13.0
                             } else {
                                 row_rect.center().y
@@ -659,10 +695,63 @@ pub(super) fn show_panel_fuzzy_picker(
                         );
                     }
 
+                    let mut enable_clicked = false;
+                    if let Some((plugin_id, plugin_name)) = disabled_plugin {
+                        let strip_rect = Rect::from_min_max(
+                            Pos2::new(row_rect.left() + 8.0, row_rect.bottom() - warn_bar_h - 2.0),
+                            Pos2::new(
+                                (row_rect.right() - 8.0).max(row_rect.left() + 16.0),
+                                row_rect.bottom() - 3.0,
+                            ),
+                        );
+                        let mut strip_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt((id, "req_plugin", &item.id))
+                                .max_rect(strip_rect)
+                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        );
+                        strip_ui.set_clip_rect(ui.clip_rect().intersect(strip_rect));
+                        strip_ui.spacing_mut().item_spacing.x = 6.0;
+                        let enable_btn = egui::Button::new(
+                            egui::RichText::new("Enable")
+                                .font(theme.font(FONT_COMPACT))
+                                .color(TEXT_BRIGHT),
+                        )
+                        .fill(Color32::from_rgb(0x2d, 0x67, 0xc4))
+                        .stroke(Stroke::new(1.0, Color32::from_rgb(0x52, 0x8b, 0xe4)))
+                        .corner_radius(CornerRadius::same(2))
+                        .min_size(Vec2::new(0.0, 18.0));
+                        if strip_ui
+                            .add(enable_btn)
+                            .on_hover_text(format!("Enable required plugin: {plugin_name}"))
+                            .clicked()
+                        {
+                            *enable_plugin_out = Some(plugin_id.to_owned());
+                            enable_clicked = true;
+                        }
+                        let badge_text = format!("Requires {plugin_name}");
+                        let badge_resp = strip_ui
+                            .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&badge_text)
+                                            .font(theme.font(FONT_COMPACT))
+                                            .color(Color32::from_rgb(0xf0, 0xc4, 0x6a)),
+                                    )
+                                    .truncate(),
+                                )
+                            })
+                            .inner;
+                        if badge_resp.hovered() {
+                            badge_resp
+                                .on_hover_text(format!("{plugin_name} is currently disabled"));
+                        }
+                    }
+
                     if pointer_moved && row_resp.hovered() {
                         state.active_index = idx;
                     }
-                    if row_resp.clicked() {
+                    if !enable_clicked && row_resp.clicked() {
                         event = FuzzyPickerEvent::Selected(item.id.clone());
                     }
                 }
@@ -712,7 +801,8 @@ pub(super) fn show_objects_tab(
     // Expand the Add 3D Object picker over the FULL sidebar height when open
     if state.add_object_open {
         let items = build_object_picker_items(session);
-        match show_panel_fuzzy_picker(
+        let mut enable_plugin_id = None;
+        let picker_ev = show_panel_fuzzy_picker_with_plugins(
             ui,
             panel_rect,
             Id::unique("add_object_picker"),
@@ -720,7 +810,24 @@ pub(super) fn show_objects_tab(
             &items,
             &mut state.add_object_picker,
             theme,
-        ) {
+            |obj_kind| {
+                required_plugin_for_object(obj_kind)
+                    .filter(|(pid, _)| !session.plugins.is_enabled(pid))
+            },
+            &mut enable_plugin_id,
+        );
+        if let Some(pid) = enable_plugin_id {
+            let display_name = session
+                .plugins
+                .get(&pid)
+                .map_or_else(|| pid.clone(), |p| p.name.clone());
+            let _ = session.plugins.enable(&pid);
+            actions.push(PanelAction::StatusMessage(format!(
+                "Enabled plugin: {display_name}"
+            )));
+            return;
+        }
+        match picker_ev {
             FuzzyPickerEvent::Cancelled => {
                 state.add_object_open = false;
             }
@@ -1255,15 +1362,25 @@ pub(super) fn show_objects_tab(
         bot_inner,
         |ui, bot_rect| {
             // Pane 1 (60%): Selected 3D Object Property Inspector
-            show_object_inspector(
+            with_docked_keyframe_bar(
                 ui,
-                bot_rect,
-                viewport_rect,
-                &clip_for_inspector,
                 session,
-                theme,
+                viewport_rect,
                 state,
+                theme,
                 actions,
+                |ui, session, state, actions| {
+                    show_object_inspector(
+                        ui,
+                        bot_rect,
+                        viewport_rect,
+                        &clip_for_inspector,
+                        session,
+                        theme,
+                        state,
+                        actions,
+                    );
+                },
             );
         },
     );

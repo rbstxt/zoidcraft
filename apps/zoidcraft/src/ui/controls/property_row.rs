@@ -23,6 +23,51 @@ impl Default for PropertyColumnState {
     }
 }
 
+/// Shared base horizontal padding for inspector rows and section headers.
+pub const PROPERTY_ROW_BASE_INDENT_PX: f32 = 12.0;
+/// Shared per-level tree indentation step for nested inspector rows and headers.
+pub const PROPERTY_ROW_INDENT_STEP_PX: f32 = 6.0;
+/// Shared stopwatch icon gutter width (`21 px` icon button).
+pub const PROPERTY_ROW_STOPWATCH_GUTTER_PX: f32 = 21.0;
+/// Shared gap between left gutter widgets (stopwatch) and the row label.
+pub const PROPERTY_ROW_COL1_ITEM_GAP_PX: f32 = 3.0;
+/// Shared gap between Column 1 label edge and Column 2 value edge.
+pub const PROPERTY_ROW_COL_GAP_PX: f32 = 6.0;
+
+/// Paints a single-line label truncated with an ellipsis when wider than `max_w`,
+/// and attaches a hover tooltip with the full text only when truncation occurred.
+pub fn cm3_ellipsized_label(
+    ui: &mut Ui,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    max_w: f32,
+) -> egui::Response {
+    let limit = max_w.max(0.0);
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            font_id: font,
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: limit,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.painter().layout_job(job);
+    let truncated = galley.elided;
+    let resp = ui.add(egui::Label::new(galley).selectable(false));
+    if truncated {
+        resp.on_hover_text(text)
+    } else {
+        resp
+    }
+}
+
 /// Interactive full-height column splitter inside a property panel (`8 px` hitbox, `1 px` visual line).
 pub fn cm3_column_adjust_splitter(
     ui: &mut Ui,
@@ -68,7 +113,7 @@ pub fn cm3_property_row_inner<R>(
     label: &str,
     col_state: PropertyColumnState,
     base_indent_px: f32,
-    _reserve_stopwatch_gutter: bool,
+    reserve_stopwatch_gutter: bool,
     theme: &Cm3Theme,
     left_extra: impl FnOnce(&mut Ui),
     right_value: impl FnOnce(&mut Ui) -> R,
@@ -83,7 +128,7 @@ pub fn cm3_property_row_inner<R>(
         let split_x = (row_left
             + (total_w * col_state.label_ratio).clamp(72.0, (total_w - 72.0).max(72.0)))
         .round();
-        let col1_right = (split_x - 8.0).max(row_left + 40.0);
+        let col1_right = (split_x - PROPERTY_ROW_COL_GAP_PX).max(row_left + 40.0);
 
         // Column 2 runs first (disjoint horizontal rect [split_x .. row_right]) so Column 1
         // knows whether this row contains a dropdown or color picker for exact vertical centering.
@@ -114,9 +159,9 @@ pub fn cm3_property_row_inner<R>(
             (result, used_h, has_dd, has_cp)
         };
 
-        // Column 1: fixed rect [row_left .. split_x - 11.0] so short labels never pull Column 2 left.
-        // Center labels at row_top + 14.0 on 27-28px rows (dropdown, color picker, stopwatch) and
-        // row_top + 13.0 on 26px plain rows, while keeping stopwatch icon alignment unchanged.
+        // Column 1: fixed rect [row_left .. split_x - 6.0] so short labels never pull Column 2 left.
+        // Center labels vertically against the row control height and align non-stopwatch rows
+        // with stopwatch rows when `reserve_stopwatch_gutter` is requested.
         let base_col1_h = if row_has_dropdown || row_has_color_picker {
             28.0
         } else {
@@ -134,43 +179,36 @@ pub fn cm3_property_row_inner<R>(
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
             col1_ui.set_clip_rect(ui.clip_rect().intersect(col1_rect));
-            col1_ui.spacing_mut().item_spacing = Vec2::new(5.0, 0.0);
+            col1_ui.spacing_mut().item_spacing = Vec2::new(PROPERTY_ROW_COL1_ITEM_GAP_PX, 0.0);
             if base_indent_px > 0.0 {
                 col1_ui.add_space(base_indent_px);
             }
             let gutter_start = col1_ui.cursor().left();
             left_extra(&mut col1_ui);
             let drew_left = col1_ui.cursor().left() > gutter_start + 0.5;
-            if drew_left && !row_has_dropdown && !row_has_color_picker {
-                let label_rect = Rect::from_min_max(
-                    Pos2::new(col1_ui.cursor().left(), row_top),
-                    Pos2::new(col1_right, row_top + 28.0),
-                );
-                let mut label_ui = ui.new_child(
-                    UiBuilder::new()
-                        .id_salt("col1_lbl")
-                        .max_rect(label_rect)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                label_ui.set_clip_rect(ui.clip_rect().intersect(label_rect));
-                label_ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(label)
-                            .font(theme.font(FONT_BODY))
-                            .color(TEXT_PRIMARY),
-                    )
-                    .truncate(),
-                );
-            } else {
-                col1_ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(label)
-                            .font(theme.font(FONT_BODY))
-                            .color(TEXT_PRIMARY),
-                    )
-                    .truncate(),
-                );
+            if !drew_left && reserve_stopwatch_gutter {
+                col1_ui.add_space(PROPERTY_ROW_STOPWATCH_GUTTER_PX);
             }
+            let label_left = col1_ui.cursor().left();
+            let label_max_w = (col1_right - label_left).max(0.0);
+            let label_rect = Rect::from_min_max(
+                Pos2::new(label_left, row_top),
+                Pos2::new(col1_right, row_top + base_col1_h),
+            );
+            let mut label_ui = ui.new_child(
+                UiBuilder::new()
+                    .id_salt("col1_lbl")
+                    .max_rect(label_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            label_ui.set_clip_rect(ui.clip_rect().intersect(label_rect));
+            let _ = cm3_ellipsized_label(
+                &mut label_ui,
+                label,
+                theme.font(FONT_BODY),
+                TEXT_PRIMARY,
+                label_max_w,
+            );
             drew_left
         };
 
@@ -216,7 +254,8 @@ pub fn cm3_property_row<R>(
     left_extra: impl FnOnce(&mut Ui),
     right_value: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let base_indent_px = 21.0 + indent_depth as f32 * 15.0;
+    let base_indent_px =
+        PROPERTY_ROW_BASE_INDENT_PX + indent_depth as f32 * PROPERTY_ROW_INDENT_STEP_PX;
     cm3_property_row_inner(
         ui,
         label,
@@ -230,7 +269,7 @@ pub fn cm3_property_row<R>(
 }
 
 /// Renders one CM3 2-column property row aligned to the active tree nesting depth
-/// (`21 px + depth * 15 px`: `36 px` at Depth 1, `51 px` at Depth 2) with crisp Column 2 alignment.
+/// with shared base indent and nesting step and crisp Column 2 alignment.
 pub fn cm3_property_row_aligned<R>(
     ui: &mut Ui,
     label: &str,
@@ -241,7 +280,7 @@ pub fn cm3_property_row_aligned<R>(
     add_control: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let depth = CM3_TREE_DEPTH.with(|d| d.get());
-    let base_indent_px = 21.0 + depth as f32 * 15.0;
+    let base_indent_px = PROPERTY_ROW_BASE_INDENT_PX + depth as f32 * PROPERTY_ROW_INDENT_STEP_PX;
     cm3_property_row_inner(
         ui,
         label,
