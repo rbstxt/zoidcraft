@@ -24,6 +24,7 @@ pub struct Scene3DRenderer {
     pub(crate) dof_dilate_shader: wgpu::ShaderModule,
     pub(crate) dof_composite_shader: wgpu::ShaderModule,
     pub(crate) optical_flare_shader: wgpu::ShaderModule,
+    pub(crate) shadow_bgl: wgpu::BindGroupLayout,
     pub(crate) shadow_pipeline_current: wgpu::RenderPipeline,
     pub(crate) shadow_pipeline_legacy: wgpu::RenderPipeline,
     pub(crate) mesh_scene_bgl: wgpu::BindGroupLayout,
@@ -57,6 +58,8 @@ pub struct Scene3DRenderer {
     pub(crate) shadow_initialized: bool,
     pub(crate) shadow_2d_dirty: [bool; MAX_SHADOW_MAPS_2D],
     pub(crate) point_shadow_dirty: [bool; MAX_POINT_SHADOW_LIGHTS],
+    shadow_2d_fingerprints: [Option<u64>; MAX_SHADOW_MAPS_2D],
+    point_shadow_fingerprints: [Option<u64>; MAX_POINT_SHADOW_LIGHTS],
     pub(crate) shadow_sampler: wgpu::Sampler,
     pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) clamp_sampler: wgpu::Sampler,
@@ -71,6 +74,68 @@ pub struct Scene3DRenderer {
     msaa_attachments: Option<SceneMsaaAttachments>,
     pub(crate) grid_vertex_buffer: wgpu::Buffer,
     pub(crate) grid_vertex_count: u32,
+}
+
+#[derive(Clone, Copy)]
+enum ShadowLightKey {
+    Matrix([[f32; 4]; 4]),
+    Point {
+        position: [f32; 3],
+        near: f32,
+        far: f32,
+    },
+}
+
+fn hash_mat4(hasher: &mut std::collections::hash_map::DefaultHasher, matrix: &[[f32; 4]; 4]) {
+    for row in matrix {
+        for value in row {
+            std::hash::Hash::hash(&value.to_bits(), hasher);
+        }
+    }
+}
+
+/// Exact identity of everything a shadow depth pass rasterizes. Camera motion, light colors,
+/// materials and receiver settings are deliberately absent: they do not alter the depth map.
+fn shadow_pass_fingerprint(
+    meshes: &[MeshDrawCall<'_>],
+    compat_mode: CompatMode,
+    light: ShadowLightKey,
+) -> u64 {
+    use std::hash::Hasher;
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&compat_mode, &mut hasher);
+    match light {
+        ShadowLightKey::Matrix(matrix) => {
+            std::hash::Hash::hash(&0_u8, &mut hasher);
+            hash_mat4(&mut hasher, &matrix);
+        }
+        ShadowLightKey::Point {
+            position,
+            near,
+            far,
+        } => {
+            std::hash::Hash::hash(&1_u8, &mut hasher);
+            for value in position {
+                std::hash::Hash::hash(&value.to_bits(), &mut hasher);
+            }
+            std::hash::Hash::hash(&near.to_bits(), &mut hasher);
+            std::hash::Hash::hash(&far.to_bits(), &mut hasher);
+        }
+    }
+    let mut caster_count = 0_u32;
+    for draw in meshes {
+        if !draw.cast_shadow || draw.mesh.index_count == 0 {
+            continue;
+        }
+        caster_count += 1;
+        std::hash::Hash::hash(&draw.mesh.mesh_id, &mut hasher);
+        std::hash::Hash::hash(&draw.mesh.index_count, &mut hasher);
+        std::hash::Hash::hash(&draw.material.material_slot_filter, &mut hasher);
+        hash_mat4(&mut hasher, &draw.model);
+    }
+    std::hash::Hash::hash(&caster_count, &mut hasher);
+    hasher.finish()
 }
 
 impl Scene3DRenderer {
@@ -132,10 +197,26 @@ impl Scene3DRenderer {
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(CUBE_TO_EQUIRECT_WGSL)),
                 });
 
-        let shadow_pipeline_current =
-            create_shadow_pipeline(ctx, &shadow_shader, CompatMode::Current);
-        let shadow_pipeline_legacy =
-            create_shadow_pipeline(ctx, &shadow_shader, CompatMode::Legacy);
+        let shadow_bgl = create_shadow_bind_group_layout(ctx);
+        let shadow_pipeline_layout =
+            ctx.device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("zc-render shadow pipeline layout"),
+                    bind_group_layouts: &[Some(&shadow_bgl)],
+                    immediate_size: 0,
+                });
+        let shadow_pipeline_current = create_shadow_pipeline(
+            ctx,
+            &shadow_shader,
+            &shadow_pipeline_layout,
+            CompatMode::Current,
+        );
+        let shadow_pipeline_legacy = create_shadow_pipeline(
+            ctx,
+            &shadow_shader,
+            &shadow_pipeline_layout,
+            CompatMode::Legacy,
+        );
         let dof_tile_bgl = create_dof_tile_bind_group_layout(ctx);
         let dof_tile_layout = ctx
             .device
@@ -370,7 +451,7 @@ impl Scene3DRenderer {
                         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
+                            has_dynamic_offset: true,
                             min_binding_size: None,
                         },
                         count: None,
@@ -405,6 +486,7 @@ impl Scene3DRenderer {
             dof_dilate_shader,
             dof_composite_shader,
             optical_flare_shader,
+            shadow_bgl,
             shadow_pipeline_current,
             shadow_pipeline_legacy,
             mesh_scene_bgl,
@@ -438,6 +520,8 @@ impl Scene3DRenderer {
             shadow_initialized: false,
             shadow_2d_dirty: [false; MAX_SHADOW_MAPS_2D],
             point_shadow_dirty: [false; MAX_POINT_SHADOW_LIGHTS],
+            shadow_2d_fingerprints: [None; MAX_SHADOW_MAPS_2D],
+            point_shadow_fingerprints: [None; MAX_POINT_SHADOW_LIGHTS],
             shadow_sampler,
             linear_sampler,
             clamp_sampler,
@@ -496,6 +580,7 @@ impl Scene3DRenderer {
             self.shadow_map_size_2d = target_2d;
             self.shadow_initialized = false;
             self.shadow_2d_dirty = [false; MAX_SHADOW_MAPS_2D];
+            self.shadow_2d_fingerprints = [None; MAX_SHADOW_MAPS_2D];
         }
 
         if target_point != self.point_shadow_map_size {
@@ -511,6 +596,7 @@ impl Scene3DRenderer {
             self.point_shadow_map_size = target_point;
             self.shadow_initialized = false;
             self.point_shadow_dirty = [false; MAX_POINT_SHADOW_LIGHTS];
+            self.point_shadow_fingerprints = [None; MAX_POINT_SHADOW_LIGHTS];
         }
     }
 
@@ -705,11 +791,7 @@ impl Scene3DRenderer {
             input.compat_mode,
         );
 
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-render scene3d encoder"),
-            });
+        let mut encoder = ctx.encoder();
 
         // 1. Shadow map passes (initialize all array layers on first use; skip empty passes once clean).
         {
@@ -721,30 +803,39 @@ impl Scene3DRenderer {
                 CompatMode::Current => &self.shadow_pipeline_current,
                 CompatMode::Legacy => &self.shadow_pipeline_legacy,
             };
-            let shadow_bgl = shadow_pipeline.get_bind_group_layout(0);
+            let shadow_bgl = &self.shadow_bgl;
 
             // 1a. 2D shadow array layers (Spot + Directional)
             let mut active_2d_layers = [false; MAX_SHADOW_MAPS_2D];
             for &(slot, light_view_proj, _) in &shadow_assign.spot_dir_casters {
                 active_2d_layers[slot] = true;
                 if has_shadow_casters {
-                    encode_shadow_layer_pass(
-                        ctx,
-                        &mut encoder,
-                        shadow_pipeline,
-                        &shadow_bgl,
-                        &self.shadow_maps_2d_layer_views[slot],
-                        light_view_proj,
+                    let fingerprint = shadow_pass_fingerprint(
                         input.meshes,
-                        "zc-render shadow 2d pass",
+                        input.compat_mode,
+                        ShadowLightKey::Matrix(light_view_proj),
                     );
-                    self.shadow_2d_dirty[slot] = true;
+                    if self.shadow_2d_fingerprints[slot] != Some(fingerprint) {
+                        encode_shadow_layer_pass(
+                            ctx,
+                            &mut encoder,
+                            shadow_pipeline,
+                            shadow_bgl,
+                            &self.shadow_maps_2d_layer_views[slot],
+                            light_view_proj,
+                            input.meshes,
+                            "zc-render shadow 2d pass",
+                        );
+                        self.shadow_2d_fingerprints[slot] = Some(fingerprint);
+                        self.shadow_2d_dirty[slot] = true;
+                    }
                 } else if !self.shadow_initialized || self.shadow_2d_dirty[slot] {
                     clear_depth_layer(
                         &mut encoder,
                         &self.shadow_maps_2d_layer_views[slot],
                         "zc-render shadow 2d empty clear",
                     );
+                    self.shadow_2d_fingerprints[slot] = None;
                     self.shadow_2d_dirty[slot] = false;
                 }
             }
@@ -752,6 +843,7 @@ impl Scene3DRenderer {
                 for (slot, view) in self.shadow_maps_2d_layer_views.iter().enumerate() {
                     if !active_2d_layers[slot] {
                         clear_depth_layer(&mut encoder, view, "zc-render shadow 2d init clear");
+                        self.shadow_2d_fingerprints[slot] = None;
                         self.shadow_2d_dirty[slot] = false;
                     }
                 }
@@ -763,20 +855,32 @@ impl Scene3DRenderer {
                 active_point_slots[pslot] = true;
                 if has_shadow_casters {
                     let faces = point_light_cube_face_matrices(pos, near, far);
-                    for (face_idx, &face_vp) in faces.iter().enumerate() {
-                        let layer = pslot * 6 + face_idx;
-                        encode_shadow_layer_pass(
-                            ctx,
-                            &mut encoder,
-                            shadow_pipeline,
-                            &shadow_bgl,
-                            &self.point_shadow_maps_layer_views[layer],
-                            face_vp,
-                            input.meshes,
-                            "zc-render shadow point face pass",
-                        );
+                    let fingerprint = shadow_pass_fingerprint(
+                        input.meshes,
+                        input.compat_mode,
+                        ShadowLightKey::Point {
+                            position: pos,
+                            near,
+                            far,
+                        },
+                    );
+                    if self.point_shadow_fingerprints[pslot] != Some(fingerprint) {
+                        for (face_idx, &face_vp) in faces.iter().enumerate() {
+                            let layer = pslot * 6 + face_idx;
+                            encode_shadow_layer_pass(
+                                ctx,
+                                &mut encoder,
+                                shadow_pipeline,
+                                shadow_bgl,
+                                &self.point_shadow_maps_layer_views[layer],
+                                face_vp,
+                                input.meshes,
+                                "zc-render shadow point face pass",
+                            );
+                        }
+                        self.point_shadow_fingerprints[pslot] = Some(fingerprint);
+                        self.point_shadow_dirty[pslot] = true;
                     }
-                    self.point_shadow_dirty[pslot] = true;
                 } else if !self.shadow_initialized || self.point_shadow_dirty[pslot] {
                     for face_idx in 0..6 {
                         let layer = pslot * 6 + face_idx;
@@ -786,6 +890,7 @@ impl Scene3DRenderer {
                             "zc-render shadow point empty clear",
                         );
                     }
+                    self.point_shadow_fingerprints[pslot] = None;
                     self.point_shadow_dirty[pslot] = false;
                 }
             }
@@ -800,6 +905,7 @@ impl Scene3DRenderer {
                                 "zc-render shadow point init clear",
                             );
                         }
+                        self.point_shadow_fingerprints[pslot] = None;
                         self.point_shadow_dirty[pslot] = false;
                     }
                 }
@@ -817,11 +923,7 @@ impl Scene3DRenderer {
             self.shadow_map_size_2d,
             self.point_shadow_map_size,
         );
-        let scene_ubo = create_uniform_buffer(
-            ctx,
-            "zc-render scene3d ubo",
-            bytemuck::bytes_of(&scene_uniforms),
-        );
+        let scene_ubo = ctx.uniform(bytemuck::bytes_of(&scene_uniforms));
 
         // Pre-build shared scene bind group once per pass and per-draw object bind groups.
         let scene_bg = (!input.meshes.is_empty()).then(|| {
@@ -831,7 +933,7 @@ impl Scene3DRenderer {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: scene_ubo.as_entire_binding(),
+                        resource: scene_ubo.binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -857,11 +959,28 @@ impl Scene3DRenderer {
             key: MeshPipelineKey,
             mesh: &'a GpuMesh,
             obj_bg: wgpu::BindGroup,
-            _obj_ubo: wgpu::Buffer,
+            obj_offset: u32,
             view_z: f32,
         }
 
+        #[derive(PartialEq, Eq, Hash)]
+        struct MeshObjectBindGroupKey {
+            uniform_buffer: wgpu::Buffer,
+            albedo: wgpu::TextureView,
+            normal: wgpu::TextureView,
+            matcap: wgpu::TextureView,
+            mat_sampler: wgpu::Sampler,
+            emissive: wgpu::TextureView,
+            roughness: wgpu::TextureView,
+            metalness: wgpu::TextureView,
+            alpha_map: wgpu::TextureView,
+            env_map: wgpu::TextureView,
+            ao_map: wgpu::TextureView,
+        }
+
         let mut prepared_meshes = Vec::with_capacity(input.meshes.len());
+        let mut mesh_object_bgs: HashMap<u64, Vec<(MeshObjectBindGroupKey, wgpu::BindGroup)>> =
+            HashMap::new();
         for (draw_idx, draw) in input.meshes.iter().enumerate() {
             if draw.mesh.index_count == 0 {
                 continue;
@@ -882,8 +1001,7 @@ impl Scene3DRenderer {
             };
 
             let obj_u = build_object_uniforms(draw, &extra_maps, ao_view.is_some(), neg_scale);
-            let obj_ubo =
-                create_uniform_buffer(ctx, "zc-render object ubo", bytemuck::bytes_of(&obj_u));
+            let obj_ubo = ctx.uniform(bytemuck::bytes_of(&obj_u));
 
             let albedo = draw.albedo_view.unwrap_or(&self.fallback_white.view);
             let normal = draw.normal_view.unwrap_or(&self.fallback_normal.view);
@@ -907,60 +1025,90 @@ impl Scene3DRenderer {
                 TextureWrap::MirroredRepeat => &self.mirror_sampler,
             };
 
-            let obj_bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("zc-render scene3d group1"),
-                layout: &self.mesh_obj_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: obj_ubo.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(albedo),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(normal),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(matcap),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::Sampler(mat_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(emissive),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(roughness),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::TextureView(metalness),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: wgpu::BindingResource::TextureView(alpha_map),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: wgpu::BindingResource::TextureView(env_map),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: wgpu::BindingResource::Sampler(&self.clamp_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 11,
-                        resource: wgpu::BindingResource::TextureView(ao_map),
-                    },
-                ],
-            });
+            let bg_key = MeshObjectBindGroupKey {
+                uniform_buffer: obj_ubo.buffer_handle(),
+                albedo: albedo.clone(),
+                normal: normal.clone(),
+                matcap: matcap.clone(),
+                mat_sampler: mat_sampler.clone(),
+                emissive: emissive.clone(),
+                roughness: roughness.clone(),
+                metalness: metalness.clone(),
+                alpha_map: alpha_map.clone(),
+                env_map: env_map.clone(),
+                ao_map: ao_map.clone(),
+            };
+            let cache_hash = {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                bg_key.hash(&mut hasher);
+                hasher.finish()
+            };
+            let bucket = mesh_object_bgs.entry(cache_hash).or_default();
+            let cached_bg = bucket
+                .iter()
+                .find(|(key, _)| *key == bg_key)
+                .map(|(_, bg)| bg.clone());
+            let obj_bg = if let Some(bg) = cached_bg {
+                bg
+            } else {
+                let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("zc-render scene3d group1"),
+                    layout: &self.mesh_obj_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: obj_ubo.dynamic_binding(size_of::<ObjectUniforms>() as u64),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(albedo),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(normal),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(matcap),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(mat_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(emissive),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(roughness),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: wgpu::BindingResource::TextureView(metalness),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::TextureView(alpha_map),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: wgpu::BindingResource::TextureView(env_map),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 10,
+                            resource: wgpu::BindingResource::Sampler(&self.clamp_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 11,
+                            resource: wgpu::BindingResource::TextureView(ao_map),
+                        },
+                    ],
+                });
+                bucket.push((bg_key, bg.clone()));
+                bg
+            };
 
             let world_origin = [draw.model[3][0], draw.model[3][1], draw.model[3][2]];
             let view_z = view_space_z(&input.camera.view, world_origin);
@@ -968,8 +1116,8 @@ impl Scene3DRenderer {
             prepared_meshes.push(PreparedMeshDraw {
                 key,
                 mesh: draw.mesh,
-                obj_bg,
-                _obj_ubo: obj_ubo,
+                obj_bg: obj_bg.clone(),
+                obj_offset: obj_ubo.dynamic_offset(),
                 view_z,
             });
         }
@@ -997,14 +1145,13 @@ impl Scene3DRenderer {
             let lu = LinesUniforms {
                 view_proj: input.camera.view_proj,
             };
-            let lines_ubo =
-                create_uniform_buffer(ctx, "zc-render lines ubo", bytemuck::bytes_of(&lu));
+            let lines_ubo = ctx.uniform(bytemuck::bytes_of(&lu));
             let lines_bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("zc-render lines bg"),
                 layout: &lines_bgl,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: lines_ubo.as_entire_binding(),
+                    resource: lines_ubo.binding(),
                 }],
             });
 
@@ -1048,7 +1195,7 @@ impl Scene3DRenderer {
                 None
             };
 
-            Some((lines_ubo, lines_bg, aabb_buf, extra_buf))
+            Some((lines_bg, aabb_buf, extra_buf))
         } else {
             None
         };
@@ -1059,7 +1206,6 @@ impl Scene3DRenderer {
             bg: wgpu::BindGroup,
             instance_buf: wgpu::Buffer,
             instance_count: u32,
-            _ubo: wgpu::Buffer,
             view_z: f32,
         }
 
@@ -1087,8 +1233,7 @@ impl Scene3DRenderer {
                     proj: input.camera.proj,
                     resolution_flags: [res_w, res_h, if straight_sprite { 1.0 } else { 0.0 }, 0.0],
                 };
-                let ubo =
-                    create_uniform_buffer(ctx, "zc-render particle ubo", bytemuck::bytes_of(&pu));
+                let ubo = ctx.uniform(bytemuck::bytes_of(&pu));
                 let sprite = pdraw.sprite_view.unwrap_or(&self.fallback_particle.view);
                 let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("zc-render particle bg"),
@@ -1096,7 +1241,7 @@ impl Scene3DRenderer {
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,
-                            resource: ubo.as_entire_binding(),
+                            resource: ubo.binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
@@ -1165,7 +1310,6 @@ impl Scene3DRenderer {
                     bg,
                     instance_buf,
                     instance_count: capped_instances.len() as u32,
-                    _ubo: ubo,
                     view_z: avg_z,
                 });
             }
@@ -1237,7 +1381,7 @@ impl Scene3DRenderer {
                     let item = &prepared_meshes[*idx];
                     let pipeline = &self.mesh_pipelines[&item.key];
                     rpass.set_pipeline(pipeline);
-                    rpass.set_bind_group(1, &item.obj_bg, &[]);
+                    rpass.set_bind_group(1, &item.obj_bg, &[item.obj_offset]);
                     rpass.set_vertex_buffer(0, item.mesh.vertex_buffer.slice(..));
                     rpass.set_vertex_buffer(1, item.mesh.color_buffer.slice(..));
                     rpass.set_index_buffer(
@@ -1258,7 +1402,7 @@ impl Scene3DRenderer {
             }
 
             // Draw editing-camera gizmos (strictly gated on editing_camera == true).
-            if let Some((_, ref lines_bg, ref aabb_buf, ref extra_buf)) = editor_lines_res {
+            if let Some((ref lines_bg, ref aabb_buf, ref extra_buf)) = editor_lines_res {
                 let lines_pipeline = &self.lines_pipelines[&lines_pipeline_key];
                 rpass.set_pipeline(lines_pipeline);
                 rpass.set_bind_group(0, lines_bg, &[]);
@@ -1330,7 +1474,7 @@ impl Scene3DRenderer {
             &self.dof_tile_shader,
             &self.dof_dilate_shader,
         );
-        ctx.queue.submit(std::iter::once(encoder.finish()));
+        drop(encoder);
         Ok(())
     }
 
@@ -1380,11 +1524,7 @@ impl Scene3DRenderer {
                 },
             ],
         });
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-render cube to equirect encoder"),
-            });
+        let mut encoder = ctx.encoder();
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("zc-render cube to equirect pass"),
@@ -1406,7 +1546,7 @@ impl Scene3DRenderer {
             rpass.set_bind_group(0, &bg, &[]);
             rpass.draw(0..3, 0..1);
         }
-        ctx.queue.submit(std::iter::once(encoder.finish()));
+        drop(encoder);
     }
 
     fn ensure_msaa_attachments(&mut self, ctx: &GpuContext, width: u32, height: u32) {
@@ -1477,11 +1617,7 @@ impl Scene3DRenderer {
         self.ensure_optical_flare_pipeline(ctx, color_target.format);
         let flare_pipeline = &self.optical_flare_pipelines[&color_target.format];
 
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-render optical flares encoder"),
-            });
+        let mut encoder = ctx.encoder();
         encode_optical_flares_pass(
             ctx,
             &mut encoder,
@@ -1492,7 +1628,7 @@ impl Scene3DRenderer {
             depth_target,
             flares,
         );
-        ctx.queue.submit(std::iter::once(encoder.finish()));
+        drop(encoder);
         Ok(())
     }
 
@@ -1595,21 +1731,17 @@ impl Scene3DRenderer {
             params_a: draw.params_a,
             params_b: draw.params_b,
         };
-        let ubo = create_uniform_buffer(ctx, "zc-render custom 3d mat ubo", bytemuck::bytes_of(&u));
+        let ubo = ctx.uniform(bytemuck::bytes_of(&u));
         let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("zc-render custom 3d mat bg"),
             layout: &bgl,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: ubo.as_entire_binding(),
+                resource: ubo.binding(),
             }],
         });
 
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-render custom 3d mat encoder"),
-            });
+        let mut encoder = ctx.user_shader_encoder();
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("zc-render custom 3d mat pass"),
@@ -1641,7 +1773,7 @@ impl Scene3DRenderer {
             rpass.set_index_buffer(draw.mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             rpass.draw_indexed(0..draw.mesh.index_count, 0, 0..1);
         }
-        ctx.queue.submit(std::iter::once(encoder.finish()));
+        drop(encoder);
         Ok(())
     }
 
@@ -1804,11 +1936,7 @@ impl Scene3DRenderer {
 
         let ubo_opt = if entry.uniform_layout.byte_size > 0 {
             let bytes = pack_uniforms(&entry.uniform_layout, draw.uniform_values);
-            Some(create_uniform_buffer(
-                ctx,
-                "zc-render glsl custom 3d frag ubo",
-                &bytes,
-            ))
+            Some(ctx.uniform(&bytes))
         } else {
             None
         };
@@ -1816,7 +1944,7 @@ impl Scene3DRenderer {
         if let Some(ubo) = ubo_opt.as_ref() {
             frag_bg_entries.push(wgpu::BindGroupEntry {
                 binding: 0,
-                resource: ubo.as_entire_binding(),
+                resource: ubo.binding(),
             });
         }
         for tb in &entry.texture_bindings {
@@ -1856,25 +1984,17 @@ impl Scene3DRenderer {
                 0.0,
             ],
         };
-        let xform_ubo = create_uniform_buffer(
-            ctx,
-            "zc-render glsl custom 3d xform ubo",
-            bytemuck::bytes_of(&xform),
-        );
+        let xform_ubo = ctx.uniform(bytemuck::bytes_of(&xform));
         let xform_bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("zc-render glsl custom 3d xform bg"),
             layout: &self.glsl_custom_xform_bgl,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: xform_ubo.as_entire_binding(),
+                resource: xform_ubo.binding(),
             }],
         });
 
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-render glsl custom 3d mat encoder"),
-            });
+        let mut encoder = ctx.user_shader_encoder();
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("zc-render glsl custom 3d mat pass"),
@@ -1907,7 +2027,7 @@ impl Scene3DRenderer {
             rpass.set_index_buffer(draw.mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             rpass.draw_indexed(0..draw.mesh.index_count, 0, 0..1);
         }
-        ctx.queue.submit(std::iter::once(encoder.finish()));
+        drop(encoder);
         Ok(())
     }
 
@@ -2027,11 +2147,7 @@ impl Scene3DRenderer {
             .expect("dof_dilate_target ensured above");
         let composite_pipeline = &self.dof_composite_pipelines[&color_dst.format];
 
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-render dof encoder"),
-            });
+        let mut encoder = ctx.encoder();
         encode_dof_passes(
             ctx,
             &mut encoder,
@@ -2048,7 +2164,7 @@ impl Scene3DRenderer {
             color_dst,
             params,
         );
-        ctx.queue.submit(std::iter::once(encoder.finish()));
+        drop(encoder);
         Ok(())
     }
 

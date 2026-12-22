@@ -188,14 +188,14 @@ pub(crate) fn encode_optical_flares_pass(
                 dispersion,
             ],
         };
-        let ubo = create_uniform_buffer(ctx, "zc-render optical flare ubo", bytemuck::bytes_of(&u));
+        let ubo = ctx.uniform(bytemuck::bytes_of(&u));
         let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("zc-render optical flare bg"),
             layout: flare_bgl,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: ubo.as_entire_binding(),
+                    resource: ubo.binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -207,7 +207,7 @@ pub(crate) fn encode_optical_flares_pass(
                 },
             ],
         });
-        prepared.push((ubo, bg));
+        prepared.push(bg);
     }
 
     if prepared.is_empty() {
@@ -231,7 +231,7 @@ pub(crate) fn encode_optical_flares_pass(
         multiview_mask: None,
     });
     pass.set_pipeline(flare_pipeline);
-    for (_ubo, bg) in &prepared {
+    for bg in &prepared {
         pass.set_bind_group(0, bg, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -457,7 +457,8 @@ pub(crate) fn encode_shadow_layer_pass(
     meshes: &[MeshDrawCall<'_>],
     label: &str,
 ) {
-    let mut shadow_buffers_and_bgs = Vec::new();
+    let mut shadow_draws = Vec::new();
+    let mut shadow_bgs: Vec<(wgpu::Buffer, wgpu::BindGroup)> = Vec::new();
     for draw in meshes {
         if !draw.cast_shadow || draw.mesh.index_count == 0 {
             continue;
@@ -472,16 +473,20 @@ pub(crate) fn encode_shadow_layer_pass(
                 0,
             ],
         };
-        let buf = create_uniform_buffer(ctx, "zc-render shadow ubo", bytemuck::bytes_of(&u));
-        let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("zc-render shadow bg"),
-            layout: shadow_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buf.as_entire_binding(),
-            }],
-        });
-        shadow_buffers_and_bgs.push((draw.mesh, buf, bg));
+        let buf = ctx.uniform(bytemuck::bytes_of(&u));
+        let buffer = buf.buffer_handle();
+        if !shadow_bgs.iter().any(|(cached, _)| *cached == buffer) {
+            let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("zc-render shadow bg"),
+                layout: shadow_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buf.dynamic_binding(size_of::<ShadowUniforms>() as u64),
+                }],
+            });
+            shadow_bgs.push((buffer.clone(), bg));
+        }
+        shadow_draws.push((draw.mesh, buffer, buf.dynamic_offset()));
     }
 
     let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -500,10 +505,14 @@ pub(crate) fn encode_shadow_layer_pass(
         multiview_mask: None,
     });
 
-    if !shadow_buffers_and_bgs.is_empty() {
+    if !shadow_draws.is_empty() {
         spass.set_pipeline(shadow_pipeline);
-        for (mesh, _buf, bg) in &shadow_buffers_and_bgs {
-            spass.set_bind_group(0, bg, &[]);
+        for (mesh, buffer, offset) in &shadow_draws {
+            let (_, bg) = shadow_bgs
+                .iter()
+                .find(|(cached, _)| cached == buffer)
+                .expect("shadow bind group cached above");
+            spass.set_bind_group(0, bg, &[*offset]);
             spass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
             spass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             spass.draw_indexed(0..mesh.index_count, 0, 0..1);
@@ -583,7 +592,7 @@ pub(crate) fn encode_dof_passes(
             far_blur_level,
         ],
     };
-    let dof_ubo = create_uniform_buffer(ctx, "zc-render dof ubo", bytemuck::bytes_of(&dof_u));
+    let dof_ubo = ctx.uniform(bytemuck::bytes_of(&dof_u));
 
     // Pass 1: 16x16 tile max blur radius.
     let tile_bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -592,7 +601,7 @@ pub(crate) fn encode_dof_passes(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: dof_ubo.as_entire_binding(),
+                resource: dof_ubo.binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
@@ -638,7 +647,7 @@ pub(crate) fn encode_dof_passes(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: dof_ubo.as_entire_binding(),
+                resource: dof_ubo.binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
@@ -675,7 +684,7 @@ pub(crate) fn encode_dof_passes(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: dof_ubo.as_entire_binding(),
+                resource: dof_ubo.binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
@@ -718,9 +727,27 @@ pub(crate) fn encode_dof_passes(
     }
 }
 
+pub(crate) fn create_shadow_bind_group_layout(ctx: &GpuContext) -> wgpu::BindGroupLayout {
+    ctx.device
+        .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("zc-render shadow bind group layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: std::num::NonZeroU64::new(size_of::<ShadowUniforms>() as u64),
+                },
+                count: None,
+            }],
+        })
+}
+
 pub(crate) fn create_shadow_pipeline(
     ctx: &GpuContext,
     shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
     compat: CompatMode,
 ) -> wgpu::RenderPipeline {
     let bias = match compat {
@@ -735,7 +762,7 @@ pub(crate) fn create_shadow_pipeline(
     ctx.device
         .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("zc-render shadow depth pipeline"),
-            layout: None,
+            layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: shader,
                 entry_point: Some("vs_shadow"),
@@ -759,17 +786,6 @@ pub(crate) fn create_shadow_pipeline(
             multiview_mask: None,
             cache: None,
         })
-}
-
-pub(crate) fn create_uniform_buffer(ctx: &GpuContext, label: &str, bytes: &[u8]) -> wgpu::Buffer {
-    let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: bytes.len() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    ctx.queue.write_buffer(&buf, 0, bytes);
-    buf
 }
 
 pub(crate) fn create_soft_circle_sprite(ctx: &GpuContext) -> Result<RenderTarget, RenderError> {

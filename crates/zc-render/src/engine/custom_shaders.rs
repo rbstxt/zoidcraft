@@ -682,14 +682,7 @@ impl ProjectRenderEngine {
         let cached = &self.custom_pipelines[&shader_hash];
         let ubo_opt = if cached.compiled.uniform_layout.byte_size > 0 {
             let packed = pack_uniforms(&cached.compiled.uniform_layout, &uniform_values);
-            let buf = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("zc-custom-glsl-ubo"),
-                size: packed.len() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.ctx.queue.write_buffer(&buf, 0, &packed);
-            Some(buf)
+            Some(self.ctx.uniform(&packed))
         } else {
             None
         };
@@ -698,7 +691,7 @@ impl ProjectRenderEngine {
         if let Some(ubo) = ubo_opt.as_ref() {
             bg_entries.push(wgpu::BindGroupEntry {
                 binding: cached.compiled.uniform_layout.binding,
-                resource: ubo.as_entire_binding(),
+                resource: ubo.binding(),
             });
         }
         for tb in &cached.compiled.texture_bindings {
@@ -735,12 +728,7 @@ impl ProjectRenderEngine {
                 entries: &bg_entries,
             });
 
-        let mut encoder = self
-            .ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("zc-custom-glsl-encoder"),
-            });
+        let mut encoder = self.ctx.user_shader_encoder();
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("zc-custom-glsl-pass"),
@@ -762,7 +750,7 @@ impl ProjectRenderEngine {
             pass.set_bind_group(0, &bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.ctx.queue.submit(std::iter::once(encoder.finish()));
+        drop(encoder);
 
         // Keep fallback_white reachable so compiler never treats it as dead.
         let _ = &self.fallback_white;
