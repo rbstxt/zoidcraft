@@ -477,6 +477,10 @@ pub enum PanelAction {
         target_id: String,
         property: String,
     },
+    EditPath {
+        clip_id: String,
+        source: crate::ui::viewport::PathContourSource,
+    },
     StatusMessage(String),
     /// Theme Editor "Import…": pick a Zoidium theme JSON file.
     ImportThemeFile,
@@ -953,6 +957,37 @@ pub(super) fn paste_pz_json_text(
     target_property: Option<String>,
 ) -> bool {
     commit_inspector_tx_if_open(session, state);
+    if matches!(hint, "masks" | "shape_plus" | "any")
+        && let Some(uuid) = target_clip_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        match session.paste_paths(uuid, &json) {
+            Ok(Some(paths)) => {
+                let count = paths.len();
+                let noun = if paths
+                    .iter()
+                    .all(|p| matches!(p, zc_session::PathTarget::LayerMask { .. }))
+                {
+                    "mask"
+                } else {
+                    "path"
+                };
+                actions.push(PanelAction::StatusMessage(format!(
+                    "Pasted {count} {noun}{}",
+                    if count == 1 { "" } else { "s" }
+                )));
+                return true;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                actions.push(PanelAction::StatusMessage(format!(
+                    "Paste path failed: {err}"
+                )));
+                return false;
+            }
+        }
+    }
     // When pasting into the Layer Masks section, normalize mask objects that serialize with
     // `"kind": "path"` so `zc-project`'s clipboard classifier doesn't mistake them for Shape+
     // vector path items before running `parse_layer_masks`.

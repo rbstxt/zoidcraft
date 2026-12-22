@@ -28,6 +28,25 @@ use helpers::{
     write_marker_colors_vec,
 };
 
+fn validate_layer_mask_ranges(mask: &zc_project::LayerMask) -> Result<(), SessionError> {
+    if !mask.feather.is_finite() || !(0.0..=500.0).contains(&mask.feather) {
+        return Err(SessionError::InvalidArgument(
+            "mask feather must be between 0 and 500 px".to_owned(),
+        ));
+    }
+    if !mask.expansion.is_finite() || !(-128.0..=128.0).contains(&mask.expansion) {
+        return Err(SessionError::InvalidArgument(
+            "mask expansion must be between -128 and 128 px".to_owned(),
+        ));
+    }
+    if !mask.opacity.is_finite() || !(0.0..=1.0).contains(&mask.opacity) {
+        return Err(SessionError::InvalidArgument(
+            "mask opacity must be between 0 and 1".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 impl Session {
     /// Captures serializable [`ClipSnapshot`] copies of the specified clips from the active
     /// composition (including full project layers, `LayerMask` lists, and `Precomp+` offsets)
@@ -139,12 +158,19 @@ impl Session {
         if mask.id.trim().is_empty() || existing_ids.contains(&mask.id) {
             mask.id = format!("mask-{}", self.alloc_uuid_id());
         }
+        validate_layer_mask_ranges(&mask)?;
         let mask_id = mask.id.clone();
         let entry = self
             .active_sequence_mut()
             .layer_masks
             .entry(layer_id)
             .or_default();
+        if entry.len() >= crate::path_model::MAX_LAYER_MASKS {
+            return Err(SessionError::InvalidOperation(format!(
+                "a layer holds up to {} masks",
+                crate::path_model::MAX_LAYER_MASKS
+            )));
+        }
         entry.push(mask);
         let count = entry.len();
         self.playback.bump_epoch();
@@ -174,6 +200,17 @@ impl Session {
         let pos = masks.iter().position(|m| m.id == mask_id).ok_or_else(|| {
             SessionError::NotFound(format!("mask '{mask_id}' on clip '{clip_id}'"))
         })?;
+        validate_layer_mask_ranges(&mask)?;
+        if masks[pos].locked {
+            let mut unlock_only = mask.clone();
+            unlock_only.locked = true;
+            if unlock_only != masks[pos] {
+                return Err(SessionError::InvalidOperation(format!(
+                    "mask '{}' is locked",
+                    masks[pos].name
+                )));
+            }
+        }
         if mask.id.trim().is_empty() {
             mask.id = mask_id.clone();
         }
@@ -200,6 +237,12 @@ impl Session {
         let pos = masks.iter().position(|m| m.id == mask_id).ok_or_else(|| {
             SessionError::NotFound(format!("mask '{mask_id}' on clip '{clip_id}'"))
         })?;
+        if masks[pos].locked {
+            return Err(SessionError::InvalidOperation(format!(
+                "mask '{}' is locked",
+                masks[pos].name
+            )));
+        }
         masks.remove(pos);
         let remaining = masks.len();
         if remaining == 0 {

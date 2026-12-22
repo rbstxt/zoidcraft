@@ -3283,7 +3283,9 @@ pub(crate) fn paint_and_interact_viewport_hud(
     } else {
         let guides_w = 64.0;
         let extra_w = if state.active_draw_tool == Some(2) {
-            122.0
+            242.0
+        } else if state.active_draw_tool == Some(1) {
+            118.0
         } else {
             0.0
         };
@@ -3332,9 +3334,21 @@ pub(crate) fn paint_and_interact_viewport_hud(
                 "vp_hud_qs_rect",
                 "Rect",
                 state.quick_shape_kind == QuickShapeKind::Rectangle,
-                "Quick Rectangle (Shift for Square)",
+                "Rectangle (Shift for square, Alt from center)",
             ) {
                 state.quick_shape_kind = QuickShapeKind::Rectangle;
+            }
+            x += btn_w;
+            if hud_pill_button(
+                ui,
+                &painter,
+                Rect::from_min_size(pos2(x, y), vec2(btn_w, pill_h)),
+                "vp_hud_qs_round",
+                "Round",
+                state.quick_shape_kind == QuickShapeKind::RoundedRectangle,
+                "Rounded Rectangle (Shift for equal sides, Alt from center)",
+            ) {
+                state.quick_shape_kind = QuickShapeKind::RoundedRectangle;
             }
             x += btn_w;
             if hud_pill_button(
@@ -3344,9 +3358,89 @@ pub(crate) fn paint_and_interact_viewport_hud(
                 "vp_hud_qs_oval",
                 "Oval",
                 state.quick_shape_kind == QuickShapeKind::Ellipse,
-                "Quick Ellipse (Shift for Circle)",
+                "Ellipse (Shift for circle, Alt from center)",
             ) {
                 state.quick_shape_kind = QuickShapeKind::Ellipse;
+            }
+            x += btn_w;
+            if hud_pill_button(
+                ui,
+                &painter,
+                Rect::from_min_size(pos2(x, y), vec2(btn_w, pill_h)),
+                "vp_hud_qs_poly",
+                "Poly",
+                state.quick_shape_kind == QuickShapeKind::Polygon,
+                "Polygon (Shift for equal sides, Alt from center)",
+            ) {
+                state.quick_shape_kind = QuickShapeKind::Polygon;
+            }
+            x += btn_w;
+            if hud_pill_button(
+                ui,
+                &painter,
+                Rect::from_min_size(pos2(x, y), vec2(btn_w, pill_h)),
+                "vp_hud_qs_star",
+                "Star",
+                state.quick_shape_kind == QuickShapeKind::Star,
+                "Star (Shift for equal sides, Alt from center)",
+            ) {
+                state.quick_shape_kind = QuickShapeKind::Star;
+            }
+        } else if state.active_draw_tool == Some(1) {
+            painter.line_segment(
+                [pos2(x + 0.5, y + 3.0), pos2(x + 0.5, y + pill_h - 3.0)],
+                sep_stroke,
+            );
+            x += 1.0;
+            let btn_w = 29.0;
+            for (id, label, tooltip, point, decrease) in [
+                (
+                    "vp_hud_point_minus",
+                    "P−",
+                    "Smaller path anchor points",
+                    true,
+                    true,
+                ),
+                (
+                    "vp_hud_point_plus",
+                    "P+",
+                    "Larger path anchor points",
+                    true,
+                    false,
+                ),
+                (
+                    "vp_hud_handle_minus",
+                    "H−",
+                    "Smaller tangent handles",
+                    false,
+                    true,
+                ),
+                (
+                    "vp_hud_handle_plus",
+                    "H+",
+                    "Larger tangent handles",
+                    false,
+                    false,
+                ),
+            ] {
+                if hud_pill_button(
+                    ui,
+                    &painter,
+                    Rect::from_min_size(pos2(x, y), vec2(btn_w, pill_h)),
+                    id,
+                    label,
+                    false,
+                    tooltip,
+                ) {
+                    let value = if point {
+                        &mut state.path_point_size
+                    } else {
+                        &mut state.path_handle_size
+                    };
+                    let (min, max) = if point { (3.0, 10.0) } else { (2.0, 8.0) };
+                    *value = (*value + if decrease { -0.5 } else { 0.5 }).clamp(min, max);
+                }
+                x += btn_w;
             }
         }
     }

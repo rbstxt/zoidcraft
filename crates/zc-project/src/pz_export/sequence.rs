@@ -981,7 +981,7 @@ pub(crate) fn serialize_layer_mask(mask: &LayerMask, remap: &BTreeMap<String, St
     Value::Object(obj)
 }
 
-pub(super) fn serialize_mask_path_track(
+pub(crate) fn serialize_mask_path_track(
     track: &PropertyTrack,
     remap: &BTreeMap<String, String>,
 ) -> Value {

@@ -2311,7 +2311,7 @@ pub(super) fn bake_shader_plus_path_rgba16f(
                     }
                     // Check typed sequence layer_masks first.
                     if let Some(typed_masks) = env.sequence.layer_masks.get(&clip.layer.id) {
-                        for (mi, m) in typed_masks.iter().enumerate() {
+                        for (mi, m) in typed_masks.iter().enumerate().filter(|(_, m)| m.enabled) {
                             if mask_ref.is_none()
                                 || mask_ref == Some(m.id.as_str())
                                 || mask_ref == Some(m.name.as_str())

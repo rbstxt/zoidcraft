@@ -20,7 +20,8 @@ pub(crate) use effects::parse_effect;
 pub(crate) use materials::parse_material;
 pub(crate) use objects3d::parse_object3d;
 pub(crate) use sequence::{
-    SequenceSideTables, parse_audio_clip, parse_layer, parse_layer_masks, parse_video_clip,
+    SequenceSideTables, parse_audio_clip, parse_layer, parse_layer_masks, parse_mask_path_track,
+    parse_video_clip,
 };
 pub(crate) use tracks::{
     infer_default_value, kf_frame, kf_value, parse_property_track, sanitize_display_name,

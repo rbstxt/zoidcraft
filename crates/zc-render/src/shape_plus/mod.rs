@@ -34,6 +34,9 @@ mod raster;
 mod tests;
 
 pub(crate) use self::geometry::*;
+pub use self::geometry::{
+    MAT_IDENTITY, Mat2D, group_matrix, mat_inv, mat_mul, mat_transform_pt, mat_transform_vec,
+};
 pub use self::model::*;
 pub use self::raster::*;
 

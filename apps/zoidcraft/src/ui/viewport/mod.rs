@@ -6,11 +6,12 @@
 use super::gestures::{
     GestureClassifier, ScrollDevice, pointer_on_layer, rect_contains_unoccluded_pointer,
 };
+use super::panels::find_project_video_clip;
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, FontId, PointerButton, Pos2, Rect, Sense, Shape,
     Stroke, StrokeKind, TextureId, Ui, Vec2, pos2, vec2,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::f32::consts::PI;
 use zc_anim::{BezierSegment, InterpolationMode, eval_easing, eval_segment_bezier};
@@ -19,7 +20,7 @@ use zc_geom::{
     CameraProjection, EulerOrder as GeomEulerOrder, Mat4, Quat, Transform3D, Vec2 as GeomVec2,
     Vec3, Vec4, camera_look_at_view,
 };
-use zc_project::{LayerKind, LayerMask, MaskMode, PropertyTrack, PropertyValue, Uuid};
+use zc_project::{LayerKind, PropertyTrack, PropertyValue, Uuid};
 use zc_render::scene3d::{
     mat4_orthographic_film_offset, mat4_perspective_film_gate, mat4_perspective_rh,
 };

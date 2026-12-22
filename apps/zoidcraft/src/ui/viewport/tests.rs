@@ -1,6 +1,7 @@
 //! Viewport unit tests.
 
 use super::*;
+use zc_project::{LayerMask, MaskMode};
 use zc_session::SessionKeyframe;
 
 #[test]

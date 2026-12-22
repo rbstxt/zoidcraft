@@ -18,7 +18,9 @@ mod tracks;
 
 pub(crate) use effects::serialize_effect;
 pub(crate) use objects3d::{serialize_material, serialize_object3d};
-pub(crate) use sequence::{serialize_audio_clip, serialize_layer_mask, serialize_video_clip};
+pub(crate) use sequence::{
+    serialize_audio_clip, serialize_layer_mask, serialize_mask_path_track, serialize_video_clip,
+};
 pub(crate) use tracks::serialize_property_track;
 
 use sequence::{

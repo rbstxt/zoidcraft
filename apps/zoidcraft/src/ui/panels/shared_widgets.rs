@@ -1966,7 +1966,7 @@ void main() {
     ),
 ];
 
-pub(super) fn find_project_video_clip<'a>(
+pub(crate) fn find_project_video_clip<'a>(
     session: &'a Session,
     clip_id: &str,
 ) -> Option<&'a zc_project::VideoClip> {

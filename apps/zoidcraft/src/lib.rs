@@ -691,6 +691,11 @@ impl eframe::App for ZoidCraftApp {
                     self.graph_editor.window_focused = true;
                     self.workspace.panels.floating_windows.clear_focus();
                 }
+                UiAction::EditPath { clip_id, source } => {
+                    self.viewport.active_draw_tool = Some(1);
+                    self.workspace.viewport_draw_tool = Some(1);
+                    self.viewport.select_single_path_vertex(clip_id, source, 0);
+                }
                 UiAction::StartExport(cfg) => self.handle_start_export(cfg),
                 UiAction::AddToExportQueue(cfg) => self.handle_add_to_export_queue(cfg),
                 UiAction::RunExportQueue => self.handle_run_export_queue(),

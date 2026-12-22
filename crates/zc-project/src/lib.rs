@@ -39,9 +39,9 @@ pub use model::{
 };
 pub use pz_clipboard::{
     MAX_CLIPBOARD_JSON_BYTES, PzClipboardClip, PzClipboardHint, PzClipboardParseResult,
-    PzClipboardPayload, parse_pz_clipboard_text, serialize_pz_clips_json,
-    serialize_pz_effects_json, serialize_pz_masks_json, serialize_pz_material_json,
-    serialize_pz_objects3d_json, serialize_pz_property_track_json,
+    PzClipboardPayload, parse_path_track_json, parse_pz_clipboard_text, serialize_path_track_json,
+    serialize_pz_clips_json, serialize_pz_effects_json, serialize_pz_masks_json,
+    serialize_pz_material_json, serialize_pz_objects3d_json, serialize_pz_property_track_json,
 };
 pub use pz_export::{export_pz, export_pz_to_bytes, export_pz_to_writer};
 pub use pz_import::{PzImportResult, import_pz, import_pz_from_bytes};
