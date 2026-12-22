@@ -2,11 +2,11 @@ use super::*;
 
 /// Evaluates the clip-local temporal environment for a frame offset, including
 /// the source clip's time curve. Shared by temporal inputs and Shader+ feedback.
-pub(super) fn temporal_sample_env(
+pub(super) fn temporal_sample_env<'a>(
     tctx: &TemporalEffectContext<'_>,
-    env: &EvalEnv<'_>,
+    env: &EvalEnv<'a>,
     frame_offset: f64,
-) -> EvalEnv<'_> {
+) -> EvalEnv<'a> {
     let fps = env.fps.max(1.0);
     let sample_frame = env.frame + frame_offset;
     let sample_abs_frame = env.abs_frame + frame_offset;
@@ -185,6 +185,7 @@ impl ProjectRenderEngine {
                 custom_properties,
                 env,
                 temporal_ctx,
+                Some(&fx.enabled),
             ),
         }
     }
@@ -539,6 +540,7 @@ impl ProjectRenderEngine {
                 &node_props,
                 env,
                 temporal_ctx,
+                None,
             );
         }
 
