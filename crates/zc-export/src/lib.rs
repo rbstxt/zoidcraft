@@ -15,6 +15,9 @@ pub mod exporter;
 pub mod ffmpeg;
 pub mod installer;
 pub mod padding;
+#[cfg(not(target_arch = "wasm32"))]
+mod process;
+mod readback_provider;
 pub mod settings;
 pub mod temp_audio;
 
@@ -34,9 +37,10 @@ pub use installer::{detect_ffmpeg_install_plan, run_ffmpeg_install, verify_custo
 #[cfg(not(target_arch = "wasm32"))]
 pub use padding::encode_single_frame_image;
 pub use padding::{
-    compute_aspect_fit_render_size, downsample_rgba_thumbnail, even_padded_dimensions,
-    fit_rgba_frame_into, pad_rgba_frame_into,
+    compute_aspect_fit_render_size, downsample_rgba_thumbnail, downsample_yuv420_thumbnail,
+    even_padded_dimensions, fit_rgba_frame_into, pad_rgba_frame_into,
 };
+pub use readback_provider::ReadbackFrameProvider;
 pub use settings::{
     AudioCodec, EncoderSpeedPreset, ExportContainer, ExportEncodeOptions, ExportProgress,
     ExportReport, ExportSettings, FrameProvider, HardwareAcceleration, QualityMode, VideoCodec,

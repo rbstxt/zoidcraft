@@ -253,6 +253,71 @@ pub fn downsample_rgba_thumbnail(
     (tw, th, out)
 }
 
+/// Downsamples a tightly packed BT.709 limited-range `YUV420` frame for export previews.
+///
+/// Odd logical dimensions are treated as their encoded even dimensions because exported 4:2:0
+/// frames include the replicated padding column/row. The returned thumbnail is opaque RGBA8.
+#[must_use]
+pub fn downsample_yuv420_thumbnail(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    max_width: u32,
+) -> (u32, u32, Vec<u8>) {
+    if width == 0 || height == 0 || max_width == 0 {
+        return (0, 0, Vec::new());
+    }
+    let src_w = width.next_multiple_of(2);
+    let src_h = height.next_multiple_of(2);
+    let (sw, sh) = (src_w as usize, src_h as usize);
+    let luma_len = sw.saturating_mul(sh);
+    let chroma_len = luma_len / 4;
+    let expected = luma_len.saturating_add(chroma_len.saturating_mul(2));
+    if src.len() < expected {
+        return (0, 0, Vec::new());
+    }
+
+    let (tw, th) = if src_w <= max_width {
+        (src_w, src_h)
+    } else {
+        let tw = max_width.max(1);
+        let th = ((u64::from(src_h) * u64::from(tw)) / u64::from(src_w)).max(1) as u32;
+        (tw, th)
+    };
+    let mut out = vec![0u8; (tw as usize) * (th as usize) * 4];
+    let chroma_w = sw / 2;
+    let u_plane = luma_len;
+    let v_plane = luma_len + chroma_len;
+
+    for y in 0..th {
+        let sy =
+            ((u64::from(y) * u64::from(src_h)) / u64::from(th)).min(u64::from(src_h - 1)) as usize;
+        for x in 0..tw {
+            let sx = ((u64::from(x) * u64::from(src_w)) / u64::from(tw)).min(u64::from(src_w - 1))
+                as usize;
+            let yv = f64::from(src[sy * sw + sx]);
+            let ci = (sy / 2) * chroma_w + sx / 2;
+            let uv = f64::from(src[u_plane + ci]);
+            let vv = f64::from(src[v_plane + ci]);
+
+            // Exact inverse of the BT.709 limited-range forward transform used for encoding.
+            let l = (yv - 16.0) / 219.0;
+            let u = (uv - 128.0) / 224.0;
+            let v = (vv - 128.0) / 224.0;
+            let r = l + 1.5748 * v;
+            let b = l + 1.8556 * u;
+            let g = (l - 0.2126 * r - 0.0722 * b) / 0.7152;
+            let byte = |c: f64| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let d = ((y as usize) * (tw as usize) + (x as usize)) * 4;
+            out[d] = byte(r);
+            out[d + 1] = byte(g);
+            out[d + 2] = byte(b);
+            out[d + 3] = 255;
+        }
+    }
+    (tw, th, out)
+}
+
 /// Encodes straight-alpha RGBA8 pixels to PNG (`0`), JPEG (`1`), or WebP (`2`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn encode_single_frame_image(
