@@ -1686,6 +1686,24 @@ fn dynamic_shadow_map_2048_and_shadow_modes_render_cleanly() {
         },
     ];
 
+    renderer
+        .render_with_extended_options(
+            &ctx,
+            &color,
+            &depth,
+            &Scene3DPassInput {
+                camera: cam,
+                lights: &light,
+                meshes: &draws,
+                particles: &[],
+                compat_mode: CompatMode::Current,
+                editing_camera: false,
+                selection_aabb: None,
+            },
+            &Scene3DExtendedOptions::default(),
+        )
+        .expect("render initial-size shadow map");
+
     for compat_mode in [CompatMode::Current, CompatMode::Legacy] {
         renderer
             .render_with_extended_options(

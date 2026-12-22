@@ -580,6 +580,7 @@ impl Scene3DRenderer {
             self.shadow_map_size_2d = target_2d;
             self.shadow_initialized = false;
             self.shadow_2d_dirty = [false; MAX_SHADOW_MAPS_2D];
+            self.shadow_2d_fingerprints = [None; MAX_SHADOW_MAPS_2D];
         }
 
         if target_point != self.point_shadow_map_size {
@@ -595,6 +596,7 @@ impl Scene3DRenderer {
             self.point_shadow_map_size = target_point;
             self.shadow_initialized = false;
             self.point_shadow_dirty = [false; MAX_POINT_SHADOW_LIGHTS];
+            self.point_shadow_fingerprints = [None; MAX_POINT_SHADOW_LIGHTS];
         }
     }
 
