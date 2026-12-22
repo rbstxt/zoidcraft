@@ -1313,8 +1313,7 @@ pub fn show_g2_toolbar(
                     ui.add_space(4.0);
                     if show_plot_mode_toggle(ui, state, palette) {
                         let fps = session.document().fps.max(1.0);
-                        let doc = session.document().clone();
-                        state.fit_curves_for_mode(tracks, &doc, fps, est_canvas_size);
+                        state.fit_curves_for_mode(tracks, session.document(), fps, est_canvas_size);
                     }
                 });
 
@@ -1376,8 +1375,7 @@ pub fn show_g2_toolbar(
                     palette,
                 ) {
                     let fps = session.document().fps.max(1.0);
-                    let doc = session.document().clone();
-                    state.fit_curves_for_mode(tracks, &doc, fps, est_canvas_size);
+                    state.fit_curves_for_mode(tracks, session.document(), fps, est_canvas_size);
                 }
                 if g2_tool_tile(
                     ui,
@@ -1391,8 +1389,7 @@ pub fn show_g2_toolbar(
                     state.frame_selected_keys(tracks, est_canvas_size);
                     if state.plot_mode == GraphPlotMode::Speed {
                         let fps = session.document().fps.max(1.0);
-                        let doc = session.document().clone();
-                        state.fit_speed_y(tracks, &doc, fps, est_canvas_size);
+                        state.fit_speed_y(tracks, session.document(), fps, est_canvas_size);
                     }
                 }
                 if g2_tool_tile(
@@ -1406,8 +1403,7 @@ pub fn show_g2_toolbar(
                 ) {
                     state.normalize_curves = !state.normalize_curves;
                     let fps = session.document().fps.max(1.0);
-                    let doc = session.document().clone();
-                    state.fit_curves_for_mode(tracks, &doc, fps, est_canvas_size);
+                    state.fit_curves_for_mode(tracks, session.document(), fps, est_canvas_size);
                 }
                 if g2_tool_tile(
                     ui,

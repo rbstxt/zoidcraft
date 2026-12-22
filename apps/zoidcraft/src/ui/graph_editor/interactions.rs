@@ -246,19 +246,7 @@ pub fn show_graph_editor_panel(
     if !easing_plus && matches!(state.drag_state, GraphDragState::DraggingEasingPad { .. }) {
         state.cancel_active_interaction(session);
     }
-    let tracks = collect_curve_tracks(session, state, graph_plus);
-    prune_stale_selected_keys(session, state);
-    if let Some(ref solo) = state.solo_track
-        && !tracks.iter().any(|t| &t.track_key == solo)
-    {
-        state.solo_track = None;
-    }
-    if !matches!(
-        state.drag_state,
-        GraphDragState::DraggingHandle { .. } | GraphDragState::DraggingSpeedHandle { .. }
-    ) {
-        sync_handles_from_tracks_preserving_channels(state, &tracks);
-    }
+    let tracks = state.refresh_tracks(session, graph_plus);
 
     let full_rect = ui.available_rect_before_wrap();
     ui.painter()
@@ -288,8 +276,7 @@ pub fn show_graph_editor_panel(
             ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
             ui.spacing_mut().button_padding = vec2(4.0, 2.0);
             if show_plot_mode_toggle(ui, state, palette) {
-                let doc = session.document().clone();
-                state.fit_curves_for_mode(&tracks, &doc, fps, est_canvas_size);
+                state.fit_curves_for_mode(&tracks, session.document(), fps, est_canvas_size);
             }
             ui.separator();
             if toolbar_chip(ui, "Hold", false, palette) {
@@ -312,8 +299,7 @@ pub fn show_graph_editor_panel(
             }
             ui.separator();
             if toolbar_chip(ui, "Fit (\\)", false, palette) {
-                let doc = session.document().clone();
-                state.fit_curves_for_mode(&tracks, &doc, fps, est_canvas_size);
+                state.fit_curves_for_mode(&tracks, session.document(), fps, est_canvas_size);
             }
             if toolbar_chip(ui, "Snap", state.snap_enabled, palette) {
                 state.snap_enabled = !state.snap_enabled;
@@ -411,7 +397,7 @@ pub fn show_graph_editor_panel(
 
         if has_select_all {
             state.selected_keys.clear();
-            for track in &tracks {
+            for track in tracks.iter() {
                 if !state.is_track_visible(&track.track_key) || track.is_expression {
                     continue;
                 }
@@ -603,12 +589,10 @@ pub fn show_graph_editor_panel(
         } else if k_f {
             state.frame_selected_keys(&tracks, canvas_rect.size());
             if state.plot_mode == GraphPlotMode::Speed {
-                let doc = session.document().clone();
-                state.fit_speed_y(&tracks, &doc, fps, canvas_rect.size());
+                state.fit_speed_y(&tracks, session.document(), fps, canvas_rect.size());
             }
         } else if k_bslash {
-            let doc = session.document().clone();
-            state.fit_curves_for_mode(&tracks, &doc, fps, canvas_rect.size());
+            state.fit_curves_for_mode(&tracks, session.document(), fps, canvas_rect.size());
         } else if k_h && graph_plus {
             state.pan_tool = true;
         } else if k_v && graph_plus {
@@ -625,8 +609,7 @@ pub fn show_graph_editor_panel(
             insert_key_at_playhead(session, state, &tracks, &mut action);
         } else if k_n && graph_plus {
             state.normalize_curves = !state.normalize_curves;
-            let doc = session.document().clone();
-            state.fit_curves_for_mode(&tracks, &doc, fps, canvas_rect.size());
+            state.fit_curves_for_mode(&tracks, session.document(), fps, canvas_rect.size());
         } else if k_del && !state.selected_keys.is_empty() {
             delete_selected_graph_keys(session, state, &mut action);
         }
@@ -665,6 +648,17 @@ pub fn show_graph_editor_panel(
             body_avail.max,
         );
         show_g2_status_bar(ui, session, state, &tracks, status_rect, palette);
+    }
+
+    // An edit can be rejected and rolled back to the cached revision with its handles still
+    // modified, so re-read them after any click or key press.
+    if ui.input(|i| {
+        i.pointer.any_released()
+            || i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+    }) {
+        state.track_cache = None;
     }
 
     action
@@ -761,7 +755,7 @@ pub fn show_channel_track_list(
         ScrollArea::vertical()
             .id_salt("graph_editor_track_list")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show_rows(ui, 20.0, tracks.len().max(1), |ui, rows| {
                 if tracks.is_empty() {
                     ui.colored_label(COLOR_LABEL_MUTED, "No animated curves");
                     return;
@@ -769,7 +763,7 @@ pub fn show_channel_track_list(
                 // Reserve 12 px right-side gutter so the vertical scrollbar never overlaps
                 // or intercepts clicks on Solo (`O`) buttons.
                 const SCROLLBAR_GUTTER_PX: f32 = 12.0;
-                for track in tracks {
+                for track in &tracks[rows.start.min(tracks.len())..rows.end.min(tracks.len())] {
                     let visible = state.is_track_visible(&track.track_key);
                     let soloed = state.solo_track.as_deref() == Some(track.track_key.as_str());
                     let local_f = session.playback.current_frame - track.frame_offset;
