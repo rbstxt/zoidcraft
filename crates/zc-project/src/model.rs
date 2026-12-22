@@ -3,6 +3,7 @@
 //! effects, assets, and lossless preservation of unknown/plugin data.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -611,7 +612,7 @@ impl Project {
             filename: filename.into(),
             url,
             external: false,
-            bytes: Some(bytes),
+            bytes: Some(bytes.into()),
             missing: false,
             sha256: digest.clone(),
             size,
@@ -742,8 +743,9 @@ pub struct AssetRecord {
     #[serde(default)]
     pub external: bool,
     /// Raw binary bytes stored in `assets/<id>` inside `.zcraft` archives (never embedded in JSON).
+    /// Shared, so cloning a project for undo, export or background rendering copies no media.
     #[serde(skip)]
-    pub bytes: Option<Vec<u8>>,
+    pub bytes: Option<Arc<[u8]>>,
     #[serde(default)]
     pub missing: bool,
     #[serde(default)]

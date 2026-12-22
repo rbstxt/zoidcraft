@@ -101,8 +101,8 @@ pub(crate) fn launch_export(
     } else {
         let renderer = renderer.ok_or("The project renderer is unavailable")?;
         Some((
-            Arc::clone(&renderer.engine.ctx.device),
-            Arc::clone(&renderer.engine.ctx.queue),
+            Arc::clone(&renderer.gpu.device),
+            Arc::clone(&renderer.gpu.queue),
         ))
     };
     spawn_local(async move {

@@ -187,7 +187,7 @@ fn embedded_asset(filename: &str, bytes: Vec<u8>, kind: AssetKind, digest: Strin
         url: None,
         external: false,
         size: bytes.len() as u64,
-        bytes: Some(bytes),
+        bytes: Some(bytes.into()),
         missing: false,
         sha256: digest,
         preserved: BTreeMap::new(),
@@ -550,10 +550,6 @@ impl ZoidCraftApp {
             .and_then(|value| value.as_bool());
         if dirty == Some(true) {
             self.force_single_render = true;
-            if let Some(renderer) = self.renderer.as_mut() {
-                renderer.last_render_key = None;
-                renderer.preview_cache.clear();
-            }
         }
         if !self.web.tasks.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(16));

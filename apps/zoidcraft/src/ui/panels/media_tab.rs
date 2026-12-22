@@ -1113,13 +1113,6 @@ fn resync_session_document_from_project(session: &mut Session) {
     let saved_selection = session.selection.clone();
     let saved_reqs = session.project.plugin_requirements.clone();
 
-    let mut taken_bytes: Vec<(String, Vec<u8>)> = Vec::new();
-    for (id, rec) in &mut session.project.assets {
-        if let Some(bytes) = rec.bytes.take() {
-            taken_bytes.push((id.clone(), bytes));
-        }
-    }
-
     let mut temp = Session::from_project(session.project.clone(), session.plugins.clone());
     if active_comp.is_some() {
         let _ = temp.execute(Command::SetActiveComposition {
@@ -1136,12 +1129,6 @@ fn resync_session_document_from_project(session: &mut Session) {
         .is_ok()
     {
         let _ = session.cancel_transaction();
-    }
-
-    for (id, bytes) in taken_bytes {
-        if let Some(rec) = session.project.assets.get_mut(&id) {
-            rec.bytes = Some(bytes);
-        }
     }
 }
 
@@ -1343,7 +1330,7 @@ pub(super) fn reload_asset_from_disk(
 
 fn resolve_asset_export_bytes(rec: &zc_project::AssetRecord) -> Result<Vec<u8>, String> {
     if let Some(bytes) = &rec.bytes {
-        return Ok(bytes.clone());
+        return Ok(bytes.to_vec());
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(url) = rec.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -3846,7 +3833,7 @@ mod tests {
             filename: filename.to_owned(),
             url: None,
             external: false,
-            bytes: Some(bytes.to_vec()),
+            bytes: Some(bytes.to_vec().into()),
             missing: false,
             sha256: zc_project::sha256_hex(bytes),
             size: bytes.len() as u64,

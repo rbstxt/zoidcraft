@@ -233,7 +233,7 @@ fn make_asset(filename: &str, bytes: Vec<u8>) -> zc_project::AssetRecord {
         filename: filename.to_owned(),
         url: None,
         external: false,
-        bytes: Some(bytes),
+        bytes: Some(bytes.into()),
         missing: false,
         sha256: String::new(),
         size,

@@ -3013,6 +3013,16 @@ fn resolve_track_matte_spec(
     Some((mode, matte_idx))
 }
 
+/// Whether `clip` is cut out by another track, which it then reads.
+pub(crate) fn uses_track_matte(
+    sequence: &Sequence,
+    track: &zc_project::VideoTrack,
+    clip: &VideoClip,
+    track_idx: usize,
+) -> bool {
+    resolve_track_matte_spec(sequence, track, clip, track_idx).is_some()
+}
+
 fn collect_consumed_matte_tracks(
     sequence: &Sequence,
     track_limit: usize,

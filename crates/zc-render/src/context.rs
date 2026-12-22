@@ -232,6 +232,34 @@ impl GpuContext {
         &self.queue
     }
 
+    /// Returns once the GPU has finished everything submitted so far.
+    ///
+    /// Unlike a blocking `Device::poll`, which keeps every other thread from submitting until it
+    /// returns, this leaves a device shared with a UI usable in the meantime.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait_until_done(&self) -> Result<(), RenderError> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let done = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&done);
+        self.queue
+            .on_submitted_work_done(move || signal.store(true, Ordering::Release));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            self.device
+                .poll(wgpu::PollType::Poll)
+                .map_err(|e| RenderError::DevicePoll(e.to_string()))?;
+            if done.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(RenderError::DevicePoll("the GPU stopped responding".into()));
+            }
+            std::thread::sleep(Duration::from_micros(300));
+        }
+    }
+
     /// Validates 2D texture dimensions against `width > 0`, `height > 0`, the device's
     /// `max_texture_dimension_2d`, and overflow-safe row/total byte counts.
     pub fn validate_dimensions(
@@ -725,6 +753,7 @@ pub fn readback_rgba8_with_staging(
     }
     let staging = &staging_slot.as_ref().expect("staging buffer allocated").0;
     layout.submit_copy(ctx, target, staging);
+    ctx.wait_until_done()?;
 
     let (tx, rx) = std::sync::mpsc::channel();
     staging

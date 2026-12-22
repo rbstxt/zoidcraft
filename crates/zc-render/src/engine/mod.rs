@@ -68,7 +68,6 @@ use zc_shader::{
     bake_gradient_rgba8_with_opacity, compile_node_effect_to_glsl, pack_uniforms,
 };
 
-use crate::cache::{FrameCache, FrameCacheKey};
 use crate::compositor::{BlendMode, Compositor2D, LayerTransform2D};
 use crate::context::{
     GpuContext, RenderError, RenderTarget, TargetPool, f32_to_f16_bits, readback_rgba8,
@@ -114,11 +113,13 @@ mod scene3d_pass;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use assets_cache::hash_asset_record;
 use assets_cache::*;
 use custom_shaders::*;
 use effectors::*;
 use eval::*;
 use expresstext::*;
+pub(crate) use layer_pass::uses_track_matte;
 pub use mesh_builders::text3d_letter_positions;
 use mesh_builders::*;
 use raster_2d::*;
@@ -553,7 +554,6 @@ pub struct ProjectRenderEngine {
     pub compositor: Compositor2D,
     pub effects: EffectRegistry,
     pub targets: TargetPool,
-    pub cache: FrameCache,
     mesh_cache: HashMap<MeshCacheKey, CachedGpuMesh>,
     texture_cache: HashMap<TextureCacheKey, CachedGpuTexture>,
     texture_cache_bytes: usize,
@@ -578,6 +578,7 @@ pub struct ProjectRenderEngine {
     output_target: Option<RenderTarget>,
     current_render_dims: Option<(u32, u32)>,
     transparent_background: bool,
+    output_is_provisional: bool,
 }
 
 impl ProjectRenderEngine {
@@ -638,7 +639,6 @@ impl ProjectRenderEngine {
             compositor,
             effects,
             targets: TargetPool::default(),
-            cache: FrameCache::default(),
             mesh_cache: HashMap::new(),
             texture_cache: HashMap::new(),
             texture_cache_bytes: 0,
@@ -663,16 +663,14 @@ impl ProjectRenderEngine {
             output_target: None,
             current_render_dims: None,
             transparent_background: false,
+            output_is_provisional: false,
         })
     }
 
     /// Configures whether the root sequence canvas clears to transparent `[0, 0, 0, 0]`
     /// (for transparent PNG / VP9 yuva420p export) instead of `sequence.background_color`.
     pub fn set_transparent_background(&mut self, enabled: bool) {
-        if self.transparent_background != enabled {
-            self.transparent_background = enabled;
-            self.cache.invalidate_all();
-        }
+        self.transparent_background = enabled;
     }
 
     /// Returns whether transparent root background clearing is currently enabled.
@@ -691,6 +689,13 @@ impl ProjectRenderEngine {
     #[must_use]
     pub fn output_target(&self) -> Option<&RenderTarget> {
         self.output_target.as_ref()
+    }
+
+    /// Whether the last frame shows a stand-in for video that the browser is still decoding, so
+    /// that it must not be cached.
+    #[must_use]
+    pub fn output_is_provisional(&self) -> bool {
+        self.output_is_provisional
     }
 
     /// Blits the most recently rendered output target directly into `dst` on the GPU.
@@ -715,9 +720,8 @@ impl ProjectRenderEngine {
         self.texture_cache.len()
     }
 
-    /// Clears all frame, mesh, texture, and custom-shader caches immediately.
+    /// Clears all mesh, texture, and custom-shader caches immediately.
     pub fn invalidate_caches(&mut self) {
-        self.cache.invalidate_all();
         self.mesh_cache.clear();
         self.texture_cache.clear();
         self.texture_cache_bytes = 0;
@@ -809,6 +813,7 @@ impl ProjectRenderEngine {
             .validate_dimensions(width, height, wgpu::TextureFormat::Rgba8Unorm)?;
 
         self.current_render_dims = Some((width, height));
+        self.output_is_provisional = false;
         self.targets.begin_frame();
         self.effects.begin_frame();
         if let Some(prev) = self.output_target.take() {
@@ -951,28 +956,6 @@ impl ProjectRenderEngine {
         let mut pixels = Vec::new();
         readback_rgba8_with_staging(&self.ctx, target, &mut self.readback_staging, &mut pixels)?;
         Ok(pixels)
-    }
-
-    /// Renders `project` at `frame` with finished-frame LRU caching keyed by
-    /// `((frame * 1000.0).round() as i64, width, height, revision)`.
-    pub fn render_frame_rgba8_cached(
-        &mut self,
-        project: &Project,
-        plugins: &PluginRegistry,
-        frame: f64,
-        width: u32,
-        height: u32,
-        revision: u64,
-    ) -> Result<Arc<[u8]>, RenderError> {
-        let key = FrameCacheKey::new((frame * 1000.0).round() as i64, width, height, revision)
-            .with_salt(u64::from(self.transparent_background));
-        if let Some(cached) = self.cache.get(&key) {
-            return Ok(cached.pixels);
-        }
-        let pixels = self.render_frame_rgba8(project, plugins, frame, width, height)?;
-        let arc: Arc<[u8]> = Arc::from(pixels);
-        let _ = self.cache.insert_arc(key, width, height, Arc::clone(&arc));
-        Ok(arc)
     }
 
     /// Executes every one of the 44 standard CM3 post-processing effects and all 12

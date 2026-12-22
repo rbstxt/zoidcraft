@@ -353,7 +353,12 @@ impl ProjectRenderEngine {
             clamped_time,
             target_hint,
             max_dim,
-        )?;
+        );
+        #[cfg(target_arch = "wasm32")]
+        if decoded.is_none() {
+            self.output_is_provisional = true;
+        }
+        let decoded = decoded?;
         if self
             .ctx
             .validate_dimensions(
@@ -389,6 +394,7 @@ impl ProjectRenderEngine {
         };
         #[cfg(target_arch = "wasm32")]
         if !crate::video::web_video_frame_is_exact(base_hash, clamped_time, dec_w, dec_h) {
+            self.output_is_provisional = true;
             return Some(Arc::new(target));
         }
         Some(self.insert_cached_texture(key, target))
@@ -1001,21 +1007,13 @@ fn peek_gif_magic(record: &zc_project::AssetRecord) -> bool {
     false
 }
 
-pub(super) fn hash_asset_record(rec: &zc_project::AssetRecord) -> u64 {
+pub(crate) fn hash_asset_record(rec: &zc_project::AssetRecord) -> u64 {
     if !rec.sha256.is_empty() {
         fnv1a_hash64(rec.sha256.as_bytes())
     } else if let Some(bytes) = rec.bytes.as_deref() {
-        if bytes.len() <= 1_048_576 {
-            fnv1a_hash64(bytes)
-        } else {
-            let sample = 8192usize;
-            let mid = bytes.len() / 2;
-            let mut h = hash_u64(fnv1a_hash64(b"large_asset_v1"), bytes.len() as u64);
-            h = hash_u64(h, fnv1a_hash64(&bytes[..sample]));
-            h = hash_u64(h, fnv1a_hash64(&bytes[mid..mid + sample]));
-            h = hash_u64(h, fnv1a_hash64(&bytes[bytes.len() - sample..]));
-            h
-        }
+        // `Arc` asset bytes are immutable once imported, but nothing in the type system proves
+        // that; sampling only parts of a large file could leave a stale mesh or frame in use.
+        fnv1a_hash64(&zc_project::sha256_bytes(bytes))
     } else if let Some(url) = rec.url.as_deref() {
         hash_u64(fnv1a_hash64(url.as_bytes()), rec.size)
     } else if !rec.filename.is_empty() {

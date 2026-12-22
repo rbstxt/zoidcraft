@@ -1861,7 +1861,7 @@ mod tests {
                 size: wav_bytes.len() as u64,
                 sha256: zc_project::sha256_hex(&wav_bytes),
                 missing: false,
-                bytes: Some(wav_bytes),
+                bytes: Some(wav_bytes.into()),
                 preserved: std::collections::BTreeMap::new(),
             },
         );
@@ -1993,7 +1993,7 @@ mod tests {
                 size: wav.len() as u64,
                 sha256: zc_project::sha256_hex(&wav),
                 missing: false,
-                bytes: Some(wav),
+                bytes: Some(wav.into()),
                 preserved: std::collections::BTreeMap::new(),
             },
         );
@@ -2058,7 +2058,7 @@ mod tests {
                 size: wav.len() as u64,
                 sha256: zc_project::sha256_hex(&wav),
                 missing: false,
-                bytes: Some(wav),
+                bytes: Some(wav.into()),
                 preserved: std::collections::BTreeMap::new(),
             },
         );
@@ -2324,7 +2324,7 @@ mod tests {
                 size: mp4_bytes.len() as u64,
                 sha256: zc_project::sha256_hex(&mp4_bytes),
                 missing: false,
-                bytes: Some(mp4_bytes),
+                bytes: Some(mp4_bytes.into()),
                 preserved: std::collections::BTreeMap::new(),
             },
         );

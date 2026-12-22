@@ -53,56 +53,7 @@ fn eyedropper_preserves_rgba_alpha_and_rounds_animated_frame() {
 }
 
 #[test]
-fn scene_hash_and_camera_bits_invalidate_on_track_3d_near_far_preserved_and_empty_sha_asset() {
-    let mut session = Session::new();
-    let h_initial = compute_scene_hash(&session);
-
-    // 1. Toggling `track.is_3d` must invalidate `compute_scene_hash`.
-    let vtrack_id = session.document().video_tracks[0].id.clone();
-    session
-        .set_track_3d(&vtrack_id, true)
-        .expect("set track 3d");
-    let h_3d = compute_scene_hash(&session);
-    assert_ne!(h_3d, h_initial, "track.is_3d toggle must change scene hash");
-
-    // 2. Direct `project.layer.preserved` mutation (e.g., mask/shadows/backgroundColor)
-    //    must invalidate `compute_scene_hash`.
-    session.project.sequence.video_tracks[0].clips[0]
-        .layer
-        .preserved
-        .insert("backgroundColor".to_owned(), json!([0.1, 0.2, 0.3]));
-    let h_preserved = compute_scene_hash(&session);
-    assert_ne!(
-        h_preserved, h_3d,
-        "layer.preserved mutation must change scene hash"
-    );
-
-    // 3. Equal-length asset replacement with empty sha256 must invalidate `compute_scene_hash`.
-    session.project.assets.insert(
-        "tex".to_owned(),
-        zc_project::AssetRecord {
-            id: "tex".to_owned(),
-            kind: AssetKind::Image,
-            source: zc_project::AssetSource::File,
-            filename: "tex.png".to_owned(),
-            url: None,
-            external: false,
-            bytes: Some(vec![10, 20, 30, 40]),
-            missing: false,
-            sha256: String::new(),
-            size: 4,
-            preserved: BTreeMap::new(),
-        },
-    );
-    let h_asset1 = compute_scene_hash(&session);
-    session.project.assets.get_mut("tex").unwrap().bytes = Some(vec![10, 20, 30, 99]);
-    let h_asset2 = compute_scene_hash(&session);
-    assert_ne!(
-        h_asset2, h_asset1,
-        "equal-length asset byte replacement with empty sha256 must change scene hash"
-    );
-
-    // 4. Editor camera `near` and `far` changes must alter `pack_camera_bits`.
+fn camera_bits_cover_the_clipping_planes() {
     let mut cam = EditorCameraState::new();
     let bits0 = pack_camera_bits(&cam);
     cam.near *= 2.0;
@@ -236,7 +187,7 @@ fn eval_prop_f64_evaluates_multi_keyframe_tracks_with_animated_false() {
 }
 
 #[test]
-fn active_camera_override_updates_render_key_and_resolves_camera_params() {
+fn active_camera_override_changes_the_view_and_resolves_camera_params() {
     let mut app = make_headless_app_for_test();
     let clip_id = app.session.document().video_tracks[0].clips[0].id.clone();
     let clip_uuid = Uuid::parse_str(&clip_id).expect("clip uuid");
@@ -266,18 +217,16 @@ fn active_camera_override_updates_render_key_and_resolves_camera_params() {
         })
         .expect("set camera position");
 
-    let (_, _, _, _, key_default) = app.current_viewport_render_key();
+    app.session.playback.editing_camera = true;
+    let editing = app.preview_target().view;
+    app.viewport.camera.position.x += 1.0;
+    let orbited = app.preview_target().view;
+    assert_ne!(editing, orbited, "the Editing Camera moved");
     app.viewport.active_camera_id = Some(cam_id.clone());
-    let (_, _, _, editing_cam_flag, key_override) = app.current_viewport_render_key();
-
-    assert_ne!(
-        key_override.active_camera_hash, key_default.active_camera_hash,
-        "selecting a scene camera in Camera Switcher must change ViewportRenderKey"
-    );
-    assert!(
-        !editing_cam_flag,
-        "explicit active_camera_id override takes precedence over editing_camera"
-    );
+    let scene_camera = app.preview_target().view;
+    assert_ne!(orbited, scene_camera, "the Camera Switcher takes over");
+    app.viewport.camera.position.x += 1.0;
+    assert_eq!(app.preview_target().view, scene_camera);
 
     let params =
         resolve_scene_camera_override_params(&app.session, clip_uuid, &cam_id, 0.0, 1280.0, 720.0)
@@ -1013,10 +962,25 @@ fn live_viewport_isolates_active_child_composition_and_preserves_root_controls()
 
     let mut session = Session::from_project(project, PluginRegistry::default());
 
-    // When active_composition_id is None, live viewport borrows Root without cloning.
-    let root_hash = compute_scene_hash(&session);
-    let vp_root = project_for_live_viewport(&session);
-    assert!(matches!(vp_root, Cow::Borrowed(_)));
+    let live = |session: &Session| {
+        let mut project = session.project.clone();
+        let composition = session.document().active_composition_id;
+        promote_active_composition_for_export(
+            &mut project,
+            composition.map(|id| id.to_string()).as_deref(),
+        );
+        project
+    };
+    let frame_key = |session: &Session| {
+        zc_render::FrameFingerprint::new(
+            &session.project,
+            session.document().active_composition_id,
+            &session.plugins,
+        )
+        .frame_key(0.0)
+    };
+    let root_key = frame_key(&session);
+    let vp_root = live(&session);
     assert_eq!(vp_root.sequence.id, root_seq_id);
     assert_eq!(
         vp_root
@@ -1029,7 +993,7 @@ fn live_viewport_isolates_active_child_composition_and_preserves_root_controls()
     );
 
     // Switching into Precomp 1 must isolate child_id's tracks (NOT Root's), preserve root
-    // sequence.controls, leave session.project unmutated, and change compute_scene_hash!
+    // sequence.controls, leave session.project unmutated, and change the frame keys.
     session
         .execute(Command::SetActiveComposition {
             comp_id: Some(child_id),
@@ -1037,14 +1001,9 @@ fn live_viewport_isolates_active_child_composition_and_preserves_root_controls()
         .expect("switch active composition to Precomp 1");
     assert_eq!(session.document().active_composition_id, Some(child_id));
 
-    let child_hash = compute_scene_hash(&session);
-    assert_ne!(
-        root_hash, child_hash,
-        "switching active_composition_id must invalidate scene_hash"
-    );
+    assert_ne!(root_key, frame_key(&session));
 
-    let vp_child = project_for_live_viewport(&session);
-    assert!(matches!(vp_child, Cow::Owned(_)));
+    let vp_child = live(&session);
     assert_eq!(vp_child.sequence.id, child_id);
     assert_eq!(vp_child.sequence.video_tracks.len(), 1);
     assert_eq!(vp_child.sequence.video_tracks[0].id, child_track_id);
@@ -1119,23 +1078,20 @@ fn preview_quality_is_independent_of_logical_canvas_size() {
     let mut app = make_headless_app_for_test();
     app.last_canvas_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 428.0)));
     for (quality, expected) in [
-        (PreviewQuality::Full, (1920, 1080)),
-        (PreviewQuality::Half, (960, 540)),
-        (PreviewQuality::Quarter, (480, 270)),
-        (PreviewQuality::Eighth, (240, 135)),
+        (PreviewQuality::Full, [1920, 1080]),
+        (PreviewQuality::Half, [960, 540]),
+        (PreviewQuality::Quarter, [480, 270]),
+        (PreviewQuality::Eighth, [240, 135]),
     ] {
         app.workspace.player_plus.preview_quality = quality;
-        let (_, width, height, _, key) = app.current_viewport_render_key();
-        assert_eq!((width, height), expected, "{quality:?}");
-        assert_eq!((key.width, key.height), expected);
+        assert_eq!(app.preview_target().size, expected, "{quality:?}");
     }
 
     app.session
         .plugins
         .disable("player-plus", &BTreeSet::new())
         .expect("disable Player+");
-    let (_, width, height, _, _) = app.current_viewport_render_key();
-    assert_eq!((width, height), (1920, 1080));
+    assert_eq!(app.preview_target().size, [1920, 1080]);
 }
 
 #[test]
@@ -1156,89 +1112,6 @@ fn preview_render_resolution_scales_sequence_and_obeys_texture_limits() {
         compute_preview_render_resolution([9000, 6000], 2, 4096),
         (4096, 3000)
     );
-}
-
-#[test]
-fn preview_frame_cache_accumulates_across_scrubbing_and_invalidates_on_edit() {
-    let mut app = make_headless_app_for_test();
-    let w = 640_u32;
-    let h = 360_u32;
-    let frame_bytes = (w as usize) * (h as usize) * 4;
-    app.session
-        .execute(Command::SetResolution {
-            width: w,
-            height: h,
-        })
-        .expect("set sequence resolution");
-
-    let budget_bytes = 512 * 1024 * 1024;
-    let mut cache: PreviewFrameCache<u32> = PreviewFrameCache::new(budget_bytes);
-
-    // Scrub across 5 frames (0..5): every frame must accumulate without invalidating earlier frames.
-    for f in 0..5_u32 {
-        app.session
-            .execute(Command::SetFrame {
-                frame: f64::from(f),
-            })
-            .expect("scrub frame");
-        let (frame, rw, rh, _, key) = app.current_viewport_render_key();
-        assert_eq!((rw, rh), (w, h));
-        cache.sync_context(key.cache_context());
-        let bucket = frame.floor().max(0.0) as i64;
-        assert!(
-            cache.get_mut(bucket, key.frame_index, false).is_none(),
-            "first visit to frame {f} must miss cache"
-        );
-        assert!(cache.insert(bucket, key.frame_index, frame_bytes, f));
-    }
-
-    assert_eq!(
-        cache.len(),
-        5,
-        "scrubbing 5 frames must accumulate 5 cached frames"
-    );
-    assert_eq!(
-        cache.used_bytes(),
-        5 * frame_bytes,
-        "used_bytes must equal 5 * frame_bytes (> 0)"
-    );
-    assert!(cache.used_bytes() > 0);
-    assert_eq!(
-        cache.cached_spans(),
-        vec![(0.0, 5.0)],
-        "5 consecutive scrubbed frames must coalesce into a single contiguous [0, 5) span"
-    );
-
-    // Scrubbing back to frame 2 must hit cache without clearing other frames.
-    app.session
-        .execute(Command::SetFrame { frame: 2.0 })
-        .expect("scrub back to frame 2");
-    let (frame, _, _, _, key2) = app.current_viewport_render_key();
-    cache.sync_context(key2.cache_context());
-    assert_eq!(
-        cache.get_mut(frame.floor() as i64, key2.frame_index, false),
-        Some(&2),
-        "revisiting frame 2 must hit preview cache"
-    );
-    assert_eq!(cache.len(), 5);
-
-    // Real edit (mutating sequence background color) must invalidate cached frames cleanly.
-    app.session
-        .execute(Command::SetPropertyValue {
-            target_id: "sequence".to_owned(),
-            property: "backgroundColor".to_owned(),
-            value: json!([0.2, 0.4, 0.8]),
-        })
-        .expect("edit backgroundColor");
-    let (_, _, _, _, edited_key) = app.current_viewport_render_key();
-    cache.sync_context(edited_key.cache_context());
-    assert_eq!(
-        cache.len(),
-        0,
-        "real project edit must invalidate preview cache cleanly"
-    );
-    assert_eq!(cache.used_bytes(), 0);
-    assert!(cache.cached_spans().is_empty());
 }
 
 #[test]
@@ -1284,7 +1157,7 @@ fn force_single_render_is_consumed_when_drawing_paused_is_false() {
     assert!(!app.workspace.player_plus.drawing_paused);
 
     app.workspace.player_plus.single_render_requested = true;
-    let _ = app.update_viewport_gpu();
+    app.update_viewport_gpu(&egui::Context::default());
     assert!(
         !app.force_single_render,
         "force_single_render must be unconditionally consumed when drawing_paused == false to prevent 60-120Hz idle spin"
@@ -1298,79 +1171,9 @@ fn force_single_render_is_consumed_when_drawing_paused_is_false() {
     app.workspace.player_plus.drawing_paused = true;
     app.force_single_render = true;
     app.workspace.player_plus.single_render_requested = true;
-    let _ = app.update_viewport_gpu();
+    app.update_viewport_gpu(&egui::Context::default());
     assert!(!app.force_single_render);
     assert!(!app.workspace.player_plus.single_render_requested);
-}
-
-#[test]
-fn preview_frame_cache_cached_spans_updates_cleanly_across_insert_evict_and_clear() {
-    // Budget fits at most 3 entries of 100 bytes each.
-    let mut cache: PreviewFrameCache<u32> = PreviewFrameCache::new(300);
-    assert!(cache.cached_spans().is_empty());
-    assert!(!cache.spans_dirty);
-
-    // Out-of-order inserts coalesce into sorted merged spans.
-    assert!(cache.insert(10, 10_000, 100, 10));
-    assert!(cache.insert(2, 2_000, 100, 2));
-    assert!(cache.insert(3, 3_000, 100, 3));
-    assert!(cache.spans_dirty);
-    assert_eq!(cache.cached_spans(), &[(2.0, 4.0), (10.0, 11.0)]);
-    assert!(!cache.spans_dirty);
-
-    // Calling cached_spans again reuses cached result cleanly.
-    assert_eq!(cache.cached_spans(), &[(2.0, 4.0), (10.0, 11.0)]);
-
-    // Inserting a 4th entry evicts the LRU entry (frame 10) and updates spans.
-    assert!(cache.insert(4, 4_000, 100, 4));
-    assert!(cache.spans_dirty);
-    assert_eq!(cache.cached_spans(), &[(2.0, 5.0)]);
-    assert!(!cache.spans_dirty);
-
-    // Shrinking max_bytes evicts oldest entries (frames 2 and 3) and updates spans.
-    cache.set_max_bytes(100);
-    assert!(cache.spans_dirty);
-    assert_eq!(cache.cached_spans(), &[(4.0, 5.0)]);
-    assert!(!cache.spans_dirty);
-
-    // clear() empties cached spans immediately.
-    cache.clear();
-    assert!(!cache.spans_dirty);
-    assert!(cache.cached_spans().is_empty());
-}
-
-#[test]
-fn cached_scene_hash_matches_fresh_and_invalidates_on_edit_and_editing_camera_selection() {
-    let mut app = make_headless_app_for_test();
-    let fresh0 = compute_scene_hash(&app.session);
-    let cached0 = app.cached_scene_hash();
-    assert_eq!(cached0, fresh0);
-    // Second call hits cache identically.
-    assert_eq!(app.cached_scene_hash(), fresh0);
-
-    // Enabling editing_camera + selecting an object invalidates scene hash even without revision bump.
-    app.session.playback.editing_camera = true;
-    app.session
-        .selection
-        .object_3d_ids
-        .push("obj-highlight-1".to_owned());
-    let fresh1 = compute_scene_hash(&app.session);
-    let cached1 = app.cached_scene_hash();
-    assert_eq!(cached1, fresh1);
-    assert_ne!(cached1, cached0);
-
-    // Command edit bumps revision and invalidates scene hash.
-    app.session
-        .execute(Command::SetPropertyValue {
-            target_id: "sequence".to_owned(),
-            property: "backgroundColor".to_owned(),
-            value: json!([0.1, 0.2, 0.3]),
-        })
-        .expect("edit sequence bg");
-    let fresh2 = compute_scene_hash(&app.session);
-    let cached2 = app.cached_scene_hash();
-    assert_eq!(cached2, fresh2);
-    assert_ne!(cached2, cached1);
 }
 
 #[test]
@@ -1395,7 +1198,7 @@ fn imported_still_and_video_of_equal_size_share_same_fit_resolution() {
             filename: "movie.mp4".to_owned(),
             url: None,
             external: false,
-            bytes: Some(vec![0, 0, 0, 1]),
+            bytes: Some(vec![0, 0, 0, 1].into()),
             missing: false,
             sha256: "vid-equal-fit-test".to_owned(),
             size: 4,
