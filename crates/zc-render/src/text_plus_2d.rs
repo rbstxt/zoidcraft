@@ -296,6 +296,7 @@ fn compose_char_transform(inner: Char2DTransform, outer: Char2DTransform) -> Cha
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_category_for_char(
     props: &Value,
     mode: TextPlus2DMode,

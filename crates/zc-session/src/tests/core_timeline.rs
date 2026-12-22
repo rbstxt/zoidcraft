@@ -1775,8 +1775,9 @@ fn split_and_trim_remember_the_cut_frames_so_clocks_continue() {
     assert_eq!(project_cuts(&session), vec![[0.0, 60.0], [45.0, 0.0]]);
 
     // The cut survives a save and load.
-    let bytes = session.save_zcraft_bytes().expect("save");
-    let loaded = Session::load_zcraft_bytes(&bytes).expect("load");
+    let bytes = zc_project::save_zcraft_to_bytes(&session.project).expect("save");
+    let project = zc_project::load_zcraft_from_bytes(&bytes).expect("load");
+    let loaded = Session::from_project(project, zc_plugin::PluginRegistry::new());
     assert_eq!(project_cuts(&loaded), vec![[0.0, 60.0], [45.0, 0.0]]);
 }
 
@@ -1784,8 +1785,23 @@ fn split_and_trim_remember_the_cut_frames_so_clocks_continue() {
 fn a_clip_trimmed_by_its_neighbour_moves_its_mask_keys_with_it() {
     let (mut session, track_id, clip_id) = session_with_clip("scene", 0.0, 100.0);
     let layer_id = session.active_sequence().video_tracks[0].clips[0].layer.id;
-    let mut mask = zc_project::LayerMask::default();
-    mask.id = "m".to_owned();
+    let mut mask = zc_project::LayerMask {
+        id: "m".to_owned(),
+        name: "Mask".to_owned(),
+        enabled: true,
+        mode: zc_project::MaskMode::default(),
+        invert: false,
+        feather: 0.0,
+        expansion: 0.0,
+        opacity: 1.0,
+        closed: true,
+        locked: false,
+        outline_color: String::new(),
+        vertex_ids: Vec::new(),
+        vertex_modes: Default::default(),
+        path: zc_project::PropertyTrack::default(),
+        preserved: Default::default(),
+    };
     mask.path.keyframes = vec![zc_project::PropertyKeyframe::linear(
         60.0,
         zc_project::PropertyValue::Number(1.0),

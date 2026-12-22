@@ -943,6 +943,7 @@ impl Session {
                     ));
                 }
 
+                let t_split = orig.eval_time_at(local_offset);
                 let mut right_clip = orig.clone();
                 let right_clip_id = self.alloc_uuid_id();
                 right_clip.source_clip_id = right_clip
