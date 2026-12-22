@@ -1187,9 +1187,11 @@ impl Session {
             | Command::DuplicateObject3D { .. }
             | Command::ReorderObject3D { .. }
             | Command::AddEffect { .. }
+            | Command::AddEffectToGroup { .. }
             | Command::DeleteEffect { .. }
             | Command::DuplicateEffect { .. }
-            | Command::ReorderEffect { .. }) => self.exec_scene_or_effect(cmd),
+            | Command::ReorderEffect { .. }
+            | Command::SetEffectsBypassed { .. }) => self.exec_scene_or_effect(cmd),
 
             // --- Properties & Keyframes ---
             cmd @ (Command::SetPropertyValue { .. }
@@ -1198,7 +1200,8 @@ impl Session {
             | Command::DeleteKeyframe { .. }
             | Command::SetExpression { .. }
             | Command::RemoveProperty { .. }
-            | Command::ResetPropertyList { .. }) => self.exec_property_command(cmd),
+            | Command::ResetPropertyList { .. }
+            | Command::ResetProperty { .. }) => self.exec_property_command(cmd),
 
             // --- Plugins ---
             Command::EnablePlugin { plugin_id } => {

@@ -559,6 +559,15 @@ pub(super) struct StopwatchContextMenuState {
     pub(super) pos: Pos2,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct EffectBypassDragState {
+    pub(super) clip_id: String,
+    pub(super) bypassed: bool,
+    pub(super) touched: BTreeSet<String>,
+    pub(super) changed: bool,
+    pub(super) owns_transaction: bool,
+}
+
 /// Stateful UI context for all left-rail panels and inspector sub-windows.
 pub struct PanelsState {
     pub media_search: String,
@@ -569,6 +578,8 @@ pub struct PanelsState {
     pub add_object_picker: FuzzyPickerState,
     pub add_effect_open: bool,
     pub add_effect_picker: FuzzyPickerState,
+    pub(super) add_effect_target_group: Option<String>,
+    pub(crate) recent_effect_ids: Vec<String>,
     pub collapsed_objects: BTreeSet<String>,
     pub export_settings: ExportSettings,
     pub export_status: ExportStatus,
@@ -600,6 +611,7 @@ pub struct PanelsState {
     pub particle_designer: ParticleDesignerState,
     pub(super) object_drag: Option<TreeDragState>,
     pub(super) effect_drag: Option<TreeDragState>,
+    pub(super) effect_bypass_drag: Option<EffectBypassDragState>,
     pub(super) rename_state: Option<InlineRenameState>,
     pub(super) shader_editor: Option<ShaderEditorTarget>,
     pub(super) expr_editor: Option<ExprEditorTarget>,
@@ -681,6 +693,8 @@ impl Default for PanelsState {
             add_object_picker: FuzzyPickerState::default(),
             add_effect_open: false,
             add_effect_picker: FuzzyPickerState::default(),
+            add_effect_target_group: None,
+            recent_effect_ids: Vec::new(),
             collapsed_objects: BTreeSet::new(),
             export_settings: ExportSettings::default(),
             export_status: ExportStatus::default(),
@@ -708,6 +722,7 @@ impl Default for PanelsState {
             particle_designer: ParticleDesignerState::default(),
             object_drag: None,
             effect_drag: None,
+            effect_bypass_drag: None,
             rename_state: None,
             shader_editor: None,
             expr_editor: None,

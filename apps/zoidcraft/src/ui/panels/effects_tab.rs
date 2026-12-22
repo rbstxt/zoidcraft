@@ -3,7 +3,7 @@ use super::effects_inspector::{
     summarize_complex_json_value,
 };
 use super::media_tab::layout_single_line_ellipsized;
-use super::objects_2d::paint_visibility_eye_button;
+use super::objects_2d::paint_visibility_eye_button_response;
 use super::objects_tab::show_panel_fuzzy_picker;
 use super::property_rows::{
     eval_prop_u32, find_clip_cached, panel_property_row, with_docked_keyframe_bar,
@@ -13,8 +13,8 @@ use super::shared_widgets::{
     property_header_with_actions,
 };
 use super::state::{
-    InlineRenameState, TreeDragState, commit_inspector_tx_if_open, copy_pz_json_to_clipboard,
-    header_compact_action_button, paste_pz_json_from_clipboard,
+    EffectBypassDragState, InlineRenameState, TreeDragState, commit_inspector_tx_if_open,
+    copy_pz_json_to_clipboard, header_compact_action_button, paste_pz_json_from_clipboard,
 };
 use super::*;
 
@@ -102,6 +102,138 @@ pub(super) fn build_effect_picker_items(session: &Session) -> Vec<FuzzyItem> {
     items
 }
 
+pub(super) fn is_effect_group_kind(kind: &str) -> bool {
+    matches!(kind, "group" | "effectgroup" | "effect_group")
+}
+
+pub(super) fn open_add_effect_picker(state: &mut PanelsState, target_group: Option<String>) {
+    state.picker_open_seq = state.picker_open_seq.wrapping_add(1);
+    state.add_effect_open = true;
+    state.add_effect_target_group = target_group;
+    state.add_effect_picker = FuzzyPickerState {
+        just_opened: true,
+        ..FuzzyPickerState::default()
+    };
+}
+
+fn selected_effect_group_target(session: &Session) -> Option<String> {
+    if session.selection.effect_ids.len() != 1 {
+        return None;
+    }
+    let effect_id = session.selection.effect_ids.first()?;
+    session
+        .document()
+        .find_effect(effect_id)
+        .filter(|fx| is_effect_group_kind(&fx.kind))
+        .map(|fx| fx.id.clone())
+}
+
+fn effect_is_bypassed(session: &Session, effect_id: &str) -> bool {
+    Uuid::parse_str(effect_id)
+        .is_ok_and(|uuid| session.active_sequence().bypassed_effects.contains(&uuid))
+}
+
+fn execute_effect_bypass(
+    session: &mut Session,
+    clip_id: &str,
+    effect_id: &str,
+    bypassed: bool,
+) -> bool {
+    session
+        .execute(Command::SetEffectsBypassed {
+            clip_id: clip_id.to_owned(),
+            effect_ids: vec![effect_id.to_owned()],
+            bypassed,
+        })
+        .is_ok()
+}
+
+fn begin_effect_bypass_drag(
+    session: &mut Session,
+    state: &mut PanelsState,
+    clip_id: &str,
+    effect_id: &str,
+    target_bypassed: bool,
+) -> bool {
+    commit_inspector_tx_if_open(session, state);
+    let owns_transaction = session.begin_transaction("drag bypass effects").is_ok();
+    let changed = execute_effect_bypass(session, clip_id, effect_id, target_bypassed);
+    let mut touched = BTreeSet::new();
+    if changed {
+        touched.insert(effect_id.to_owned());
+    }
+    state.effect_bypass_drag = Some(EffectBypassDragState {
+        clip_id: clip_id.to_owned(),
+        bypassed: target_bypassed,
+        touched,
+        changed,
+        owns_transaction,
+    });
+    changed
+}
+
+fn apply_effect_bypass_drag_hit(
+    ui: &Ui,
+    session: &mut Session,
+    state: &mut PanelsState,
+    clip_id: &str,
+    effect_id: &str,
+    row_rect: Rect,
+) -> bool {
+    if !ui.input(|i| i.pointer.primary_down()) {
+        return false;
+    }
+    let Some((drag_clip, target_bypassed, already_touched)) =
+        state.effect_bypass_drag.as_ref().map(|drag| {
+            (
+                drag.clip_id.clone(),
+                drag.bypassed,
+                drag.touched.contains(effect_id),
+            )
+        })
+    else {
+        return false;
+    };
+    if drag_clip != clip_id || already_touched {
+        return false;
+    }
+    let pointer_in_eye_column = ui.input(|i| {
+        i.pointer.hover_pos().is_some_and(|p| {
+            p.y >= row_rect.top()
+                && p.y <= row_rect.bottom()
+                && p.x >= row_rect.right() - 48.0
+                && p.x <= row_rect.right()
+        })
+    });
+    if !pointer_in_eye_column {
+        return false;
+    }
+    if effect_is_bypassed(session, effect_id) == target_bypassed {
+        if let Some(drag) = state.effect_bypass_drag.as_mut() {
+            drag.touched.insert(effect_id.to_owned());
+        }
+        return false;
+    }
+    let changed = execute_effect_bypass(session, clip_id, effect_id, target_bypassed);
+    if changed && let Some(drag) = state.effect_bypass_drag.as_mut() {
+        drag.touched.insert(effect_id.to_owned());
+        drag.changed = true;
+    }
+    changed
+}
+
+fn finish_effect_bypass_drag(ui: &Ui, session: &mut Session, state: &mut PanelsState) {
+    if state.effect_bypass_drag.is_none() || ui.input(|i| i.pointer.primary_down()) {
+        return;
+    }
+    let Some(drag) = state.effect_bypass_drag.take() else {
+        return;
+    };
+    if drag.owns_transaction && session.history.is_in_transaction() {
+        let _ = session.commit_transaction(drag.changed);
+    }
+}
+
 pub(super) fn show_effects_tab(
     ui: &mut Ui,
     panel_rect: Rect,
@@ -120,9 +252,21 @@ pub(super) fn show_effects_tab(
         empty_panel_message(ui, "select a clip", theme);
         return;
     };
+    finish_effect_bypass_drag(ui, session, state);
 
     // Expand the Add Effect picker over the FULL sidebar height when open
     if state.add_effect_open {
+        if let Some(group_id) = state.add_effect_target_group.as_deref() {
+            let valid_group = session
+                .document()
+                .find_effect(group_id)
+                .is_some_and(|fx| is_effect_group_kind(&fx.kind));
+            if !valid_group {
+                state.add_effect_target_group = None;
+            }
+        }
+        let target_group = state.add_effect_target_group.clone();
+        let recent_effect_ids = state.recent_effect_ids.clone();
         let items = build_effect_picker_items(session);
         match show_panel_fuzzy_picker(
             ui,
@@ -130,11 +274,13 @@ pub(super) fn show_effects_tab(
             Id::unique("add_effect_picker"),
             state.picker_open_seq,
             &items,
+            &recent_effect_ids,
             &mut state.add_effect_picker,
             theme,
         ) {
             FuzzyPickerEvent::Cancelled => {
                 state.add_effect_open = false;
+                state.add_effect_target_group = None;
             }
             FuzzyPickerEvent::Selected(kind) => {
                 commit_inspector_tx_if_open(session, state);
@@ -144,11 +290,22 @@ pub(super) fn show_effects_tab(
                     .or_else(|| items.iter().find(|i| i.id == kind).map(|i| i.name.clone()));
                 let started_tx = kind == "customshader"
                     && session.begin_transaction("add custom shader").is_ok();
-                if let Ok(res) = session.execute(Command::AddEffect {
-                    clip_id: clip_id.clone(),
-                    kind: kind.clone(),
-                    name: display,
-                }) && let Some(fx_id) = res.get("effect_id").and_then(Value::as_str)
+                let add_result = if let Some(group_id) = target_group.clone() {
+                    session.execute(Command::AddEffectToGroup {
+                        clip_id: clip_id.clone(),
+                        group_id,
+                        kind: kind.clone(),
+                        name: display,
+                    })
+                } else {
+                    session.execute(Command::AddEffect {
+                        clip_id: clip_id.clone(),
+                        kind: kind.clone(),
+                        name: display,
+                    })
+                };
+                if let Ok(res) = add_result
+                    && let Some(fx_id) = res.get("effect_id").and_then(Value::as_str)
                 {
                     if kind == "customshader" {
                         let _ = session.execute(Command::SetPropertyValue {
@@ -158,7 +315,19 @@ pub(super) fn show_effects_tab(
                         });
                     }
                     let selected_kind = res.get("kind").and_then(Value::as_str).unwrap_or(&kind);
+                    if let Some(pos) = state
+                        .recent_effect_ids
+                        .iter()
+                        .position(|recent| recent == &kind)
+                    {
+                        state.recent_effect_ids.remove(pos);
+                    }
+                    state.recent_effect_ids.insert(0, kind.clone());
+                    state.recent_effect_ids.truncate(8);
                     let _ = session.selection.select_effect(fx_id, selected_kind, false);
+                    if let Some(group_id) = target_group.as_deref() {
+                        state.collapsed_effect_groups.remove(group_id);
+                    }
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(
                             Id::unique(("effects_list_selection_anchor", &clip_id)),
@@ -170,6 +339,7 @@ pub(super) fn show_effects_tab(
                     let _ = session.commit_transaction(true);
                 }
                 state.add_effect_open = false;
+                state.add_effect_target_group = None;
             }
             FuzzyPickerEvent::None => {}
         }
@@ -251,10 +421,15 @@ pub(super) fn show_effects_tab(
                 "Paste Effect / Shader JSON or GLSL (Cmd+V)",
                 theme,
             );
+            let selected_group_target = selected_effect_group_target(session);
             let add_resp = ui
                 .interact(add_rect, Id::unique("effects_add_btn"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Add effect");
+                .on_hover_text(if selected_group_target.is_some() {
+                    "Add effect to selected Effect Group"
+                } else {
+                    "Add effect"
+                });
             if add_resp.hovered() {
                 ui.painter().rect_stroke(
                     add_rect,
@@ -294,12 +469,7 @@ pub(super) fn show_effects_tab(
                 },
             );
             if add_resp.clicked() {
-                state.picker_open_seq = state.picker_open_seq.wrapping_add(1);
-                state.add_effect_open = true;
-                state.add_effect_picker = FuzzyPickerState {
-                    just_opened: true,
-                    ..FuzzyPickerState::default()
-                };
+                open_add_effect_picker(state, selected_group_target);
             } else if paste_clicked {
                 paste_pz_json_from_clipboard(
                     session,
@@ -332,7 +502,8 @@ pub(super) fn show_effects_tab(
                     // children) so Shift-click range selection works across all visible rows.
                     let group_children_per_fx: Vec<Vec<EffectGroupChildRow>> = {
                         let has_expanded_groups = clip.effects.iter().any(|fx| {
-                            fx.kind == "group" && !state.collapsed_effect_groups.contains(&fx.id)
+                            is_effect_group_kind(&fx.kind)
+                                && !state.collapsed_effect_groups.contains(&fx.id)
                         });
                         let project_clip = has_expanded_groups
                             .then(|| find_project_video_clip(session, &clip_id))
@@ -341,7 +512,7 @@ pub(super) fn show_effects_tab(
                             .iter()
                             .enumerate()
                             .map(|(idx, fx)| {
-                                if fx.kind != "group"
+                                if !is_effect_group_kind(&fx.kind)
                                     || state.collapsed_effect_groups.contains(&fx.id)
                                 {
                                     return Vec::new();
@@ -401,6 +572,7 @@ pub(super) fn show_effects_tab(
                         let selected = session.selection.effect_ids.contains(&fx.id);
                         let enabled =
                             eval_prop_u32(fx.properties.get("enabled"), local_frame, 1) != 0;
+                        let bypassed = effect_is_bypassed(session, &fx.id);
                         let pointer_in_row = ui
                             .input(|i| i.pointer.hover_pos().is_some_and(|p| row_rect.contains(p)));
 
@@ -452,9 +624,37 @@ pub(super) fn show_effects_tab(
                             }
                         }
 
+                        // Rightmost persistent bypass eye. Dragging down this column applies the
+                        // same bypass state to every effect row it crosses as one undo transaction.
+                        let eye_rect = Rect::from_min_size(
+                            Pos2::new(row_rect.right() - 24.0, (row_rect.center().y - 9.0).round()),
+                            Vec2::splat(18.0),
+                        );
+                        let mut eye_ui = ui.new_child(egui::UiBuilder::new().max_rect(eye_rect));
+                        let eye_resp = paint_visibility_eye_button_response(
+                            &mut eye_ui,
+                            Id::unique(("fx_bypass", &fx.id)),
+                            !bypassed,
+                            theme,
+                        );
+                        let mut eye_interacted = false;
+                        if eye_resp.drag_started() {
+                            eye_interacted = true;
+                            begin_effect_bypass_drag(session, state, &clip_id, &fx.id, !bypassed);
+                        } else if eye_resp.clicked() {
+                            eye_interacted = true;
+                            commit_inspector_tx_if_open(session, state);
+                            execute_effect_bypass(session, &clip_id, &fx.id, !bypassed);
+                        }
+                        if apply_effect_bypass_drag_hit(
+                            ui, session, state, &clip_id, &fx.id, row_rect,
+                        ) {
+                            eye_interacted = true;
+                        }
+
                         // Label or Inline Rename input (35px left indent; Reset/Dup/Remove live in Inspector header)
                         let label_left = row_rect.left() + 35.0;
-                        let label_right = (row_rect.right() - 8.0).max(label_left);
+                        let label_right = (eye_rect.left() - 4.0).max(label_left);
                         let label_rect = Rect::from_min_max(
                             Pos2::new(label_left, row_rect.top()),
                             Pos2::new(label_right, row_rect.bottom()),
@@ -517,7 +717,7 @@ pub(super) fn show_effects_tab(
                                 Align2::LEFT_CENTER,
                                 &fx.name,
                                 theme.font(FONT_BODY),
-                                if !enabled {
+                                if !enabled || bypassed {
                                     TEXT_DISABLED
                                 } else if selected {
                                     TEXT_BRIGHT
@@ -527,7 +727,7 @@ pub(super) fn show_effects_tab(
                             );
                         }
 
-                        if row_resp.clicked() && !toggled_group_expand {
+                        if row_resp.clicked() && !toggled_group_expand && !eye_interacted {
                             commit_inspector_tx_if_open(session, state);
                             let (shift, ctrl_cmd) = ui.input(|i| {
                                 (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command)
@@ -549,7 +749,25 @@ pub(super) fn show_effects_tab(
                         // Right-click context menu (Rename, Copy/Paste PZ JSON, Duplicate, Remove)
                         let ctx_fx_id = fx.id.clone();
                         let ctx_fx_name = fx.name.clone();
+                        let ctx_bypassed = bypassed;
+                        let ctx_is_group = is_effect_group_kind(&fx.kind);
                         row_resp.context_menu(|ui| {
+                            if ui
+                                .button(if ctx_bypassed {
+                                    "Enable Effect"
+                                } else {
+                                    "Bypass Effect"
+                                })
+                                .clicked()
+                            {
+                                commit_inspector_tx_if_open(session, state);
+                                execute_effect_bypass(session, &clip_id, &ctx_fx_id, !ctx_bypassed);
+                                ui.close();
+                            }
+                            if ctx_is_group && ui.button("Add Effect to Group").clicked() {
+                                open_add_effect_picker(state, Some(ctx_fx_id.clone()));
+                                ui.close();
+                            }
                             if ui.button("Rename").clicked() {
                                 state.rename_state = Some(InlineRenameState {
                                     target_id: ctx_fx_id.clone(),
@@ -608,6 +826,7 @@ pub(super) fn show_effects_tab(
 
                         // Drag-to-reorder effect stack (5px vertical threshold)
                         if row_resp.drag_started()
+                            && state.effect_bypass_drag.is_none()
                             && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
                         {
                             state.effect_drag = Some(TreeDragState {
@@ -651,6 +870,7 @@ pub(super) fn show_effects_tab(
                             for child in group_children {
                                 let child_selected =
                                     session.selection.effect_ids.contains(&child.id);
+                                let child_bypassed = effect_is_bypassed(session, &child.id);
                                 let (c_rect, c_resp) = ui.allocate_exact_size(
                                     Vec2::new(ui.available_width(), 24.0),
                                     Sense::click(),
@@ -679,7 +899,8 @@ pub(super) fn show_effects_tab(
                                     Stroke::new(1.0, BORDER_ROW_SOFT),
                                 );
 
-                                // Right-aligned enable toggle button (eye icon)
+                                // Right-aligned persistent bypass eye; effect-group children are
+                                // bypassed recursively by the renderer/session data model.
                                 let eye_rect = Rect::from_min_size(
                                     Pos2::new(
                                         c_rect.right() - 24.0,
@@ -689,14 +910,36 @@ pub(super) fn show_effects_tab(
                                 );
                                 let mut eye_ui =
                                     ui.new_child(egui::UiBuilder::new().max_rect(eye_rect));
-                                let eye_clicked = paint_visibility_eye_button(
+                                let eye_resp = paint_visibility_eye_button_response(
                                     &mut eye_ui,
-                                    Id::unique(("fx_grp_child_en", &child.id)),
-                                    child.enabled,
+                                    Id::unique(("fx_grp_child_bypass", &child.id)),
+                                    !child_bypassed,
                                     theme,
                                 );
-                                if eye_clicked {
-                                    pending_toggle_child = Some(child.id.clone());
+                                let mut eye_interacted = false;
+                                if eye_resp.drag_started() {
+                                    eye_interacted = true;
+                                    begin_effect_bypass_drag(
+                                        session,
+                                        state,
+                                        &clip_id,
+                                        &child.id,
+                                        !child_bypassed,
+                                    );
+                                } else if eye_resp.clicked() {
+                                    eye_interacted = true;
+                                    commit_inspector_tx_if_open(session, state);
+                                    execute_effect_bypass(
+                                        session,
+                                        &clip_id,
+                                        &child.id,
+                                        !child_bypassed,
+                                    );
+                                }
+                                if apply_effect_bypass_drag_hit(
+                                    ui, session, state, &clip_id, &child.id, c_rect,
+                                ) {
+                                    eye_interacted = true;
                                 }
 
                                 let indent = 35.0 + (child.depth as f32) * 14.0;
@@ -743,7 +986,7 @@ pub(super) fn show_effects_tab(
                                     Pos2::new(c_label_left, c_rect.top()),
                                     Pos2::new(c_label_right, c_rect.bottom()),
                                 );
-                                let c_color = if !child.enabled {
+                                let c_color = if !child.enabled || child_bypassed {
                                     TEXT_DISABLED
                                 } else if child_selected {
                                     TEXT_BRIGHT
@@ -766,7 +1009,7 @@ pub(super) fn show_effects_tab(
                                     c_color,
                                 );
 
-                                if c_resp.clicked() && !eye_clicked && !child_toggled_expand {
+                                if c_resp.clicked() && !eye_interacted && !child_toggled_expand {
                                     commit_inspector_tx_if_open(session, state);
                                     let (shift, ctrl_cmd) = ui.input(|i| {
                                         (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command)
@@ -787,12 +1030,40 @@ pub(super) fn show_effects_tab(
 
                                 let ctx_cid = child.id.clone();
                                 let ctx_enabled = child.enabled;
+                                let ctx_child_bypassed = child_bypassed;
                                 c_resp.context_menu(|ui| {
+                                    if ui
+                                        .button(if ctx_child_bypassed {
+                                            "Enable Effect"
+                                        } else {
+                                            "Bypass Effect"
+                                        })
+                                        .clicked()
+                                    {
+                                        commit_inspector_tx_if_open(session, state);
+                                        execute_effect_bypass(
+                                            session,
+                                            &clip_id,
+                                            &ctx_cid,
+                                            !ctx_child_bypassed,
+                                        );
+                                        ui.close();
+                                    }
                                     if ui
                                         .button(if ctx_enabled { "Disable" } else { "Enable" })
                                         .clicked()
                                     {
                                         pending_toggle_child = Some(ctx_cid.clone());
+                                        ui.close();
+                                    }
+                                    if ui.button("Reset").clicked() {
+                                        commit_inspector_tx_if_open(session, state);
+                                        reset_effect_group_child(session, &clip_id, &ctx_cid);
+                                        ui.close();
+                                    }
+                                    if ui.button("Duplicate").clicked() {
+                                        commit_inspector_tx_if_open(session, state);
+                                        duplicate_effect_group_child(session, &clip_id, &ctx_cid);
                                         ui.close();
                                     }
                                     if ui.button("Copy JSON").clicked() {
@@ -2036,6 +2307,30 @@ pub(super) fn show_nested_effect_group_child_inspector(
                         );
                     },
                 );
+                let add_nested_clicked = panel_property_row(
+                    ui,
+                    "Children",
+                    true,
+                    state,
+                    theme,
+                    |_| {},
+                    |ui| {
+                        cm3_prop_button(
+                            ui,
+                            "Add effect to group",
+                            ButtonVariant::Normal,
+                            false,
+                            theme,
+                        )
+                        .on_hover_text(
+                            "Open the effect picker and add the chosen effect inside this group",
+                        )
+                        .clicked()
+                    },
+                );
+                if add_nested_clicked {
+                    open_add_effect_picker(state, Some(child_id.clone()));
+                }
                 if !custom_properties.is_empty() {
                     render_effect_group_custom_properties(
                         ui,

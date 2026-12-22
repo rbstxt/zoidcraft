@@ -24,6 +24,7 @@ pub(crate) struct WorkspacePreferences {
     pub(crate) editor_layout: EditorLayout,
     pub(crate) panel_sizing: usize,
     pub(crate) sidebar_tabs: SidebarTabs,
+    pub(crate) recent_effect_ids: Vec<String>,
 }
 
 impl WorkspacePreferences {
@@ -32,6 +33,7 @@ impl WorkspacePreferences {
             editor_layout: workspace.editor_layout,
             panel_sizing: workspace.panels.settings_editor_layout,
             sidebar_tabs: workspace.sidebar_tabs.clone(),
+            recent_effect_ids: workspace.panels.recent_effect_ids.clone(),
         }
     }
 
@@ -39,6 +41,7 @@ impl WorkspacePreferences {
         workspace.set_editor_layout(self.editor_layout);
         workspace.apply_panel_sizing(self.panel_sizing);
         workspace.set_sidebar_tabs(self.sidebar_tabs.clone());
+        workspace.panels.recent_effect_ids = self.recent_effect_ids.clone();
     }
 
     fn from_json(value: &Value) -> Self {
@@ -54,6 +57,13 @@ impl WorkspacePreferences {
                 .as_u64()
                 .map_or(0, |index| (index as usize).min(3)),
             sidebar_tabs: SidebarTabs::from_saved(&titles("tab_order"), &titles("right_tabs")),
+            recent_effect_ids: serde_json::from_value::<Vec<String>>(
+                value["recent_effects"].clone(),
+            )
+            .unwrap_or_default()
+            .into_iter()
+            .take(8)
+            .collect(),
         }
     }
 
@@ -63,6 +73,7 @@ impl WorkspacePreferences {
             "panel_sizing": self.panel_sizing,
             "tab_order": self.sidebar_tabs.order_titles(),
             "right_tabs": self.sidebar_tabs.right_titles(),
+            "recent_effects": self.recent_effect_ids.clone(),
         })
     }
 }
@@ -356,6 +367,7 @@ pub(crate) fn preferences_fingerprint(
         workspace.editor_layout,
         workspace.panels.settings_editor_layout,
         &workspace.sidebar_tabs,
+        &workspace.panels.recent_effect_ids,
     )
         .hash(&mut hasher);
     plugins.enabled_ids().hash(&mut hasher);

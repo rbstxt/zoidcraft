@@ -178,7 +178,7 @@ fn json_lines_dispatch_round_trip() {
     assert!((session.playback.current_frame - 42.0).abs() < 1e-9);
     assert_eq!(
         lines[3].result.as_ref().and_then(|v| v.get("count")),
-        Some(&json!(77))
+        Some(&json!(80))
     );
 
     // Malformed JSON and unknown commands return structured errors without panicking.
