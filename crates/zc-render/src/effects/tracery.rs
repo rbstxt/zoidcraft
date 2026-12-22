@@ -166,6 +166,7 @@ pub(crate) fn collect_manual_tracery_points(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn tracery_label_text(
     mode: i32,
     index: usize,
@@ -565,8 +566,7 @@ pub(crate) fn tracery_detect_regions(
     }
 
     let mut stats = vec![None::<RegionStats>; next_id + 1];
-    for idx in 0..len {
-        let label = labels[idx];
+    for (idx, &label) in labels.iter().enumerate() {
         if label == 0 {
             continue;
         }
@@ -598,7 +598,7 @@ pub(crate) fn tracery_detect_regions(
             area: s.count,
         })
         .collect();
-    regions.sort_by(|a, b| b.area.cmp(&a.area));
+    regions.sort_by_key(|region| std::cmp::Reverse(region.area));
     regions.truncate(max_regions);
     regions
 }
@@ -748,16 +748,14 @@ impl TraceryDetectionState {
                 .lock()
                 .expect("tracery detection generation lock");
             if completed >= self.issued_generation {
-                if succeeded {
-                    if let Some(buffer) = &self.buffer {
-                        let slice = buffer.slice(..);
-                        {
-                            let mapped = slice.get_mapped_range().expect("completed tracery map");
-                            self.data.copy_from_slice(&mapped);
-                        }
-                        buffer.unmap();
-                        self.valid = true;
+                if succeeded && let Some(buffer) = &self.buffer {
+                    let slice = buffer.slice(..);
+                    {
+                        let mapped = slice.get_mapped_range().expect("completed tracery map");
+                        self.data.copy_from_slice(&mapped);
                     }
+                    buffer.unmap();
+                    self.valid = true;
                 }
                 self.pending = false;
             }

@@ -222,7 +222,7 @@ impl EffectRegistry {
             }
 
             let final_motion = if search {
-                if (samples.len() - 1) % 2 == 0 {
+                if (samples.len() - 1).is_multiple_of(2) {
                     motion_a.as_ref().map(|t| &t.view)
                 } else {
                     motion_b.as_ref().map(|t| &t.view)
@@ -478,36 +478,34 @@ impl EffectRegistry {
         }
 
         let mut overlay_points = collect_manual_tracery_points(params, width, height);
-        if detect_enabled {
-            if let Some(data) = detection_rgba.as_deref() {
-                let threshold_raw = params.float_or("threshold", 50.0);
-                let threshold01 = if threshold_raw > 1.0 {
-                    threshold_raw / 100.0
-                } else {
-                    threshold_raw
-                }
-                .clamp(0.0, 1.0);
-                let strength: Vec<u8> = data.chunks_exact(4).map(|px| px[0]).collect();
-                let regions = tracery_detect_regions(
-                    &strength,
-                    detect_w as usize,
-                    detect_h as usize,
-                    threshold01,
-                    tracery_min_area(detect_w, detect_h),
-                    24,
-                );
-                let label_mode = tracery_option(params, "labelMode", 0);
-                let first_index = overlay_points.len();
-                overlay_points.extend(tracery_points_from_regions(
-                    &regions,
-                    detect_w,
-                    detect_h,
-                    width,
-                    height,
-                    label_mode,
-                    first_index,
-                ));
+        if detect_enabled && let Some(data) = detection_rgba.as_deref() {
+            let threshold_raw = params.float_or("threshold", 50.0);
+            let threshold01 = if threshold_raw > 1.0 {
+                threshold_raw / 100.0
+            } else {
+                threshold_raw
             }
+            .clamp(0.0, 1.0);
+            let strength: Vec<u8> = data.as_chunks::<4>().0.iter().map(|px| px[0]).collect();
+            let regions = tracery_detect_regions(
+                &strength,
+                detect_w as usize,
+                detect_h as usize,
+                threshold01,
+                tracery_min_area(detect_w, detect_h),
+                24,
+            );
+            let label_mode = tracery_option(params, "labelMode", 0);
+            let first_index = overlay_points.len();
+            overlay_points.extend(tracery_points_from_regions(
+                &regions,
+                detect_w,
+                detect_h,
+                width,
+                height,
+                label_mode,
+                first_index,
+            ));
         }
         overlay_points.truncate(TRACERY_MAX_POINTS);
         if self.tracery_data.is_none() {
