@@ -1535,6 +1535,7 @@ pub(crate) fn force_refresh_and_fps_overlay_and_safe_guides_individual_toggles()
     let clip_id = session.document().video_tracks[0].clips[0].id.clone();
     let _ = session.selection.select_clip(clip_id, Some("scene"), false);
     session.playback.editing_camera = true;
+    session.playback.speed = 1.0;
 
     let mut state = ViewportState::new();
     assert!(state.show_fps_overlay, "show_fps_overlay defaults true");
@@ -1569,6 +1570,7 @@ pub(crate) fn force_refresh_and_fps_overlay_and_safe_guides_individual_toggles()
 
     // Toggle Editing Camera OFF and hide FPS overlay.
     session.playback.editing_camera = false;
+    session.playback.speed = 0.0;
     state.show_fps_overlay = false;
     let (act_toggle, shapes_fps_off) = run(&mut session, &mut state, 0.05);
     assert!(

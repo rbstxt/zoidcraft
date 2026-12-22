@@ -352,7 +352,7 @@ struct TourIds {
 
 fn install_tour_project(app: &mut ZoidCraftApp) -> TourIds {
     let PracticalIntroScene {
-        session: mut session,
+        mut session,
         scene_clip_id,
         camera_id,
         text3d_id,
