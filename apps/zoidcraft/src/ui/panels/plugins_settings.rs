@@ -3160,7 +3160,12 @@ fn paint_logo(painter: &egui::Painter, rect: Rect) {
     ));
 }
 
-pub(super) fn show_about_tab(ui: &mut Ui, session: &Session, theme: &Cm3Theme) {
+pub(super) fn show_about_tab(
+    ui: &mut Ui,
+    session: &Session,
+    theme: &Cm3Theme,
+    actions: &mut Vec<PanelAction>,
+) {
     ScrollArea::vertical()
         .id_salt("about_tab_scroll")
         .auto_shrink([false, false])
@@ -3185,6 +3190,13 @@ pub(super) fn show_about_tab(ui: &mut Ui, session: &Session, theme: &Cm3Theme) {
                             .font(theme.font(FONT_SMALL))
                             .color(theme.value()),
                     );
+                    ui.add_space(4.0);
+                    if cm3_prop_button(ui, "What's New", ButtonVariant::Normal, false, theme)
+                        .on_hover_text("View changes in recent ZoidCraft updates")
+                        .clicked()
+                    {
+                        actions.push(PanelAction::OpenWhatsNew);
+                    }
                     ui.add_space(6.0);
                     ui.add(
                         egui::Label::new(

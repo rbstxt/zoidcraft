@@ -42,6 +42,7 @@ fn preferences_round_trip_and_flush_pending_changes_on_drop() {
         ffmpeg_setup_dismissed: true,
         check_updates_on_startup: false,
         skipped_update_version: Some("0.2.7".to_owned()),
+        last_seen_version: Some("0.2.6".to_owned()),
         automatic_backup_interval_minutes: 15,
         save_reminder_minutes: 20,
     };
@@ -262,4 +263,117 @@ fn preferences_migrate_custom_main_color_and_legacy_labels() {
     let prefs = UserPreferences::load(&path).expect("load legacy hue/sat profile");
     assert_eq!(prefs.theme.profile, ThemeProfileChoice::CustomHueSat);
     assert!(prefs.theme.selected_user_theme.is_none());
+}
+
+#[test]
+fn whats_new_stays_silent_on_fresh_install_and_shows_once_after_update() {
+    // Fresh install: no notice, records current version.
+    let (fresh, fresh_seen) = WhatsNewState::from_startup(false, None, "0.2.7");
+    assert!(!fresh.notice_visible);
+    assert!(!fresh.dialog_open);
+    assert_eq!(fresh.previous_version, None);
+    assert_eq!(fresh_seen.as_deref(), Some("0.2.7"));
+
+    // Existing preferences without last_seen_version: no notice, seeds current version.
+    let (legacy, legacy_seen) = WhatsNewState::from_startup(true, None, "0.2.7");
+    assert!(!legacy.notice_visible);
+    assert_eq!(legacy_seen.as_deref(), Some("0.2.7"));
+
+    // First open after update from 0.2.5 -> 0.2.7: shows notice and advances stored version.
+    let (updated, updated_seen) = WhatsNewState::from_startup(true, Some("0.2.5"), "0.2.7");
+    assert!(updated.notice_visible);
+    assert!(!updated.dialog_open);
+    assert_eq!(updated.previous_version.as_deref(), Some("0.2.5"));
+    assert_eq!(updated_seen.as_deref(), Some("0.2.7"));
+
+    // Second open at 0.2.7: notice no longer appears.
+    let (second_open, second_seen) =
+        WhatsNewState::from_startup(true, updated_seen.as_deref(), "0.2.7");
+    assert!(!second_open.notice_visible);
+    assert_eq!(second_seen.as_deref(), Some("0.2.7"));
+
+    // Downgrade or unknown version text never shows the update notice.
+    let (downgrade, downgrade_seen) = WhatsNewState::from_startup(true, Some("0.2.8"), "0.2.7");
+    assert!(!downgrade.notice_visible);
+    assert_eq!(downgrade_seen.as_deref(), Some("0.2.8"));
+
+    let (unknown, unknown_seen) = WhatsNewState::from_startup(true, Some("dev-local"), "0.2.7");
+    assert!(!unknown.notice_visible);
+    assert_eq!(unknown_seen.as_deref(), Some("0.2.7"));
+}
+
+#[test]
+fn whats_new_filters_releases_since_last_version_and_opens_from_about_and_notice() {
+    // Future entries (0.2.8) exist in RELEASE_NOTES but are never shown while running 0.2.7,
+    // neither in the post-update delta view nor in the "all versions" (About) view.
+    assert_eq!(RELEASE_NOTES[0].version, "0.2.8");
+
+    let since_025: Vec<&str> = releases_since(Some("0.2.5"), "0.2.7", RELEASE_NOTES)
+        .into_iter()
+        .map(|entry| entry.version)
+        .collect();
+    assert_eq!(since_025, vec!["0.2.7", "0.2.6"]);
+    assert!(!since_025.contains(&"0.2.8"));
+
+    let earlier_025: Vec<&str> = earlier_releases(Some("0.2.5"), "0.2.7", RELEASE_NOTES)
+        .into_iter()
+        .map(|entry| entry.version)
+        .collect();
+    assert_eq!(earlier_025, vec!["0.2.5", "0.2.4"]);
+    assert!(!earlier_025.contains(&"0.2.8"));
+
+    let all_up_to_027: Vec<&str> = releases_since(None, "0.2.7", RELEASE_NOTES)
+        .into_iter()
+        .map(|entry| entry.version)
+        .collect();
+    assert_eq!(all_up_to_027, vec!["0.2.7", "0.2.6", "0.2.5", "0.2.4"]);
+    assert!(!all_up_to_027.contains(&"0.2.8"));
+
+    // Once running 0.2.8, 0.2.8 appears in both views.
+    let since_027_on_028: Vec<&str> = releases_since(Some("0.2.7"), "0.2.8", RELEASE_NOTES)
+        .into_iter()
+        .map(|entry| entry.version)
+        .collect();
+    assert_eq!(since_027_on_028, vec!["0.2.8"]);
+    let all_up_to_028: Vec<&str> = releases_since(None, "0.2.8", RELEASE_NOTES)
+        .into_iter()
+        .map(|entry| entry.version)
+        .collect();
+    assert_eq!(
+        all_up_to_028,
+        vec!["0.2.8", "0.2.7", "0.2.6", "0.2.5", "0.2.4"]
+    );
+
+    // Clicking What's New from notice hides the banner and opens the filtered dialog;
+    // opening from About opens the full release history.
+    let mut app = make_headless_app_for_test();
+    app.whats_new = WhatsNewState {
+        notice_visible: true,
+        dialog_open: false,
+        previous_version: Some("0.2.5".to_owned()),
+        show_all_versions: false,
+    };
+    app.open_whats_new_modal(false);
+    assert!(!app.whats_new.notice_visible);
+    assert!(app.whats_new.dialog_open);
+    assert!(!app.whats_new.show_all_versions);
+
+    app.open_whats_new_modal(true);
+    assert!(app.whats_new.dialog_open);
+    assert!(app.whats_new.show_all_versions);
+
+    // last_seen_version persists in preferences and affects preferences_fingerprint.
+    let dir = TestPreferencesDir::new();
+    let path = dir.path();
+    app.preferences_path = Some(path.clone());
+    let fp_before = preferences_fingerprint(&app.workspace, &app.session.plugins, &app.theme);
+    app.workspace.panels.app_settings.last_seen_version = Some(" 0.2.7 ".to_owned());
+    let fp_after = preferences_fingerprint(&app.workspace, &app.session.plugins, &app.theme);
+    assert_ne!(fp_before, fp_after);
+    app.save_user_preferences(false);
+    let loaded = UserPreferences::load(&path).expect("load saved last_seen_version");
+    assert_eq!(
+        loaded.app_settings.last_seen_version.as_deref(),
+        Some("0.2.7")
+    );
 }

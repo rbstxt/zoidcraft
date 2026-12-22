@@ -171,6 +171,7 @@ fn clone_project_with_asset_byte_cap(src: &Project, max_asset_bytes: usize) -> P
         compositions: src.compositions.clone(),
         composition_ids: src.composition_ids.clone(),
         plugin_requirements: src.plugin_requirements.clone(),
+        plugin_versions: src.plugin_versions.clone(),
         imported_from_pz_version: src.imported_from_pz_version,
         preserved: src.preserved.clone(),
     }
@@ -704,6 +705,51 @@ pub(crate) fn format_missing_plugins_banner_summary(
     }
 }
 
+/// Formats a concise non-blocking banner summary when an opened project was saved with
+/// newer versions of currently enabled plugins.
+pub(crate) fn format_newer_plugins_banner_summary(
+    newer_plugins: &[zc_plugin::NewerPluginVersion],
+    narrow: bool,
+) -> String {
+    match newer_plugins {
+        [] => String::new(),
+        [only] => {
+            if narrow {
+                format!("Newer plugin: {} ({})", only.name, only.saved_version)
+            } else {
+                format!(
+                    "Newer plugin version: {} (saved {}, installed {})",
+                    only.name, only.saved_version, only.installed_version
+                )
+            }
+        }
+        [first, second] => {
+            if !narrow && first.name.chars().count() + second.name.chars().count() <= 24 {
+                format!("Newer plugin versions (2): {}, {}", first.name, second.name)
+            } else {
+                format!("Newer plugin versions (2): {}, +1 more", first.name)
+            }
+        }
+        [first, second, rest @ ..] => {
+            let total = 2 + rest.len();
+            if !narrow && first.name.chars().count() + second.name.chars().count() <= 22 {
+                format!(
+                    "Newer plugin versions ({total}): {}, {}, +{} more",
+                    first.name,
+                    second.name,
+                    rest.len()
+                )
+            } else {
+                format!(
+                    "Newer plugin versions ({total}): {}, +{} more",
+                    first.name,
+                    total - 1
+                )
+            }
+        }
+    }
+}
+
 /// Formats a Unix timestamp (seconds) as clean human-readable `YYYY-MM-DD HH:MM UTC`
 /// using Howard Hinnant's civil-from-days conversion (zero external dependencies).
 pub(crate) fn format_recovery_timestamp(timestamp_secs: u64) -> String {
@@ -1039,6 +1085,31 @@ pub(crate) fn validate_save_without_assets_target(
     Ok(())
 }
 
+fn sync_saved_plugin_versions(
+    plugin_requirements: &BTreeSet<String>,
+    plugin_versions: &mut BTreeMap<String, String>,
+    plugins: &PluginRegistry,
+) {
+    for id in plugin_requirements {
+        let Some(desc) = plugins.get(id) else {
+            continue;
+        };
+        // Keep existing saved versions that are newer semver OR use a foreign numbering
+        // scheme (such as Zoidium's bare integer versions like "57").
+        let keep_existing = plugin_versions.get(id).is_some_and(|saved| {
+            let trimmed = saved.trim();
+            !trimmed.is_empty()
+                && !matches!(
+                    zc_plugin::compare_semver_versions(trimmed, &desc.version),
+                    Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                )
+        });
+        if !keep_existing {
+            plugin_versions.insert(id.clone(), desc.version.clone());
+        }
+    }
+}
+
 /// Prepares a cloned [`Project`] for native `.zcraft` saving, syncing active plugin
 /// requirements and recording all currently enabled safe built-in plugins inside
 /// `sequence.preserved["zoidcraftEnabledPlugins"]` so reopening preserves the exact look.
@@ -1047,6 +1118,11 @@ pub(crate) fn prepare_project_for_zcraft_save(session: &Session) -> Project {
     for dep in session.active_plugin_dependencies() {
         project.plugin_requirements.insert(dep);
     }
+    sync_saved_plugin_versions(
+        &project.plugin_requirements,
+        &mut project.plugin_versions,
+        &session.plugins,
+    );
     let mut enabled: Vec<String> = session
         .plugins
         .enabled_ids()
@@ -1108,6 +1184,8 @@ pub(crate) fn prepare_project_for_autosave(session: &Session) -> Project {
     for dep in session.active_plugin_dependencies() {
         plugin_requirements.insert(dep);
     }
+    let mut plugin_versions = src.plugin_versions.clone();
+    sync_saved_plugin_versions(&plugin_requirements, &mut plugin_versions, &session.plugins);
     let mut sequence = src.sequence.clone();
     let mut enabled: Vec<String> = session
         .plugins
@@ -1135,6 +1213,7 @@ pub(crate) fn prepare_project_for_autosave(session: &Session) -> Project {
         compositions: src.compositions.clone(),
         composition_ids: src.composition_ids.clone(),
         plugin_requirements,
+        plugin_versions,
         imported_from_pz_version: src.imported_from_pz_version,
         preserved: src.preserved.clone(),
     }
@@ -1593,6 +1672,11 @@ impl ZoidCraftApp {
         self.cached_missing_plugins_revision = None;
         self.cached_missing_plugins.clear();
         self.dismissed_missing_plugins.clear();
+        self.newer_plugin_versions_banner = self
+            .session
+            .plugins
+            .newer_enabled_plugin_versions(&self.session.project.plugin_versions);
+        self.newer_plugin_versions_dismissed = false;
         self.reset_live_audio_output();
         self.audio_clock.set_frame(0.0);
         self.last_audio_epoch = self.session.playback.epoch_id;
@@ -1867,6 +1951,11 @@ impl ZoidCraftApp {
         self.cached_missing_plugins_revision = None;
         self.cached_missing_plugins.clear();
         self.dismissed_missing_plugins.clear();
+        self.newer_plugin_versions_banner = self
+            .session
+            .plugins
+            .newer_enabled_plugin_versions(&self.session.project.plugin_versions);
+        self.newer_plugin_versions_dismissed = false;
         self.reset_live_audio_output();
         self.audio_clock
             .set_frame(self.session.playback.current_frame);
@@ -2513,6 +2602,19 @@ impl ZoidCraftApp {
             .collect()
     }
 
+    pub(crate) fn visible_newer_plugin_versions(&self) -> &[zc_plugin::NewerPluginVersion] {
+        if self.newer_plugin_versions_dismissed {
+            &[]
+        } else {
+            &self.newer_plugin_versions_banner
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dismiss_newer_plugin_versions_banner(&mut self) {
+        self.newer_plugin_versions_dismissed = true;
+    }
+
     pub(crate) fn enable_required_plugins(&mut self, plugin_ids: &[String]) {
         let mut enabled_names = Vec::new();
         for plugin_id in plugin_ids {
@@ -2996,6 +3098,115 @@ impl ZoidCraftApp {
                     for id in missing_plugins {
                         self.dismissed_missing_plugins.insert(id);
                     }
+                }
+            }
+
+            let newer_plugins = self.visible_newer_plugin_versions().to_vec();
+            if !newer_plugins.is_empty() {
+                let top_inset = VIEWPORT_HUD_TOP_CLEARANCE_PX
+                    + if self.visible_missing_required_plugins().is_empty() {
+                        0.0
+                    } else {
+                        38.0
+                    };
+                let (banner_w, clamp_bounds) = self
+                    .last_viewport_rect
+                    .and_then(|vp| {
+                        compute_viewport_banner_bounds_with_top_inset(vp, 560.0, top_inset)
+                    })
+                    .map_or((480.0, None), |(w, b)| (w, Some(b)));
+                let inner_w = (banner_w - 18.0).max(120.0);
+                let narrow = banner_w < 380.0;
+                let text_font = self
+                    .theme
+                    .font(if narrow { FONT_COMPACT } else { FONT_SMALL });
+                let warn_border = Color32::from_rgb(0xd4, 0x9b, 0x38);
+                let mut dismiss_clicked = false;
+
+                let mut area =
+                    Area::new(Id::unique("zc_newer_plugin_versions_banner")).order(Order::Middle);
+                if let Some(bounds) = clamp_bounds {
+                    let left = (bounds.center().x - banner_w * 0.5)
+                        .clamp(
+                            bounds.left(),
+                            (bounds.right() - banner_w).max(bounds.left()),
+                        )
+                        .round();
+                    area = area
+                        .constrain_to(bounds)
+                        .fixed_pos(Pos2::new(left, bounds.top().round()));
+                } else {
+                    area = area.anchor(Align2::CENTER_TOP, Vec2::new(0.0, top_inset));
+                }
+
+                let summary = format_newer_plugins_banner_summary(&newer_plugins, narrow);
+                let detail_lines: Vec<String> = newer_plugins
+                    .iter()
+                    .map(|entry| {
+                        format!(
+                            "• {}: saved {} (installed {})",
+                            entry.name, entry.saved_version, entry.installed_version
+                        )
+                    })
+                    .collect();
+                let tooltip = format!(
+                    "This project was saved with a newer version of {}:\n{}\n\nSome newer settings may not appear here, and unknown saved data is kept intact.",
+                    if newer_plugins.len() == 1 {
+                        "this plugin"
+                    } else {
+                        "these plugins"
+                    },
+                    detail_lines.join("\n")
+                );
+
+                area.show(ctx, |ui| {
+                    Frame::NONE
+                        .fill(BG_TITLE)
+                        .stroke(Stroke::new(1.0, warn_border))
+                        .inner_margin(egui::Margin::symmetric(8, 5))
+                        .show(ui, |ui| {
+                            ui.set_min_width(inner_w);
+                            ui.set_max_width(inner_w);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(inner_w, 24.0),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let dismiss_btn = egui::Button::new(
+                                        egui::RichText::new("×")
+                                            .font(self.theme.font(FONT_SMALL))
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .fill(BG_BUTTON)
+                                    .stroke(Stroke::new(1.0, BORDER_PANEL))
+                                    .corner_radius(CornerRadius::same(2))
+                                    .min_size(Vec2::new(22.0, 22.0));
+                                    if ui
+                                        .add(dismiss_btn)
+                                        .on_hover_text("Dismiss for this project")
+                                        .clicked()
+                                    {
+                                        dismiss_clicked = true;
+                                    }
+
+                                    let avail_lbl_w = ui.available_width().max(40.0);
+                                    ui.add_sized(
+                                        [avail_lbl_w, 20.0],
+                                        egui::Label::new(
+                                            egui::RichText::new(summary)
+                                                .font(text_font)
+                                                .color(Color32::from_rgb(0xf2, 0xd1, 0x8b)),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(tooltip);
+                                },
+                            );
+                        });
+                });
+
+                if dismiss_clicked {
+                    self.newer_plugin_versions_dismissed = true;
                 }
             }
         }

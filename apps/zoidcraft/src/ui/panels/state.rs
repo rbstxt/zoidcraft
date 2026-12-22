@@ -354,6 +354,54 @@ pub struct RecoverySnapshotInfo {
     pub path: PathBuf,
 }
 
+/// Measured total average bitrate and optional requested video bitrate for a finished video export.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExportBitrateReport {
+    /// Measured total average bitrate in bits/second (`file_bytes * 8 / duration`, including audio).
+    pub measured_total_bps: f64,
+    /// Requested video target bitrate in bits/second when Rate Control was Bitrate.
+    pub requested_video_bps: Option<f64>,
+}
+
+impl ExportBitrateReport {
+    /// Formats a bitrate in bits/second as a compact human-readable rate (`12 Mbps`, `4.2 Mbps`, `640 kbps`).
+    pub fn format_bps(bps: f64) -> String {
+        if !bps.is_finite() || bps <= 0.0 {
+            return "0 Mbps".to_owned();
+        }
+        let (divisor, unit) = if bps >= 1_000_000.0 {
+            (100_000.0, "Mbps")
+        } else {
+            (100.0, "kbps")
+        };
+        let tenths = (bps / divisor).round();
+        let value = tenths / 10.0;
+        if (tenths % 10.0).abs() < 0.5 {
+            format!("{value:.0} {unit}")
+        } else {
+            format!("{value:.1} {unit}")
+        }
+    }
+
+    /// Formats the measured average total bitrate next to the requested video bitrate when present.
+    pub fn summary_text(&self) -> String {
+        let measured = Self::format_bps(self.measured_total_bps);
+        match self.requested_video_bps {
+            Some(req) if req.is_finite() && req > 0.0 => {
+                let requested = Self::format_bps(req);
+                format!("Avg bitrate: {measured} total (requested {requested})")
+            }
+            _ => format!("Avg bitrate: {measured} total"),
+        }
+    }
+
+    /// True when the measured total bitrate is less than half the requested target.
+    pub fn is_notably_below_requested(&self) -> bool {
+        self.requested_video_bps
+            .is_some_and(|req| req.is_finite() && req > 0.0 && self.measured_total_bps < req * 0.5)
+    }
+}
+
 /// Live FFmpeg probe & active export job telemetry shown in the Export tab.
 #[derive(Debug, Clone)]
 pub struct ExportStatus {
@@ -373,6 +421,8 @@ pub struct ExportStatus {
     /// Label of the most recently finished job, so a stale 100% readout is
     /// clearly attributed to that job rather than the current settings.
     pub last_job_label: Option<String>,
+    /// Measured total average bitrate from the most recently finished video export.
+    pub last_bitrate_report: Option<ExportBitrateReport>,
 }
 
 impl Default for ExportStatus {
@@ -388,6 +438,7 @@ impl Default for ExportStatus {
             eta_secs: None,
             last_completed_output: None,
             last_job_label: None,
+            last_bitrate_report: None,
         }
     }
 }
@@ -432,6 +483,8 @@ pub struct AppSettings {
     pub check_updates_on_startup: bool,
     /// Optional release version (e.g. `"0.2.7"`) skipped by the user for update banners.
     pub skipped_update_version: Option<String>,
+    /// Last ZoidCraft version launched by this user (drives the post-update What's New notice).
+    pub last_seen_version: Option<String>,
     /// Automatic restore-point interval in minutes (`0` disables automatic backups).
     pub automatic_backup_interval_minutes: u32,
     /// Minutes of unsaved work before the Save reminder dot turns accent (`0` disables the accent reminder).
@@ -451,6 +504,7 @@ impl Default for AppSettings {
             ffmpeg_setup_dismissed: false,
             check_updates_on_startup: true,
             skipped_update_version: None,
+            last_seen_version: None,
             automatic_backup_interval_minutes: 5,
             save_reminder_minutes: 10,
         }
@@ -516,6 +570,7 @@ pub enum PanelAction {
     OpenUpdateDetails,
     #[cfg(not(target_arch = "wasm32"))]
     ClearSkippedUpdate,
+    OpenWhatsNew,
     #[cfg(not(target_arch = "wasm32"))]
     SaveRecoverySnapshotNow,
     #[cfg(not(target_arch = "wasm32"))]

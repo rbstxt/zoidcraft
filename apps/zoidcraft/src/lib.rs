@@ -28,6 +28,7 @@ mod ui;
 mod update_check;
 mod viewport_presenter;
 mod viewport_renderer;
+mod whats_new;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod app_tests;
@@ -50,6 +51,7 @@ use shader_packs::*;
 use update_check::*;
 use viewport_presenter::*;
 use viewport_renderer::*;
+use whats_new::*;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -127,9 +129,10 @@ use ui::graph_editor::{GraphDragState, GraphEditorState, show_graph_editor_windo
 use ui::layout::{Cm3Workspace, PanelFocus, UiAction};
 
 use ui::panels::{
-    ExportAudioCodec, ExportCm3Preset, ExportContainer as UiExportContainer, ExportJobStatus,
-    ExportMode, ExportQueueJob, ExportRateControl, ExportSettings as UiExportSettings,
-    ExportStatus, ExportVideoCodec, PanelsState, ProjectAction, RecoverySnapshotInfo, SideTab,
+    ExportAudioCodec, ExportBitrateReport, ExportCm3Preset, ExportContainer as UiExportContainer,
+    ExportJobStatus, ExportMode, ExportQueueJob, ExportRateControl,
+    ExportSettings as UiExportSettings, ExportStatus, ExportVideoCodec, PanelsState, ProjectAction,
+    RecoverySnapshotInfo, SideTab,
 };
 
 use ui::pro_editors::show_pro_editor_windows;
@@ -203,6 +206,8 @@ struct ZoidCraftApp {
     /// Non-blocking GitHub Releases update checker banner, modal, and background worker state.
     #[cfg(not(target_arch = "wasm32"))]
     update_check: UpdateCheckState,
+    /// Offline post-update What's New notice and release-history dialog state.
+    whats_new: WhatsNewState,
     /// In-flight background video imports processed off the UI thread.
     pending_media_imports: Vec<PendingMediaImport>,
     /// Background shader pack startup scanner, lazy loader, and importer state.
@@ -261,6 +266,10 @@ struct ZoidCraftApp {
     cached_missing_plugins: Vec<String>,
     /// Disabled required plugin IDs dismissed by the user for the current project session.
     dismissed_missing_plugins: BTreeSet<String>,
+    /// Enabled plugins for which the opened project was saved with a newer semver version.
+    newer_plugin_versions_banner: Vec<zc_plugin::NewerPluginVersion>,
+    /// Whether the newer-plugin-version notice has been dismissed for the current project.
+    newer_plugin_versions_dismissed: bool,
     pending_eyedropper: Option<(String, String)>,
     /// Property waiting for the color the eyedropper picked.
     #[cfg(not(target_arch = "wasm32"))]
@@ -360,7 +369,8 @@ impl eframe::App for ZoidCraftApp {
                 }
             }
         }
-        self.workspace.suppress_shortcuts = self.pending_unsaved_dialog.is_some();
+        self.workspace.suppress_shortcuts =
+            self.pending_unsaved_dialog.is_some() || self.whats_new.dialog_open;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.workspace.suppress_shortcuts |= self.pending_restore_point_backup.is_some();
@@ -781,6 +791,7 @@ impl eframe::App for ZoidCraftApp {
                 UiAction::OpenUpdateDetails => self.open_update_details_modal(),
                 #[cfg(not(target_arch = "wasm32"))]
                 UiAction::ClearSkippedUpdate => self.clear_skipped_update_version(),
+                UiAction::OpenWhatsNew => self.open_whats_new_modal(true),
                 UiAction::EyedropperActivate {
                     target_id,
                     property,
@@ -890,6 +901,8 @@ impl eframe::App for ZoidCraftApp {
             self.show_project_save_progress(&ctx);
         }
         self.show_status_overlays(&ctx);
+        self.show_whats_new_banner(&ctx);
+        self.show_whats_new_modal(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.show_ffmpeg_setup_banner(&ctx);
@@ -1014,12 +1027,11 @@ impl ZoidCraftApp {
         let mut workspace = Cm3Workspace::new();
         #[cfg(not(target_arch = "wasm32"))]
         let mut saved_enabled_plugins = BTreeSet::new();
-        #[cfg(not(target_arch = "wasm32"))]
         let mut has_saved_preferences = false;
         let theme = if let Some(preferences) = UserPreferences::load(&preferences_path) {
+            has_saved_preferences = true;
             #[cfg(not(target_arch = "wasm32"))]
             {
-                has_saved_preferences = true;
                 saved_enabled_plugins = preferences.enabled_plugins.iter().cloned().collect();
             }
             preferences.restore_plugins(&mut session.plugins);
@@ -1036,10 +1048,19 @@ impl ZoidCraftApp {
         auto_select_default_scene_clip(&mut session);
         session.playback.editing_camera = false;
         apply_cm3_style(&cc.egui_ctx, &theme);
-        let last_preferences_write = Some((
-            preferences_fingerprint(&workspace, &session.plugins, &theme),
-            true,
-        ));
+        let pre_whats_new_fp = preferences_fingerprint(&workspace, &session.plugins, &theme);
+        let (whats_new, next_last_seen) = WhatsNewState::from_startup(
+            has_saved_preferences,
+            workspace.panels.app_settings.last_seen_version.as_deref(),
+            env!("CARGO_PKG_VERSION"),
+        );
+        workspace.panels.app_settings.last_seen_version = next_last_seen;
+        let post_whats_new_fp = preferences_fingerprint(&workspace, &session.plugins, &theme);
+        let last_preferences_write = if pre_whats_new_fp == post_whats_new_fp {
+            Some((pre_whats_new_fp, true))
+        } else {
+            None
+        };
         sync_export_settings_from_session(&session, &mut workspace.panels.export_settings);
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -1147,6 +1168,7 @@ impl ZoidCraftApp {
             ffmpeg_setup: FfmpegSetupState::default(),
             #[cfg(not(target_arch = "wasm32"))]
             update_check: UpdateCheckState::default(),
+            whats_new,
             pending_media_imports: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             shader_packs: ShaderPackWorkerState::new_idle(
@@ -1188,6 +1210,8 @@ impl ZoidCraftApp {
             cached_missing_plugins_revision: None,
             cached_missing_plugins: Vec::new(),
             dismissed_missing_plugins: BTreeSet::new(),
+            newer_plugin_versions_banner: Vec::new(),
+            newer_plugin_versions_dismissed: false,
             pending_eyedropper: None,
             #[cfg(not(target_arch = "wasm32"))]
             pending_color_sample: None,

@@ -53,6 +53,7 @@ fn make_headless_app_for_test() -> ZoidCraftApp {
         ffmpeg_probe_rx: None,
         ffmpeg_setup: FfmpegSetupState::default(),
         update_check: UpdateCheckState::default(),
+        whats_new: WhatsNewState::default(),
         pending_media_imports: Vec::new(),
         shader_packs: ShaderPackWorkerState::new_idle(
             std::env::temp_dir().join("zoidcraft-test-shader-packs"),
@@ -80,6 +81,8 @@ fn make_headless_app_for_test() -> ZoidCraftApp {
         cached_missing_plugins_revision: None,
         cached_missing_plugins: Vec::new(),
         dismissed_missing_plugins: BTreeSet::new(),
+        newer_plugin_versions_banner: Vec::new(),
+        newer_plugin_versions_dismissed: false,
         pending_eyedropper: None,
         pending_color_sample: None,
         pending_frame_export: None,

@@ -19,6 +19,7 @@ fn disconnected_export_worker_reports_error_and_unblocks_session() {
         started_at: Instant::now(),
         queue_job_id: None,
         label: "test export".to_owned(),
+        bitrate_context: None,
     };
     let mut status = ExportStatus {
         exporting: true,
@@ -134,6 +135,7 @@ fn active_export_bounded_cancel_never_hangs_on_stalled_worker() {
         started_at: Instant::now(),
         queue_job_id: None,
         label: "test export".to_owned(),
+        bitrate_context: None,
     };
     let started = Instant::now();
     let joined = job.cancel_and_join_bounded(Duration::from_millis(25));
@@ -1223,6 +1225,409 @@ void main() {
             .default_value
             .as_str()
             .is_some_and(|s| s.contains("Mix"))
+    );
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn export_bitrate_report_computes_total_average_and_requested_comparison() {
+    // 10 seconds (300 frames @ 30 fps) with 5,250,000 bytes => 4.2 Mbps total.
+    let report = compute_export_bitrate_report(
+        Some(5_250_000),
+        300,
+        Some(ExportBitrateContext {
+            fps: 30.0,
+            requested_video_kbps: Some(12_000),
+        }),
+    )
+    .expect("valid video export produces bitrate report");
+    assert!((report.measured_total_bps - 4_200_000.0).abs() < 1.0);
+    assert_eq!(report.requested_video_bps, Some(12_000_000.0));
+    assert_eq!(
+        report.summary_text(),
+        "Avg bitrate: 4.2 Mbps total (requested 12 Mbps)"
+    );
+    assert!(report.is_notably_below_requested());
+
+    // CRF video export (no requested bitrate) still reports total average bitrate in kbps when < 1 Mbps.
+    let crf_report = compute_export_bitrate_report(
+        Some(80_000),
+        30,
+        Some(ExportBitrateContext {
+            fps: 30.0,
+            requested_video_kbps: None,
+        }),
+    )
+    .expect("crf video export produces bitrate report");
+    assert_eq!(crf_report.summary_text(), "Avg bitrate: 640 kbps total");
+    assert!(!crf_report.is_notably_below_requested());
+
+    // Zero bytes, zero frames, or missing bitrate context return None.
+    assert!(
+        compute_export_bitrate_report(
+            Some(0),
+            300,
+            Some(ExportBitrateContext {
+                fps: 30.0,
+                requested_video_kbps: Some(12_000),
+            })
+        )
+        .is_none()
+    );
+    assert!(
+        compute_export_bitrate_report(
+            Some(1_000_000),
+            0,
+            Some(ExportBitrateContext {
+                fps: 30.0,
+                requested_video_kbps: Some(12_000),
+            })
+        )
+        .is_none()
+    );
+    assert!(compute_export_bitrate_report(Some(1_000_000), 300, None).is_none());
+}
+
+#[test]
+fn poll_export_worker_shows_total_and_requested_bitrate_for_video_exports() {
+    let mut app = make_headless_app_for_test();
+    let ctx = egui::Context::default();
+
+    // 1. Video export with requested bitrate: finished message includes measured total and requested bitrate.
+    let (tx, rx) = mpsc::channel::<ExportWorkerEvent>();
+    tx.send(ExportWorkerEvent::Finished(Ok(ExportFinishedReport {
+        report: ExportReport {
+            frames_exported: 60,
+            output_width: 1920,
+            output_height: 1080,
+            audio_samples_written: 96_000,
+            output_path: PathBuf::from("render.mp4"),
+        },
+        // 2 seconds @ 30 fps, 2,500,000 bytes => 10 Mbps total.
+        output_bytes: Some(2_500_000),
+    })))
+    .expect("send finished event");
+    app.active_export = Some(ActiveExportJob {
+        cancel: Arc::new(AtomicBool::new(false)),
+        rx,
+        handle: None,
+        started_at: Instant::now(),
+        queue_job_id: None,
+        label: "Demo (MP4)".to_owned(),
+        bitrate_context: Some(ExportBitrateContext {
+            fps: 30.0,
+            requested_video_kbps: Some(12_000),
+        }),
+    });
+
+    app.poll_export_worker(&ctx);
+    let msg = &app.workspace.panels.export_status.status_message;
+    assert!(
+        msg.contains("10 Mbps total") && msg.contains("requested 12 Mbps"),
+        "expected measured total and requested bitrate in completion message, got: {msg}"
+    );
+    assert!(
+        app.workspace
+            .panels
+            .export_status
+            .last_bitrate_report
+            .is_some()
+    );
+
+    // 2. Audio-only export clears bitrate report and omits bitrate text.
+    let (tx2, rx2) = mpsc::channel::<ExportWorkerEvent>();
+    tx2.send(ExportWorkerEvent::Finished(Ok(ExportFinishedReport {
+        report: ExportReport {
+            frames_exported: 0,
+            output_width: 0,
+            output_height: 0,
+            audio_samples_written: 48_000,
+            output_path: PathBuf::from("mix.wav"),
+        },
+        output_bytes: None,
+    })))
+    .expect("send audio finished event");
+    app.active_export = Some(ActiveExportJob {
+        cancel: Arc::new(AtomicBool::new(false)),
+        rx: rx2,
+        handle: None,
+        started_at: Instant::now(),
+        queue_job_id: None,
+        label: "Demo (WAV)".to_owned(),
+        bitrate_context: None,
+    });
+
+    app.poll_export_worker(&ctx);
+    let msg2 = &app.workspace.panels.export_status.status_message;
+    assert!(
+        msg2.contains("Audio export complete") && !msg2.contains("bitrate"),
+        "audio-only completion should not show video bitrate: {msg2}"
+    );
+    assert!(
+        app.workspace
+            .panels
+            .export_status
+            .last_bitrate_report
+            .is_none()
+    );
+}
+
+#[test]
+fn newer_plugin_version_notice_shows_once_without_mutating_project_and_keeps_unknown_data() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("zoidcraft-newer-plugin-test-{}", Uuid::new_v4()));
+    fs::create_dir_all(&tmp_dir).expect("create temp dir");
+
+    // 1. Save a .zcraft project with a newer enabled plugin version, an unknown version string,
+    //    an older version, and unknown preserved project data.
+    let mut saved_project = Project::new_cm3_default();
+    saved_project
+        .plugin_requirements
+        .insert("expressions-plus".to_owned());
+    saved_project
+        .plugin_requirements
+        .insert("shape-plus".to_owned());
+    saved_project
+        .plugin_versions
+        .insert("expressions-plus".to_owned(), "2.3.0".to_owned());
+    saved_project
+        .plugin_versions
+        .insert("shape-plus".to_owned(), "dev-custom".to_owned());
+    saved_project
+        .plugin_versions
+        .insert("native-fx".to_owned(), "0.9.0".to_owned());
+    saved_project.preserved.insert(
+        "futurePluginPayload".to_owned(),
+        json!({ "extraMode": "v2", "weights": [1, 2, 3] }),
+    );
+    let zcraft_path = tmp_dir.join("future-plugin.zcraft");
+    save_zcraft(&saved_project, &zcraft_path).expect("save zcraft");
+
+    let mut app = make_headless_app_for_test();
+    app.open_project_from_path(&zcraft_path);
+
+    // Only the enabled plugin with a valid newer semver triggers a notice.
+    let visible = app.visible_newer_plugin_versions();
+    assert_eq!(
+        visible.len(),
+        1,
+        "expected 1 newer plugin notice: {visible:?}"
+    );
+    assert_eq!(visible[0].id, "expressions-plus");
+    assert_eq!(visible[0].saved_version, "2.3.0");
+    assert_eq!(visible[0].installed_version, "1.0.0");
+    assert!(
+        !app.session.is_dirty(),
+        "opening a project with a newer plugin version must not modify the project"
+    );
+    assert_eq!(
+        app.session.project.preserved.get("futurePluginPayload"),
+        Some(&json!({ "extraMode": "v2", "weights": [1, 2, 3] })),
+        "unknown saved data must stay intact"
+    );
+
+    // Dismissing hides the notice for the rest of this project.
+    app.dismiss_newer_plugin_versions_banner();
+    assert!(app.visible_newer_plugin_versions().is_empty());
+
+    // Re-saving preserves both unknown saved data and the newer plugin version marker.
+    let resaved_path = tmp_dir.join("resaved.zcraft");
+    assert!(app.save_project_to_path(&resaved_path, true));
+    let reloaded = load_zcraft(&resaved_path).expect("reload resaved zcraft");
+    assert_eq!(
+        reloaded
+            .plugin_versions
+            .get("expressions-plus")
+            .map(String::as_str),
+        Some("2.3.0")
+    );
+    assert_eq!(
+        reloaded.preserved.get("futurePluginPayload"),
+        Some(&json!({ "extraMode": "v2", "weights": [1, 2, 3] }))
+    );
+
+    // 2. Opening a .pz archive with a newer plugin version in `project.plugins` also triggers once,
+    //    and creating a new project clears the notice.
+    let mut pz_project = Project::new_cm3_default();
+    pz_project
+        .plugin_requirements
+        .insert("expressions-plus".to_owned());
+    pz_project
+        .plugin_versions
+        .insert("expressions-plus".to_owned(), "3.0.0".to_owned());
+    let pz_path = tmp_dir.join("future-plugin.pz");
+    export_pz(&pz_project, &pz_path).expect("export pz");
+    app.open_project_from_path(&pz_path);
+    let pz_visible = app.visible_newer_plugin_versions();
+    assert_eq!(pz_visible.len(), 1);
+    assert_eq!(pz_visible[0].id, "expressions-plus");
+    assert_eq!(pz_visible[0].saved_version, "3.0.0");
+
+    app.handle_new_project();
+    assert!(app.visible_newer_plugin_versions().is_empty());
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn web_export_preview_throttle_caps_thumbnails_to_two_per_second_and_feeds_panel() {
+    let mut throttle = ExportPreviewThrottle::new(WEB_EXPORT_PREVIEW_INTERVAL);
+    let t0 = Instant::now();
+    let frame_a = vec![40u8; 640 * 360 * 4];
+    let frame_b = vec![200u8; 640 * 360 * 4];
+
+    // First rendered frame immediately emits a downsampled preview thumbnail.
+    let first = throttle
+        .maybe_build_rgba_event(t0, &frame_a, 640, 360)
+        .expect("first frame must emit preview thumbnail");
+    match &first {
+        ExportWorkerEvent::PreviewFrame {
+            width,
+            height,
+            rgba,
+        } => {
+            assert_eq!(*width, EXPORT_PREVIEW_MAX_WIDTH);
+            assert_eq!(*height, 135);
+            assert_eq!(rgba.len(), (*width as usize) * (*height as usize) * 4);
+            assert_eq!(rgba[0], 40);
+        }
+        _ => panic!("expected PreviewFrame event"),
+    }
+
+    // Frames within 500ms are skipped so browser export emits at most ~2 previews/sec.
+    assert!(
+        throttle
+            .maybe_build_rgba_event(t0 + Duration::from_millis(100), &frame_b, 640, 360)
+            .is_none()
+    );
+    assert!(
+        throttle
+            .maybe_build_rgba_event(t0 + Duration::from_millis(499), &frame_b, 640, 360)
+            .is_none()
+    );
+
+    // At >= 500ms the next thumbnail is emitted and received by poll_export_job_with_preview.
+    let second = throttle
+        .maybe_build_rgba_event(t0 + Duration::from_millis(500), &frame_b, 640, 360)
+        .expect("frame after 500ms must emit next preview thumbnail");
+    let (tx, rx) = mpsc::channel::<ExportWorkerEvent>();
+    tx.send(first).expect("send first preview");
+    tx.send(second).expect("send second preview");
+
+    let job = ActiveExportJob {
+        cancel: Arc::new(AtomicBool::new(false)),
+        rx,
+        handle: None,
+        started_at: t0,
+        queue_job_id: None,
+        label: "Web MP4".to_owned(),
+        bitrate_context: None,
+    };
+    let mut status = ExportStatus {
+        exporting: true,
+        ..ExportStatus::default()
+    };
+    let mut preview_slot = None;
+    let res = poll_export_job_with_preview(&job, &mut status, Some(&mut preview_slot));
+    assert!(res.is_none());
+    let (pw, ph, prgba) = preview_slot.expect("panel preview slot populated");
+    assert_eq!((pw, ph), (EXPORT_PREVIEW_MAX_WIDTH, 135));
+    assert_eq!(prgba[0], 200);
+}
+
+#[test]
+fn zoidium_integer_plugin_version_gives_no_notice_and_survives_zcraft_and_pz_export() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("zoidcraft-zoidium-ver-test-{}", Uuid::new_v4()));
+    fs::create_dir_all(&tmp_dir).expect("create temp dir");
+
+    // 1. Export a .pz whose manifest has {"id":"native-fx","version":"57"} (Zoidium integer scheme).
+    let mut zoidium_proj = Project::new_cm3_default();
+    zoidium_proj
+        .plugin_requirements
+        .insert("native-fx".to_owned());
+    zoidium_proj
+        .plugin_versions
+        .insert("native-fx".to_owned(), "57".to_owned());
+    let in_pz = tmp_dir.join("zoidium-native-fx.pz");
+    export_pz(&zoidium_proj, &in_pz).expect("export zoidium .pz");
+
+    // Opening in ZoidCraft (with native-fx enabled at "1.0.0") must produce NO notice.
+    let mut app = make_headless_app_for_test();
+    app.session
+        .plugins
+        .enable("native-fx")
+        .expect("enable native-fx");
+    assert!(app.session.plugins.is_enabled("native-fx"));
+    app.open_project_from_path(&in_pz);
+    assert!(
+        app.visible_newer_plugin_versions().is_empty(),
+        "Zoidium bare-integer version '57' must not trigger a newer-plugin notice"
+    );
+    assert_eq!(
+        app.session
+            .project
+            .plugin_versions
+            .get("native-fx")
+            .map(String::as_str),
+        Some("57")
+    );
+
+    // Saving as .zcraft must keep Zoidium's "57" rather than overwriting it with "1.0.0".
+    let prepared_zcraft = prepare_project_for_zcraft_save(&app.session);
+    assert_eq!(
+        prepared_zcraft
+            .plugin_versions
+            .get("native-fx")
+            .map(String::as_str),
+        Some("57")
+    );
+
+    // Exporting back to .pz must preserve {"id":"native-fx","version":"57"} in the manifest.
+    let out_pz = tmp_dir.join("roundtrip-native-fx.pz");
+    let prepared_pz = prepare_project_for_pz_export(&app.session);
+    export_pz(&prepared_pz, &out_pz).expect("re-export .pz");
+    let reimported = import_pz(&out_pz).expect("re-import .pz");
+    assert_eq!(
+        reimported
+            .project
+            .plugin_versions
+            .get("native-fx")
+            .map(String::as_str),
+        Some("57")
+    );
+    let preserved_plugins = reimported
+        .project
+        .preserved
+        .get("plugins")
+        .and_then(Value::as_array)
+        .expect("exported .pz must include plugins manifest");
+    assert!(
+        preserved_plugins.iter().any(|entry| {
+            entry.get("id").and_then(Value::as_str) == Some("native-fx")
+                && entry.get("version").and_then(Value::as_str) == Some("57")
+        }),
+        "exported .pz manifest must still carry native-fx version '57': {preserved_plugins:?}"
+    );
+
+    // 2. A ZoidCraft-authored project with installed version "1.0.0" must not emit "version": "1.0.0" into .pz.
+    let mut zc_proj = Project::new_cm3_default();
+    zc_proj
+        .plugin_requirements
+        .insert("expressions-plus".to_owned());
+    zc_proj
+        .plugin_versions
+        .insert("expressions-plus".to_owned(), "1.0.0".to_owned());
+    let zc_pz = tmp_dir.join("zc-authored.pz");
+    export_pz(&zc_proj, &zc_pz).expect("export zc .pz");
+    let reimported_zc = import_pz(&zc_pz).expect("re-import zc .pz");
+    assert!(
+        !reimported_zc
+            .project
+            .plugin_versions
+            .contains_key("expressions-plus"),
+        "export_pz must not write ZoidCraft's default 1.0.0 version into a .pz manifest"
     );
 
     let _ = fs::remove_dir_all(&tmp_dir);

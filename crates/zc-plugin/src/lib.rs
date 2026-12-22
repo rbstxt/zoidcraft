@@ -24,4 +24,7 @@ pub use pack::{
 #[cfg(any(test, feature = "test-support"))]
 pub use pack_zip::write_zip_entries;
 pub use persistence::{PluginSettingsState, PreservedPluginData};
-pub use registry::{PluginError, PluginRegistry};
+pub use registry::{
+    NewerPluginVersion, PluginError, PluginRegistry, compare_semver_versions,
+    is_saved_plugin_version_newer,
+};
