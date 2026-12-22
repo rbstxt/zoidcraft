@@ -1040,7 +1040,7 @@ impl EffectRegistry {
         })
     }
 
-    fn uniform(&self, device: &wgpu::Device, uniforms: &EffectUniforms) -> UniformSlice {
+    pub(crate) fn uniform(&self, device: &wgpu::Device, uniforms: &EffectUniforms) -> UniformSlice {
         let bytes = bytemuck::bytes_of(uniforms);
         match &self.batch_ctx {
             Some(ctx) => ctx.uniform(bytes),
