@@ -1145,29 +1145,27 @@ fn cmd_export(args: ExportCliArgs<'_>) -> Result<(), String> {
         .map_err(|e| format!("failed to initialize headless GPU renderer: {e}"))?;
     engine.set_transparent_background(args.transparent);
     let start_seq_frame = args.start_frame;
-    let transparent = args.transparent;
+    let frame_format = settings.preferred_frame_format();
+    let frame_provider = zc_export::ReadbackFrameProvider::new(
+        engine,
+        (width, height),
+        (width, height),
+        frame_format,
+        args.transparent,
+        move |engine, output_frame_idx, readback| {
+            let scene_frame = timing.scene_frame_for_output(start_seq_frame, output_frame_idx);
+            engine
+                .render_frame_to_readback(&project, &plugins, scene_frame, readback)
+                .map_err(|e| ExportError::Render(e.to_string()))
+        },
+    )
+    .map_err(|e| format!("failed to initialize export readback: {e}"))?;
 
     let report = export_video_with_progress(
         &settings,
         mixed_audio.as_deref(),
         &cancel,
-        |output_frame_idx: u32, rgba_out: &mut Vec<u8>| {
-            let scene_frame = timing.scene_frame_for_output(start_seq_frame, output_frame_idx);
-            let premul = engine
-                .render_frame_rgba8(&project, &plugins, scene_frame, width, height)
-                .map_err(|e| ExportError::Render(e.to_string()))?;
-            rgba_out.clear();
-            if transparent {
-                let straight = zc_render::unpremultiply_rgba8(&premul);
-                rgba_out.extend_from_slice(&straight);
-            } else {
-                rgba_out.extend_from_slice(&premul);
-                for px in rgba_out.as_chunks_mut::<4>().0 {
-                    px[3] = 255;
-                }
-            }
-            Ok(())
-        },
+        frame_provider,
         |_progress| {},
     )
     .map_err(|e| format!("export failed: {e}"))?;

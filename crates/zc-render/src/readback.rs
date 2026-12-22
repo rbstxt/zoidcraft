@@ -11,7 +11,8 @@ use crate::context::{GpuContext, RenderError, RenderTarget};
 pub enum FrameFormat {
     /// Straight-alpha RGBA, 4 bytes per pixel.
     Rgba8,
-    /// Planar 4:2:0 (Y, U, V) in BT.709 limited range. Odd sizes repeat their last column or row.
+    /// Planar 4:2:0 (Y, U, V) in BT.709 limited range at even dimensions. Odd logical sizes
+    /// repeat their last column or row onto the required 4:2:0 padding pixel.
     Yuv420,
 }
 
@@ -23,8 +24,13 @@ impl FrameFormat {
         match self {
             Self::Rgba8 => w.checked_mul(h)?.checked_mul(4),
             Self::Yuv420 => {
-                let chroma = w.div_ceil(2).checked_mul(h.div_ceil(2))?;
-                chroma.checked_mul(6)
+                // 4:2:0 bitstreams carry even dimensions; edge pixels are replicated onto
+                // the padding column/row, so callers must reserve space for them.
+                let w = w.next_multiple_of(2);
+                let h = h.next_multiple_of(2);
+                let luma = w.checked_mul(h)?;
+                let chroma = (w / 2).checked_mul(h / 2)?;
+                luma.checked_add(chroma.checked_mul(2)?)
             }
         }
     }

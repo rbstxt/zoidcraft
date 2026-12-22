@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use zc_render::FrameFormat;
+
 use crate::ExportError;
 use crate::datamosh::DatamoshMode;
 use crate::padding::even_padded_dimensions;
@@ -233,6 +235,27 @@ impl ExportSettings {
         }
     }
 
+    /// Preferred zero-copy input format for desktop GPU exports.
+    ///
+    /// Opaque 8-bit H.264/H.265 video is converted to BT.709 `YUV420` on the GPU.
+    /// Alpha, image sequences, GIFs, and the other codecs stay `RGBA8` either because
+    /// they carry alpha or because their encoder/filter chain expects RGB input.
+    #[must_use]
+    pub const fn preferred_frame_format(&self) -> FrameFormat {
+        if self.container.is_audio_only()
+            || matches!(
+                self.container,
+                ExportContainer::PngSequence | ExportContainer::Gif
+            )
+            || self.transparent_alpha
+            || !matches!(self.video_codec, VideoCodec::H264 | VideoCodec::H265)
+        {
+            FrameFormat::Rgba8
+        } else {
+            FrameFormat::Yuv420
+        }
+    }
+
     /// Validates settings for internal consistency, resource bounds, and container/codec compatibility.
     pub fn validate(&self) -> Result<(), ExportError> {
         if !self.fps.is_finite() || self.fps < MIN_EXPORT_FPS || self.fps > MAX_EXPORT_FPS {
@@ -409,9 +432,26 @@ pub struct ExportReport {
     pub output_path: PathBuf,
 }
 
-/// Supplies tightly packed top-down RGBA8 frames into a caller-reused buffer.
+/// Supplies tightly packed top-down frames into a caller-reused buffer.
+///
+/// CPU providers render synchronously in [`FrameProvider::render_frame`]. GPU providers may
+/// implement [`FrameProvider::prepare_frame`] to queue rendering and readback one or more frames
+/// ahead; the exporter prepares the next frame before receiving the current one so the GPU, the
+/// copy engine, and the encoder overlap.
 pub trait FrameProvider {
-    /// Renders `frame_index` into `rgba_out` (already sized to `width * height * 4`).
+    /// Byte layout produced by [`FrameProvider::render_frame`].
+    fn frame_format(&self) -> FrameFormat {
+        FrameFormat::Rgba8
+    }
+
+    /// Queues work for `frame_index` without blocking on its completion.
+    fn prepare_frame(&mut self, frame_index: u32) -> Result<(), ExportError> {
+        let _ = frame_index;
+        Ok(())
+    }
+
+    /// Renders or receives `frame_index` into `rgba_out` in the layout reported by
+    /// [`FrameProvider::frame_format`].
     fn render_frame(&mut self, frame_index: u32, rgba_out: &mut Vec<u8>)
     -> Result<(), ExportError>;
 }

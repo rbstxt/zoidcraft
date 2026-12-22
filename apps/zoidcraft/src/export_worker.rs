@@ -249,6 +249,68 @@ pub(crate) fn promote_active_composition_for_export(
 // Export & Audio Mixing Helpers (Spec 04 §4.1 & §4.2 Parity with CLI)
 // ---------------------------------------------------------------------------
 
+#[cfg(not(target_arch = "wasm32"))]
+struct PreviewFrameProvider<P> {
+    inner: P,
+    events: mpsc::Sender<ExportWorkerEvent>,
+    width: u32,
+    height: u32,
+    last_thumb_at: Option<Instant>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<P> PreviewFrameProvider<P> {
+    fn new(inner: P, events: mpsc::Sender<ExportWorkerEvent>, width: u32, height: u32) -> Self {
+        Self {
+            inner,
+            events,
+            width,
+            height,
+            last_thumb_at: None,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<P> zc_export::FrameProvider for PreviewFrameProvider<P>
+where
+    P: zc_export::FrameProvider,
+{
+    fn frame_format(&self) -> zc_render::FrameFormat {
+        self.inner.frame_format()
+    }
+
+    fn prepare_frame(&mut self, frame_index: u32) -> Result<(), ExportError> {
+        self.inner.prepare_frame(frame_index)
+    }
+
+    fn render_frame(&mut self, frame_index: u32, out: &mut Vec<u8>) -> Result<(), ExportError> {
+        self.inner.render_frame(frame_index, out)?;
+        let should_emit = self
+            .last_thumb_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(250));
+        if should_emit {
+            self.last_thumb_at = Some(Instant::now());
+            let (tw, th, thumb_rgba) = match self.inner.frame_format() {
+                zc_render::FrameFormat::Rgba8 => {
+                    zc_export::downsample_rgba_thumbnail(out, self.width, self.height, 240)
+                }
+                zc_render::FrameFormat::Yuv420 => {
+                    zc_export::downsample_yuv420_thumbnail(out, self.width, self.height, 240)
+                }
+            };
+            if tw > 0 && th > 0 {
+                let _ = self.events.send(ExportWorkerEvent::PreviewFrame {
+                    width: tw,
+                    height: th,
+                    rgba: thumb_rgba,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn sync_export_settings_from_session(
     session: &Session,
     settings: &mut UiExportSettings,
@@ -274,40 +336,6 @@ pub(crate) fn export_file_dialog_filter(
         UiExportContainer::Wav => ("WAV Audio", "wav"),
         UiExportContainer::M4a => ("M4A Audio", "m4a"),
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn render_export_frame_into(
-    export_engine: &mut ProjectRenderEngine,
-    export_session: &Session,
-    seq_frame: f64,
-    width: u32,
-    height: u32,
-    transparent_alpha: bool,
-    rgba_out: &mut Vec<u8>,
-) -> Result<(), ExportError> {
-    export_engine.set_transparent_background(transparent_alpha);
-    let premul = export_engine
-        .render_frame_rgba8(
-            &export_session.project,
-            &export_session.plugins,
-            seq_frame,
-            width,
-            height,
-        )
-        .map_err(|err| ExportError::Render(err.to_string()))?;
-    rgba_out.clear();
-    if transparent_alpha {
-        let straight = unpremultiply_rgba8(&premul);
-        rgba_out.extend_from_slice(&straight);
-    } else {
-        rgba_out.extend_from_slice(&premul);
-        for px in rgba_out.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn convert_export_settings(
@@ -1290,15 +1318,35 @@ impl ZoidCraftApp {
                         export_engine.set_transparent_background(core_settings.transparent_alpha);
                         let w = core_settings.width;
                         let h = core_settings.height;
-                        let transparent = core_settings.transparent_alpha;
                         let (render_w, render_h) = zc_export::compute_aspect_fit_render_size(
                             export_session.document().resolution,
                             w,
                             h,
                             aspect_mode,
                         );
-                        let mut scratch_rgba = Vec::new();
-                        let mut last_thumb_at: Option<Instant> = None;
+                        let frame_format = core_settings.preferred_frame_format();
+                        let frame_provider = zc_export::ReadbackFrameProvider::new(
+                            export_engine,
+                            (render_w, render_h),
+                            (w, h),
+                            frame_format,
+                            core_settings.transparent_alpha,
+                            move |engine, output_step, readback| {
+                                let seq_frame = f64::from(start_seq_frame)
+                                    + f64::from(output_step) * frame_advance;
+                                engine
+                                    .render_frame_to_readback(
+                                        &export_session.project,
+                                        &export_session.plugins,
+                                        seq_frame,
+                                        readback,
+                                    )
+                                    .map_err(|err| ExportError::Render(err.to_string()))
+                            },
+                        )
+                        .map_err(|err| ExportError::Render(err.to_string()))?;
+                        let frame_provider =
+                            PreviewFrameProvider::new(frame_provider, tx.clone(), w, h);
                         let encode_options = zc_export::ExportEncodeOptions::default()
                             .with_hardware_acceleration(hw_accel)
                             .with_speed_preset(speed_preset)
@@ -1308,53 +1356,7 @@ impl ZoidCraftApp {
                             &encode_options,
                             audio_mix.as_deref(),
                             &cancel_worker,
-                            |output_step, rgba_out: &mut Vec<u8>| {
-                                let seq_frame = f64::from(start_seq_frame)
-                                    + f64::from(output_step) * frame_advance;
-                                if (render_w, render_h) == (w, h) {
-                                    render_export_frame_into(
-                                        &mut export_engine,
-                                        &export_session,
-                                        seq_frame,
-                                        w,
-                                        h,
-                                        transparent,
-                                        rgba_out,
-                                    )?;
-                                } else {
-                                    render_export_frame_into(
-                                        &mut export_engine,
-                                        &export_session,
-                                        seq_frame,
-                                        render_w,
-                                        render_h,
-                                        transparent,
-                                        &mut scratch_rgba,
-                                    )?;
-                                    zc_export::fit_rgba_frame_into(
-                                        &scratch_rgba,
-                                        (render_w, render_h),
-                                        (w, h),
-                                        transparent,
-                                        rgba_out,
-                                    );
-                                }
-                                let should_emit_thumb = last_thumb_at
-                                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(250));
-                                if should_emit_thumb {
-                                    last_thumb_at = Some(Instant::now());
-                                    let (tw, th, thumb_rgba) =
-                                        zc_export::downsample_rgba_thumbnail(rgba_out, w, h, 240);
-                                    if tw > 0 && th > 0 {
-                                        let _ = tx.send(ExportWorkerEvent::PreviewFrame {
-                                            width: tw,
-                                            height: th,
-                                            rgba: thumb_rgba,
-                                        });
-                                    }
-                                }
-                                Ok(())
-                            },
+                            frame_provider,
                             |progress| {
                                 let _ = tx.send(ExportWorkerEvent::Progress(progress));
                             },
