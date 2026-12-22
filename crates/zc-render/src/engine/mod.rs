@@ -442,6 +442,24 @@ struct EvalEnv<'a> {
 }
 
 impl<'a> EvalEnv<'a> {
+    /// Continuous frame clock counted from the clip's original start before any split or trim.
+    #[inline]
+    pub(super) fn clock_frame(&self) -> f64 {
+        self.frame + self.cut[0]
+    }
+
+    /// Continuous clock in seconds (`clock_frame() / fps`).
+    #[inline]
+    pub(super) fn clock_time(&self) -> f64 {
+        self.clock_frame() / self.fps.max(1.0)
+    }
+
+    /// Earliest clip-local frame reachable across a head cut or trim (`<= 0.0`).
+    #[inline]
+    pub(super) fn history_min_frame(&self) -> f64 {
+        -self.cut[0].max(0.0)
+    }
+
     fn with_frame(&self, frame: f64) -> Self {
         let delta = frame - self.frame;
         let abs_frame = self.abs_frame + delta;
@@ -449,7 +467,7 @@ impl<'a> EvalEnv<'a> {
         Self {
             frame,
             abs_frame,
-            time: abs_frame / fps,
+            time: (self.time + delta / fps).max(0.0),
             ..self.clone()
         }
     }

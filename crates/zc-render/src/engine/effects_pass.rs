@@ -14,7 +14,7 @@ pub(super) fn temporal_sample_env<'a>(
     // assuming linear `env.time + frame_offset / fps`!
     let sample_time = if let Some(tc) = tctx.time_curve {
         clip_time_across_cut(tc, sample_frame, env.cut).unwrap_or_else(|| {
-            let raw_t = eval_clip_time_curve_raw(tc, sample_frame, fps);
+            let raw_t = eval_clip_time_curve_raw(tc, sample_frame, fps, env.cut);
             let time_env = EvalEnv {
                 frame: sample_frame,
                 abs_frame: sample_abs_frame,
@@ -321,7 +321,7 @@ impl ProjectRenderEngine {
         let mut reg_params = RegEffectParams::new(
             [width as f32, height as f32],
             env.time as f32,
-            env.frame as f32,
+            env.clock_frame() as f32,
         );
         reg_params.set(
             "_absTime",
@@ -1070,12 +1070,12 @@ impl ProjectRenderEngine {
         if canonical_id == "vhs"
             && let Some(tctx) = temporal_ctx.as_deref_mut()
             && reg_params.float_or("persistence", 0.35) > 0.0
-            && env.frame >= 1.0
+            && env.clock_frame() >= 1.0
         {
             let pers = reg_params.float_or("persistence", 0.35).clamp(0.0, 1.0);
             let max_taps = ((2.0 + (pers * 8.0).round()) as u32)
                 .clamp(1, 10)
-                .min(env.frame.floor() as u32);
+                .min(env.clock_frame().floor() as u32);
             let mut trail_opt =
                 self.render_temporal_layer_sample(tctx, env, -1.0, width, height)?;
             if max_taps > 1
@@ -1169,19 +1169,20 @@ impl ProjectRenderEngine {
             && let Some(tctx) = temporal_ctx.as_deref_mut()
         {
             let interval_frames = f64::from(reg_params.float_or("interval", 30.0).max(1.0));
-            let anchor_frame = (env.frame / interval_frames).floor() * interval_frames;
-            let age = env.frame - anchor_frame;
+            let clock = env.clock_frame().max(0.0);
+            let anchor_clock = (clock / interval_frames).floor() * interval_frames;
+            let age = clock - anchor_clock;
             let hold = reg_params.float_or("hold", 0.0);
             // Zoidium `datamosh.js:497-508`: I-frame boundary (`age == 0`) passes clean unless `hold > 0`.
-            if age.abs() < 1e-4 && hold <= 1e-4 && env.frame > 0.0 {
+            if age.abs() < 1e-4 && hold <= 1e-4 && clock > 0.0 {
                 return Ok(source);
             }
             let raw_delta = if age.abs() < 1e-4 {
                 -interval_frames
             } else {
-                anchor_frame - env.frame
+                anchor_clock - clock
             };
-            let delta = (env.frame + raw_delta).max(0.0) - env.frame;
+            let delta = (env.frame + raw_delta).max(env.history_min_frame()) - env.frame;
             let anchor_target = if delta.abs() > 1e-4 {
                 self.render_temporal_layer_sample(tctx, env, delta, width, height)?
             } else {
@@ -1276,8 +1277,9 @@ impl ProjectRenderEngine {
                 return Ok(source);
             }
             let step = env.fps / target_fps;
-            let quantized = (env.frame / step).floor() * step;
-            let delta = quantized - env.frame;
+            let clock = env.clock_frame();
+            let quantized = (clock / step).floor() * step;
+            let delta = quantized - clock;
             if delta.abs() < 1e-6 {
                 return Ok(source);
             }
@@ -1342,7 +1344,7 @@ impl ProjectRenderEngine {
                     || !speed_track.keyframes.is_empty())
             {
                 // Trapezoidal integration of animated `speed(f)` from the old clip start.
-                let span = (env.frame + head).max(0.0);
+                let span = env.clock_frame().max(0.0);
                 let steps = (span.ceil() as usize).clamp(1, 2000);
                 let df = span / (steps as f64);
                 let mut acc = 0.0_f64;
@@ -1359,7 +1361,7 @@ impl ProjectRenderEngine {
                 acc - head
             } else {
                 let speed = norm_speed(f64::from(reg_params.float_or("speed", 1.0)));
-                (env.frame + head) * speed - head
+                env.clock_frame() * speed - head
             };
             if !target_frame.is_finite() {
                 return Ok(source);
@@ -2201,16 +2203,23 @@ impl ProjectRenderEngine {
             }
 
             // Optical Flow mode: honor `trackFrame` (SMB Lite: 0=Previous, 1=Next) OR `analysis` (0=Both, 1=Prev, 2=Next).
+            // Zoidium `smart-motion-blur-lite/effect.js:194-195`: Previous uses Next at original
+            // frame 0 only; after a cut, `past = env.clock_frame() > 0` still reads `-step`.
+            let step = f64::from(reg_params.float_or("analysisFrames", 1.0).clamp(1.0, 4.0));
+            let past = env.clock_frame();
             let (want_prev, want_next) = if is_lite && reg_params.values.contains_key("trackFrame")
             {
                 let tf = reg_params.int_or("trackFrame", 0);
-                (tf == 0, tf != 0)
+                if tf == 1 || past <= 0.0 {
+                    (false, true)
+                } else {
+                    (true, false)
+                }
             } else {
                 let analysis = reg_params.int_or("analysis", 0);
                 (analysis != 2, analysis != 1)
             };
-            let step = f64::from(reg_params.float_or("analysisFrames", 1.0).clamp(1.0, 4.0));
-            let prev_target = if want_prev && env.frame >= step {
+            let prev_target = if want_prev && past >= step {
                 match self.render_temporal_layer_sample(tctx, env, -step, width, height) {
                     Ok(t) => t,
                     Err(err) => {

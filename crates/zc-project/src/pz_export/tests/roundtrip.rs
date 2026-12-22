@@ -93,8 +93,8 @@ fn round_trips_full_featured_project_with_integrity_and_zero_warnings() {
         enabled: true,
         samples: PropertyTrack::number(12.0),
         shutter: PropertyTrack::number(0.65),
-        track_frame: 1,
-        sensitivity: 125.0,
+        track_frame: PropertyTrack::option(1),
+        sensitivity: PropertyTrack::number(125.0),
     };
     project.sequence.markers.push(crate::model::Marker {
         frame: 45.0,
@@ -632,9 +632,11 @@ fn round_trips_full_featured_project_with_integrity_and_zero_warnings() {
         ]))
     );
     assert!(rp.sequence.motion_blur.enabled);
-    // Note: `pz_import.rs` currently reads `motionBlurTrackFrame` and `motionBlurSensitivity`
-    // via primitive-only `value_as_u32` / `prop_f64`, so wrapped dynamic objects are verified
-    // on raw exported JSON above until `pz_import.rs` unwraps dynamic sequence motion-blur tracks.
+    assert_eq!(
+        rp.sequence.motion_blur.track_frame.value,
+        crate::model::PropertyValue::Option(1)
+    );
+    assert!((rp.sequence.motion_blur.sensitivity.value.as_f64().unwrap() - 125.0).abs() < 1e-9);
     assert_eq!(rp.sequence.markers.len(), 1);
     assert_eq!(rp.sequence.markers[0].label, "Beat Drop");
 
@@ -1446,4 +1448,66 @@ fn roundtrips_custom_shader_material_model_torus_knot_light_shadow_and_animated_
     let rmasks = &imported.project.sequence.layer_masks[&rlayer.id];
     assert_eq!(rmasks.len(), 1);
     assert!(rmasks[0].path.animated && rmasks[0].path.keyframes.len() == 2);
+}
+
+#[test]
+fn clip_clock_fields_round_trip_losslessly() {
+    let mut project = Project::new_cm3_default();
+    {
+        let clip = &mut project.sequence.video_tracks[0].clips[0];
+        clip.start = 20.0;
+        clip.length = 50.0;
+        clip.time_curve = PropertyTrack::linear_time_curve(50.0, 30);
+        crate::model::set_clip_cut(&mut clip.preserved, [40.0, 60.0]);
+    }
+    let mut audio_preserved = BTreeMap::new();
+    crate::model::set_clip_cut(&mut audio_preserved, [10.0, 20.0]);
+    project.sequence.audio_tracks[0].clips.push(AudioClip {
+        id: Uuid::new_v4(),
+        name: "Cut Audio".to_owned(),
+        start: 5.0,
+        length: 20.0,
+        link: None,
+        media: None,
+        time_curve: PropertyTrack::linear_time_curve(20.0, 30),
+        audio: crate::model::AudioClipData::default(),
+        preserved: audio_preserved,
+    });
+
+    let pz_bytes = export_pz_to_bytes(&project).expect("export clocked clips");
+    let entries = inspect_tar_entries(&pz_bytes);
+    let exported: Value = serde_json::from_slice(&entries["project"]).expect("parse exported json");
+    let video_json = &exported["sequence"]["videoTracks"][0]["clips"][0];
+    assert_eq!(video_json["properties"]["zoidiumClockOffset"], json!(40.0));
+    assert_eq!(video_json["properties"]["zoidiumClockEnd"], json!(150.0));
+    assert_eq!(
+        video_json["object"]["properties"]["zoidiumClockOffset"],
+        json!(40.0),
+        "nested expression/object properties must carry the clock for Zoidium"
+    );
+    assert!(
+        !video_json.to_string().contains("zoidcraftCut"),
+        "the internal cut representation must not leak into .pz"
+    );
+    let audio_json = &exported["sequence"]["audioTracks"][0]["clips"][0];
+    assert_eq!(audio_json["properties"]["zoidiumClockOffset"], json!(10.0));
+    assert_eq!(audio_json["properties"]["zoidiumClockEnd"], json!(50.0));
+
+    let reimported = import_pz_from_bytes(&pz_bytes).expect("reimport clocked clips");
+    let video = &reimported.project.sequence.video_tracks[0].clips[0];
+    assert_eq!(video.cut(), [40.0, 60.0]);
+    assert!(!video.preserved.contains_key("property.zoidiumClockOffset"));
+    assert!(!video.preserved.contains_key("property.zoidiumClockEnd"));
+    let audio = &reimported.project.sequence.audio_tracks[0].clips[0];
+    assert_eq!(audio.cut(), [10.0, 20.0]);
+    assert!(!audio.preserved.contains_key("property.zoidiumClockOffset"));
+    assert!(!audio.preserved.contains_key("property.zoidiumClockEnd"));
+
+    let repacked = export_pz_to_bytes(&reimported.project).expect("re-export clocked clips");
+    let repacked_entries = inspect_tar_entries(&repacked);
+    let repacked_doc: Value =
+        serde_json::from_slice(&repacked_entries["project"]).expect("parse re-exported json");
+    let rv = &repacked_doc["sequence"]["videoTracks"][0]["clips"][0];
+    assert_eq!(rv["properties"]["zoidiumClockOffset"], json!(40.0));
+    assert_eq!(rv["properties"]["zoidiumClockEnd"], json!(150.0));
 }

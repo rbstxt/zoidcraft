@@ -602,8 +602,8 @@ fn verifies_r2_static_properties_native_effect_ids_dynamic_groups_and_motion_blu
         enabled: true,
         samples: PropertyTrack::number(16.0),
         shutter: PropertyTrack::number(0.5),
-        track_frame: 2,
-        sensitivity: 145.5,
+        track_frame: PropertyTrack::option(2),
+        sensitivity: PropertyTrack::number(145.5),
     };
 
     // Bug 3: Animated Vec2 / Vec3 / Color SequenceControls with `channels: vec![]` and `keyframes`.
@@ -1134,8 +1134,11 @@ fn verifies_r2_static_properties_native_effect_ids_dynamic_groups_and_motion_blu
         PropertyValue::Number(1.0)
     );
     // Motion blur dynamic sequence tracks round-trip cleanly.
-    assert_eq!(rp.sequence.motion_blur.track_frame, 2);
-    assert!((rp.sequence.motion_blur.sensitivity - 145.5).abs() < 1e-9);
+    assert_eq!(
+        rp.sequence.motion_blur.track_frame.value,
+        crate::model::PropertyValue::Option(2)
+    );
+    assert!((rp.sequence.motion_blur.sensitivity.value.as_f64().unwrap() - 145.5).abs() < 1e-9);
 
     // Zoidium manifest IDs `looks` and `sglow-hq-v2-preview` import as first-class
     // Zoidium plugin effects without "unknown effect" warnings.

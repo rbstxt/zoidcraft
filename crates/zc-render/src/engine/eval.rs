@@ -486,11 +486,22 @@ impl ExprContext for EngineExprContext<'_> {
     // Expressions count frames and key times from where the clip started before any split or
     // trim, so `wiggle()`, `random()` and formulas on `frame` do not jump at a cut.
     fn frame(&self) -> f64 {
-        self.env.frame + self.env.cut[0]
+        self.env.clock_frame()
     }
 
     fn time(&self) -> f64 {
         self.env.time
+    }
+
+    fn property_local_frame(&self, id: &HandleId) -> Option<f64> {
+        if id == &self.self_prop_id {
+            return Some(self.env.clock_frame());
+        }
+        let (_, clip_opt, _, _, _) = self.resolve_property_track(id)?;
+        Some(match clip_opt {
+            Some(c) => (self.env.abs_frame - c.start) + c.cut()[0],
+            None => self.env.abs_frame,
+        })
     }
 
     fn fps(&self) -> f64 {
@@ -1484,23 +1495,33 @@ pub(super) fn eval_channel_tracks(track: &PropertyTrack, env: &EvalEnv<'_>) -> P
     assemble_channel_value(&track.value, &comps)
 }
 
-/// Evaluates a clip's `time_curve` keyframes at `local_frame`, falling back to linear
-/// playback time `local_frame / fps` when the track is an unconfigured zero placeholder
+/// Evaluates a clip's `time_curve` keyframes at `local_frame`, continuing linear clip `time`
+/// across the frames removed by a split or trim (`cut = [head, tail]`), and falling back to
+/// `(local_frame + cut[0]) / fps` when the track is an unconfigured zero placeholder
 /// (`keyframes.is_empty() && expression.is_none() && value == 0.0`).
-pub(super) fn eval_clip_time_curve_raw(tc: &PropertyTrack, local_frame: f64, fps: f64) -> f64 {
+pub(super) fn eval_clip_time_curve_raw(
+    tc: &PropertyTrack,
+    local_frame: f64,
+    fps: f64,
+    cut: [f64; 2],
+) -> f64 {
+    if let Some(t) = clip_time_across_cut(tc, local_frame, cut) {
+        return t;
+    }
     if tc.keyframes.is_empty()
         && tc.expression.is_none()
         && tc.value.as_f64().is_some_and(|v| v == 0.0)
     {
-        return local_frame / fps.max(1.0);
+        return (local_frame + cut[0]) / fps.max(1.0);
     }
     eval_track_keyframes_only(tc, local_frame)
         .as_f64()
-        .unwrap_or(local_frame / fps.max(1.0))
+        .unwrap_or((local_frame + cut[0]) / fps.max(1.0))
 }
 
-/// Media time of a linear clip `time` outside the clip, inside the frames a split or trim
-/// removed, so time effects still read across the cut.
+/// Media time of a linear clip `time` outside the clip's endpoints, across the frames a split or
+/// trim removed (`[head, tail]`), clamped at the original source bounds so time effects and video
+/// materials keep reading across the cut.
 pub(super) fn clip_time_across_cut(
     tc: &PropertyTrack,
     local_frame: f64,
@@ -1509,19 +1530,26 @@ pub(super) fn clip_time_across_cut(
     let [a, b] = tc.keyframes.as_slice() else {
         return None;
     };
-    let linear = tc.expression.is_none() && !b.is_bezier && b.easing_index <= 1;
-    let before = local_frame < a.frame && local_frame >= a.frame - head;
-    let after = local_frame > b.frame && local_frame <= b.frame + tail;
+    let linear = !tc.animated && tc.expression.is_none() && !b.is_bezier && b.easing_index <= 1;
+    let head_reach = head.max(0.0);
+    let tail_reach = tail.max(0.0);
+    let before = local_frame < a.frame && head_reach > 0.0;
+    let after = local_frame > b.frame && tail_reach > 0.0;
     if !linear || !(before || after) || b.frame <= a.frame {
         return None;
     }
+    let clamped = local_frame.clamp(a.frame - head_reach, b.frame + tail_reach);
     let (from, to) = (a.value.as_f64()?, b.value.as_f64()?);
-    Some(from + (to - from) * (local_frame - a.frame) / (b.frame - a.frame))
+    Some(from + (to - from) * (clamped - a.frame) / (b.frame - a.frame))
 }
 
 /// Evaluates a clip's `time_curve` with full expression support, preserving linear
-/// `time_env.time` for an unconfigured zero placeholder track.
+/// `time_env.time` for an unconfigured zero placeholder track and continuing linear clip `time`
+/// across cut boundaries.
 pub(super) fn eval_clip_time_with_env(tc: &PropertyTrack, time_env: &EvalEnv<'_>) -> f64 {
+    if let Some(t) = clip_time_across_cut(tc, time_env.frame, time_env.cut) {
+        return t;
+    }
     if tc.keyframes.is_empty()
         && tc.expression.is_none()
         && tc.value.as_f64().is_some_and(|v| v == 0.0)

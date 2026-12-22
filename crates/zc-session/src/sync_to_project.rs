@@ -53,6 +53,7 @@ impl Session {
         let pending_retimes = std::mem::take(&mut self.pending_retimes);
         let mut new_compositions_to_insert: Vec<(zc_project::Uuid, zc_project::Sequence)> =
             Vec::new();
+        let shared_motion_blur = self.project.sequence.motion_blur.clone();
 
         {
             let target_seq: &mut zc_project::Sequence = match active_comp_id {
@@ -85,6 +86,22 @@ impl Session {
             if let Some(p) = self.document.sequence_properties.get("motionBlur.shutter") {
                 target_seq.motion_blur.shutter =
                     session_property_to_track(p, Some(&target_seq.motion_blur.shutter));
+            }
+            if let Some(p) = self
+                .document
+                .sequence_properties
+                .get("motionBlur.trackFrame")
+            {
+                target_seq.motion_blur.track_frame =
+                    session_property_to_track(p, Some(&target_seq.motion_blur.track_frame));
+            }
+            if let Some(p) = self
+                .document
+                .sequence_properties
+                .get("motionBlur.sensitivity")
+            {
+                target_seq.motion_blur.sensitivity =
+                    session_property_to_track(p, Some(&target_seq.motion_blur.sensitivity));
             }
             let mut existing_ctls: Vec<Option<zc_project::SequenceControl>> =
                 target_seq.controls.drain(..).map(Some).collect();
@@ -319,6 +336,7 @@ impl Session {
                                     fps: fps_u32,
                                     length_frames: seq_len,
                                     background_color: seq_bg,
+                                    motion_blur: shared_motion_blur.clone(),
                                     video_tracks: vec![zc_project::VideoTrack {
                                         id: v1_id,
                                         name: "V1".to_owned(),
@@ -477,9 +495,35 @@ impl Session {
         for (cid, comp) in new_compositions_to_insert {
             self.project.compositions.insert(cid, comp);
         }
+        self.sync_shared_sequence_settings();
         self.next_id = next_id_counter;
         self.used_ids = used_ids_local;
         self.refresh_plugin_requirements_from_document();
+    }
+
+    /// Propagates project-wide sequence settings (`resolution`, `fps`, `exact_fps`, `motion_blur`)
+    /// from the active sequence to Main and every composition so timelines never diverge
+    /// (matching Zoidium `precomp-plus/comps-timeline.js:syncSharedProperties`).
+    pub(crate) fn sync_shared_sequence_settings(&mut self) {
+        let (resolution, fps, exact_fps, motion_blur) = {
+            let active = self.active_sequence();
+            (
+                active.resolution,
+                active.fps,
+                active.exact_fps,
+                active.motion_blur.clone(),
+            )
+        };
+        self.project.sequence.resolution = resolution;
+        self.project.sequence.fps = fps;
+        self.project.sequence.exact_fps = exact_fps;
+        self.project.sequence.motion_blur = motion_blur.clone();
+        for comp in self.project.compositions.values_mut() {
+            comp.resolution = resolution;
+            comp.fps = fps;
+            comp.exact_fps = exact_fps;
+            comp.motion_blur = motion_blur.clone();
+        }
     }
 
     /// Number of clips converted from the document into the project so far (work counter).
