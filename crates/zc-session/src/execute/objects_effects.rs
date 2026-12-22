@@ -42,11 +42,23 @@ fn reassign_effect_instance_ids(
     }
 }
 
+fn effect_instance_subtree_depth(fx: &zc_project::EffectInstance) -> usize {
+    match &fx.kind {
+        zc_project::EffectKind::EffectGroup { children, .. } => children
+            .iter()
+            .map(|c| 1 + effect_instance_subtree_depth(c))
+            .max()
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
 impl Session {
     fn build_session_effect(
         &mut self,
         kind: String,
         name: Option<String>,
+        base_group_depth: usize,
     ) -> Result<BuiltSessionEffect, SessionError> {
         let kind_trimmed = kind.trim();
         let is_custom_shader = kind_trimmed.eq_ignore_ascii_case("customshader");
@@ -75,6 +87,37 @@ impl Session {
                 extra_meta,
                 group_children,
                 required_plugin: Some(pack_fx.plugin_id),
+                extra_required_plugins: extra_plugins,
+            });
+        }
+        let imported_group = if is_custom_shader || is_effect_group {
+            None
+        } else {
+            self.plugins.find_imported_group(kind_trimmed).cloned()
+        };
+        if let Some(pack_group) = imported_group {
+            let (mut instance, mut extra_plugins, _) =
+                zc_project::parse_effect_preset_json(&pack_group.preset_json);
+            let subtree_depth = effect_instance_subtree_depth(&instance);
+            if base_group_depth.saturating_add(subtree_depth) >= 16 {
+                return Err(SessionError::InvalidOperation(
+                    "Effect Group nesting limit reached".to_owned(),
+                ));
+            }
+            reassign_effect_instance_ids(&mut instance, &mut || {
+                crate::parse_uuid_or_new(&self.alloc_uuid_id())
+            });
+            instance.name = name.unwrap_or_else(|| pack_group.name.clone());
+            let mut group_children = BTreeMap::new();
+            let mut extra_meta = BTreeMap::new();
+            let session_fx = effect_to_session(&instance, &mut group_children, &mut extra_meta, 0);
+            extra_plugins.remove(&pack_group.plugin_id);
+            return Ok(BuiltSessionEffect {
+                effect: session_fx,
+                pack_meta: Vec::new(),
+                extra_meta,
+                group_children,
+                required_plugin: Some(pack_group.plugin_id),
                 extra_required_plugins: extra_plugins,
             });
         }
@@ -931,7 +974,7 @@ impl Session {
                         )));
                     }
                 }
-                let built = self.build_session_effect(kind, name)?;
+                let built = self.build_session_effect(kind, name, 0)?;
                 let new_fx_id = built.effect.id.clone();
                 let resolved_kind = built.effect.kind.clone();
                 let fx_name = built.effect.name.clone();
@@ -1010,14 +1053,19 @@ impl Session {
                         "effect '{group_id}' is not an Effect Group"
                     )));
                 }
-                if document_clip_effect_depth(&self.document, &clip_id, &group_id)
-                    .is_none_or(|depth| depth >= 16)
-                {
+                let Some(group_depth) =
+                    document_clip_effect_depth(&self.document, &clip_id, &group_id)
+                else {
+                    return Err(SessionError::InvalidOperation(
+                        "Effect Group nesting limit reached".to_owned(),
+                    ));
+                };
+                if group_depth >= 16 {
                     return Err(SessionError::InvalidOperation(
                         "Effect Group nesting limit reached".to_owned(),
                     ));
                 }
-                let built = self.build_session_effect(kind, name)?;
+                let built = self.build_session_effect(kind, name, group_depth + 1)?;
                 let new_fx_id = built.effect.id.clone();
                 let resolved_kind = built.effect.kind.clone();
                 let fx_name = built.effect.name.clone();

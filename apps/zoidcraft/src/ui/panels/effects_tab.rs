@@ -127,6 +127,45 @@ pub(super) fn build_effect_picker_items(session: &Session) -> Vec<FuzzyItem> {
         });
     }
 
+    // User-imported shader pack group presets (insert as an editable Effect Group stack in 1 undo step)
+    for pack_grp in session.plugins.enabled_imported_groups() {
+        let pack_label = session
+            .plugins
+            .imported_pack(&pack_grp.plugin_id)
+            .map(|p| p.pack_category.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                session
+                    .plugins
+                    .get(&pack_grp.plugin_id)
+                    .map(|p| p.name.as_str())
+            })
+            .unwrap_or(pack_grp.plugin_id.as_str());
+        let category = if !pack_grp.category.is_empty()
+            && !pack_grp.category.eq_ignore_ascii_case(pack_label)
+        {
+            format!("{pack_label} · {}", pack_grp.category)
+        } else {
+            format!("{pack_label} · Groups")
+        };
+        let count_suffix = if pack_grp.child_count == 1 {
+            "1 effect".to_owned()
+        } else {
+            format!("{} effects", pack_grp.child_count)
+        };
+        let desc = if pack_grp.description.is_empty() {
+            format!("Group preset ({count_suffix})")
+        } else {
+            format!("{} ({count_suffix})", pack_grp.description)
+        };
+        items.push(FuzzyItem {
+            id: pack_grp.namespaced_id(),
+            category,
+            name: pack_grp.name.clone(),
+            desc,
+        });
+    }
+
     items
 }
 
