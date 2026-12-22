@@ -1497,82 +1497,89 @@ fn tr_connection_cov(
     p: vec2<f32>,
     a: vec2<f32>,
     b: vec2<f32>,
-    prev_pt: vec2<f32>,
-    next_pt: vec2<f32>,
-    has_guides: vec2<f32>,
     thick: f32,
     line_type: u32,
     tension: f32,
+    continuity: f32,
+    bias: f32,
+    corner: f32,
     dash_on: bool,
     dash_len: f32,
     dash_gap: f32,
 ) -> f32 {
     let hw = max(thick * 0.5, 0.6);
-    var dist_arc = vec2<f32>(1e6, 0.0);
-    if (line_type == 0u) {
-        // True curved cubic Catmull-Rom / quadratic spline arc (8 segments)
-        let chord = b - a;
-        let perp = vec2<f32>(-chord.y, chord.x);
-        let tens_scale = clamp(1.0 - tension * 0.5, 0.2, 1.8);
-        let arc_tan_a = chord * 0.5 + perp * (0.26 * tens_scale);
-        let arc_tan_b = chord * 0.5 - perp * (0.26 * tens_scale);
-        let cr_tan_a = (b - prev_pt) * (0.5 * tens_scale);
-        let cr_tan_b = (next_pt - a) * (0.5 * tens_scale);
-        let tan_a = mix(arc_tan_a, cr_tan_a, has_guides.x);
-        let tan_b = mix(arc_tan_b, cr_tan_b, has_guides.y);
+    var pts = array<vec2<f32>, 29>(vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0));
+    var count = 0;
 
-        var best_d = 1e6;
-        var best_s = 0.0;
-        var prev_q = a;
-        var acc_s = 0.0;
-        for (var i: i32 = 1; i <= 8; i = i + 1) {
-            let t = f32(i) / 8.0;
+    if (line_type == 1u) {
+        // PCB traces: straight along the major axis, one 45-degree diagonal corner, then straight.
+        let diff = b - a;
+        let sx = sign(diff.x);
+        let sy = sign(diff.y);
+        let diag = min(abs(diff.x), abs(diff.y));
+        pts[0] = a;
+        pts[1] = a + vec2<f32>(sx * max(0.0, abs(diff.x) - diag), sy * max(0.0, abs(diff.y) - diag));
+        pts[2] = b;
+        count = 3;
+    } else if (line_type == 2u) {
+        // Smooth bend: quadratic through a tension-offset midpoint.
+        let qm = vec2<f32>(
+            (a.x + b.x) * 0.5 - (b.y - a.y) * 0.25 * tension,
+            (a.y + b.y) * 0.5 + (b.x - a.x) * 0.25 * tension,
+        );
+        for (var i: i32 = 0; i <= 24; i = i + 1) {
+            let t = f32(i) / 24.0;
+            let mt = 1.0 - t;
+            pts[i] = a * (mt * mt) + qm * (2.0 * mt * t) + b * (t * t);
+        }
+        count = 25;
+    } else if (line_type == 3u) {
+        // Step bend: horizontal to the selected corner fraction, then vertical.
+        let cx = a.x + (b.x - a.x) * clamp(corner, 0.0, 1.0);
+        pts[0] = a;
+        pts[1] = vec2<f32>(cx, a.y);
+        pts[2] = vec2<f32>(cx, b.y);
+        pts[3] = b;
+        count = 4;
+    } else {
+        // Spline: Kochanek-Bartels through duplicated endpoints.
+        let chord = b - a;
+        let common = (1.0 - tension) * (1.0 - continuity) * 0.5;
+        let m1 = chord * (common * (1.0 - bias));
+        let m2 = chord * (common * (1.0 + bias));
+        pts[0] = a;
+        for (var i: i32 = 1; i <= 28; i = i + 1) {
+            let t = f32(i) / 28.0;
             let t2 = t * t;
             let t3 = t2 * t;
             let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
             let h10 = t3 - 2.0 * t2 + t;
             let h01 = -2.0 * t3 + 3.0 * t2;
             let h11 = t3 - t2;
-            let q = a * h00 + tan_a * h10 + b * h01 + tan_b * h11;
-            let seg = tr_seg_dist(p, prev_q, q);
-            if (seg.x < best_d) {
-                best_d = seg.x;
-                best_s = acc_s + seg.y;
-            }
-            acc_s = acc_s + length(q - prev_q);
-            prev_q = q;
+            pts[i] = a * h00 + m1 * h10 + b * h01 + m2 * h11;
         }
-        dist_arc = vec2<f32>(best_d, best_s);
-    } else if (line_type == 1u) {
-        // PCB 45-degree routed trace
-        let diff = b - a;
-        let diag = min(abs(diff.x), abs(diff.y));
-        let mid = a + vec2<f32>(sign(diff.x) * diag, sign(diff.y) * diag);
-        let d1 = tr_seg_dist(p, a, mid);
-        let d2 = tr_seg_dist(p, mid, b);
-        dist_arc = select(vec2<f32>(d2.x, length(mid - a) + d2.y), d1, d1.x <= d2.x);
-    } else if (line_type == 2u) {
-        // Orthogonal step bend
-        let mid = vec2<f32>(mix(a.x, b.x, 0.5), a.y);
-        let mid2 = vec2<f32>(mid.x, b.y);
-        let d1 = tr_seg_dist(p, a, mid);
-        let d2 = tr_seg_dist(p, mid, mid2);
-        let d3 = tr_seg_dist(p, mid2, b);
-        dist_arc = d1;
-        if (d2.x < dist_arc.x) {
-            dist_arc = vec2<f32>(d2.x, length(mid - a) + d2.y);
-        }
-        if (d3.x < dist_arc.x) {
-            dist_arc = vec2<f32>(d3.x, length(mid - a) + length(mid2 - mid) + d3.y);
-        }
-    } else {
-        // Straight connector
-        dist_arc = tr_seg_dist(p, a, b);
+        count = 29;
     }
-    var cov = clamp(hw + 0.5 - dist_arc.x, 0.0, 1.0);
+
+    var best_d = 1e6;
+    var best_s = 0.0;
+    var acc_s = 0.0;
+    for (var i: i32 = 1; i < 29; i = i + 1) {
+        if (i >= count) {
+            break;
+        }
+        let seg = tr_seg_dist(p, pts[i - 1], pts[i]);
+        if (seg.x < best_d) {
+            best_d = seg.x;
+            best_s = acc_s + seg.y;
+        }
+        acc_s = acc_s + length(pts[i] - pts[i - 1]);
+    }
+
+    var cov = clamp(hw + 0.5 - best_d, 0.0, 1.0);
     if (dash_on && cov > 0.0) {
         let period = max(dash_len + dash_gap, 2.0);
-        let pos = dist_arc.y - period * floor(dist_arc.y / period);
+        let pos = best_s - period * floor(best_s / period);
         cov = cov * step(pos, dash_len);
     }
     return cov;
@@ -1843,9 +1850,13 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
                 let next_pt = select(b, nodes[max(next_idx, 0)].xy, next_idx >= 0);
                 let has_guides = vec2<f32>(select(0.0, 1.0, prev_idx >= 0), select(0.0, 1.0, next_idx >= 0));
 
+                let cont = f32(u.mode & 255u) / 127.5 - 1.0;
+                let bias = f32((u.mode >> 8u) & 255u) / 127.5 - 1.0;
+                let corner = f32((u.mode >> 16u) & 255u) / 255.0;
                 let lcov = tr_connection_cov(
-                    px_pos, a, b, prev_pt, next_pt, has_guides,
-                    u.p2.x, line_type, spline_tension, dash_enable, u.p5.y, u.p5.z,
+                    px_pos, a, b,
+                    u.p2.x, line_type, spline_tension, cont, bias, corner,
+                    dash_enable, u.p5.y, u.p5.z,
                 );
                 max_lcov = max(max_lcov, lcov);
                 if (arrow_enable) {

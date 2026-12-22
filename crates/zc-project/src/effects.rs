@@ -94,6 +94,10 @@ pub const ASCII_FONT_ITEMS: [&str; 5] = [
 /// zero-based index into this list.
 pub const ASCII_CHARSET_ITEMS: [&str; 5] = ["standard", "blocks", "detailed", "minimal", "custom"];
 
+/// Canonical OpenZoid Legacy Tracery connection choices. The numeric saved value is the
+/// zero-based index into this list.
+pub const TRACERY_LINE_TYPE_ITEMS: [&str; 4] = ["spline", "pcb traces", "smooth bend", "step bend"];
+
 /// Returns the canonical zero-based choice list for an effect option parameter.
 ///
 /// UI pickers, project defaults, import/export, and renderers must use this single source so
@@ -110,6 +114,7 @@ pub fn effect_option_items(effect_id: &str, key: &str) -> Option<&'static [&'sta
     match (bare.as_str(), key) {
         ("ascii", "fontFamily") => Some(&ASCII_FONT_ITEMS),
         ("ascii", "charset") => Some(&ASCII_CHARSET_ITEMS),
+        ("tracery", "lineType") => Some(&TRACERY_LINE_TYPE_ITEMS),
         _ => None,
     }
 }
@@ -1796,6 +1801,16 @@ mod tests {
         assert_eq!(ASCII_CHARSET_ITEMS[4], "custom");
         assert_eq!(ASCII_FONT_ITEMS[3], "source code pro");
         assert_eq!(effect_option_index(&ASCII_CHARSET_ITEMS, "Custom", 0), 4);
+        assert_eq!(
+            effect_option_items("tracery", "lineType"),
+            Some(TRACERY_LINE_TYPE_ITEMS.as_slice())
+        );
+        assert_eq!(TRACERY_LINE_TYPE_ITEMS[2], "smooth bend");
+        assert_eq!(TRACERY_LINE_TYPE_ITEMS[3], "step bend");
+        assert_eq!(
+            effect_option_index(&TRACERY_LINE_TYPE_ITEMS, "PCB Traces", 0),
+            1
+        );
     }
 
     #[test]

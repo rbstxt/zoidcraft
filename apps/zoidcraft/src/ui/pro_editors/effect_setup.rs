@@ -3657,7 +3657,7 @@ fn show_tracery_setup_body(
                 fx,
                 "lineType",
                 "Line Type",
-                &["Spline", "PCB Traces", "Step Bend", "Straight"],
+                zc_project::TRACERY_LINE_TYPE_ITEMS.as_slice(),
                 0,
                 local_frame,
                 theme,

@@ -1067,12 +1067,30 @@ pub fn pack_effect_uniforms(
                 norm_pct(params.float_or("point3X", p3_xy[0])),
                 norm_pct(params.float_or("point3Y", p3_xy[1])),
             ];
+            let line_items = zc_project::effect_option_items("tracery", "lineType")
+                .expect("Tracery line-type choice list");
+            let line_type = match params.values.get("lineType") {
+                Some(EffectParamValue::String(label)) => {
+                    zc_project::effect_option_index(line_items, label, 0)
+                }
+                _ => params
+                    .int_or("lineType", 0)
+                    .clamp(0, line_items.len() as i32 - 1) as usize,
+            };
             u.p5 = [
                 params.float_or("point3Size", 28.0),
                 params.float_or("dashLength", 8.0),
                 params.float_or("dashGap", 6.0),
-                params.int_or("lineType", 0).clamp(0, 3) as f32,
+                line_type as f32,
             ];
+            // `mode` is unused by Tracery. Pack the scalar connection-shape controls as
+            // normalized bytes: spline continuity, spline bias, then the step-bend corner.
+            let q_signed =
+                |v: f32| -> u32 { (((v.clamp(-1.0, 1.0) + 1.0) * 0.5) * 255.0).round() as u32 };
+            let q_unit = |v: f32| -> u32 { (v.clamp(0.0, 1.0) * 255.0).round() as u32 };
+            u.mode = q_signed(params.float_or("splineContinuity", 0.0))
+                | (q_signed(params.float_or("splineBias", 0.0)) << 8)
+                | (q_unit(params.float_or("lineCorner", 0.5)) << 16);
             let lbl_dx = if params.values.contains_key("point1LabelDX") {
                 params.float_or("point1LabelDX", 140.0)
             } else {

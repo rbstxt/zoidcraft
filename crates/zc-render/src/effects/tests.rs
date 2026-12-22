@@ -288,6 +288,35 @@ fn ascii_uniforms_use_zoidium_choice_indices_and_band_glyphs() {
 }
 
 #[test]
+fn tracery_uniforms_use_shared_line_type_and_connection_shape_controls() {
+    let params = EffectParams::new([320.0, 180.0], 0.0, 0.0)
+        .with_param(
+            "lineType",
+            EffectParamValue::String("smooth bend".to_owned()),
+        )
+        .with_param("splineContinuity", EffectParamValue::Float(0.5))
+        .with_param("splineBias", EffectParamValue::Float(-0.5))
+        .with_param("lineCorner", EffectParamValue::Float(0.25));
+    let u = pack_effect_uniforms("tracery", &params, false, false);
+    assert_eq!(u.p5[3], 2.0, "canonical smooth bend index");
+    assert_eq!(u.mode & 0xff, 191, "quantized positive continuity");
+    assert_eq!((u.mode >> 8) & 0xff, 64, "quantized negative bias");
+    assert_eq!((u.mode >> 16) & 0xff, 64, "quantized step corner");
+
+    let step = EffectParams::new([320.0, 180.0], 0.0, 0.0)
+        .with_param("lineType", EffectParamValue::String("step bend".to_owned()));
+    assert_eq!(
+        pack_effect_uniforms("tracery", &step, false, false).p5[3],
+        3.0,
+        "canonical step bend index"
+    );
+    let body = lookup_effect_shader("tracery").expect("tracery shader").1;
+    assert!(body.contains("Smooth bend: quadratic through a tension-offset midpoint"));
+    assert!(body.contains("Step bend: horizontal to the selected corner fraction"));
+    assert!(body.contains("Spline: Kochanek-Bartels through duplicated endpoints"));
+}
+
+#[test]
 fn blend_mode_parser_handles_all_43_cm3_modes() {
     let names = [
         ("BLEND_SRC_OVER", 0),

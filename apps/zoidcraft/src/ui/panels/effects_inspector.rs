@@ -891,7 +891,7 @@ pub(super) fn template_option_labels(effect_kind: &str, key: &str) -> &'static [
         ("tracery", "boxFill") => &["none", "solid", "diagonal hatch", "invert"],
         ("tracery", "markerShape") => &["dot", "plus", "cross", "polygon"],
         ("tracery", "gridMode") => &["cartesian", "edge"],
-        ("tracery", "lineType") => &["spline", "pcb traces", "smooth bend", "step bend"],
+        ("tracery", "lineType") => zc_project::TRACERY_LINE_TYPE_ITEMS.as_slice(),
         ("tracery", "labelMode") => &["coordinates", "dimensions", "area", "node id", "custom"],
         ("shutter", "mode") => &["linear", "double sided", "radial"],
         ("mask", "mode") => &["rectangle", "ellipse"],
