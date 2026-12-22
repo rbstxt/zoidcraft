@@ -348,6 +348,11 @@ impl ViewportGpuPresenter {
                     if let Some(millis) = rendered.render_ms {
                         self.pace.record(size, millis);
                     }
+                    if let Some(times) = &rendered.render_times
+                        && rendered.key == self.key(target.focus.frame, target.size)
+                    {
+                        self.latest_render_times = Some((rendered.key, Arc::clone(times)));
+                    }
                     if !rendered.provisional {
                         let bytes = size[0] as usize * size[1] as usize * 4;
                         let valid = rendered.key == self.key(rendered.frame, target.size);
@@ -399,17 +404,12 @@ impl ViewportGpuPresenter {
                     .as_ref()
                     .is_none_or(|shown| shown.serial < rendered.serial))
         {
-            let report_key = rendered.key;
-            let render_times = rendered.render_times.clone();
             self.show(Shown {
                 key: rendered.key,
                 frame: rendered.frame,
                 serial: rendered.serial,
                 target: rendered.target,
             });
-            if let Some(times) = render_times {
-                self.latest_render_times = Some((report_key, times));
-            }
         }
     }
 
@@ -521,15 +521,19 @@ impl ViewportGpuPresenter {
         if options.profile_render_times
             && !playing
             && is_shown
+            && !self.failed.contains_key(&wanted)
             && self
                 .latest_render_times
                 .as_ref()
                 .is_none_or(|(key, _)| *key != wanted)
-            && self.profile_remeasure_key != Some(wanted)
         {
-            self.profile_remeasure_key = Some(wanted);
-            self.requested_key = wanted;
-            self.serial += 1;
+            // Planned again on every pass until the costs arrive, because a new plan replaces
+            // everything that has not started; the worker ignores a job it already runs.
+            if self.profile_remeasure_key != Some(wanted) {
+                self.profile_remeasure_key = Some(wanted);
+                self.requested_key = wanted;
+                self.serial += 1;
+            }
             renders.push((focus.frame, target.size, self.serial));
         } else if !playing && !is_shown && !self.failed.contains_key(&wanted) {
             if let Some(job) = self.unpack_job(focus.frame, target) {
