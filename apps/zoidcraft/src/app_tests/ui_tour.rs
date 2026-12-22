@@ -577,7 +577,7 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     tour.app.workspace.graph_open = true;
     tour.app.graph_editor.focused_property = Some((ids.camera_id.clone(), "position".to_owned()));
     tour.app.graph_editor.follow_selection = false;
-    tour.capture_both("11-graph-editor-keyframes", 2)?;
+    tour.capture_both("11-graph-editor-keyframes", 16)?;
 
     tour.clear_transient_ui();
     tour.select_clip(&ids.scene_clip_id, "scene");
@@ -605,7 +605,7 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
 
     tour.open_tab(SideTab::Settings);
     tour.app.workspace.panels.theme_editor.open();
-    tour.capture_both("19-theme-editor", 2)?;
+    tour.capture_both("19-theme-editor", 16)?;
 
     tour.select_light_theme();
     tour.clear_transient_ui();
@@ -635,7 +635,7 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
         .expect("select camera object for light graph");
     tour.app.graph_editor.open = true;
     tour.app.workspace.graph_open = true;
-    tour.capture_both("23-light-graph-editor", 2)?;
+    tour.capture_both("23-light-graph-editor", 16)?;
 
     let mut names = fs::read_dir(&out_dir)
         .map_err(|err| format!("read {}: {err}", out_dir.display()))?

@@ -781,6 +781,7 @@ pub(crate) fn right_click_unselected_clip_and_empty_video_track_open_menus_immed
     session.selection.clear_clips();
 
     let mut state = TimelineViewState::new();
+    state.zoom = 0.1;
     let screen_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 220.0));
     let run = |session: &mut Session,
                state: &mut TimelineViewState,
