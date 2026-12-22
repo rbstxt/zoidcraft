@@ -861,12 +861,18 @@ mod sequence_encode {
             Result<CompressedSequenceFrame, String>,
         )>(worker_count.saturating_mul(2).max(1));
         let next_job = std::sync::atomic::AtomicUsize::new(0);
+        let written_count = std::sync::atomic::AtomicUsize::new(0);
         let cancel_requested = std::sync::atomic::AtomicBool::new(false);
+        // Keep work no more than a small bounded window ahead of the ordered writer. Compressed
+        // frames may complete out of order, but memory use stays proportional to the worker pool
+        // rather than to a 10,000-frame sequence.
+        let memory_window = worker_count.saturating_mul(4).max(1);
 
         let out = std::thread::scope(|scope| -> Result<Vec<u8>, String> {
             for _ in 0..worker_count {
                 let result_tx = result_tx.clone();
                 let next_job = &next_job;
+                let written_count = &written_count;
                 let cancel_requested = &cancel_requested;
                 let should_cancel = &should_cancel;
                 scope.spawn(move || {
@@ -875,6 +881,13 @@ mod sequence_encode {
                             || cancel_requested.load(std::sync::atomic::Ordering::Relaxed)
                         {
                             return;
+                        }
+                        let written = written_count.load(std::sync::atomic::Ordering::Relaxed);
+                        if next_job.load(std::sync::atomic::Ordering::Relaxed)
+                            >= written.saturating_add(memory_window)
+                        {
+                            std::thread::yield_now();
+                            continue;
                         }
                         let idx = next_job.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if idx >= inputs.len() {
@@ -935,6 +948,10 @@ mod sequence_encode {
                 let frame = pending
                     .remove(&write_idx)
                     .expect("ordered sequence frame is present");
+                written_count.store(
+                    write_idx.saturating_add(1),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 if write_idx == 0 {
                     width = frame.width;
                     height = frame.height;
@@ -1062,7 +1079,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn write_test_jpeg(path: &std::path::Path, rgba: &[u8]) {
         let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
-        for pixel in rgba.chunks_exact(4) {
+        for pixel in rgba.as_chunks::<4>().0 {
             rgb.extend_from_slice(&pixel[..3]);
         }
         image::RgbImage::from_raw(2, 2, rgb)
