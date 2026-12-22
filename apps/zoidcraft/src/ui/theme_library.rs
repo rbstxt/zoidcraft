@@ -406,6 +406,15 @@ pub fn selected_clip_color(color: Rgb) -> Rgb {
     selected_custom_clip_color(color)
 }
 
+/// Whether two clip fills are too close to tell apart (a selection needs an outline then).
+#[must_use]
+pub fn fills_look_alike(a: Rgb, b: Rgb) -> bool {
+    a.to_u8()
+        .into_iter()
+        .zip(b.to_u8())
+        .all(|(x, y)| x.abs_diff(y) < 24)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,6 +434,14 @@ mod tests {
             overrides: [None, Some(Rgb::from_u8(0xaa, 0xbb, 0xcc)), None, None, None],
             clips,
         }
+    }
+
+    #[test]
+    fn only_clamped_themes_need_a_selection_outline() {
+        let classic = ThemePalette::CLASSIC;
+        assert!(!fills_look_alike(classic.clip, classic.clip_selected));
+        let pale = ThemePalette::derive_from_rgb(Rgb::from_u8(0xd8, 0xe4, 0xff));
+        assert!(fills_look_alike(pale.clip, pale.clip_selected));
     }
 
     #[test]
