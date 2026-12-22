@@ -2492,7 +2492,7 @@ fn collect_text_shapes(output: &egui::FullOutput) -> Vec<(String, Rect, Rect)> {
             if txt.trim().is_empty() {
                 continue;
             }
-            let raw_rect = Rect::from_min_size(ts.pos, ts.galley.size());
+            let raw_rect = ts.galley.rect.translate(ts.pos.to_vec2());
             let vis_rect = raw_rect.intersect(cs.clip_rect);
             out.push((txt, raw_rect, vis_rect));
         }

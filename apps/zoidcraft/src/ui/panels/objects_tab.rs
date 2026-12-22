@@ -730,16 +730,18 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins(
                             enable_clicked = true;
                         }
                         let badge_text = format!("Requires {plugin_name}");
-                        let badge_avail = strip_ui.available_width().max(12.0);
-                        let badge_resp = strip_ui.add_sized(
-                            [badge_avail, 18.0],
-                            egui::Label::new(
-                                egui::RichText::new(&badge_text)
-                                    .font(theme.font(FONT_COMPACT))
-                                    .color(Color32::from_rgb(0xf0, 0xc4, 0x6a)),
-                            )
-                            .truncate(),
-                        );
+                        let badge_resp = strip_ui
+                            .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&badge_text)
+                                            .font(theme.font(FONT_COMPACT))
+                                            .color(Color32::from_rgb(0xf0, 0xc4, 0x6a)),
+                                    )
+                                    .truncate(),
+                                )
+                            })
+                            .inner;
                         if badge_resp.hovered() {
                             badge_resp
                                 .on_hover_text(format!("{plugin_name} is currently disabled"));
