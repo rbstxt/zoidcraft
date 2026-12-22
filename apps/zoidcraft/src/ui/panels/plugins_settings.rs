@@ -408,7 +408,12 @@ fn restore_dropdown_row(
     viewport_rect: Rect,
     theme: &Cm3Theme,
 ) {
-    let option_strings: Vec<String> = values
+    let mut minute_values = values.to_vec();
+    if !minute_values.contains(value) {
+        minute_values.push(*value);
+        minute_values.sort_unstable();
+    }
+    let option_strings: Vec<String> = minute_values
         .iter()
         .map(|minutes| {
             if *minutes == 0 {
@@ -419,7 +424,7 @@ fn restore_dropdown_row(
         })
         .collect();
     let options: Vec<&str> = option_strings.iter().map(String::as_str).collect();
-    let mut selected_idx = values
+    let mut selected_idx = minute_values
         .iter()
         .position(|minutes| *minutes == *value)
         .unwrap_or(0);
@@ -463,7 +468,7 @@ fn restore_dropdown_row(
         });
     });
     if changed {
-        *value = values[selected_idx];
+        *value = minute_values[selected_idx];
     }
 }
 
