@@ -738,6 +738,7 @@ impl eframe::App for ZoidCraftApp {
                         self.workspace.panels.pending_focus_text_clip_id = Some(clip_id);
                     }
                 }
+                UiAction::OpenSideTab(tab) => self.workspace.open_tab(tab),
                 UiAction::StartExport(cfg) => self.handle_start_export(cfg),
                 UiAction::AddToExportQueue(cfg) => self.handle_add_to_export_queue(cfg),
                 UiAction::RunExportQueue => self.handle_run_export_queue(),

@@ -262,6 +262,27 @@ pub(super) fn show_edit_tab(
                                         BG_PANEL,
                                     );
 
+                                    if clip_snapshot.kind == "zoidium:shape-plus/shape-layer" {
+                                        let mut open_contents = false;
+                                        let _ = cm3_property_row_aligned(
+                                            ui,
+                                            "Contents",
+                                            true,
+                                            state.prop_columns,
+                                            theme,
+                                            |_| {},
+                                            |ui| {
+                                                open_contents =
+                                                    ui.small_button("Edit contents").clicked();
+                                                false
+                                            },
+                                        );
+                                        if open_contents {
+                                            actions
+                                                .push(PanelAction::OpenSideTab(SideTab::Objects));
+                                        }
+                                    }
+
                                     // Shape+ Layer Masks (`zoidiumMasks`) full interactive section
                                     show_edit_layer_masks_section(
                                         ui,
