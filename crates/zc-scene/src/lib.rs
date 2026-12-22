@@ -2505,4 +2505,79 @@ f 2 5 6 3
             "quadratic curve must elevate to non-zero cubic handles"
         );
     }
+
+    #[test]
+    fn cached_text3d_and_2d_glyph_outlines_are_deterministic_and_scale_exact() {
+        let ttf = make_minimal_test_ttf();
+
+        // Repeated calls with duplicate glyphs hit both unit-scale glyph & cap caches and per-call mesh cache.
+        let params = Text3DParams {
+            text: String::from("AAA\nAA"),
+            height: 24.0,
+            thickness: 4.0,
+            bevel_enabled: true,
+            bevel_thickness: 0.4,
+            bevel_size: 0.4,
+            bevel_segments: 2,
+            ..Text3DParams::default()
+        };
+        let opts = Text3DExtendedOptions::default();
+        let mesh1 = build_text3d_mesh_with_options(&ttf, &params, &opts).expect("first build");
+        let mesh2 = build_text3d_mesh_with_options(&ttf, &params, &opts).expect("cached build");
+        assert_eq!(mesh1, mesh2);
+        assert!(!mesh1.vertices.is_empty());
+
+        // Negative letter spacing forces overlapping glyphs onto the unified tessellation fallback path.
+        let overlap_params = Text3DParams {
+            text: String::from("AA"),
+            letter_spacing: -8.0,
+            ..params.clone()
+        };
+        let overlap_mesh =
+            build_text3d_mesh_with_options(&ttf, &overlap_params, &opts).expect("overlap build");
+        assert!(!overlap_mesh.vertices.is_empty());
+        assert!(
+            overlap_mesh.bounds.max.x - overlap_mesh.bounds.min.x
+                < mesh1.bounds.max.x - mesh1.bounds.min.x
+        );
+
+        // Per-character build reuses identical extruded meshes for repeated glyphs.
+        let chars = build_text3d_character_meshes(&ttf, &params, &opts, Vec3::ONE).expect("chars");
+        assert_eq!(chars.len(), 5);
+        assert_eq!(chars[0].mesh, chars[1].mesh);
+        assert_eq!(chars[0].mesh, chars[4].mesh);
+
+        // Fallback font cache produces identical meshes across repeated calls and overlapping spacing.
+        let fb_params = Text3DParams {
+            text: String::from("ZOID ZOID"),
+            ..params
+        };
+        let fb1 = build_fallback_text_mesh(&fb_params);
+        let fb2 = build_fallback_text_mesh(&fb_params);
+        assert_eq!(fb1, fb2);
+        let fb_overlap = build_fallback_text_mesh(&Text3DParams {
+            letter_spacing: -6.0,
+            ..fb_params
+        });
+        assert!(!fb_overlap.vertices.is_empty());
+
+        // 2D outline and Bezier caches scale linearly across font sizes.
+        let out_50 = extract_glyph_outline_2d(&ttf, 'A', 50.0).expect("50");
+        let out_100 = extract_glyph_outline_2d(&ttf, 'A', 100.0).expect("100");
+        assert!((out_100.advance - out_50.advance * 2.0).abs() < 1e-6);
+        assert_eq!(out_50.contours[0].len(), out_100.contours[0].len());
+        for (p50, p100) in out_50.contours[0].iter().zip(&out_100.contours[0]) {
+            assert!((p100[0] - p50[0] * 2.0).abs() < 1e-6);
+            assert!((p100[1] - p50[1] * 2.0).abs() < 1e-6);
+        }
+
+        let bez_40 = extract_glyph_bezier_outline_2d(&ttf, 'A', 40.0).expect("bez 40");
+        let bez_80 = extract_glyph_bezier_outline_2d(&ttf, 'A', 80.0).expect("bez 80");
+        assert_eq!(bez_40.contours[0].len(), bez_80.contours[0].len());
+        for (a, b) in bez_40.contours[0].iter().zip(&bez_80.contours[0]) {
+            for i in 0..6 {
+                assert!((b[i] - a[i] * 2.0).abs() < 1e-6);
+            }
+        }
+    }
 }
