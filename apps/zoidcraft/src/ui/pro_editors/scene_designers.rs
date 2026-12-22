@@ -2759,6 +2759,7 @@ fn block_num_row(
     changed
 }
 
+#[allow(clippy::too_many_arguments)]
 fn block_option_row(
     ui: &mut Ui,
     obj_id: &str,
