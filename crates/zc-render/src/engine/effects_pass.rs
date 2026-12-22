@@ -1,5 +1,41 @@
 use super::*;
 
+/// Evaluates the clip-local temporal environment for a frame offset, including
+/// the source clip's time curve. Shared by temporal inputs and Shader+ feedback.
+pub(super) fn temporal_sample_env<'a>(
+    tctx: &TemporalEffectContext<'_>,
+    env: &EvalEnv<'a>,
+    frame_offset: f64,
+) -> EvalEnv<'a> {
+    let fps = env.fps.max(1.0);
+    let sample_frame = env.frame + frame_offset;
+    let sample_abs_frame = env.abs_frame + frame_offset;
+    // P7 P0-8: Re-evaluate the clip's `time_curve` at `sample_frame` instead of
+    // assuming linear `env.time + frame_offset / fps`!
+    let sample_time = if let Some(tc) = tctx.time_curve {
+        clip_time_across_cut(tc, sample_frame, env.cut).unwrap_or_else(|| {
+            let raw_t = eval_clip_time_curve_raw(tc, sample_frame, fps);
+            let time_env = EvalEnv {
+                frame: sample_frame,
+                abs_frame: sample_abs_frame,
+                time: raw_t,
+                fps,
+                ..env.clone()
+            };
+            eval_clip_time_with_env(tc, &time_env)
+        })
+    } else {
+        env.time + frame_offset / fps
+    };
+    EvalEnv {
+        frame: sample_frame,
+        abs_frame: sample_abs_frame,
+        time: sample_time,
+        fps,
+        ..env.clone()
+    }
+}
+
 impl ProjectRenderEngine {
     // -----------------------------------------------------------------------
     // Effect Stack Execution (Standard 44 + Plugin 12 + CustomShader + Groups)
@@ -151,6 +187,7 @@ impl ProjectRenderEngine {
                 custom_properties,
                 env,
                 temporal_ctx,
+                Some(&fx.enabled),
             ),
         }
     }
@@ -166,33 +203,7 @@ impl ProjectRenderEngine {
         if tctx.depth >= MAX_TEMPORAL_DEPTH {
             return Ok(None);
         }
-        let fps = env.fps.max(1.0);
-        let sample_frame = env.frame + frame_offset;
-        let sample_abs_frame = env.abs_frame + frame_offset;
-        // P7 P0-8: Re-evaluate the clip's `time_curve` at `sample_frame` instead of
-        // assuming linear `env.time + frame_offset / fps`!
-        let sample_time = if let Some(tc) = tctx.time_curve {
-            clip_time_across_cut(tc, sample_frame, env.cut).unwrap_or_else(|| {
-                let raw_t = eval_clip_time_curve_raw(tc, sample_frame, fps);
-                let time_env = EvalEnv {
-                    frame: sample_frame,
-                    abs_frame: sample_abs_frame,
-                    time: raw_t,
-                    fps,
-                    ..env.clone()
-                };
-                eval_clip_time_with_env(tc, &time_env)
-            })
-        } else {
-            env.time + frame_offset / fps
-        };
-        let sample_env = EvalEnv {
-            frame: sample_frame,
-            abs_frame: sample_abs_frame,
-            time: sample_time,
-            fps,
-            ..env.clone()
-        };
+        let sample_env = temporal_sample_env(tctx, env, frame_offset);
 
         // Wave 2D A1: For Adjustment layers, re-render lower visible tracks (`tracks[0..track_idx]`)
         // at `sample_abs_frame` into a fresh temporary `RenderTarget` instead of reusing frozen `tctx.backdrop`!
@@ -203,7 +214,7 @@ impl ProjectRenderEngine {
                 env.project,
                 env.sequence,
                 env.plugins,
-                sample_abs_frame,
+                sample_env.abs_frame,
                 track_idx,
                 width,
                 height,
@@ -531,6 +542,7 @@ impl ProjectRenderEngine {
                 &node_props,
                 env,
                 temporal_ctx,
+                None,
             );
         }
 

@@ -698,7 +698,7 @@ impl Session {
                 let props = self.document.find_property_map_mut(&target_id)?;
                 let count = props.len();
                 for (key, prop) in props.iter_mut() {
-                    if is_clip && key == "time" {
+                    if (is_clip && key == "time") || key == "fragShader" {
                         continue;
                     }
                     prop.reset();

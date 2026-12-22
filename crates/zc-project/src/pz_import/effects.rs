@@ -79,10 +79,12 @@ pub(crate) fn parse_effect(
             grp
         }
         Some(1) => {
-            let frag_shader = props
-                .and_then(|p| p.get("fragShader"))
-                .and_then(extract_shader_string)
-                .unwrap_or_default();
+            let frag_shader = strip_shader_plus_guards(
+                props
+                    .and_then(|p| p.get("fragShader"))
+                    .and_then(extract_shader_string)
+                    .unwrap_or_default(),
+            );
             let mut shader = create_custom_shader("Custom Shader", frag_shader.clone());
             shader.kind = EffectKind::CustomShader {
                 frag_shader,
@@ -246,6 +248,23 @@ pub(crate) fn parse_effect(
         }
     }
     instance
+}
+
+pub(super) const SHADER_PLUS_TIME_SAMPLES_GUARD: &str = "#ifndef ZOIDIUM_TIME_SAMPLES\n#error Shader+ Time sample requires Shader+ v24 or newer\n#endif\n";
+pub(super) const SHADER_PLUS_FEEDBACK_GUARD: &str = "#ifndef ZOIDIUM_SHADER_FEEDBACK\n#error Shader+ Feedback requires Shader+ v38 or newer\n#endif\n";
+
+/// Removes Shader+ compatibility guards prepended during serialization without
+/// touching the authored shader body (Zoidium `time-samples.js` load behavior).
+pub(super) fn strip_shader_plus_guards(mut source: String) -> String {
+    loop {
+        if let Some(rest) = source.strip_prefix(SHADER_PLUS_TIME_SAMPLES_GUARD) {
+            source = rest.to_owned();
+        } else if let Some(rest) = source.strip_prefix(SHADER_PLUS_FEEDBACK_GUARD) {
+            source = rest.to_owned();
+        } else {
+            return source;
+        }
+    }
 }
 
 pub(super) fn extract_shader_string(val: &Value) -> Option<String> {
@@ -448,4 +467,19 @@ pub(super) fn parse_custom_properties(val: Option<&Value>) -> Vec<CustomProperty
         });
     }
     out
+}
+
+#[cfg(test)]
+mod shader_plus_tests {
+    use super::*;
+
+    #[test]
+    fn strips_temporal_shader_plus_guards_only_at_the_start() {
+        let body = "precision highp float;\nuniform sampler2D Previous;";
+        let guarded = format!("{SHADER_PLUS_TIME_SAMPLES_GUARD}{SHADER_PLUS_FEEDBACK_GUARD}{body}");
+        assert_eq!(strip_shader_plus_guards(guarded), body);
+
+        let interior = format!("precision highp float;\n{SHADER_PLUS_FEEDBACK_GUARD}{body}");
+        assert_eq!(strip_shader_plus_guards(interior.clone()), interior);
+    }
 }

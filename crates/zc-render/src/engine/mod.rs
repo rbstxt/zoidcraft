@@ -530,6 +530,19 @@ struct TemporalEffectContext<'a> {
     scene_override: Option<&'a Scene3DOverride<'a>>,
 }
 
+/// Cached Shader+ feedback outputs for one Custom Shader effect instance.
+///
+/// Outputs are keyed by integral clip-local frame. `input_key` hashes the complete serialized
+/// project and the shader text; any edit restarts the history, matching Shader+'s pure-function
+/// feedback semantics.
+struct ShaderFeedbackHistory {
+    input_key: u64,
+    width: u32,
+    height: u32,
+    outputs: BTreeMap<i64, Arc<RenderTarget>>,
+    last_used: u64,
+}
+
 /// High-level project rendering engine that evaluates a [`zc_project::Project`]
 /// at any fractional frame and renders it to a zero-copy GPU texture view or
 /// CPU RGBA8 buffer.
@@ -554,6 +567,7 @@ pub struct ProjectRenderEngine {
     readback_staging: Option<(wgpu::Buffer, u64)>,
     registered_custom_3d_materials: HashSet<String>,
     custom_pipelines: HashMap<u64, CachedCustomPipeline>,
+    feedback_histories: HashMap<Uuid, ShaderFeedbackHistory>,
     custom_vs_module: wgpu::ShaderModule,
     custom_sampler: wgpu::Sampler,
     custom_sampler_repeat: wgpu::Sampler,
@@ -638,6 +652,7 @@ impl ProjectRenderEngine {
             readback_staging: None,
             registered_custom_3d_materials: HashSet::new(),
             custom_pipelines: HashMap::new(),
+            feedback_histories: HashMap::new(),
             custom_vs_module,
             custom_sampler,
             custom_sampler_repeat,
@@ -715,6 +730,7 @@ impl ProjectRenderEngine {
         self.scene3d.clear_msaa_attachments();
         self.registered_custom_3d_materials.clear();
         self.custom_pipelines.clear();
+        self.feedback_histories.clear();
         self.effects.evict_custom_shaders();
         self.effects.clear_scratch_pool();
     }
