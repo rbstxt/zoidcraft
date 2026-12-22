@@ -42,7 +42,7 @@ pub(super) fn show_effect_inspector(
     state: &mut PanelsState,
     actions: &mut Vec<PanelAction>,
 ) {
-    let fixed_ratio = ((150.0 + 39.0) / inspector_rect.width().max(120.0)).clamp(0.15, 0.80);
+    let fixed_ratio = ((170.0 + 39.0) / inspector_rect.width().max(120.0)).clamp(0.15, 0.80);
     let local_ratio = state.fx_prop_label_ratio.unwrap_or(fixed_ratio);
     let previous_ratio = state.prop_columns.label_ratio;
     state.prop_columns.label_ratio = local_ratio;
