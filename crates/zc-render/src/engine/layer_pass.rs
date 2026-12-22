@@ -1612,7 +1612,7 @@ impl ProjectRenderEngine {
                 let gif_enabled = env.plugins.is_enabled("gif-support");
                 let tex_opt = image.as_deref().and_then(|asset_id| {
                     if gif_enabled
-                        && let Some(gif_tex) = self.ensure_gif_frame_texture(
+                        && let Some(gif_tex) = self.ensure_animated_image_frame_texture(
                             env.project,
                             asset_id,
                             env.time.max(0.0),
@@ -1677,7 +1677,7 @@ impl ProjectRenderEngine {
                 let (tex_opt, native_video_dims) = match media.as_deref() {
                     Some(asset_id) => {
                         if gif_enabled
-                            && let Some(gif_tex) = self.ensure_gif_frame_texture(
+                            && let Some(gif_tex) = self.ensure_animated_image_frame_texture(
                                 env.project,
                                 asset_id,
                                 sample_time,
