@@ -951,8 +951,16 @@ pub(super) fn paste_pz_json_text(
         match session.paste_paths(uuid, &json) {
             Ok(Some(paths)) => {
                 let count = paths.len();
+                let noun = if paths
+                    .iter()
+                    .all(|p| matches!(p, zc_session::PathTarget::LayerMask { .. }))
+                {
+                    "mask"
+                } else {
+                    "path"
+                };
                 actions.push(PanelAction::StatusMessage(format!(
-                    "Pasted {count} path{}",
+                    "Pasted {count} {noun}{}",
                     if count == 1 { "" } else { "s" }
                 )));
                 return true;

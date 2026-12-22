@@ -824,6 +824,10 @@ fn show_shape_plus_objects_tab(
                                             Some(ShapePlusTreeAction::CopyPath(ctx_id.clone()));
                                         ui.close();
                                     }
+                                    if ui.button("Paste Path").clicked() {
+                                        *action = Some(ShapePlusTreeAction::PastePath);
+                                        ui.close();
+                                    }
                                     if ui.button("Edit Path").clicked() {
                                         *action =
                                             Some(ShapePlusTreeAction::EditPath(ctx_id.clone()));
@@ -976,6 +980,19 @@ fn show_shape_plus_objects_tab(
                             res,
                             "Copied path JSON to clipboard",
                             actions,
+                        );
+                    }
+                    ShapePlusTreeAction::PastePath => {
+                        paste_pz_json_from_clipboard(
+                            session,
+                            state,
+                            actions,
+                            "shape_plus",
+                            Some(clip.id.clone()),
+                            None,
+                            None,
+                            None,
+                            "path JSON",
                         );
                     }
                     ShapePlusTreeAction::EditPath(item_id) => {
@@ -1544,6 +1561,7 @@ enum ShapePlusTreeAction {
     RenameCommit(String, String),
     ConvertToPath(String),
     CopyPath(String),
+    PastePath,
     EditPath(String),
     ConvertToMask(String, Uuid),
 }

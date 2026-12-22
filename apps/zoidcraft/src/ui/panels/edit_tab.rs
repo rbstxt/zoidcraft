@@ -751,34 +751,11 @@ fn target_for_menu(mask_id: &str) -> zc_session::PathTarget {
 }
 
 fn toggle_mask_path_keyframe_at(mask: &mut LayerMask, frame: f64) -> bool {
-    if let Some(index) = mask
-        .path
-        .keyframes
-        .iter()
-        .position(|k| (k.frame - frame).abs() < 1e-4)
-    {
-        if mask.path.keyframes.len() == 1 {
-            mask.path.animated = false;
-        } else {
-            mask.path.keyframes.remove(index);
-        }
-        return true;
-    }
-    let vertices = zc_session::path_model::eval_path_vertices(&mask.path, frame);
-    if vertices.is_empty() {
+    let mut path = zc_session::path_model::EditablePath::from_mask(mask);
+    if path.toggle_key(frame).is_err() {
         return false;
     }
-    let numbers = zc_session::path_model::flatten_path_vertices(&vertices);
-    mask.path
-        .keyframes
-        .push(zc_project::PropertyKeyframe::linear(
-            frame,
-            PropertyValue::Json(json!(numbers)),
-        ));
-    mask.path
-        .keyframes
-        .sort_by(|a, b| a.frame.total_cmp(&b.frame));
-    mask.path.animated = true;
+    mask.path = path.track;
     true
 }
 

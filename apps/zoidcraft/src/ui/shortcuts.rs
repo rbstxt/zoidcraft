@@ -550,6 +550,7 @@ pub fn dispatch_shortcuts_with_clipboard(
     let copy_triggered = pressed.ev_copy || pressed.c.is_some_and(cmd_only);
     let cut_triggered = pressed.ev_cut || pressed.x.is_some_and(cmd_only);
     if !graph_focused
+        && focused_panel == PanelFocus::Viewport
         && (copy_triggered || cut_triggered)
         && copy_path_selection(
             ctx,
