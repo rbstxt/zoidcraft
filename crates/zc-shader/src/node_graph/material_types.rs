@@ -34,6 +34,10 @@ pub struct BakedNodeMaterialMaps {
     pub opacity_factor: f32,
     pub fresnel_factor: [f32; 3],
     pub normal_strength: f32,
+    /// View-dependent Fresnel rim settings `(color, power, mix)` extracted from a `Fresnel`
+    /// node wired into the output node's `fresnel` port, matching Zoidium
+    /// `graph-runtime.js:fresnelSettings` (applied as shader uniforms, not a texture).
+    pub fresnel_settings: Option<([f32; 3], f32, f32)>,
 }
 
 impl Default for BakedNodeMaterialMaps {
@@ -55,6 +59,7 @@ impl Default for BakedNodeMaterialMaps {
             opacity_factor: 1.0,
             fresnel_factor: [0.0, 0.0, 0.0],
             normal_strength: 1.0,
+            fresnel_settings: None,
         }
     }
 }

@@ -25,17 +25,38 @@ pub fn bake_node_material_maps_with_images(
         resolution,
         images,
         MAX_BAKE_MEMORY_BYTES,
+        0.0,
     )?;
     Ok(baked)
 }
 
-/// Alias for [`bake_node_material_maps_with_images`].
+/// Time-dependent variant of [`bake_node_material_maps_with_images`]: `time_secs` scrolls
+/// procedural `speedX` / `speedY` patterns and selects animated image frames, matching
+/// Zoidium's `nodes.evaluate(graph, size, time, context)`.
+pub fn bake_node_material_maps_with_images_at_time(
+    graph: &Value,
+    resolution: u32,
+    images: &HashMap<String, (u32, u32, Vec<u8>)>,
+    time_secs: f64,
+) -> Result<BakedNodeMaterialMaps, String> {
+    let (baked, _tracker) = bake_node_material_maps_with_images_and_budget(
+        graph,
+        resolution,
+        images,
+        MAX_BAKE_MEMORY_BYTES,
+        time_secs,
+    )?;
+    Ok(baked)
+}
+
+/// Alias for [`bake_node_material_maps_with_images_at_time`].
 pub fn bake_node_material_with_images(
     graph: &Value,
     resolution: u32,
     images: &HashMap<String, (u32, u32, Vec<u8>)>,
+    time_secs: f64,
 ) -> Result<BakedNodeMaterialMaps, String> {
-    bake_node_material_maps_with_images(graph, resolution, images)
+    bake_node_material_maps_with_images_at_time(graph, resolution, images, time_secs)
 }
 
 #[allow(dead_code)]
@@ -50,6 +71,7 @@ pub(super) fn bake_node_material_maps_with_budget(
         resolution,
         &empty_images,
         memory_budget_bytes,
+        0.0,
     )
 }
 
@@ -58,6 +80,7 @@ pub(super) fn bake_node_material_maps_with_images_and_budget(
     resolution: u32,
     images: &HashMap<String, (u32, u32, Vec<u8>)>,
     memory_budget_bytes: usize,
+    time_secs: f64,
 ) -> Result<(BakedNodeMaterialMaps, Arc<BakeMemoryTracker>), String> {
     let res = resolution.clamp(MIN_NODE_MATERIAL_RES, MAX_NODE_MATERIAL_RES);
     let size = res as usize;
@@ -132,7 +155,25 @@ pub(super) fn bake_node_material_maps_with_images_and_budget(
         outputs: BTreeMap::new(),
         tracker: Arc::clone(&tracker),
         images,
+        time: time_secs,
     };
+
+    // Zoidium `graph-runtime.js:fresnelSettings`: a Fresnel node wired to the output node's
+    // `fresnel` port contributes shader uniform settings (color/power/mix) instead of a
+    // pixel map. Capture them right after the node evaluates, while its linked input
+    // buffers are still alive.
+    let fresnel_node_id: Option<String> = eval
+        .incoming
+        .iter()
+        .find(|((to_node, to_port), _)| {
+            to_node == &output_node.id && to_port.trim().eq_ignore_ascii_case("fresnel")
+        })
+        .and_then(|(_, (from_node, _))| {
+            by_id
+                .get(from_node.as_str())
+                .filter(|n| normalize_material_node_type(&n.kind) == "fresnel")
+                .map(|_| (*from_node).clone())
+        });
 
     for id in &topo {
         if !reachable.contains(id) || id == &output_node.id {
@@ -140,6 +181,25 @@ pub(super) fn bake_node_material_maps_with_images_and_budget(
         }
         if let Some(&node) = by_id.get(id.as_str()) {
             eval.eval_node(node)?;
+            if fresnel_node_id.as_deref() == Some(id.as_str()) {
+                let fp = &node.params;
+                let reduce_scalar = |key: &str, fallback: f64| -> f64 {
+                    eval.get_input(id, &[key]).map_or(fallback, |b| {
+                        let m = b.mean_rgba();
+                        f64::from((m[0] + m[1] + m[2]) / 3.0)
+                    })
+                };
+                let color = if let Some(buf) = eval.get_input(id, &["color"]) {
+                    let m = buf.mean_rgba();
+                    [m[0], m[1], m[2]]
+                } else {
+                    let c = param_color3(fp, &["color"], [1.0, 1.0, 1.0]);
+                    [c[0] as f32, c[1] as f32, c[2] as f32]
+                };
+                let power = reduce_scalar("power", param_f64(fp, &["power"], 4.0)) as f32;
+                let mix = reduce_scalar("mix", param_f64(fp, &["mix", "strength"], 1.0)) as f32;
+                baked.fresnel_settings = Some((color, power, mix));
+            }
             if let Some(producers) = producers_by_consumer.get(id) {
                 for prod in producers {
                     if let Some(rc) = remaining_consumers.get_mut(prod) {
@@ -281,8 +341,8 @@ mod material_bake_tests {
             ]
         });
 
-        let maps =
-            bake_node_material_with_images(&graph, 32, &images).expect("image bake must succeed");
+        let maps = bake_node_material_with_images(&graph, 32, &images, 0.0)
+            .expect("image bake must succeed");
         let color = maps.color.as_ref().expect("color map");
         let opacity = maps.opacity.as_ref().expect("opacity map");
 

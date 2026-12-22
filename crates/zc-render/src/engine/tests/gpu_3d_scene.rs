@@ -1344,3 +1344,328 @@ fn gpu_node_material_constant_opacity_not_applied_twice() {
         &px[center..center + 4]
     );
 }
+
+fn encode_two_frame_gif(color_a: [u8; 4], color_b: [u8; 4]) -> Vec<u8> {
+    use image::codecs::gif::GifEncoder;
+    use image::{Delay, Frame, RgbaImage};
+    let img_a = RgbaImage::from_pixel(8, 8, image::Rgba(color_a));
+    let img_b = RgbaImage::from_pixel(8, 8, image::Rgba(color_b));
+    let mut out = Vec::new();
+    {
+        let mut enc = GifEncoder::new(&mut out);
+        enc.encode_frames(vec![
+            Frame::from_parts(img_a, 0, 0, Delay::from_numer_denom_ms(100, 1)),
+            Frame::from_parts(img_b, 0, 0, Delay::from_numer_denom_ms(100, 1)),
+        ])
+        .expect("encode test gif");
+    }
+    out
+}
+
+fn insert_image_asset(project: &mut Project, id: &str, bytes: Vec<u8>, filename: &str) {
+    project.assets.insert(
+        id.to_owned(),
+        zc_project::AssetRecord {
+            id: id.to_owned(),
+            kind: zc_project::AssetKind::Image,
+            source: zc_project::AssetSource::File,
+            filename: filename.to_owned(),
+            url: None,
+            external: false,
+            bytes: Some(bytes),
+            missing: false,
+            sha256: String::new(),
+            size: 0,
+            preserved: Default::default(),
+        },
+    );
+}
+
+#[test]
+fn gpu_texture_material_gif_frames_follow_render_time() {
+    // Animated GIF used as an ordinary 3D image texture must advance with playback time
+    // instead of freezing on the first frame.
+    let mut engine = match ProjectRenderEngine::new_headless() {
+        Ok(engine) => engine,
+        Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => return,
+        Err(err) => panic!("failed to initialize ProjectRenderEngine: {err}"),
+    };
+    let mut plugins = PluginRegistry::new();
+    plugins.enable("gif-support").expect("enable gif-support");
+
+    let gif = encode_two_frame_gif([255, 0, 0, 255], [0, 0, 255, 255]);
+    let mut cube = Object3D::new_shape_3d(
+        "GifBox",
+        Shape3DKind::Box {
+            size: [56.0, 56.0, 56.0],
+        },
+    );
+    cube.material = Some(MaterialSpec::Texture(Box::new(
+        zc_project::TextureMaterial {
+            texture: Some("gif_tex".to_owned()),
+            ..Default::default()
+        },
+    )));
+    let mut cam = Object3D::new_perspective_camera();
+    cam.position = PropertyTrack::vec3([0.0, 0.0, 72.0]);
+    let mut project = make_test_scene_project(vec![cam, cube], [64, 64]);
+    insert_image_asset(&mut project, "gif_tex", gif, "anim.gif");
+
+    // Frame 0 (t=0s): first GIF frame (red). Frame 4.5 at 30fps = 0.15s: second frame (blue).
+    let px_red = engine
+        .render_frame_rgba8(&project, &plugins, 0.0, 64, 64)
+        .expect("render gif frame 0");
+    let px_blue = engine
+        .render_frame_rgba8(&project, &plugins, 4.5, 64, 64)
+        .expect("render gif frame 4.5");
+    let center = (32 * 64 + 32) * 4;
+    let first = &px_red[center..center + 4];
+    let second = &px_blue[center..center + 4];
+    assert!(
+        first[0] > 120 && first[2] < 100,
+        "t=0 must show the first GIF frame (red), got {first:?}"
+    );
+    assert!(
+        second[2] > 120 && second[0] < 100,
+        "t=0.15s must show the second GIF frame (blue), got {second:?}"
+    );
+}
+
+#[test]
+fn gpu_node_material_gif_values_reference_animates_in_bake() {
+    // Regression: an image node whose asset reference lives under `values` (instead of
+    // `params`) must contribute its GIF frame index to the bake cache key — otherwise the
+    // baked material sticks on whichever frame was baked first.
+    let mut engine = match ProjectRenderEngine::new_headless() {
+        Ok(engine) => engine,
+        Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => return,
+        Err(err) => panic!("failed to initialize ProjectRenderEngine: {err}"),
+    };
+    let mut plugins = PluginRegistry::new();
+    plugins.enable("gif-support").expect("enable gif-support");
+
+    let gif = encode_two_frame_gif([255, 0, 0, 255], [0, 0, 255, 255]);
+    let mat_graph = serde_json::json!({
+        "nodes": [
+            { "id": "img", "type": "image", "values": { "asset": "gif_tex" } },
+            { "id": "inv", "type": "invert", "params": { "strength": 0.0 } },
+            { "id": "out", "type": "pbrOutput" }
+        ],
+        "links": [
+            { "from": "img", "fromPort": "out", "to": "inv", "toPort": "a" },
+            { "from": "inv", "fromPort": "out", "to": "out", "toPort": "color" }
+        ]
+    });
+    let mut cube = Object3D::new_shape_3d(
+        "GifNodeMatBox",
+        Shape3DKind::Box {
+            size: [56.0, 56.0, 56.0],
+        },
+    );
+    cube.material = Some(MaterialSpec::NodeMaterial {
+        schema_version: 1,
+        resolution: 32,
+        graph: mat_graph,
+    });
+    let mut amb_data = zc_project::LightData::for_kind(zc_project::LightKind::Ambient);
+    amb_data.intensity = PropertyTrack::number(1.4);
+    let amb = Object3D::new("Ambient", Object3DKind::Light(Box::new(amb_data)));
+    let mut cam = Object3D::new_perspective_camera();
+    cam.position = PropertyTrack::vec3([0.0, 0.0, 72.0]);
+    let mut project = make_test_scene_project(vec![cam, amb, cube], [64, 64]);
+    insert_image_asset(&mut project, "gif_tex", gif, "anim.gif");
+
+    // Frame 0 (t=0s): first GIF frame (red). Frame 4.5 at 30fps = 0.15s: second frame (blue).
+    let px_red = engine
+        .render_frame_rgba8(&project, &plugins, 0.0, 64, 64)
+        .expect("render node material gif frame 0");
+    let px_blue = engine
+        .render_frame_rgba8(&project, &plugins, 4.5, 64, 64)
+        .expect("render node material gif frame 4.5");
+    let center = (32 * 64 + 32) * 4;
+    let first = &px_red[center..center + 4];
+    let second = &px_blue[center..center + 4];
+    assert!(
+        first[0] > 110 && first[2] < 110,
+        "t=0 must bake the first GIF frame (red), got center {first:?}"
+    );
+    assert!(
+        second[2] > 110 && second[0] < 110,
+        "t=0.15s must rebake with the second GIF frame (blue); a missing frame-index cache key leaves it red — got center {second:?}"
+    );
+}
+
+#[test]
+fn gpu_node_material_speed_animation_rebakes_per_frame() {
+    // Zoidium `isAnimated`: procedural nodes with non-zero speedX/speedY animate over time,
+    // so the baked node material must be keyed by bake time instead of freezing at frame 0.
+    let mut engine = match ProjectRenderEngine::new_headless() {
+        Ok(engine) => engine,
+        Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => return,
+        Err(err) => panic!("failed to initialize ProjectRenderEngine: {err}"),
+    };
+    let plugins = PluginRegistry::new();
+
+    let mat_graph = serde_json::json!({
+        "nodes": [
+            { "id": "n", "type": "noise", "params": { "scale": 5, "octaves": 3, "seed": 11, "contrast": 2.0, "speedX": 1.5 } },
+            { "id": "ramp", "type": "colorRamp", "params": {
+                "interpolation": 1,
+                "stops": [[0.0, 0.9, 0.1, 0.1, 1.0], [1.0, 0.1, 0.1, 0.9, 1.0]]
+            }},
+            { "id": "out", "type": "pbrOutput" }
+        ],
+        "links": [
+            { "from": "n", "fromPort": "out", "to": "ramp", "toPort": "factor" },
+            { "from": "ramp", "fromPort": "out", "to": "out", "toPort": "color" }
+        ]
+    });
+    let mut cube = Object3D::new_shape_3d(
+        "AnimNodeMatBox",
+        Shape3DKind::Box {
+            size: [52.0, 52.0, 52.0],
+        },
+    );
+    cube.material = Some(MaterialSpec::NodeMaterial {
+        schema_version: 1,
+        resolution: 64,
+        graph: mat_graph,
+    });
+    let mut amb_data = zc_project::LightData::for_kind(zc_project::LightKind::Ambient);
+    amb_data.intensity = PropertyTrack::number(1.4);
+    let amb = Object3D::new("Ambient", Object3DKind::Light(Box::new(amb_data)));
+    let mut cam = Object3D::new_perspective_camera();
+    cam.position = PropertyTrack::vec3([0.0, 0.0, 72.0]);
+    let project = make_test_scene_project(vec![cam, amb, cube], [64, 64]);
+
+    let px0 = engine
+        .render_frame_rgba8(&project, &plugins, 0.0, 64, 64)
+        .expect("render node material at frame 0");
+    let px30 = engine
+        .render_frame_rgba8(&project, &plugins, 30.0, 64, 64)
+        .expect("render node material at frame 30");
+    let differing = px0
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(px30.as_chunks::<4>().0.iter())
+        .filter(|(a, b)| {
+            a[0].abs_diff(b[0]) > 12 || a[1].abs_diff(b[1]) > 12 || a[2].abs_diff(b[2]) > 12
+        })
+        .count();
+    assert!(
+        differing > 100,
+        "animated noise (speedX) must rebake per frame and change the render, only {differing} pixels differ"
+    );
+}
+
+#[test]
+fn gpu_node_material_static_noise_bake_is_reused_across_frames() {
+    // Guard the caching invariant: without speed params the bake must NOT become time-dependent,
+    // so static materials still render byte-identical frames cheaply.
+    let mut engine = match ProjectRenderEngine::new_headless() {
+        Ok(engine) => engine,
+        Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => return,
+        Err(err) => panic!("failed to initialize ProjectRenderEngine: {err}"),
+    };
+    let plugins = PluginRegistry::new();
+
+    let mat_graph = serde_json::json!({
+        "nodes": [
+            { "id": "n", "type": "noise", "params": { "scale": 5, "octaves": 3, "seed": 11, "contrast": 2.0 } },
+            { "id": "out", "type": "pbrOutput" }
+        ],
+        "links": [
+            { "from": "n", "fromPort": "out", "to": "out", "toPort": "color" }
+        ]
+    });
+    let mut cube = Object3D::new_shape_3d(
+        "StaticNodeMatBox",
+        Shape3DKind::Box {
+            size: [52.0, 52.0, 52.0],
+        },
+    );
+    cube.material = Some(MaterialSpec::NodeMaterial {
+        schema_version: 1,
+        resolution: 64,
+        graph: mat_graph,
+    });
+    let mut amb_data = zc_project::LightData::for_kind(zc_project::LightKind::Ambient);
+    amb_data.intensity = PropertyTrack::number(1.4);
+    let amb = Object3D::new("Ambient", Object3DKind::Light(Box::new(amb_data)));
+    let mut cam = Object3D::new_perspective_camera();
+    cam.position = PropertyTrack::vec3([0.0, 0.0, 72.0]);
+    let project = make_test_scene_project(vec![cam, amb, cube], [64, 64]);
+
+    let px0 = engine
+        .render_frame_rgba8(&project, &plugins, 0.0, 64, 64)
+        .expect("render static node material at frame 0");
+    let px30 = engine
+        .render_frame_rgba8(&project, &plugins, 30.0, 64, 64)
+        .expect("render static node material at frame 30");
+    assert_eq!(
+        px0, px30,
+        "static noise node material must not depend on bake time"
+    );
+}
+
+#[test]
+fn gpu_node_material_fresnel_settings_reach_material_params() {
+    // A Fresnel node wired to the output's `fresnel` port must surface as shader uniform
+    // settings on the evaluated material (Zoidium `fresnelSettings` path), not a baked texture.
+    let mut engine = match ProjectRenderEngine::new_headless() {
+        Ok(engine) => engine,
+        Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => return,
+        Err(err) => panic!("failed to initialize ProjectRenderEngine: {err}"),
+    };
+    let plugins = PluginRegistry::new();
+
+    let mat_graph = serde_json::json!({
+        "nodes": [
+            { "id": "col", "type": "color", "params": { "color": [0.6, 0.2, 0.2] } },
+            { "id": "f", "type": "fresnel", "params": { "color": [0.1, 0.4, 1.0], "power": 5.0, "mix": 0.8 } },
+            { "id": "out", "type": "pbrOutput" }
+        ],
+        "links": [
+            { "from": "col", "fromPort": "out", "to": "out", "toPort": "color" },
+            { "from": "f", "fromPort": "out", "to": "out", "toPort": "fresnel" }
+        ]
+    });
+    let spec = MaterialSpec::NodeMaterial {
+        schema_version: 1,
+        resolution: 32,
+        graph: mat_graph,
+    };
+    let project = make_test_scene_project(vec![], [64, 64]);
+    let controls = RefCell::new(BTreeMap::new());
+    let parent_props = BTreeMap::new();
+    let expr_stack = RefCell::new(HashSet::new());
+    let env = test_eval_env(
+        &project,
+        &plugins,
+        &controls,
+        &parent_props,
+        &expr_stack,
+        0.0,
+        0.0,
+        30.0,
+    );
+    let evaluated = engine.evaluate_material(Some(&spec), &env);
+    assert!(
+        (evaluated.params.fresnel_power - 5.0).abs() < 1e-4,
+        "fresnel power must come from the node graph, got {}",
+        evaluated.params.fresnel_power
+    );
+    assert!(
+        (evaluated.params.fresnel_mix_strength - 0.8).abs() < 1e-4,
+        "fresnel mix must come from the node graph, got {}",
+        evaluated.params.fresnel_mix_strength
+    );
+    assert!(
+        (evaluated.params.fresnel_color[0] - 0.1).abs() < 1e-3
+            && (evaluated.params.fresnel_color[1] - 0.4).abs() < 1e-3
+            && (evaluated.params.fresnel_color[2] - 1.0).abs() < 1e-3,
+        "fresnel color must come from the node graph, got {:?}",
+        evaluated.params.fresnel_color
+    );
+}

@@ -167,16 +167,9 @@ impl ProjectRenderEngine {
         }
     }
 
-    /// Decodes an animated GIF asset (`GIF87a` / `GIF89a`) once per asset ID and returns the
-    /// frame matching `time_secs` (respecting GIF `< 20ms => 100ms` delay rules and NETSCAPE2.0
-    /// loop count metadata) as a cached GPU texture.
-    pub(super) fn ensure_gif_frame_texture(
-        &mut self,
-        project: &Project,
-        asset_id: &str,
-        time_secs: f64,
-        premultiply: bool,
-    ) -> Option<Arc<RenderTarget>> {
+    /// Decodes an animated GIF asset (`GIF87a` / `GIF89a`) into `gif_cache` once per asset ID
+    /// and content hash; returns the effective content hash used for cache invalidation.
+    fn ensure_gif_decoded(&mut self, project: &Project, asset_id: &str) -> Option<u64> {
         let record = project.assets.get(asset_id)?;
         if !peek_gif_magic(record) {
             return None;
@@ -256,28 +249,71 @@ impl ProjectRenderEngine {
                 },
             );
         }
+        Some(content_hash)
+    }
 
-        let (frame_idx, w, h) = {
-            let entry = self.gif_cache.get_mut(asset_id)?;
-            self.cache_tick = self.cache_tick.wrapping_add(1);
-            entry.last_used = self.cache_tick;
-            let t_pos = time_secs.max(0.0);
-            let idx = if entry.frames.len() <= 1 {
-                0
-            } else if let Some(max_repeats) = entry.loop_count.filter(|&n| n > 0)
-                && t_pos >= entry.total_duration_sec * f64::from(max_repeats + 1)
-            {
-                entry.frames.len() - 1
-            } else {
-                let t_mod = t_pos % entry.total_duration_sec;
-                entry
-                    .frames
-                    .iter()
-                    .position(|f| t_mod < f.end_time_sec)
-                    .unwrap_or(entry.frames.len() - 1)
-            };
-            let f = &entry.frames[idx];
-            (idx, f.width, f.height)
+    /// Touches the cached GIF animation and returns the frame index for `time_secs`,
+    /// respecting GIF `< 20ms => 100ms` delay rules and NETSCAPE2.0 loop count metadata.
+    fn gif_frame_index_at(&mut self, asset_id: &str, time_secs: f64) -> Option<usize> {
+        let entry = self.gif_cache.get_mut(asset_id)?;
+        self.cache_tick = self.cache_tick.wrapping_add(1);
+        entry.last_used = self.cache_tick;
+        let t_pos = time_secs.max(0.0);
+        let idx = if entry.frames.len() <= 1 {
+            0
+        } else if let Some(max_repeats) = entry.loop_count.filter(|&n| n > 0)
+            && t_pos >= entry.total_duration_sec * f64::from(max_repeats + 1)
+        {
+            entry.frames.len() - 1
+        } else {
+            let t_mod = t_pos % entry.total_duration_sec;
+            entry
+                .frames
+                .iter()
+                .position(|f| t_mod < f.end_time_sec)
+                .unwrap_or(entry.frames.len() - 1)
+        };
+        Some(idx)
+    }
+
+    /// Frame index of the GIF asset at `time_secs` without copying pixels, for cache keys.
+    pub(super) fn gif_frame_index_at_time(
+        &mut self,
+        project: &Project,
+        asset_id: &str,
+        time_secs: f64,
+    ) -> Option<usize> {
+        self.ensure_gif_decoded(project, asset_id)?;
+        self.gif_frame_index_at(asset_id, time_secs)
+    }
+
+    /// CPU RGBA8 pixels (straight alpha) of the GIF frame at `time_secs`, cloned out of the
+    /// shared decode cache so CPU bakes never re-decode the animation.
+    pub(super) fn gif_cpu_frame_at_time(
+        &mut self,
+        project: &Project,
+        asset_id: &str,
+        time_secs: f64,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        self.ensure_gif_decoded(project, asset_id)?;
+        let idx = self.gif_frame_index_at(asset_id, time_secs)?;
+        let f = &self.gif_cache.get(asset_id)?.frames[idx];
+        Some((f.width, f.height, f.rgba_straight.clone()))
+    }
+
+    /// Returns the GIF frame matching `time_secs` as a cached GPU texture.
+    pub(super) fn ensure_gif_frame_texture(
+        &mut self,
+        project: &Project,
+        asset_id: &str,
+        time_secs: f64,
+        premultiply: bool,
+    ) -> Option<Arc<RenderTarget>> {
+        let content_hash = self.ensure_gif_decoded(project, asset_id)?;
+        let frame_idx = self.gif_frame_index_at(asset_id, time_secs)?;
+        let (w, h) = {
+            let f = &self.gif_cache.get(asset_id)?.frames[frame_idx];
+            (f.width, f.height)
         };
 
         let key = TextureCacheKey {
@@ -987,7 +1023,7 @@ fn load_asset_bytes<'a>(record: &'a zc_project::AssetRecord) -> Option<Cow<'a, [
     None
 }
 
-fn peek_gif_magic(record: &zc_project::AssetRecord) -> bool {
+pub(super) fn peek_gif_magic(record: &zc_project::AssetRecord) -> bool {
     if let Some(bytes) = record.bytes.as_deref() {
         return bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a");
     }
