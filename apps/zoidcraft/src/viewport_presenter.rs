@@ -814,14 +814,16 @@ impl ZoidCraftApp {
         let Some(renderer) = &mut self.renderer else {
             return;
         };
-        if let Some(result) = renderer.update(&self.session, &self.viewport, target, &options) {
-            let _ = self.record_viewport_render_result(result.map(|()| true));
-        }
-        self.timeline.render_time_report = if self.timeline.render_times_visible {
+        let update_result = renderer.update(&self.session, &self.viewport, target, &options);
+        let render_time_report = if self.timeline.render_times_visible {
             renderer.latest_render_times().cloned()
         } else {
             None
         };
+        if let Some(result) = update_result {
+            let _ = self.record_viewport_render_result(result.map(|()| true));
+        }
+        self.timeline.render_time_report = render_time_report;
     }
 
     /// Whether the UI changed something the viewport has not taken into account yet.
