@@ -181,7 +181,7 @@ impl UiTourHarness {
             ..Default::default()
         };
         <ZoidCraftApp as eframe::App>::raw_input_hook(&mut self.app, &self.ctx, &mut raw);
-        let output = self.ctx.run_ui(raw, |ui| {
+        let mut output = self.ctx.run_ui(raw, |ui| {
             <ZoidCraftApp as eframe::App>::ui(&mut self.app, ui, &mut self.frame);
         });
         let pixels_per_point = 1.0;
@@ -197,9 +197,9 @@ impl UiTourHarness {
         });
         let user_command_buffers = {
             let mut renderer = self.render_state.renderer.write();
-            for (texture_id, deltas) in &output.textures_delta.set {
+            for (texture_id, deltas) in output.textures_delta.set.drain() {
                 for delta in deltas {
-                    renderer.update_texture(device, queue, *texture_id, delta);
+                    renderer.update_texture(device, queue, texture_id, &delta);
                 }
             }
             renderer.update_buffers(device, queue, &mut encoder, &paint_jobs, &screen)
@@ -239,8 +239,8 @@ impl UiTourHarness {
         );
         {
             let mut renderer = self.render_state.renderer.write();
-            for texture_id in &output.textures_delta.free {
-                renderer.free_texture(texture_id);
+            for texture_id in output.textures_delta.free.drain() {
+                renderer.free_texture(&texture_id);
             }
         }
         Ok(())
@@ -504,6 +504,7 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     // corner and an Escape key tap both travel through the real app's raw-input/event handling.
     tour.click_at(pos2(TOUR_WIDTH as f32 - 4.0, TOUR_HEIGHT as f32 - 4.0))?;
     tour.tap_key(Key::Escape)?;
+    tour.app.workspace.focused_panel = PanelFocus::None;
 
     tour.capture_both("01-default", 2)?;
 
