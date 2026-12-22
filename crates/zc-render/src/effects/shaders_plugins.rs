@@ -1623,8 +1623,8 @@ fn tr_data(x: i32, y: i32) -> vec4<f32> {
     return textureLoad(t_aux2, vec2<i32>(x, y), 0);
 }
 
-fn tr_box_edge(center: vec2<f32>, dims: vec2<f32>, target: vec2<f32>) -> vec2<f32> {
-    let d = target - center;
+fn tr_box_edge(center: vec2<f32>, dims: vec2<f32>, edge_pos: vec2<f32>) -> vec2<f32> {
+    let d = edge_pos - center;
     if (length(d) < 1e-4) {
         return center;
     }
