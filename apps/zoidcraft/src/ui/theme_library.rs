@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
-use zc_color::{Rgb, ThemePalette, selected_custom_clip_color};
+use zc_color::{Rgb, ThemePalette, ThemeProfile, contrast_ratio, selected_custom_clip_color};
 
 /// Theme files larger than this are rejected (Zoidium's limit).
 pub const MAX_THEME_FILE_BYTES: usize = 262_144;
@@ -415,6 +415,19 @@ pub fn fills_look_alike(a: Rgb, b: Rgb) -> bool {
         .all(|(x, y)| x.abs_diff(y) < 24)
 }
 
+/// Minimum WCAG contrast between unselected and selected clip fills that is readable without
+/// an outline. Lower-contrast pairs are still valid when [`clip_selection_needs_outline`] makes
+/// the timeline paint an explicit selection outline.
+pub const MIN_CLIP_SELECTION_CONTRAST: f32 = 1.5;
+
+/// Whether the timeline must outline a selected clip because its selected fill is visually
+/// indistinguishable from the unselected fill. Timeline painting and the theme tests share this
+/// exact predicate so the tested guarantee is the rendered behavior.
+#[must_use]
+pub fn clip_selection_needs_outline(unselected: Rgb, selected: Rgb) -> bool {
+    fills_look_alike(unselected, selected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,9 +452,32 @@ mod tests {
     #[test]
     fn only_clamped_themes_need_a_selection_outline() {
         let classic = ThemePalette::CLASSIC;
-        assert!(!fills_look_alike(classic.clip, classic.clip_selected));
+        assert!(!clip_selection_needs_outline(
+            classic.clip,
+            classic.clip_selected
+        ));
         let pale = ThemePalette::derive_from_rgb(Rgb::from_u8(0xd8, 0xe4, 0xff));
-        assert!(fills_look_alike(pale.clip, pale.clip_selected));
+        assert!(clip_selection_needs_outline(pale.clip, pale.clip_selected));
+    }
+
+    #[test]
+    fn every_builtin_theme_shows_selection_by_contrast_or_outline() {
+        for profile in [
+            ThemeProfile::Panzoid,
+            ThemeProfile::Signal,
+            ThemeProfile::Ember,
+            ThemeProfile::Moss,
+            ThemeProfile::Rose,
+            ThemeProfile::Gray,
+        ] {
+            let palette = profile.palette();
+            let contrast = contrast_ratio(palette.clip, palette.clip_selected);
+            assert!(
+                contrast >= MIN_CLIP_SELECTION_CONTRAST
+                    || clip_selection_needs_outline(palette.clip, palette.clip_selected),
+                "{profile:?}: clip selection contrast {contrast:.2} and no outline fallback"
+            );
+        }
     }
 
     #[test]
