@@ -1,6 +1,3 @@
-use std::fmt;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use serde::{Deserialize, Serialize};
 
 use crate::easing::{
@@ -530,45 +527,6 @@ impl Animatable for String {
     }
 }
 
-/// Thread-safe last-segment cache hint ignored by `PartialEq` and `serde`.
-#[derive(Default)]
-struct SegmentHint(AtomicUsize);
-
-impl SegmentHint {
-    #[inline]
-    fn new(val: usize) -> Self {
-        Self(AtomicUsize::new(val))
-    }
-
-    #[inline]
-    fn load(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    #[inline]
-    fn store(&self, val: usize) {
-        self.0.store(val, Ordering::Relaxed);
-    }
-}
-
-impl Clone for SegmentHint {
-    fn clone(&self) -> Self {
-        Self::new(self.load())
-    }
-}
-
-impl PartialEq for SegmentHint {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl fmt::Debug for SegmentHint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("SegmentHint").field(&self.load()).finish()
-    }
-}
-
 /// An animatable property holding keyframes kept sorted by frame, optional expression source,
 /// and static fallback behavior.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -579,8 +537,6 @@ pub struct DynamicProperty<T> {
     #[serde(default)]
     pub static_behavior: StaticBehavior,
     pub keyframes: Vec<Keyframe<T>>,
-    #[serde(skip)]
-    last_segment: SegmentHint,
 }
 
 impl<T: Animatable> DynamicProperty<T> {
@@ -599,7 +555,6 @@ impl<T: Animatable> DynamicProperty<T> {
             expression: None,
             static_behavior: StaticBehavior::Constant,
             keyframes: vec![Self::make_default_keyframe(0.0, value)],
-            last_segment: SegmentHint::default(),
         }
     }
 
@@ -618,7 +573,6 @@ impl<T: Animatable> DynamicProperty<T> {
                 Self::make_default_keyframe(0.0, start_value),
                 Self::make_default_keyframe(end_frame, end_value),
             ],
-            last_segment: SegmentHint::default(),
         }
     }
 
@@ -635,36 +589,7 @@ impl<T: Animatable> DynamicProperty<T> {
             expression: None,
             static_behavior: StaticBehavior::Constant,
             keyframes,
-            last_segment: SegmentHint::default(),
         }
-    }
-
-    #[inline]
-    fn find_segment_index(&self, frame: f64) -> usize {
-        let kfs = &self.keyframes;
-        let len = kfs.len();
-        if len == 2 && kfs[0].frame < kfs[1].frame {
-            return 1;
-        }
-        let hint = self.last_segment.load();
-        if hint >= 1 && hint < len {
-            if kfs[hint - 1].frame <= frame && frame < kfs[hint].frame {
-                return hint;
-            }
-            if hint + 1 < len && kfs[hint].frame <= frame && frame < kfs[hint + 1].frame {
-                let next = hint + 1;
-                self.last_segment.store(next);
-                return next;
-            }
-            if hint > 1 && kfs[hint - 2].frame <= frame && frame < kfs[hint - 1].frame {
-                let prev = hint - 1;
-                self.last_segment.store(prev);
-                return prev;
-            }
-        }
-        let idx = kfs.partition_point(|kf| kf.frame <= frame);
-        self.last_segment.store(idx);
-        idx
     }
 
     /// Ensures `keyframes` are sorted by ascending `frame`.
@@ -699,7 +624,7 @@ impl<T: Animatable> DynamicProperty<T> {
             return last.value.clone();
         }
 
-        let idx = self.find_segment_index(frame);
+        let idx = self.keyframes.partition_point(|kf| kf.frame <= frame);
         if idx == 0 {
             return self.keyframes[0].value.clone();
         }
@@ -1473,50 +1398,5 @@ mod tests {
                 prop.integrate(target)
             );
         }
-    }
-
-    #[test]
-    fn last_segment_hint_matches_partition_point_across_scans_and_preserves_eq() {
-        let mut kfs = Vec::new();
-        for i in 0..40 {
-            let f = (i * 3) as f64;
-            kfs.push(Keyframe::new(f, f * 2.0));
-        }
-        // Include duplicate frame timestamps to verify partition_point tie parity.
-        kfs.push(Keyframe::new(30.0, 999.0));
-        let prop = DynamicProperty::new_animated(kfs);
-        let untouched = prop.clone();
-
-        let ref_eval = |frame: f64| -> f64 {
-            let idx = prop.keyframes.partition_point(|kf| kf.frame <= frame);
-            if idx == 0 {
-                return prop.keyframes[0].value;
-            }
-            if idx >= prop.keyframes.len() {
-                return prop.keyframes[prop.keyframes.len() - 1].value;
-            }
-            let k0 = &prop.keyframes[idx - 1];
-            let k1 = &prop.keyframes[idx];
-            if (frame - k0.frame).abs() == 0.0 {
-                return k0.value;
-            }
-            let u = ((frame - k0.frame) / (k1.frame - k0.frame)).clamp(0.0, 1.0);
-            k0.value + (k1.value - k0.value) * u
-        };
-
-        // Forward sequential scan, backward scan, and arbitrary jumps.
-        for step in 0..=240 {
-            let f = step as f64 * 0.5;
-            assert!(approx_eq(prop.evaluate(f), ref_eval(f), 1e-12));
-        }
-        for step in (0..=240).rev() {
-            let f = step as f64 * 0.5;
-            assert!(approx_eq(prop.evaluate(f), ref_eval(f), 1e-12));
-        }
-        for &f in &[0.0, 115.5, 30.0, 30.25, 29.75, 12.0, 99.0, 1.5, 117.0] {
-            assert!(approx_eq(prop.evaluate(f), ref_eval(f), 1e-12));
-        }
-        // Hint mutation must not affect PartialEq.
-        assert_eq!(prop, untouched);
     }
 }

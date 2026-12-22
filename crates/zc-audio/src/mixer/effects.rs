@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::f64::consts::{FRAC_PI_2 as FRAC_PI_2_F64, LOG2_10, PI as PI_F64, TAU as TAU_F64};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zc_project::{
     AudioClip, Layer, LayerKind, Project, PropertyTrack, PropertyValue, Sequence, Uuid, VideoClip,
@@ -224,37 +223,6 @@ pub(super) struct ScalarKeyframe {
     pub(super) out_tangent: [f64; 2],
 }
 
-struct SegmentHint(AtomicUsize);
-
-impl SegmentHint {
-    #[inline]
-    const fn new() -> Self {
-        Self(AtomicUsize::new(0))
-    }
-
-    #[inline]
-    fn load(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    #[inline]
-    fn store(&self, idx: usize) {
-        self.0.store(idx, Ordering::Relaxed);
-    }
-}
-
-impl Clone for SegmentHint {
-    fn clone(&self) -> Self {
-        Self::new()
-    }
-}
-
-impl std::fmt::Debug for SegmentHint {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SegmentHint(..)")
-    }
-}
-
 /// Self-contained CM3 scalar `PropertyTrack` evaluator (Hold, all 33 CM3 easings, and
 /// handle-driven cubic Bezier segments with Easing+ crossing-handle preservation).
 #[derive(Debug, Clone)]
@@ -262,7 +230,6 @@ pub(super) struct ScalarTrack {
     pub(super) base_value: f64,
     pub(super) is_keyframed: bool,
     pub(super) keyframes: Vec<ScalarKeyframe>,
-    last_segment: SegmentHint,
 }
 
 impl ScalarTrack {
@@ -271,7 +238,6 @@ impl ScalarTrack {
             base_value: if value.is_finite() { value } else { 0.0 },
             is_keyframed: false,
             keyframes: Vec::new(),
-            last_segment: SegmentHint::new(),
         }
     }
 
@@ -311,7 +277,6 @@ impl ScalarTrack {
             base_value: base,
             is_keyframed: true,
             keyframes,
-            last_segment: SegmentHint::new(),
         }
     }
 
@@ -327,37 +292,7 @@ impl ScalarTrack {
         if frame >= last.frame {
             return last.value;
         }
-        let idx = if len == 2 {
-            1
-        } else {
-            let hint = self.last_segment.load();
-            if hint > 0
-                && hint < len
-                && self.keyframes[hint - 1].frame <= frame
-                && frame < self.keyframes[hint].frame
-            {
-                hint
-            } else if hint + 1 < len
-                && self.keyframes[hint].frame <= frame
-                && frame < self.keyframes[hint + 1].frame
-            {
-                let next = hint + 1;
-                self.last_segment.store(next);
-                next
-            } else if hint > 1
-                && hint - 1 < len
-                && self.keyframes[hint - 2].frame <= frame
-                && frame < self.keyframes[hint - 1].frame
-            {
-                let prev = hint - 1;
-                self.last_segment.store(prev);
-                prev
-            } else {
-                let found = self.keyframes.partition_point(|kf| kf.frame <= frame);
-                self.last_segment.store(found);
-                found
-            }
-        };
+        let idx = self.keyframes.partition_point(|kf| kf.frame <= frame);
         if idx == 0 {
             return self.keyframes[0].value;
         }
