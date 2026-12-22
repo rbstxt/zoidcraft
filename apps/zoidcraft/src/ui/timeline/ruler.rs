@@ -328,13 +328,19 @@ pub(crate) fn paint_and_interact_timecode(
     let timecode_hit_rect =
         Rect::from_min_max(rect.min, pos2(zoom_out_rect.left() - 2.0, rect.bottom()));
 
-    let resp = ui.interact(
-        timecode_hit_rect,
-        ui.scope_id().with("timeline_timecode"),
-        Sense::click(),
-    );
+    let resp = ui
+        .interact(
+            timecode_hit_rect,
+            ui.scope_id().with("timeline_timecode"),
+            Sense::click(),
+        )
+        .on_hover_text("Click to enter a frame or timecode. Right-click to change format.");
     if resp.secondary_clicked() {
         session.playback.cycle_time_format();
+    }
+    let open_timecode = resp.clicked() && state.timecode_edit.is_none();
+    if open_timecode {
+        state.timecode_edit = Some(session.playback.format_timecode(fps));
     }
 
     let zoom_out_resp = ui
@@ -400,14 +406,41 @@ pub(crate) fn paint_and_interact_timecode(
     } else {
         10.5
     };
-    let tc_painter = ui.painter().with_clip_rect(timecode_hit_rect);
-    tc_painter.text(
-        pos2(rect.left() + 6.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        FontId::monospace(tc_font_px),
-        COLOR_TIMECODE_TEXT,
-    );
+    if let Some(buffer) = &mut state.timecode_edit {
+        let edit = ui.put(
+            timecode_hit_rect.shrink(2.0),
+            TextEdit::singleline(buffer)
+                .id(ui.scope_id().with("timeline_timecode_edit"))
+                .font(FontId::monospace(tc_font_px)),
+        );
+        if open_timecode {
+            edit.request_focus();
+            if let Some(mut edit_state) = TextEdit::load_state(ui.ctx(), edit.id) {
+                let end = egui::text::CCursor::new(buffer.chars().count());
+                let start = egui::text::CCursor::new(0);
+                edit_state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(start, end)));
+                TextEdit::store_state(ui.ctx(), edit.id, edit_state);
+            }
+        } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.timecode_edit = None;
+            edit.surrender_focus();
+        } else if edit.lost_focus() {
+            if let Some(frame) = parse_timecode_entry(buffer, fps) {
+                let _ = session.execute(Command::SetFrame { frame });
+            }
+            state.timecode_edit = None;
+        }
+    } else {
+        ui.painter().with_clip_rect(timecode_hit_rect).text(
+            pos2(rect.left() + 6.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            text,
+            FontId::monospace(tc_font_px),
+            COLOR_TIMECODE_TEXT,
+        );
+    }
 
     // Compact `−` / `+` timeline zoom buttons.
     for (z_rect, z_resp, glyph) in [
@@ -489,6 +522,30 @@ pub(crate) fn paint_and_interact_timecode(
         FontId::monospace(10.0),
         toggle_fg,
     );
+}
+
+pub(crate) fn parse_timecode_entry(text: &str, fps: f64) -> Option<f64> {
+    let text = text.trim();
+    let mut parts = text.split(':');
+    let first = parts.next()?;
+    let Some(minutes) = parts.next() else {
+        return first.parse::<u64>().ok().map(|frame| frame as f64);
+    };
+    let hours = first.parse::<u32>().ok()?;
+    let minutes = minutes.parse::<u32>().ok()?;
+    let seconds = parts.next()?.parse::<f64>().ok()?;
+    if minutes >= 60 || !(0.0..60.0).contains(&seconds) {
+        return None;
+    }
+    let elapsed = f64::from(hours) * 3600.0 + f64::from(minutes) * 60.0 + seconds;
+    if let Some(frames) = parts.next() {
+        let frames = frames.parse::<u32>().ok()?;
+        let nominal_fps = fps.round().max(1.0);
+        (parts.next().is_none() && seconds.fract() == 0.0 && f64::from(frames) < nominal_fps)
+            .then_some(elapsed * nominal_fps + f64::from(frames))
+    } else {
+        Some((elapsed * fps).round())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -641,12 +698,17 @@ pub(crate) fn paint_and_interact_ruler(
             }
 
             let content_x = (f64::from(pos.x - rect.left()) + state.scroll_x).max(0.0);
-            let target_frame = px_to_frame(content_x, fps, state.zoom)
-                .round()
-                .clamp(0.0, (total_frames - 1.0).max(0.0));
-            let _ = session.execute(Command::SetFrame {
-                frame: target_frame,
-            });
+            let raw_frame = px_to_frame(content_x, fps, state.zoom);
+            let mut target_frame = raw_frame.round();
+            if !resp.clicked() && state.snap_enabled && !ui.input(|i| i.modifiers.alt) {
+                let mut targets = collect_clip_snap_targets(session, &BTreeSet::new());
+                // The playhead itself is the second shared target.
+                targets.remove(1);
+                let (snapped, _) = snap_frame(raw_frame, &targets, fps, state.zoom, true);
+                target_frame = snapped.round();
+            }
+            let frame = target_frame.clamp(0.0, (total_frames - 1.0).max(0.0));
+            let _ = session.execute(Command::SetFrame { frame });
             scrubbed = true;
         }
         if !ui.input(|i| i.pointer.primary_down()) {
@@ -656,6 +718,15 @@ pub(crate) fn paint_and_interact_ruler(
 
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, CornerRadius::ZERO, COLOR_RULER_BG);
+    let [start, end] = session.work_area();
+    if start > 0.0 || end < total_frames {
+        let x = |frame| rect.left() + (frame_to_px(frame, fps, state.zoom) - state.scroll_x) as f32;
+        let range = Rect::from_min_max(pos2(x(start), rect.top()), pos2(x(end), rect.top() + 3.0))
+            .intersect(rect);
+        if range.is_positive() {
+            painter.rect_filled(range, CornerRadius::ZERO, rgb_to_color32(palette.focus));
+        }
+    }
 
     // Full-height integer-snapped minor ticks (#3a3a3a), major ticks (#555555),
     // and 14 px #656565 frame labels matching Zoidium.

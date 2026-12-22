@@ -325,8 +325,20 @@ pub struct KeyframeDragState {
     pub anchor_orig_abs_frame: f64,
     pub grab_offset_px: f64,
     pub preview_delta_frames: f64,
+    pub scale_pivot: Option<f64>,
+    pub scale: f64,
     pub keyframes: Vec<DraggedKeyframeInfo>,
     pub moved: bool,
+}
+
+impl KeyframeDragState {
+    pub(crate) fn preview_frame(&self, absolute_frame: f64) -> f64 {
+        if let Some(pivot) = self.scale_pivot {
+            pivot + (absolute_frame - pivot) * self.scale
+        } else {
+            absolute_frame + self.preview_delta_frames
+        }
+    }
 }
 
 /// Active pointer/keyboard interaction state machine for the Timeline panel.
@@ -449,6 +461,20 @@ pub(crate) enum VScrollPane {
     Keyframes,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum TimelineReveal {
+    #[default]
+    Default,
+    Position,
+    Scale,
+    Rotation,
+    Opacity,
+    Anchor,
+    Animated,
+    Modified,
+    Effects,
+}
+
 /// Persistent UI view state for the ClipMaker 3 Timeline panel.
 #[derive(Debug, Clone)]
 pub struct TimelineViewState {
@@ -477,6 +503,12 @@ pub struct TimelineViewState {
     pub clip_clipboard: Vec<ClipSnapshot>,
     /// Theme clip colors by layer type (`clip_type_key`), set by the host each frame.
     pub clip_type_colors: BTreeMap<String, Rgb>,
+    pub(crate) reveal: TimelineReveal,
+    pub(crate) last_reveal_u: Option<f64>,
+    pub(crate) reveal_rename: bool,
+    pub(crate) timecode_edit: Option<String>,
+    pub(crate) zoom_pointer_x: Option<f64>,
+    pub(crate) keyframe_paste_target: Option<(String, String)>,
     pub(crate) track_height_accum: f32,
     pub(crate) scrollbar_drag_offset: Option<f32>,
     pub(crate) vscrollbar_drag: Option<(VScrollPane, f32)>,
@@ -497,7 +529,10 @@ pub struct TimelineViewState {
     pub(crate) cached_kf_rows: Option<CachedKeyframeRows>,
 }
 
-pub(crate) type CachedKeyframeRows = ((u64, u64), std::sync::Arc<[KeyframeLaneRow]>);
+pub(crate) type CachedKeyframeRows = (
+    (u64, u64, TimelineReveal),
+    std::sync::Arc<[KeyframeLaneRow]>,
+);
 
 impl Default for TimelineViewState {
     fn default() -> Self {
@@ -534,6 +569,12 @@ impl TimelineViewState {
             gesture_classifier: GestureClassifier::new(),
             clip_clipboard: Vec::new(),
             clip_type_colors: BTreeMap::new(),
+            reveal: TimelineReveal::Default,
+            last_reveal_u: None,
+            reveal_rename: false,
+            timecode_edit: None,
+            zoom_pointer_x: None,
+            keyframe_paste_target: None,
             track_height_accum: 0.0,
             scrollbar_drag_offset: None,
             vscrollbar_drag: None,
@@ -562,13 +603,18 @@ impl TimelineViewState {
         &mut self,
         session: &Session,
     ) -> std::sync::Arc<[KeyframeLaneRow]> {
-        let key = (session.revision(), keyframe_selection_hash(session));
+        let key = (
+            session.revision(),
+            keyframe_selection_hash(session),
+            self.reveal,
+        );
         if let Some((cached_key, rows)) = &self.cached_kf_rows
             && *cached_key == key
         {
             return std::sync::Arc::clone(rows);
         }
-        let rows: std::sync::Arc<[KeyframeLaneRow]> = collect_keyframe_rows(session).into();
+        let rows: std::sync::Arc<[KeyframeLaneRow]> =
+            collect_keyframe_rows_with_reveal(session, self.reveal).into();
         self.cached_kf_rows = Some((key, std::sync::Arc::clone(&rows)));
         rows
     }
@@ -594,7 +640,7 @@ impl TimelineViewState {
         } else {
             1.0 / ZOOM_STEP_FACTOR
         };
-        self.zoom_by(factor, anchor_x);
+        self.zoom_by(factor, self.zoom_pointer_x.unwrap_or(anchor_x));
     }
 
     /// Fits the entire sequence `[0, total_frames]` inside the visible timeline width (`\`).

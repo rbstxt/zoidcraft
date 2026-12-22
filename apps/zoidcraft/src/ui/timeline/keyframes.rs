@@ -31,8 +31,8 @@ pub(crate) fn keyframe_selection_hash(session: &Session) -> u64 {
         *hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    if let Some(first_clip) = session.selection.clip_ids.first() {
-        mix_str(&mut hash, first_clip);
+    for clip in &session.selection.clip_ids {
+        mix_str(&mut hash, clip);
     }
     hash ^= 0x11;
     hash = hash.wrapping_mul(0x0100_0000_01b3);
@@ -47,36 +47,51 @@ pub(crate) fn keyframe_selection_hash(session: &Session) -> u64 {
     hash
 }
 
+#[cfg(test)]
 pub(crate) fn collect_keyframe_rows(session: &Session) -> Vec<KeyframeLaneRow> {
+    collect_keyframe_rows_with_reveal(session, TimelineReveal::Default)
+}
+
+pub(crate) fn collect_keyframe_rows_with_reveal(
+    session: &Session,
+    reveal: TimelineReveal,
+) -> Vec<KeyframeLaneRow> {
     let doc = session.document();
     let mut rows = Vec::new();
     let has_obj_sel = !session.selection.object_3d_ids.is_empty();
     let has_fx_sel = !session.selection.effect_ids.is_empty();
 
-    if let Some(clip_id) = session.selection.clip_ids.first() {
+    for clip_id in &session.selection.clip_ids {
         for track in doc.video_tracks.iter().chain(doc.audio_tracks.iter()) {
             if let Some(clip) = track.clips.iter().find(|c| &c.id == clip_id) {
                 if !has_obj_sel && !has_fx_sel {
-                    push_property_rows(
+                    let prefix = if session.selection.clip_ids.len() > 1 {
+                        format!("{}.", clip_display_name(clip))
+                    } else {
+                        String::new()
+                    };
+                    push_revealed_rows(
                         &mut rows,
                         &clip.id,
-                        "",
+                        &prefix,
                         clip.start,
                         track.locked,
                         &clip.properties,
+                        reveal,
                     );
                 }
-                if has_obj_sel || !has_fx_sel {
+                if reveal != TimelineReveal::Effects && (has_obj_sel || !has_fx_sel) {
                     for obj in &clip.objects_3d {
                         if !has_obj_sel || session.selection.object_3d_ids.contains(&obj.id) {
                             let prefix = format!("{}.", obj.name);
-                            push_property_rows(
+                            push_revealed_rows(
                                 &mut rows,
                                 &obj.id,
                                 &prefix,
                                 clip.start,
                                 track.locked,
                                 &obj.properties,
+                                reveal,
                             );
                         }
                     }
@@ -85,18 +100,28 @@ pub(crate) fn collect_keyframe_rows(session: &Session) -> Vec<KeyframeLaneRow> {
                     for fx in &clip.effects {
                         if !has_fx_sel || session.selection.effect_ids.contains(&fx.id) {
                             let prefix = format!("{}.", fx.name);
-                            push_property_rows(
+                            push_revealed_rows(
                                 &mut rows,
                                 &fx.id,
                                 &prefix,
                                 clip.start,
                                 track.locked,
                                 &fx.properties,
+                                reveal,
                             );
                         }
                     }
                 }
-                if !has_obj_sel && !has_fx_sel && track.kind == TrackKind::Video {
+                if !has_obj_sel
+                    && !has_fx_sel
+                    && track.kind == TrackKind::Video
+                    && matches!(
+                        reveal,
+                        TimelineReveal::Default
+                            | TimelineReveal::Animated
+                            | TimelineReveal::Modified
+                    )
+                {
                     collect_mask_and_shape_plus_keyframe_rows(
                         &mut rows,
                         session,
@@ -109,7 +134,7 @@ pub(crate) fn collect_keyframe_rows(session: &Session) -> Vec<KeyframeLaneRow> {
         }
     }
 
-    if !has_obj_sel && !has_fx_sel {
+    if !has_obj_sel && !has_fx_sel && reveal == TimelineReveal::Default {
         push_property_rows(
             &mut rows,
             "sequence",
@@ -788,13 +813,52 @@ pub(crate) fn push_property_rows(
     locked: bool,
     props: &BTreeMap<String, SessionProperty>,
 ) {
+    push_revealed_rows(
+        out,
+        target_id,
+        prefix,
+        frame_offset,
+        locked,
+        props,
+        TimelineReveal::Default,
+    );
+}
+
+fn push_revealed_rows(
+    out: &mut Vec<KeyframeLaneRow>,
+    target_id: &str,
+    prefix: &str,
+    frame_offset: f64,
+    locked: bool,
+    props: &BTreeMap<String, SessionProperty>,
+    reveal: TimelineReveal,
+) {
     for (name, prop) in props {
-        if !prop.animated || prop.keyframes.is_empty() {
+        let shown = match reveal {
+            TimelineReveal::Default | TimelineReveal::Animated => {
+                prop.animated && !prop.keyframes.is_empty()
+            }
+            TimelineReveal::Position => name == "position",
+            TimelineReveal::Scale => name == "scale",
+            TimelineReveal::Rotation => {
+                matches!(name.as_str(), "rotation" | "rotationX" | "rotationY")
+            }
+            TimelineReveal::Opacity => name == "opacity",
+            TimelineReveal::Anchor => name == "anchor",
+            TimelineReveal::Effects => !matches!(name.as_str(), "name" | "enabled"),
+            TimelineReveal::Modified => {
+                prop.animated
+                    || prop.expression.is_some()
+                    || modified_transform(name, &prop.default_value)
+            }
+        };
+        if !shown {
             continue;
         }
         let keyframes = prop
             .keyframes
             .iter()
+            .filter(|_| prop.animated)
             .map(|k| KeyframeLaneItem {
                 local_frame: k.frame,
                 value: k.value.clone(),
@@ -812,6 +876,22 @@ pub(crate) fn push_property_rows(
             keyframes,
         });
     }
+}
+
+fn modified_transform(name: &str, value: &Value) -> bool {
+    let neutral = match name {
+        "opacity" | "scale" => 1.0,
+        "position" | "anchor" | "rotation" | "rotationX" | "rotationY" => 0.0,
+        _ => return false,
+    };
+    let differs = |value: &Value| {
+        value
+            .as_f64()
+            .is_some_and(|value| (value - neutral).abs() > 1e-6)
+    };
+    value
+        .as_array()
+        .map_or_else(|| differs(value), |channels| channels.iter().any(differs))
 }
 
 // ---------------------------------------------------------------------------
@@ -910,7 +990,19 @@ pub(crate) fn paint_and_interact_keyframes(
         let row_lane_rect =
             Rect::from_min_max(pos2(lanes_rect.left(), y0), pos2(lanes_rect.right(), y1));
 
-        header_painter.rect_filled(row_header_rect, CornerRadius::ZERO, label_bg);
+        let paste_target =
+            state
+                .keyframe_paste_target
+                .as_ref()
+                .is_some_and(|(target, property)| {
+                    target == &row.target_id && property == &row.property
+                });
+        let header_bg = if paste_target {
+            COLOR_KF_TEXT.gamma_multiply(0.22)
+        } else {
+            label_bg
+        };
+        header_painter.rect_filled(row_header_rect, CornerRadius::ZERO, header_bg);
         label_painter.text(
             pos2(row_header_rect.left() + 6.0, row_header_rect.center().y),
             Align2::LEFT_CENTER,
@@ -926,6 +1018,10 @@ pub(crate) fn paint_and_interact_keyframes(
                 .with(("kf_label", idx, &row.target_id, &row.property)),
             Sense::click(),
         );
+        if label_resp.clicked() {
+            claim_timeline_focus(ui, state, action);
+            state.keyframe_paste_target = Some((row.target_id.clone(), row.property.clone()));
+        }
         if label_resp.secondary_clicked() {
             action.open_graph_editor_for = Some((row.target_id.clone(), row.property.clone()));
         }
@@ -959,11 +1055,6 @@ pub(crate) fn paint_and_interact_keyframes(
         let fill_unselected = hsl_to_color32(hue_deg, 0.40, 0.45);
         let stroke_color = hsl_to_color32(hue_deg, 0.40, 0.60);
 
-        let drag_delta = match &state.drag_state {
-            TimelineDragState::DraggingKeyframe(drag) => drag.preview_delta_frames,
-            _ => 0.0,
-        };
-
         for (kf_idx, item) in row.keyframes.iter().enumerate() {
             let local_frame = item.local_frame;
             let is_selected = session.selection.keyframes.iter().any(|sel| {
@@ -972,13 +1063,15 @@ pub(crate) fn paint_and_interact_keyframes(
                     && sel.matches_frame(local_frame)
             });
 
-            let display_abs_frame = (row.frame_offset
-                + local_frame
-                + if is_selected && !row.locked {
-                    drag_delta
-                } else {
-                    0.0
-                })
+            let abs_frame = row.frame_offset + local_frame;
+            let display_abs_frame = if is_selected
+                && !row.locked
+                && let TimelineDragState::DraggingKeyframe(drag) = &state.drag_state
+            {
+                drag.preview_frame(abs_frame)
+            } else {
+                abs_frame
+            }
             .max(0.0);
             let cx = lanes_rect.left()
                 + (frame_to_px(display_abs_frame, fps, state.zoom) - state.scroll_x) as f32;
@@ -1032,10 +1125,23 @@ pub(crate) fn paint_and_interact_keyframes(
                         let content_x = f64::from(pointer_x - lanes_rect.left()) + state.scroll_x;
                         let anchor_abs = row.frame_offset + local_frame;
                         let anchor_px = frame_to_px(anchor_abs, fps, state.zoom);
+                        let scale_pivot = if modifiers.alt {
+                            dragged
+                                .iter()
+                                .map(|key| key.frame_offset + key.orig_local_frame)
+                                .filter(|frame| (frame - anchor_abs).abs() > 1e-6)
+                                .max_by(|a, b| {
+                                    (a - anchor_abs).abs().total_cmp(&(b - anchor_abs).abs())
+                                })
+                        } else {
+                            None
+                        };
                         state.drag_state = TimelineDragState::DraggingKeyframe(KeyframeDragState {
                             anchor_orig_abs_frame: anchor_abs,
                             grab_offset_px: anchor_px - content_x,
                             preview_delta_frames: 0.0,
+                            scale_pivot,
+                            scale: 1.0,
                             keyframes: dragged,
                             moved: false,
                         });

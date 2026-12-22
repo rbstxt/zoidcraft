@@ -15,6 +15,8 @@ use super::timeline::TimelineViewState;
 use super::viewport::{Gizmo3DMode, ViewportDragState, ViewportState};
 
 use super::clipboard::CLIPBOARD_SENTINEL;
+
+mod timeline_keys;
 #[cfg(not(test))]
 use super::clipboard::{matches_last_internal_copy, read_system_clipboard, write_system_clipboard};
 
@@ -287,7 +289,7 @@ pub fn dispatch_shortcuts_with_clipboard(
     clipboard: &mut ClipboardAccess<'_>,
 ) -> ShortcutOutcome {
     let mut outcome = ShortcutOutcome::default();
-    if ctx.egui_wants_keyboard_input() || ctx.text_edit_focused() {
+    if shortcut_input_blocked(ctx) {
         return outcome;
     }
 
@@ -323,6 +325,12 @@ pub fn dispatch_shortcuts_with_clipboard(
                         }
                         Key::End => {
                             p.end.get_or_insert(m);
+                        }
+                        Key::PageUp => {
+                            p.page_up.get_or_insert(m);
+                        }
+                        Key::PageDown => {
+                            p.page_down.get_or_insert(m);
                         }
                         Key::ArrowLeft => {
                             p.arrow_left.get_or_insert(m);
@@ -571,6 +579,26 @@ pub fn dispatch_shortcuts_with_clipboard(
         return outcome;
     }
 
+    if !graph_focused
+        && focused_panel == PanelFocus::Timeline
+        && timeline_keys::dispatch(ctx, session, timeline, &mut outcome)
+    {
+        return outcome;
+    }
+
+    for (key, modifiers, direction) in [
+        (Key::PageUp, pressed.page_up, -1.0),
+        (Key::PageDown, pressed.page_down, 1.0),
+    ] {
+        if let Some(m) = modifiers
+            && (no_mods(m) || shift_only(m))
+        {
+            let delta = direction * if m.shift { 10.0 } else { 1.0 };
+            exec(session, Command::StepFrame { delta }, key, &mut outcome);
+            return outcome;
+        }
+    }
+
     // --- Playback Transport ---
     let space_pan_active = matches!(graph_editor.drag_state, GraphDragState::Panning { .. })
         || matches!(
@@ -767,7 +795,7 @@ pub fn dispatch_shortcuts_with_clipboard(
         && let Some(m) = pressed.s
         && no_mods(m)
     {
-        split_selected_clips_at_playhead(session, &mut outcome);
+        split_selected_clips_at_playhead(session, Key::S, &mut outcome);
         return outcome;
     }
     let delete_key = if let Some(m) = pressed.delete
@@ -961,7 +989,11 @@ fn keyframe_exists_in_session(
         .is_some_and(|p| p.keyframes.iter().any(|kf| (kf.frame - frame).abs() < 1e-6))
 }
 
-fn split_selected_clips_at_playhead(session: &mut Session, outcome: &mut ShortcutOutcome) {
+fn split_selected_clips_at_playhead(
+    session: &mut Session,
+    key: Key,
+    outcome: &mut ShortcutOutcome,
+) {
     let clip_ids = session.selection.clip_ids.clone();
     if clip_ids.is_empty() {
         return;
@@ -976,7 +1008,7 @@ fn split_selected_clips_at_playhead(session: &mut Session, outcome: &mut Shortcu
             }
         }
         let _ = session.commit_transaction(any_split);
-        outcome.mark_handled(Key::S);
+        outcome.mark_handled(key);
     }
 }
 
@@ -1557,6 +1589,8 @@ struct PressedSnapshot {
     num0: Option<Modifiers>,
     home: Option<Modifiers>,
     end: Option<Modifiers>,
+    page_up: Option<Modifiers>,
+    page_down: Option<Modifiers>,
     arrow_left: Option<Modifiers>,
     arrow_right: Option<Modifiers>,
     j: Option<Modifiers>,
@@ -1617,6 +1651,31 @@ pub(crate) fn next_shuttle_reverse_speed(current: f64) -> f64 {
         }
     }
     STEPS[STEPS.len() - 1]
+}
+
+pub(crate) fn shortcut_input_blocked(ctx: &Context) -> bool {
+    let id = egui::Id::new("editor_ime_composition");
+    let mut composing = ctx.data_mut(|data| data.get_temp::<bool>(id).unwrap_or(false));
+    let mut saw_ime = false;
+    ctx.input(|input| {
+        if !input.focused {
+            composing = false;
+        }
+        for event in &input.events {
+            if let egui::Event::Ime(event) = event {
+                saw_ime = true;
+                match event {
+                    egui::ImeEvent::Preedit { text, .. } => composing = !text.is_empty(),
+                    egui::ImeEvent::Commit(_) => composing = false,
+                    #[allow(deprecated)]
+                    egui::ImeEvent::Disabled => composing = false,
+                    _ => {}
+                }
+            }
+        }
+    });
+    ctx.data_mut(|data| data.insert_temp(id, composing));
+    composing || saw_ime || ctx.egui_wants_keyboard_input() || ctx.text_edit_focused()
 }
 
 fn no_mods(m: Modifiers) -> bool {

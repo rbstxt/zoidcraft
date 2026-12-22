@@ -2905,7 +2905,7 @@ pub(super) fn show_about_tab(ui: &mut Ui, session: &Session, theme: &Cm3Theme) {
                     section_banner(ui, "Key Shortcuts", theme);
                     ui.add_space(4.0);
                     #[cfg(target_os = "macos")]
-                    let shortcuts: [(&str, &str); 8] = [
+                    let shortcuts = [
                         ("Space", "Play / Pause"),
                         ("Home / End", "Jump to start / end"),
                         ("Left / Right", "Step -1 / +1 frame (Shift: +-5)"),
@@ -2916,7 +2916,7 @@ pub(super) fn show_about_tab(ui: &mut Ui, session: &Session, theme: &Cm3Theme) {
                         ("Backquote (`)", "Maximize / restore focused panel"),
                     ];
                     #[cfg(not(target_os = "macos"))]
-                    let shortcuts: [(&str, &str); 8] = [
+                    let shortcuts = [
                         ("Space", "Play / Pause"),
                         ("Home / End", "Jump to start / end"),
                         ("Left / Right", "Step -1 / +1 frame (Shift: +-5)"),
@@ -2929,7 +2929,38 @@ pub(super) fn show_about_tab(ui: &mut Ui, session: &Session, theme: &Cm3Theme) {
                     let avail_w = ui.available_width();
                     let key_col_w = 112.0_f32.min((avail_w * 0.42).max(84.0));
                     let desc_col_w = (avail_w - key_col_w - 8.0).max(80.0);
-                    for (key, desc) in shortcuts {
+                    let timeline_shortcuts = [
+                        (
+                            "P / S / R / T / A",
+                            "Timeline: reveal Position, Scale, Rotation, Opacity, Anchor Point",
+                        ),
+                        (
+                            "U / U U / E",
+                            "Timeline: reveal animated, modified, or effect properties",
+                        ),
+                        ("I / O", "Go to selected clip in / out point"),
+                        ("[ / ]", "Move selected clip in / out edge to playhead"),
+                        (
+                            "Alt+[ / Alt+]",
+                            "Trim selected clip in / out edge to playhead",
+                        ),
+                        ("B / N", "Set work area start / end"),
+                        ("J / K", "Timeline: previous / next keyframe"),
+                        (
+                            "Page Up / Page Down",
+                            "Step -1 / +1 frame (hold Shift for 10)",
+                        ),
+                        ("Cmd/Ctrl+Shift+D / C", "Timeline: split clips at playhead"),
+                        ("Cmd/Ctrl+D", "Duplicate selection"),
+                        ("+ / - / Ctrl+Wheel", "Zoom timeline around pointer"),
+                        ("Alt", "Temporarily disable snapping while dragging"),
+                        ("F9", "Easy Ease selected keyframes"),
+                        ("Alt+Drag", "Scale selected keyframes"),
+                        ("Enter", "Rename selected clip"),
+                        ("Click current time", "Enter a frame number or timecode"),
+                        ("Alt+Wheel over headers", "Resize track rows"),
+                    ];
+                    for (key, desc) in shortcuts.into_iter().chain(timeline_shortcuts) {
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.allocate_ui_with_layout(

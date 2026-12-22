@@ -398,7 +398,7 @@ pub(crate) fn paint_inline_clip_rename(
 
     if escape {
         state.drag_state = TimelineDragState::None;
-    } else if enter || (!just_opened && edit_resp.inner.lost_focus()) {
+    } else if !just_opened && (enter || edit_resp.inner.lost_focus()) {
         let trimmed = buffer.trim().to_string();
         if !trimmed.is_empty() {
             let _ = session.execute(Command::SetPropertyValue {
@@ -429,7 +429,7 @@ pub(crate) fn process_active_drag_state(
     let pointer_pos = ui.input(|i| i.pointer.latest_pos());
     let primary_down = ui.input(|i| i.pointer.primary_down());
     let modifiers = ui.input(|i| i.modifiers);
-    let snap_active = state.snap_enabled ^ modifiers.alt;
+    let snap_active = state.snap_enabled && !modifiers.alt;
     state.snap_guide_x = None;
 
     let current_state = std::mem::take(&mut state.drag_state);
@@ -790,14 +790,10 @@ pub(crate) fn process_active_drag_state(
             }
         }
         TimelineDragState::DraggingKeyframe(mut drag) => {
-            let mut snap_targets = vec![0.0, session.playback.current_frame.round(), total_frames];
-            for marker in &session.active_sequence().markers {
-                if marker.frame.is_finite() {
-                    snap_targets.push(marker.frame);
-                }
-            }
-            for row in collect_keyframe_rows(session) {
-                for item in row.keyframes {
+            let mut snap_targets = collect_clip_snap_targets(session, &BTreeSet::new());
+            let rows = state.keyframe_rows_cached(session);
+            for row in rows.iter() {
+                for item in &row.keyframes {
                     let is_dragged = drag.keyframes.iter().any(|dk| {
                         dk.target_id == row.target_id
                             && dk.property == row.property
@@ -833,20 +829,37 @@ pub(crate) fn process_active_drag_state(
                     drag.moved = true;
                 }
                 drag.preview_delta_frames = delta;
+                if let Some(pivot) = drag.scale_pivot {
+                    let span = drag.anchor_orig_abs_frame - pivot;
+                    let mut scale = ((snapped_abs - pivot) / span).max(1e-3);
+                    if min_abs < pivot {
+                        scale = scale.min(pivot / (pivot - min_abs));
+                    }
+                    drag.scale = scale;
+                    drag.moved |= (scale - 1.0).abs() > 1e-6;
+                }
             }
 
             if primary_down {
                 ui.ctx().set_cursor_icon(CursorIcon::Move);
                 state.drag_state = TimelineDragState::DraggingKeyframe(drag);
             } else if drag.moved
-                && drag.preview_delta_frames.abs() > 1e-6
-                && session.begin_transaction("Move Keyframes").is_ok()
+                && ((drag.scale_pivot.is_none() && drag.preview_delta_frames.abs() > 1e-6)
+                    || (drag.scale - 1.0).abs() > 1e-6)
+                && session
+                    .begin_transaction(if drag.scale_pivot.is_some() {
+                        "Scale Keyframes"
+                    } else {
+                        "Move Keyframes"
+                    })
+                    .is_ok()
             {
                 let mut new_selection = Vec::new();
                 let mut changed = false;
                 // Insert at new frames first so DeleteKeyframe never hits sole-keyframe guard.
                 for kf in &drag.keyframes {
-                    let new_frame = kf.orig_local_frame + drag.preview_delta_frames;
+                    let new_frame =
+                        drag.preview_frame(kf.frame_offset + kf.orig_local_frame) - kf.frame_offset;
                     if session
                         .execute(Command::SetKeyframe {
                             target_id: kf.target_id.clone(),
@@ -861,7 +874,7 @@ pub(crate) fn process_active_drag_state(
                             &kf.target_id,
                             &kf.property,
                             new_frame,
-                            kf.control_points,
+                            kf.control_points.map(|[x, y]| [x * drag.scale, y]),
                             kf.continuous_tangent,
                             Some(kf.tween),
                         );
@@ -879,7 +892,9 @@ pub(crate) fn process_active_drag_state(
                         let still_occupied = drag.keyframes.iter().any(|other| {
                             other.target_id == kf.target_id
                                 && other.property == kf.property
-                                && ((other.orig_local_frame + drag.preview_delta_frames)
+                                && ((drag
+                                    .preview_frame(other.frame_offset + other.orig_local_frame)
+                                    - other.frame_offset)
                                     - kf.orig_local_frame)
                                     .abs()
                                     < 1e-6
@@ -942,7 +957,7 @@ pub(crate) fn process_active_drag_state(
                         if !additive {
                             session.selection.clear_keyframes();
                         }
-                        let rows = collect_keyframe_rows(session);
+                        let rows = state.keyframe_rows_cached(session);
                         for (idx, row) in rows.iter().enumerate() {
                             let cy = kf_lanes_rect.top() + (idx as f32 + 0.5) * KEYFRAME_ROW_HEIGHT
                                 - state.keyframe_scroll_y;

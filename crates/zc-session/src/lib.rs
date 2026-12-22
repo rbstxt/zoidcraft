@@ -284,6 +284,22 @@ impl Session {
         &self.project.sequence
     }
 
+    /// Work area in sequence frames, with an exclusive end.
+    pub fn work_area(&self) -> [f64; 2] {
+        let fps = self.document.fps.max(1.0);
+        let length = self.document.sequence_length.max(1.0);
+        let preserved = &self.active_sequence().preserved;
+        let boundary = |key: &str, fallback: f64| {
+            preserved
+                .get(key)
+                .and_then(Value::as_f64)
+                .map_or(fallback, |seconds| (seconds * fps).round())
+        };
+        let start = boundary("workAreaStartSeconds", 0.0).clamp(0.0, length - 1.0);
+        let end = boundary("workAreaEndSeconds", length).clamp(start + 1.0, length);
+        [start, end]
+    }
+
     /// Mutable view of the currently active [`zc_project::Sequence`].
     pub fn active_sequence_mut(&mut self) -> &mut zc_project::Sequence {
         if let Some(comp_id) = self.document.active_composition_id

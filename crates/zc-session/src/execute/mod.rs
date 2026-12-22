@@ -404,6 +404,29 @@ impl Session {
                 self.playback.toggle_loop();
                 Ok(json!({ "looping": self.playback.looping }))
             }
+            Command::SetWorkAreaBoundary { start } => {
+                let [old_start, old_end] = self.work_area();
+                let fps = self.document.fps.max(1.0);
+                let frame = self
+                    .playback
+                    .current_frame
+                    .round()
+                    .clamp(0.0, (self.document.sequence_length - 1.0).max(0.0));
+                let preserved = &mut self.active_sequence_mut().preserved;
+                if start {
+                    preserved.insert("workAreaStartSeconds".to_owned(), json!(frame / fps));
+                    if frame >= old_end {
+                        preserved
+                            .insert("workAreaEndSeconds".to_owned(), json!((frame + 1.0) / fps));
+                    }
+                } else {
+                    preserved.insert("workAreaEndSeconds".to_owned(), json!((frame + 1.0) / fps));
+                    if frame < old_start {
+                        preserved.insert("workAreaStartSeconds".to_owned(), json!(frame / fps));
+                    }
+                }
+                Ok(json!({ "work_area": self.work_area() }))
+            }
             Command::AddVideoTrack { name } => {
                 let id = self.alloc_uuid_id();
                 let track_name =

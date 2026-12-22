@@ -345,7 +345,7 @@ pub(crate) fn process_cross_domain_clip_drag(
     let pointer_pos = ui.input(|i| i.pointer.latest_pos());
     let primary_down = ui.input(|i| i.pointer.primary_down());
     let modifiers = ui.input(|i| i.modifiers);
-    let snap_active = state.snap_enabled ^ modifiers.alt;
+    let snap_active = state.snap_enabled && !modifiers.alt;
     state.snap_guide_x = None;
 
     let TimelineDragState::DraggingClips(mut drag) = std::mem::take(&mut state.drag_state) else {
