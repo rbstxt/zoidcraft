@@ -347,7 +347,7 @@ pub(crate) fn parse_object3d(
     }
 
     // Unpack Zoidium plugin property containers (`characterProperties`, `repeaterProperties`,
-    // `effectorProperties`, `fieldProperties`) into `preserved["property.<k>"]` so both the
+    // `effectorProperties`, `fieldProperties`, `expressProperties`) into `preserved["property.<k>"]` so both the
     // renderer (`effectors.rs`) and `zc-session` (`sync_from_project.rs`) see them directly
     // with keyframes & expressions intact.
     for container_key in [
@@ -355,6 +355,7 @@ pub(crate) fn parse_object3d(
         "repeaterProperties",
         "effectorProperties",
         "fieldProperties",
+        "expressProperties",
     ] {
         let container_map = obj
             .get(container_key)
@@ -934,8 +935,13 @@ pub(super) fn parse_string_typed_object3d(
         | "zoidium:expresstext-plus/voronoi" => {
             plugins.insert("expresstext-plus".to_owned());
             *plugin_object_type = Some(type_str.to_owned());
-            let custom_properties = parse_custom_properties_from_maps(obj, props);
-            let mut children = Vec::new();
+            // The container keeps its effectors as sections of its custom properties.
+            let mut children = express_sections(obj);
+            let custom_properties = if children.is_empty() {
+                parse_custom_properties_from_maps(obj, props)
+            } else {
+                Vec::new()
+            };
             if let Some(arr) = obj
                 .get("objects")
                 .and_then(Value::as_array)
@@ -944,6 +950,15 @@ pub(super) fn parse_string_typed_object3d(
                 for child in arr {
                     children.push(parse_object3d(child, plugins, warnings));
                 }
+            }
+            // A container saved before the Letters setting existed numbers across its texts.
+            if type_str == "zoidium:expresstext-plus/expresstext"
+                && !children.is_empty()
+                && !obj.get("expressProperties").is_some_and(|ep| {
+                    ep.get("lettersMode").is_some() || ep.get("lettersVersion").is_some()
+                })
+            {
+                extra_preserved.insert("property.lettersMode".to_owned(), Value::from(1));
             }
             if let Some(ep) = obj.get("expressProperties") {
                 extra_preserved.insert("expressProperties".to_owned(), ep.clone());
@@ -1407,10 +1422,74 @@ fn track_is_dynamic(track: &PropertyTrack) -> bool {
     track.channels.iter().any(track_is_dynamic)
 }
 
+/// One effector object per ExpressText+ section in the container's custom properties. A section
+/// is a dynamic group whose rows carry their parameter name as `effectorKey`.
+fn express_sections(obj: &serde_json::Map<String, Value>) -> Vec<Object3D> {
+    let list = |v: &Value| {
+        v.as_array()
+            .or_else(|| v.get("objects").and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for section in obj.get("customProperties").map(list).unwrap_or_default() {
+        let definitions = section.get("type").map(list).unwrap_or_default();
+        let rows: Vec<(String, Value)> = list(&section)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                let key = row
+                    .get("effectorKey")
+                    .or_else(|| definitions.get(i)?.get("effectorKey"))?
+                    .as_str()?
+                    .to_owned();
+                Some((key, row))
+            })
+            .collect();
+        let Some((kind, label)) = [
+            ("shake", "Shake"),
+            ("plain", "Plain"),
+            ("random", "Random"),
+            ("formula", "Formula"),
+            ("delay", "Delay"),
+            ("spline", "Spline"),
+            ("orbit", "Orbit"),
+            ("repeater", "Repeater"),
+            ("twist", "Twist"),
+            ("wrap", "Wrap"),
+            ("voronoi", "Voronoi"),
+        ]
+        .into_iter()
+        .find(|(kind, _)| rows.iter().any(|(k, _)| *k == format!("{kind}Enable"))) else {
+            continue;
+        };
+        let mut effector = Object3D::new(
+            label,
+            Object3DKind::Group {
+                reflection_visibility: 0,
+                custom_properties: Vec::new(),
+                children: Vec::new(),
+            },
+        );
+        effector.preserved.insert(
+            "zoidiumPluginObjectType".to_owned(),
+            Value::String(format!("zoidium:expresstext-plus/{kind}")),
+        );
+        for (key, row) in rows {
+            effector.preserved.insert(
+                format!("property.{key}"),
+                normalize_preserved_plugin_prop(&row),
+            );
+        }
+        out.push(effector);
+    }
+    out
+}
+
 /// Normalizes a CM3/Zoidium dynamic property JSON object (using `keyframes` / `objects` /
 /// `expression` / `animated`) into either a plain static JSON value (when constant) or a
 /// serialized `PropertyTrack` (when animated or expression-driven).
-fn normalize_preserved_plugin_prop(val: &Value) -> Value {
+pub(crate) fn normalize_preserved_plugin_prop(val: &Value) -> Value {
     let Some(map) = val.as_object() else {
         return val.clone();
     };

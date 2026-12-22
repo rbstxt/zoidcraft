@@ -1106,3 +1106,83 @@ fn qa6_pz_roundtrip_shader_type3_color_ambient_light_precomp_media_control_id_sh
     assert!(!kf0.is_bezier);
     assert_eq!(kf0.control_points, [[-4.0, 1.5], [6.0, -2.5]]);
 }
+
+#[test]
+fn expresstext_container_sections_import_as_effector_objects() {
+    let project_json = json!({
+        "sequence": {
+            "properties": { "name": "Seq", "rate": 30 },
+            "videoTracks": [{
+                "clips": [{
+                    "start": 0,
+                    "length": 60,
+                    "name": "Clip",
+                    "object": {
+                        "type": 4,
+                        "properties": { "name": "Scene" },
+                        "objects": [{
+                            "type": "zoidium:expresstext-plus/expresstext",
+                            "properties": { "name": "ET" },
+                            "customProperties": [{
+                                "type": {
+                                    "name": "Plain",
+                                    "objects": [
+                                        { "effectorKey": "plainEnable" },
+                                        { "effectorKey": "plainPosition" }
+                                    ]
+                                },
+                                "objects": [1, [0.0, 6.0, 0.0]]
+                            }],
+                            "objects": [
+                                { "type": 1, "properties": { "name": "ChildText", "text": "HI" } }
+                            ]
+                        }]
+                    }
+                }]
+            }],
+            "audioTracks": []
+        }
+    });
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    {
+        let mut builder = tar::Builder::new(&mut encoder);
+        let meta = br#"{"version":"1.0.101"}"#;
+        let proj = serde_json::to_vec(&project_json).unwrap();
+        append_ustar_file(&mut builder, "meta", meta).unwrap();
+        append_ustar_file(&mut builder, "project", &proj).unwrap();
+        builder.finish().unwrap();
+    }
+    let first = import_pz_from_bytes(&encoder.finish().unwrap()).expect("import");
+    let again = import_pz_from_bytes(&export_pz_to_bytes(&first.project).expect("export"))
+        .expect("reimport");
+
+    for imported in [first, again] {
+        let LayerKind::Scene3D { ref objects, .. } = imported.project.sequence.video_tracks[0]
+            .clips[0]
+            .layer
+            .kind
+        else {
+            panic!("expected Scene3D");
+        };
+        let Object3DKind::Group {
+            ref custom_properties,
+            ref children,
+            ..
+        } = objects[0].kind
+        else {
+            panic!("expected the container group");
+        };
+        assert!(custom_properties.is_empty());
+        assert_eq!(children.len(), 2, "the effector, then the text");
+        assert_eq!(
+            children[0].preserved.get("zoidiumPluginObjectType"),
+            Some(&json!("zoidium:expresstext-plus/plain"))
+        );
+        assert_eq!(
+            children[0].preserved.get("property.plainPosition"),
+            Some(&json!([0.0, 6.0, 0.0]))
+        );
+        // A container from before the Letters setting keeps numbering across its texts.
+        assert!(objects[0].preserved.contains_key("property.lettersMode"));
+    }
+}
