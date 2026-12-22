@@ -1,4 +1,5 @@
 use super::effects_inspector::summarize_complex_json_value;
+use super::expresstext_inspector::is_expresstext_property;
 use super::objects_extended::show_extended_3d_object_props;
 use super::objects_materials::show_material_slot_inspector;
 use super::objects_particles::show_particles_3d_inspector;
@@ -2695,78 +2696,7 @@ pub(super) fn is_standard_3d_object_property(obj_kind: &str, key: &str) -> bool 
     }
 
     if kind_norm.contains("expresstext") {
-        return is_field_key
-            || matches!(
-                key,
-                "lettersMode"
-                    | "delay"
-                    | "delayMode"
-                    | "delayOrder"
-                    | "delayPerCharacter"
-                    | "delayPosition"
-                    | "delayRotation"
-                    | "delayScale"
-                    | "plainInvertOdd"
-                    | "plainPosition"
-                    | "plainRotation"
-                    | "plainScale"
-                    | "randomAnimationSpeed"
-                    | "randomMode"
-                    | "randomNoiseScale"
-                    | "randomPositionMax"
-                    | "randomPositionMin"
-                    | "randomRotationMax"
-                    | "randomRotationMin"
-                    | "randomSeed"
-                    | "formulaExpression"
-                    | "formulaFrequency"
-                    | "formulaPosition"
-                    | "formulaRotation"
-                    | "formulaScale"
-                    | "formulaTime"
-                    | "splineHeight"
-                    | "splineLength"
-                    | "splineOffset"
-                    | "splinePath"
-                    | "splineRadius"
-                    | "splineTurns"
-                    | "orbitAngle"
-                    | "orbitRadius"
-                    | "repeaterCopies"
-                    | "repeaterFade"
-                    | "repeaterLag"
-                    | "repeaterMode"
-                    | "repeaterOffset"
-                    | "repeaterRotation"
-                    | "repeaterScale"
-                    | "twistAngle"
-                    | "twistAxis"
-                    | "wrapAmplitude"
-                    | "wrapDirection"
-                    | "wrapFrequency"
-                    | "wrapPhase"
-                    | "voronoiChunks"
-                    | "voronoiDistance"
-                    | "voronoiGravity"
-                    | "voronoiScatter"
-                    | "voronoiSeed"
-                    | "voronoiSpin"
-                    | "fragmentDirection"
-                    | "fragmentRotation"
-                    | "fragmentScale"
-                    | "shakeAmplitude"
-                    | "shakeFrequency"
-                    | "shakePhase"
-                    | "shakeSeed"
-                    | "shakeMode"
-                    | "shakeAxis"
-                    | "shakePosition"
-                    | "shakeRotation"
-                    | "shakeScale"
-                    | "shakePeriod"
-                    | "shakeOffset"
-                    | "shakeDelayPerCharacter"
-            );
+        return is_field_key || is_expresstext_property(key);
     }
 
     false
