@@ -389,7 +389,10 @@ pub enum QuickShapeKind {
     #[default]
     Freehand,
     Rectangle,
+    RoundedRectangle,
     Ellipse,
+    Polygon,
+    Star,
 }
 
 #[derive(Debug, Clone)]

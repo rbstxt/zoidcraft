@@ -3283,7 +3283,7 @@ pub(crate) fn paint_and_interact_viewport_hud(
     } else {
         let guides_w = 64.0;
         let extra_w = if state.active_draw_tool == Some(2) {
-            122.0
+            242.0
         } else {
             0.0
         };
@@ -3332,9 +3332,21 @@ pub(crate) fn paint_and_interact_viewport_hud(
                 "vp_hud_qs_rect",
                 "Rect",
                 state.quick_shape_kind == QuickShapeKind::Rectangle,
-                "Quick Rectangle (Shift for Square)",
+                "Rectangle (Shift for square, Alt from center)",
             ) {
                 state.quick_shape_kind = QuickShapeKind::Rectangle;
+            }
+            x += btn_w;
+            if hud_pill_button(
+                ui,
+                &painter,
+                Rect::from_min_size(pos2(x, y), vec2(btn_w, pill_h)),
+                "vp_hud_qs_round",
+                "Round",
+                state.quick_shape_kind == QuickShapeKind::RoundedRectangle,
+                "Rounded Rectangle (Shift for equal sides, Alt from center)",
+            ) {
+                state.quick_shape_kind = QuickShapeKind::RoundedRectangle;
             }
             x += btn_w;
             if hud_pill_button(
@@ -3344,9 +3356,33 @@ pub(crate) fn paint_and_interact_viewport_hud(
                 "vp_hud_qs_oval",
                 "Oval",
                 state.quick_shape_kind == QuickShapeKind::Ellipse,
-                "Quick Ellipse (Shift for Circle)",
+                "Ellipse (Shift for circle, Alt from center)",
             ) {
                 state.quick_shape_kind = QuickShapeKind::Ellipse;
+            }
+            x += btn_w;
+            if hud_pill_button(
+                ui,
+                &painter,
+                Rect::from_min_size(pos2(x, y), vec2(btn_w, pill_h)),
+                "vp_hud_qs_poly",
+                "Poly",
+                state.quick_shape_kind == QuickShapeKind::Polygon,
+                "Polygon (Shift for equal sides, Alt from center)",
+            ) {
+                state.quick_shape_kind = QuickShapeKind::Polygon;
+            }
+            x += btn_w;
+            if hud_pill_button(
+                ui,
+                &painter,
+                Rect::from_min_size(pos2(x, y), vec2(btn_w, pill_h)),
+                "vp_hud_qs_star",
+                "Star",
+                state.quick_shape_kind == QuickShapeKind::Star,
+                "Star (Shift for equal sides, Alt from center)",
+            ) {
+                state.quick_shape_kind = QuickShapeKind::Star;
             }
         }
     }

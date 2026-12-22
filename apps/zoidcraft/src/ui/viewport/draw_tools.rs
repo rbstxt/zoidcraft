@@ -56,42 +56,6 @@ pub(crate) fn affine_invert(m: Affine2D) -> Affine2D {
     [a, b, c, d, tx, ty]
 }
 
-pub(crate) fn shape_plus_group_affine(props: Option<&Map<String, Value>>) -> Affine2D {
-    let get_v2 = |key: &str, def: [f64; 2]| -> [f64; 2] {
-        props
-            .and_then(|p| p.get(key))
-            .and_then(|v| {
-                if let Some(arr) = v.as_array() {
-                    Some([arr.first()?.as_f64()?, arr.get(1)?.as_f64()?])
-                } else {
-                    v.get("value")
-                        .and_then(Value::as_array)
-                        .and_then(|arr| Some([arr.first()?.as_f64()?, arr.get(1)?.as_f64()?]))
-                }
-            })
-            .unwrap_or(def)
-    };
-    let get_f64 = |key: &str, def: f64| -> f64 {
-        props
-            .and_then(|p| p.get(key))
-            .and_then(|v| {
-                v.as_f64()
-                    .or_else(|| v.get("value").and_then(Value::as_f64))
-            })
-            .unwrap_or(def)
-    };
-    let anchor = get_v2("anchor", [0.0, 0.0]);
-    let pos = get_v2("position", [0.0, 0.0]);
-    let scale = get_v2("scale", [1.0, 1.0]);
-    let rot = get_f64("rotation", 0.0);
-    let (s, c) = rot.sin_cos();
-    let t_pos = [1.0, 0.0, 0.0, 1.0, pos[0], pos[1]];
-    let r_mat = [c, s, -s, c, 0.0, 0.0];
-    let s_mat = [scale[0], 0.0, 0.0, scale[1], 0.0, 0.0];
-    let t_anc = [1.0, 0.0, 0.0, 1.0, -anchor[0], -anchor[1]];
-    affine_mul(affine_mul(affine_mul(t_pos, r_mat), s_mat), t_anc)
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CanvasPathMapper {
     pub(crate) pos: GeomVec2,
@@ -233,20 +197,6 @@ pub(crate) fn mask_palette_color(index: usize) -> Color32 {
     COLORS[index % COLORS.len()]
 }
 
-pub(crate) fn parse_flat_vertices(flat: &[f64]) -> Vec<BezierVertex2D> {
-    let count = (flat.len() / 6).min(256);
-    let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let b = i * 6;
-        out.push(BezierVertex2D {
-            point: [flat[b], flat[b + 1]],
-            in_h: [flat[b + 2], flat[b + 3]],
-            out_h: [flat[b + 4], flat[b + 5]],
-        });
-    }
-    out
-}
-
 pub(crate) fn flatten_bezier_vertices(vertices: &[BezierVertex2D]) -> Vec<f64> {
     let mut flat = Vec::with_capacity(vertices.len() * 6);
     for v in vertices {
@@ -255,177 +205,6 @@ pub(crate) fn flatten_bezier_vertices(vertices: &[BezierVertex2D]) -> Vec<f64> {
         ]);
     }
     flat
-}
-
-pub(crate) fn ensure_vertex_ids_and_modes(
-    vertices: &[BezierVertex2D],
-    mut vertex_ids: Vec<String>,
-    modes_map: Option<&BTreeMap<String, String>>,
-    modes_json: Option<&Map<String, Value>>,
-) -> (Vec<String>, Vec<String>) {
-    let mut next_num = vertex_ids.len() + 1;
-    while vertex_ids.len() < vertices.len() {
-        let cand = format!("v{next_num}");
-        next_num += 1;
-        if !vertex_ids.contains(&cand) {
-            vertex_ids.push(cand);
-        }
-    }
-    vertex_ids.truncate(vertices.len());
-    let mut modes = Vec::with_capacity(vertices.len());
-    for (idx, vid) in vertex_ids.iter().enumerate() {
-        let from_map = modes_map.and_then(|m| m.get(vid).cloned()).or_else(|| {
-            modes_json
-                .and_then(|m| m.get(vid))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        });
-        let mode = from_map.unwrap_or_else(|| {
-            let v = &vertices[idx];
-            let has_in = v.in_h[0].hypot(v.in_h[1]) > 1e-4;
-            let has_out = v.out_h[0].hypot(v.out_h[1]) > 1e-4;
-            if has_in || has_out {
-                "smooth".to_owned()
-            } else {
-                "corner".to_owned()
-            }
-        });
-        modes.push(mode);
-    }
-    (vertex_ids, modes)
-}
-
-pub(crate) fn eval_json_scalar_channel(ch: &Value, local_frame: f64) -> f64 {
-    if let Some(n) = ch.as_f64() {
-        return if n.is_finite() { n } else { 0.0 };
-    }
-    let Some(obj) = ch.as_object() else {
-        return 0.0;
-    };
-    let animated = obj.get("animated").and_then(Value::as_bool);
-    if animated == Some(false)
-        && let Some(v) = obj.get("value").and_then(Value::as_f64)
-        && v.is_finite()
-    {
-        return v;
-    }
-    if let Some(kfs) = obj.get("keyframes").and_then(Value::as_array)
-        && !kfs.is_empty()
-    {
-        let mut parsed: Vec<(f64, f64)> = kfs
-            .iter()
-            .filter_map(|k| {
-                let f = k.get("frame").and_then(Value::as_f64)?;
-                let v = k.get("value").and_then(Value::as_f64)?;
-                if f.is_finite() && v.is_finite() {
-                    Some((f, v))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        parsed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some(first) = parsed.first() {
-            if animated == Some(false) || parsed.len() == 1 || local_frame <= first.0 {
-                return first.1;
-            }
-            if let Some(last) = parsed.last()
-                && local_frame >= last.0
-            {
-                return last.1;
-            }
-            let idx = parsed
-                .partition_point(|(f, _)| *f <= local_frame)
-                .clamp(1, parsed.len() - 1);
-            let (f0, v0) = parsed[idx - 1];
-            let (f1, v1) = parsed[idx];
-            let span = (f1 - f0).max(1e-6);
-            let t = ((local_frame - f0) / span).clamp(0.0, 1.0);
-            return v0 + (v1 - v0) * t;
-        }
-    }
-    obj.get("value")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite())
-        .unwrap_or(0.0)
-}
-
-pub(crate) fn extract_json_flat_array(val: &Value, local_frame: f64) -> Vec<f64> {
-    if let Some(arr) = val.as_array() {
-        return arr.iter().filter_map(Value::as_f64).collect();
-    }
-    if let Some(obj) = val.as_object() {
-        if let Some(objs) = obj.get("objects").and_then(Value::as_array)
-            && !objs.is_empty()
-        {
-            return objs
-                .iter()
-                .map(|ch| eval_json_scalar_channel(ch, local_frame))
-                .collect();
-        }
-        let animated = obj.get("animated").and_then(Value::as_bool);
-        if animated == Some(false)
-            && let Some(arr) = obj.get("value").and_then(Value::as_array)
-            && !arr.is_empty()
-        {
-            return arr.iter().filter_map(Value::as_f64).collect();
-        }
-        if let Some(kfs) = obj.get("keyframes").and_then(Value::as_array)
-            && !kfs.is_empty()
-        {
-            // Find nearest or interpolated keyframe.
-            let mut parsed: Vec<(f64, Vec<f64>)> = kfs
-                .iter()
-                .filter_map(|k| {
-                    let f = k.get("frame").and_then(Value::as_f64)?;
-                    let arr = k
-                        .get("value")
-                        .and_then(Value::as_array)?
-                        .iter()
-                        .filter_map(Value::as_f64)
-                        .collect::<Vec<_>>();
-                    Some((f, arr))
-                })
-                .collect();
-            parsed.sort_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some(first) = parsed.first() {
-                if animated == Some(false) || parsed.len() == 1 || local_frame <= first.0 {
-                    return first.1.clone();
-                }
-                if let Some(last) = parsed.last()
-                    && local_frame >= last.0
-                {
-                    return last.1.clone();
-                }
-                let idx = parsed
-                    .partition_point(|(f, _)| *f <= local_frame)
-                    .clamp(1, parsed.len() - 1);
-                let (f0, a0) = &parsed[idx - 1];
-                let (f1, a1) = &parsed[idx];
-                let span = (f1 - f0).max(1e-6);
-                let t = ((local_frame - f0) / span).clamp(0.0, 1.0);
-                let n = a0.len().min(a1.len());
-                return (0..n).map(|i| a0[i] + (a1[i] - a0[i]) * t).collect();
-            }
-        }
-        if let Some(arr) = obj.get("value").and_then(Value::as_array) {
-            return arr.iter().filter_map(Value::as_f64).collect();
-        }
-    }
-    Vec::new()
-}
-
-pub(crate) fn find_project_video_clip<'a>(
-    session: &'a Session,
-    clip_id_str: &str,
-) -> Option<&'a zc_project::VideoClip> {
-    let uuid = Uuid::parse_str(clip_id_str).ok()?;
-    session
-        .active_sequence()
-        .video_tracks
-        .iter()
-        .flat_map(|t| t.clips.iter())
-        .find(|c| c.id == uuid)
 }
 
 pub(crate) fn is_clip_shape_plus(session: &Session, clip_id_str: &str) -> bool {
@@ -460,7 +239,10 @@ pub(crate) fn collect_shape_plus_paths_rec(
         }
         let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("");
         if kind == "group" {
-            let group_m = affine_mul(parent_affine, shape_plus_group_affine(props));
+            let group_m = affine_mul(
+                parent_affine,
+                zc_render::shape_plus::shape_plus_group_matrix(item, local_frame, None),
+            );
             if let Some(children) = obj.get("contents").and_then(Value::as_array) {
                 collect_shape_plus_paths_rec(children, group_m, local_frame, out);
             }
@@ -468,35 +250,19 @@ pub(crate) fn collect_shape_plus_paths_rec(
             let Some(item_id) = obj.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            let flat = props
-                .and_then(|p| p.get("path"))
-                .map(|v| extract_json_flat_array(v, local_frame))
-                .unwrap_or_default();
-            let vertices = parse_flat_vertices(&flat);
+            let path = zc_session::path_model::EditablePath::from_shape_item(item);
+            let vertices: Vec<BezierVertex2D> = path
+                .vertices_at(local_frame)
+                .into_iter()
+                .map(|v| BezierVertex2D {
+                    point: v.point,
+                    in_h: v.in_h,
+                    out_h: v.out_h,
+                })
+                .collect();
             if vertices.is_empty() {
                 continue;
             }
-            let closed = props
-                .and_then(|p| p.get("closed"))
-                .and_then(|v| {
-                    v.as_f64()
-                        .or_else(|| v.as_bool().map(|b| if b { 1.0 } else { 0.0 }))
-                })
-                .unwrap_or(1.0)
-                >= 0.5;
-            let raw_vids: Vec<String> = obj
-                .get("vertexIds")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let modes_json = obj.get("vertexModes").and_then(Value::as_object);
-            let (vertex_ids, vertex_modes) =
-                ensure_vertex_ids_and_modes(&vertices, raw_vids, None, modes_json);
             out.push(EditableBezierContour {
                 source: PathContourSource::ShapePlus {
                     item_id: item_id.to_owned(),
@@ -504,88 +270,14 @@ pub(crate) fn collect_shape_plus_paths_rec(
                 space: PathCoordSpace::ShapePlusLocal,
                 group_affine: parent_affine,
                 vertices,
-                vertex_ids,
-                vertex_modes,
-                closed,
-                locked: false,
+                vertex_ids: path.vertex_ids,
+                vertex_modes: path.vertex_modes,
+                closed: path.closed,
+                locked: path.locked,
                 color: COLOR_SHAPE_PATH,
             });
         }
     }
-}
-
-pub(crate) fn eval_property_track_flat_f64(track: &PropertyTrack, local_frame: f64) -> Vec<f64> {
-    if !track.channels.is_empty() {
-        return track
-            .channels
-            .iter()
-            .map(|ch| {
-                let sp = SessionProperty {
-                    animated: ch.animated,
-                    expression: ch.expression.clone(),
-                    default_value: match &ch.value {
-                        PropertyValue::Number(n) => json!(n),
-                        PropertyValue::Option(n) => json!(n),
-                        _ => json!(0.0),
-                    },
-                    keyframes: ch
-                        .keyframes
-                        .iter()
-                        .map(|k| zc_session::SessionKeyframe {
-                            frame: k.frame,
-                            value: match &k.value {
-                                PropertyValue::Number(n) => json!(n),
-                                PropertyValue::Option(n) => json!(n),
-                                _ => json!(0.0),
-                            },
-                            tween: k.tween as u16,
-                            control_points: k.control_points,
-                            continuous_tangent: k.continuous_tangent,
-                            value_kind: None,
-                        })
-                        .collect(),
-                };
-                eval_prop_scalar(&sp, local_frame, 0.0)
-            })
-            .collect();
-    }
-    if track.animated && !track.keyframes.is_empty() {
-        let mut parsed: Vec<(f64, Vec<f64>)> = track
-            .keyframes
-            .iter()
-            .filter_map(|k| {
-                if let PropertyValue::Json(v) = &k.value {
-                    Some((k.frame, extract_json_flat_array(v, local_frame)))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        parsed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some(first) = parsed.first() {
-            if parsed.len() == 1 || local_frame <= first.0 {
-                return first.1.clone();
-            }
-            if let Some(last) = parsed.last()
-                && local_frame >= last.0
-            {
-                return last.1.clone();
-            }
-            let idx = parsed
-                .partition_point(|(f, _)| *f <= local_frame)
-                .clamp(1, parsed.len() - 1);
-            let (f0, a0) = &parsed[idx - 1];
-            let (f1, a1) = &parsed[idx];
-            let span = (f1 - f0).max(1e-6);
-            let t = ((local_frame - f0) / span).clamp(0.0, 1.0);
-            let n = a0.len().min(a1.len());
-            return (0..n).map(|i| a0[i] + (a1[i] - a0[i]) * t).collect();
-        }
-    }
-    if let PropertyValue::Json(v) = &track.value {
-        return extract_json_flat_array(v, local_frame);
-    }
-    Vec::new()
 }
 
 pub(crate) fn collect_editable_contours_for_clip(
@@ -615,17 +307,19 @@ pub(crate) fn collect_editable_contours_for_clip(
             if !mask.enabled {
                 continue;
             }
-            let flat = eval_property_track_flat_f64(&mask.path, local_frame);
-            let vertices = parse_flat_vertices(&flat);
+            let path = zc_session::path_model::EditablePath::from_mask(mask);
+            let vertices: Vec<BezierVertex2D> = path
+                .vertices_at(local_frame)
+                .into_iter()
+                .map(|v| BezierVertex2D {
+                    point: v.point,
+                    in_h: v.in_h,
+                    out_h: v.out_h,
+                })
+                .collect();
             if vertices.is_empty() {
                 continue;
             }
-            let (vertex_ids, vertex_modes) = ensure_vertex_ids_and_modes(
-                &vertices,
-                mask.vertex_ids.clone(),
-                Some(&mask.vertex_modes),
-                None,
-            );
             let color = parse_hex_color_or(&mask.outline_color, mask_palette_color(idx));
             contours.push(EditableBezierContour {
                 source: PathContourSource::LayerMask {
@@ -634,10 +328,10 @@ pub(crate) fn collect_editable_contours_for_clip(
                 space: PathCoordSpace::LayerMaskPixel,
                 group_affine: AFFINE_IDENTITY,
                 vertices,
-                vertex_ids,
-                vertex_modes,
-                closed: mask.closed,
-                locked: mask.locked,
+                vertex_ids: path.vertex_ids,
+                vertex_modes: path.vertex_modes,
+                closed: path.closed,
+                locked: path.locked,
                 color,
             });
         }
@@ -764,385 +458,6 @@ pub(crate) fn hit_test_contour_segment(
     best
 }
 
-pub(crate) fn apply_topology_op_to_vertices(
-    verts: &[BezierVertex2D],
-    op: &PathTopologyOp,
-) -> Vec<BezierVertex2D> {
-    match op {
-        PathTopologyOp::GeometryOnly => verts.to_vec(),
-        PathTopologyOp::InsertSplit { seg_idx, t } => {
-            if *seg_idx >= verts.len() || verts.len() < 2 {
-                return verts.to_vec();
-            }
-            let next_idx = (*seg_idx + 1) % verts.len();
-            let (new_v0, mid, new_v1) =
-                subdivide_cubic_bezier(&verts[*seg_idx], &verts[next_idx], *t);
-            let mut out = verts.to_vec();
-            out[*seg_idx] = new_v0;
-            out[next_idx] = new_v1;
-            out.insert(*seg_idx + 1, mid);
-            out
-        }
-        PathTopologyOp::DeleteVertices { indices } => {
-            let mut sorted = indices.clone();
-            sorted.sort_unstable();
-            sorted.dedup();
-            let mut out = verts.to_vec();
-            for idx in sorted.into_iter().rev() {
-                if idx < out.len() {
-                    out.remove(idx);
-                }
-            }
-            out
-        }
-    }
-}
-
-pub(crate) fn sync_channel_object_keyframes(objects: &mut [Value]) {
-    let mut all_frames: Vec<f64> = Vec::new();
-    for ch in objects.iter() {
-        if let Some(kfs) = ch.get("keyframes").and_then(Value::as_array) {
-            for kf in kfs {
-                if let Some(f) = kf.get("frame").and_then(Value::as_f64)
-                    && f.is_finite()
-                    && !all_frames.iter().any(|ef| (*ef - f).abs() < 1e-4)
-                {
-                    all_frames.push(f);
-                }
-            }
-        }
-    }
-    all_frames.sort_by(f64::total_cmp);
-    if all_frames.is_empty() {
-        return;
-    }
-    for ch in objects.iter_mut() {
-        let snapshot = ch.clone();
-        if let Some(obj) = ch.as_object_mut() {
-            let kfs = obj
-                .entry("keyframes".to_owned())
-                .or_insert_with(|| Value::Array(Vec::new()));
-            if let Some(arr) = kfs.as_array_mut() {
-                for &f in &all_frames {
-                    let exists = arr.iter().any(|k| {
-                        k.get("frame")
-                            .and_then(Value::as_f64)
-                            .is_some_and(|kf| (kf - f).abs() < 1e-4)
-                    });
-                    if !exists {
-                        let val = eval_json_scalar_channel(&snapshot, f);
-                        arr.push(json!({ "frame": f, "value": val, "tween": 1 }));
-                    }
-                }
-                arr.sort_by(|a, b| {
-                    let fa = a.get("frame").and_then(Value::as_f64).unwrap_or(0.0);
-                    let fb = b.get("frame").and_then(Value::as_f64).unwrap_or(0.0);
-                    fa.total_cmp(&fb)
-                });
-            }
-        }
-    }
-}
-
-pub(crate) fn upsert_scalar_channel_keyframe(
-    ch: &mut Value,
-    target_frame: f64,
-    val: f64,
-    animated: bool,
-) {
-    let Some(obj) = ch.as_object_mut() else {
-        *ch = json!({
-            "animated": animated,
-            "keyframes": [{ "frame": target_frame, "value": val, "tween": 1 }],
-            "value": val,
-        });
-        return;
-    };
-    if animated {
-        let kfs = obj
-            .entry("keyframes".to_owned())
-            .or_insert_with(|| Value::Array(Vec::new()));
-        if let Some(arr) = kfs.as_array_mut() {
-            if let Some(existing) = arr.iter_mut().find(|k| {
-                k.get("frame")
-                    .and_then(Value::as_f64)
-                    .is_some_and(|f| (f - target_frame).abs() < 0.5)
-            }) {
-                if let Some(kobj) = existing.as_object_mut() {
-                    kobj.insert("value".to_owned(), json!(val));
-                }
-            } else {
-                arr.push(json!({ "frame": target_frame, "value": val, "tween": 1 }));
-                arr.sort_by(|a, b| {
-                    let fa = a.get("frame").and_then(Value::as_f64).unwrap_or(0.0);
-                    let fb = b.get("frame").and_then(Value::as_f64).unwrap_or(0.0);
-                    fa.total_cmp(&fb)
-                });
-            }
-        }
-        if obj.contains_key("value") {
-            obj.insert("value".to_owned(), json!(val));
-        }
-    } else {
-        if let Some(arr) = obj.get_mut("keyframes").and_then(Value::as_array_mut)
-            && let Some(first) = arr.first_mut()
-            && let Some(kobj) = first.as_object_mut()
-        {
-            kobj.insert("value".to_owned(), json!(val));
-        }
-        if obj.contains_key("value") || !obj.contains_key("keyframes") {
-            obj.insert("value".to_owned(), json!(val));
-        }
-    }
-}
-
-/// Updates a Shape+ `properties["path"]` JSON value in place while preserving animated
-/// keyframes (both grouped `{ animated, keyframes, value }` and per-channel `{ objects }`)
-/// and synchronizing vertex counts across all keyframes on topology splits/deletions.
-pub(crate) fn update_shape_plus_path_property(
-    path_val: &mut Value,
-    vertices: &[BezierVertex2D],
-    local_frame: f64,
-    op: &PathTopologyOp,
-) {
-    let target_f = local_frame.round();
-    let flat = flatten_bezier_vertices(vertices);
-    let flat_json = json!(flat);
-
-    if let Some(obj) = path_val.as_object_mut() {
-        // 1. Per-channel Zoidium `{ objects: [...] }` storage.
-        if let Some(objects) = obj.get_mut("objects").and_then(Value::as_array_mut) {
-            let is_animated = objects.iter().any(|c| {
-                c.get("animated").and_then(Value::as_bool) == Some(true)
-                    || c.get("keyframes")
-                        .and_then(Value::as_array)
-                        .is_some_and(|k| k.len() > 1)
-            });
-            match op {
-                PathTopologyOp::InsertSplit { seg_idx, .. } => {
-                    sync_channel_object_keyframes(objects);
-                    let kf_count = objects
-                        .first()
-                        .and_then(|c| c.get("keyframes"))
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len);
-                    let base = seg_idx.saturating_mul(6);
-                    if kf_count > 0 && base + 6 <= objects.len() {
-                        let old_objects = objects.clone();
-                        let insert_at = (seg_idx + 1) * 6;
-                        let template: Vec<Value> = old_objects[base..base + 6].to_vec();
-                        objects.splice(insert_at..insert_at, template);
-                        for k in 0..kf_count {
-                            let old_flat: Vec<f64> = old_objects
-                                .iter()
-                                .map(|c| {
-                                    c.get("keyframes")
-                                        .and_then(Value::as_array)
-                                        .and_then(|a| a.get(k))
-                                        .and_then(|kf| kf.get("value"))
-                                        .and_then(Value::as_f64)
-                                        .unwrap_or(0.0)
-                                })
-                                .collect();
-                            let old_verts = parse_flat_vertices(&old_flat);
-                            let next_verts = apply_topology_op_to_vertices(&old_verts, op);
-                            let next_flat = flatten_bezier_vertices(&next_verts);
-                            for (ci, &val) in next_flat.iter().enumerate() {
-                                if let Some(kobj) = objects
-                                    .get_mut(ci)
-                                    .and_then(|c| c.get_mut("keyframes"))
-                                    .and_then(Value::as_array_mut)
-                                    .and_then(|a| a.get_mut(k))
-                                    .and_then(Value::as_object_mut)
-                                {
-                                    kobj.insert("value".to_owned(), json!(val));
-                                }
-                            }
-                        }
-                        for (ci, &val) in flat.iter().enumerate() {
-                            if let Some(cobj) = objects.get_mut(ci).and_then(Value::as_object_mut)
-                                && cobj.contains_key("value")
-                            {
-                                cobj.insert("value".to_owned(), json!(val));
-                            }
-                        }
-                    } else {
-                        *objects = flat
-                            .iter()
-                            .map(|&v| {
-                                json!({
-                                    "animated": is_animated,
-                                    "keyframes": [{ "frame": target_f, "value": v, "tween": 1 }],
-                                })
-                            })
-                            .collect();
-                    }
-                }
-                PathTopologyOp::DeleteVertices { indices } => {
-                    let mut sorted = indices.clone();
-                    sorted.sort_unstable();
-                    sorted.dedup();
-                    for idx in sorted.into_iter().rev() {
-                        let start = idx * 6;
-                        if start + 6 <= objects.len() {
-                            objects.drain(start..start + 6);
-                        }
-                    }
-                    if objects.len() == flat.len() {
-                        for (ci, &val) in flat.iter().enumerate() {
-                            if let Some(cobj) = objects.get_mut(ci).and_then(Value::as_object_mut)
-                                && cobj.contains_key("value")
-                            {
-                                cobj.insert("value".to_owned(), json!(val));
-                            }
-                        }
-                    }
-                }
-                PathTopologyOp::GeometryOnly => {
-                    if objects.len() == flat.len() {
-                        for (ch, &val) in objects.iter_mut().zip(flat.iter()) {
-                            upsert_scalar_channel_keyframe(ch, target_f, val, is_animated);
-                        }
-                    } else {
-                        *objects = flat
-                            .iter()
-                            .map(|&v| {
-                                json!({
-                                    "animated": is_animated,
-                                    "keyframes": [{ "frame": target_f, "value": v, "tween": 1 }],
-                                })
-                            })
-                            .collect();
-                    }
-                }
-            }
-            return;
-        }
-
-        // 2. Grouped animated/wrapped object `{ animated, keyframes, value }`.
-        let is_animated = obj
-            .get("animated")
-            .and_then(Value::as_bool)
-            .unwrap_or_else(|| {
-                obj.get("keyframes")
-                    .and_then(Value::as_array)
-                    .is_some_and(|k| k.len() > 1)
-            });
-        if is_animated {
-            let kfs_val = obj
-                .entry("keyframes".to_owned())
-                .or_insert_with(|| Value::Array(Vec::new()));
-            if let Some(kfs) = kfs_val.as_array_mut() {
-                if !matches!(op, PathTopologyOp::GeometryOnly) {
-                    for kf in kfs.iter_mut() {
-                        if let Some(kobj) = kf.as_object_mut()
-                            && let Some(val_arr) = kobj.get("value").and_then(Value::as_array)
-                        {
-                            let old_flat: Vec<f64> =
-                                val_arr.iter().filter_map(Value::as_f64).collect();
-                            let old_verts = parse_flat_vertices(&old_flat);
-                            let next_verts = apply_topology_op_to_vertices(&old_verts, op);
-                            kobj.insert(
-                                "value".to_owned(),
-                                json!(flatten_bezier_vertices(&next_verts)),
-                            );
-                        }
-                    }
-                }
-                if matches!(op, PathTopologyOp::GeometryOnly) || kfs.is_empty() {
-                    if let Some(existing) = kfs.iter_mut().find(|k| {
-                        k.get("frame")
-                            .and_then(Value::as_f64)
-                            .is_some_and(|f| (f - target_f).abs() < 0.5)
-                    }) {
-                        if let Some(kobj) = existing.as_object_mut() {
-                            kobj.insert("value".to_owned(), flat_json.clone());
-                        }
-                    } else {
-                        kfs.push(json!({
-                            "frame": target_f,
-                            "value": flat_json.clone(),
-                            "tween": 1,
-                        }));
-                        kfs.sort_by(|a, b| {
-                            let fa = a.get("frame").and_then(Value::as_f64).unwrap_or(0.0);
-                            let fb = b.get("frame").and_then(Value::as_f64).unwrap_or(0.0);
-                            fa.total_cmp(&fb)
-                        });
-                    }
-                }
-            }
-            if obj.contains_key("value") {
-                obj.insert("value".to_owned(), flat_json);
-            }
-            return;
-        }
-
-        // Non-animated object wrapper: preserve structure while updating its value.
-        obj.insert("value".to_owned(), flat_json.clone());
-        if let Some(kfs) = obj.get_mut("keyframes").and_then(Value::as_array_mut)
-            && let Some(first) = kfs.first_mut()
-            && let Some(kobj) = first.as_object_mut()
-        {
-            kobj.insert("value".to_owned(), flat_json);
-        }
-        return;
-    }
-
-    // 3. Static flat array.
-    *path_val = flat_json;
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn update_shape_plus_item_rec(
-    items: &mut [Value],
-    item_id: &str,
-    vertices: &[BezierVertex2D],
-    vertex_ids: &[String],
-    vertex_modes: &[String],
-    closed: bool,
-    local_frame: f64,
-    op: &PathTopologyOp,
-) -> bool {
-    for item in items.iter_mut() {
-        if item.get("id").and_then(Value::as_str) == Some(item_id)
-            && item.get("kind").and_then(Value::as_str) == Some("path")
-            && let Some(obj) = item.as_object_mut()
-        {
-            obj.insert("vertexIds".to_owned(), json!(vertex_ids));
-            let mut m = Map::new();
-            for (vid, mode) in vertex_ids.iter().zip(vertex_modes.iter()) {
-                m.insert(vid.clone(), json!(mode));
-            }
-            obj.insert("vertexModes".to_owned(), Value::Object(m));
-            let props = obj
-                .entry("properties".to_owned())
-                .or_insert_with(|| json!({}));
-            if let Some(pmap) = props.as_object_mut() {
-                pmap.insert("closed".to_owned(), json!(if closed { 1 } else { 0 }));
-                let path_entry = pmap.entry("path".to_owned()).or_insert_with(|| json!([]));
-                update_shape_plus_path_property(path_entry, vertices, local_frame, op);
-            }
-            return true;
-        }
-        if let Some(children) = item.get_mut("contents").and_then(Value::as_array_mut)
-            && update_shape_plus_item_rec(
-                children,
-                item_id,
-                vertices,
-                vertex_ids,
-                vertex_modes,
-                closed,
-                local_frame,
-                op,
-            )
-        {
-            return true;
-        }
-    }
-    false
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_contour_edit(
     session: &mut Session,
@@ -1179,115 +494,51 @@ pub(crate) fn commit_contour_edit_with_op(
     local_frame: f64,
     op: &PathTopologyOp,
 ) -> bool {
+    use zc_session::path_model::{PathTarget, PathVertex};
+
     let Ok(clip_uuid) = Uuid::parse_str(clip_id_str) else {
         return false;
     };
-    let Some(vc) = find_project_video_clip(session, clip_id_str).cloned() else {
-        return false;
+    let target = match source {
+        PathContourSource::ShapePlus { item_id } => PathTarget::ShapePlus {
+            item_id: item_id.clone(),
+        },
+        PathContourSource::LayerMask { mask_id } => PathTarget::LayerMask {
+            mask_id: mask_id.clone(),
+        },
     };
-    match source {
-        PathContourSource::ShapePlus { item_id } => {
-            let LayerKind::Plugin {
-                plugin_type,
-                mut payload,
-            } = vc.layer.kind
-            else {
-                return false;
-            };
-            if !plugin_type.contains("shape-plus") {
-                return false;
-            }
-            let updated = payload
-                .get_mut("contents")
-                .and_then(Value::as_array_mut)
-                .is_some_and(|arr| {
-                    update_shape_plus_item_rec(
-                        arr,
-                        item_id,
-                        vertices,
-                        vertex_ids,
-                        vertex_modes,
-                        closed,
-                        local_frame,
-                        op,
-                    )
-                });
-            if !updated {
-                return false;
-            }
-            session
-                .execute(Command::UpdateShapePlusPayload {
-                    clip_id: clip_uuid,
-                    payload,
-                })
-                .is_ok()
-        }
-        PathContourSource::LayerMask { mask_id } => {
-            let Some(mut mask) = session
-                .active_sequence()
-                .layer_masks
-                .get(&vc.layer.id)
-                .and_then(|v| v.iter().find(|m| m.id == *mask_id))
-                .cloned()
-            else {
-                return false;
-            };
-            let flat_json = json!(flatten_bezier_vertices(vertices));
-            mask.closed = closed;
-            mask.vertex_ids = vertex_ids.to_vec();
-            mask.vertex_modes = vertex_ids
-                .iter()
-                .zip(vertex_modes.iter())
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            mask.path.channels.clear();
-            if mask.path.animated {
-                let target_f = local_frame.round();
-                if !matches!(op, PathTopologyOp::GeometryOnly) {
-                    for kf in &mut mask.path.keyframes {
-                        if let PropertyValue::Json(v) = &kf.value {
-                            let old_flat = extract_json_flat_array(v, kf.frame);
-                            let old_verts = parse_flat_vertices(&old_flat);
-                            let next_verts = apply_topology_op_to_vertices(&old_verts, op);
-                            kf.value =
-                                PropertyValue::Json(json!(flatten_bezier_vertices(&next_verts)));
-                        }
-                    }
+    let model_vertices: Vec<PathVertex> = vertices
+        .iter()
+        .map(|v| PathVertex {
+            point: v.point,
+            in_h: v.in_h,
+            out_h: v.out_h,
+        })
+        .collect();
+    let frame = local_frame.round();
+    session
+        .edit_path(clip_uuid, &target, |path| {
+            path.closed = closed;
+            match op {
+                PathTopologyOp::GeometryOnly => path.set_vertices(frame, &model_vertices)?,
+                PathTopologyOp::InsertSplit { seg_idx, t } => {
+                    path.insert_on_segment(*seg_idx, *t)?;
                 }
-                if matches!(op, PathTopologyOp::GeometryOnly) || mask.path.keyframes.is_empty() {
-                    if let Some(existing) = mask
-                        .path
-                        .keyframes
-                        .iter_mut()
-                        .find(|k| (k.frame - target_f).abs() < 0.5)
-                    {
-                        existing.value = PropertyValue::Json(flat_json.clone());
-                    } else {
-                        mask.path
-                            .keyframes
-                            .push(zc_project::PropertyKeyframe::linear(
-                                target_f,
-                                PropertyValue::Json(flat_json.clone()),
-                            ));
-                        mask.path
-                            .keyframes
-                            .sort_by(|a, b| a.frame.total_cmp(&b.frame));
-                    }
+                PathTopologyOp::DeleteVertices { indices } => {
+                    path.delete_vertices(&indices.iter().copied().collect())?;
                 }
-                mask.path.value = PropertyValue::Json(flat_json);
-            } else {
-                mask.path.keyframes.clear();
-                mask.path.value = PropertyValue::Json(flat_json);
             }
-            session
-                .execute(Command::UpdateLayerMask {
-                    clip_id: clip_uuid,
-                    mask_id: mask_id.clone(),
-                    mask,
-                })
-                .is_ok()
-        }
-    }
+            // Point-mode edits ride along with geometry edits. Topology operations above maintain
+            // the same count as the caller's post-operation arrays.
+            if path.vertex_ids.len() == vertex_ids.len() {
+                path.vertex_ids = vertex_ids.to_vec();
+            }
+            if path.vertex_modes.len() == vertex_modes.len() {
+                path.vertex_modes = vertex_modes.to_vec();
+            }
+            Ok(())
+        })
+        .is_ok()
 }
 
 pub(crate) fn commit_new_contour(
@@ -1302,159 +553,46 @@ pub(crate) fn commit_new_contour(
         return None;
     }
     let clip_uuid = Uuid::parse_str(clip_id_str).ok()?;
-    let vc = find_project_video_clip(session, clip_id_str)?.clone();
     let vertex_ids: Vec<String> = (1..=vertices.len()).map(|i| format!("v{i}")).collect();
-    let flat_json = json!(flatten_bezier_vertices(vertices));
-
-    if is_shape_plus {
-        let LayerKind::Plugin {
-            plugin_type,
-            mut payload,
-        } = vc.layer.kind
-        else {
-            return None;
-        };
-        if !plugin_type.contains("shape-plus") {
-            return None;
-        }
-        if payload.get("contents").and_then(Value::as_array).is_none() {
-            payload = zc_render::shape_plus::default_shape_plus_payload();
-        }
-        // Allocate unique canonical IDs via `nextId`.
-        let mut next_seq = payload
-            .get("nextId")
-            .and_then(Value::as_u64)
-            .unwrap_or(1)
-            .max(1);
-        let parsed = zc_render::shape_plus::parse_shape_plus_document(&payload);
-        next_seq = next_seq.max(parsed.next_id);
-        let path_id = format!("s{next_seq}");
-        next_seq += 1;
-
-        let mut modes_map = Map::new();
-        for (vid, mode) in vertex_ids.iter().zip(vertex_modes.iter()) {
-            modes_map.insert(vid.clone(), json!(mode));
-        }
-        let path_item = json!({
-            "id": path_id,
-            "kind": "path",
-            "vertexIds": vertex_ids,
-            "vertexModes": Value::Object(modes_map),
-            "properties": {
-                "name": "Path",
-                "enabled": 1,
-                "closed": if closed { 1 } else { 0 },
-                "path": flat_json,
-            }
-        });
-
-        let group_id = format!("s{next_seq}");
-        next_seq += 1;
-        let stroke_id = format!("s{next_seq}");
-        next_seq += 1;
-        let fill_id = format!("s{next_seq}");
-        next_seq += 1;
-        let mut group_contents = vec![path_item];
-        if closed {
-            group_contents.push(json!({
-                "id": fill_id,
-                "kind": "fill",
-                "properties": {
-                    "name": "Fill",
-                    "enabled": 1,
-                    "color": [0.95, 0.95, 0.98],
-                    "opacity": 0.85,
-                    "fillRule": "nonzero",
-                    "composite": "below"
-                }
-            }));
-        }
-        group_contents.push(json!({
-            "id": stroke_id,
-            "kind": "stroke",
-            "properties": {
-                "name": "Stroke",
-                "enabled": 1,
-                "color": [1.0, 1.0, 1.0],
-                "opacity": 1.0,
-                "width": 4.0,
-                "cap": "round",
-                "join": "round",
-                "miterLimit": 4.0,
-                "composite": "below"
-            }
-        }));
-        let group_item = json!({
-            "id": group_id,
-            "kind": "group",
-            "properties": {
-                "name": "Drawn Path",
-                "enabled": 1,
-                "anchor": [0.0, 0.0],
-                "position": [0.0, 0.0],
-                "scale": [1.0, 1.0],
-                "rotation": 0.0,
-                "opacity": 1.0
-            },
-            "contents": group_contents
-        });
-
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert("schemaVersion".to_owned(), json!(1));
-            obj.insert("renderVersion".to_owned(), json!(1));
-            obj.insert("nextId".to_owned(), json!(next_seq));
-            if let Some(arr) = obj.get_mut("contents").and_then(Value::as_array_mut) {
-                arr.push(group_item);
-            }
-        }
-        session
-            .execute(Command::UpdateShapePlusPayload {
-                clip_id: clip_uuid,
-                payload,
-            })
-            .ok()?;
-        Some(PathContourSource::ShapePlus { item_id: path_id })
-    } else {
-        let existing_count = session
-            .active_sequence()
-            .layer_masks
-            .get(&vc.layer.id)
-            .map_or(0, Vec::len);
-        let color = mask_palette_color(existing_count);
-        let hex = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
-        let mask = LayerMask {
-            id: String::new(),
-            name: format!("Mask {}", existing_count + 1),
-            enabled: true,
-            mode: MaskMode::Add,
-            invert: false,
-            feather: 0.0,
-            expansion: 0.0,
-            opacity: 1.0,
-            closed,
-            locked: false,
-            outline_color: hex,
-            vertex_ids: vertex_ids.clone(),
-            vertex_modes: vertex_ids
-                .into_iter()
-                .zip(vertex_modes.iter().cloned())
-                .collect(),
-            path: PropertyTrack::constant(PropertyValue::Json(flat_json)),
-            preserved: BTreeMap::new(),
-        };
-        let res = session
-            .execute(Command::AddLayerMask {
-                clip_id: clip_uuid,
-                mask,
-            })
-            .ok()?;
-        let mask_id = res
-            .get("mask_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        Some(PathContourSource::LayerMask { mask_id })
+    let mut modes: Vec<String> = vertex_ids
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            vertex_modes
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| "corner".to_owned())
+        })
+        .collect();
+    modes.truncate(vertex_ids.len());
+    while modes.len() < vertex_ids.len() {
+        modes.push("corner".to_owned());
     }
+    let path = zc_session::path_model::EditablePath {
+        name: if is_shape_plus {
+            "Drawn Path".to_owned()
+        } else {
+            "Mask".to_owned()
+        },
+        track: PropertyTrack::constant(PropertyValue::Json(json!(flatten_bezier_vertices(
+            vertices
+        )))),
+        closed,
+        locked: false,
+        vertex_ids,
+        vertex_modes: modes,
+    };
+    session
+        .add_path(clip_uuid, &path, closed)
+        .ok()
+        .map(|target| match target {
+            zc_session::path_model::PathTarget::ShapePlus { item_id } => {
+                PathContourSource::ShapePlus { item_id }
+            }
+            zc_session::path_model::PathTarget::LayerMask { mask_id } => {
+                PathContourSource::LayerMask { mask_id }
+            }
+        })
 }
 
 pub(crate) fn auto_smooth_tangents(
@@ -1558,6 +696,128 @@ pub(crate) fn build_rect_contour(a: [f64; 2], b: [f64; 2]) -> (Vec<BezierVertex2
         })
         .collect();
     (verts, vec!["corner".to_owned(); 4])
+}
+
+/// Normalizes a shape drag into bounding-box corners. `center` makes `a` the center
+/// (After Effects Alt/Option-drag); `equal` uses the larger half-extent on both axes.
+pub(crate) fn shape_drag_bounds(
+    a: [f64; 2],
+    b: [f64; 2],
+    center: bool,
+    equal: bool,
+) -> ([f64; 2], [f64; 2]) {
+    if center {
+        let mut hx = (b[0] - a[0]).abs();
+        let mut hy = (b[1] - a[1]).abs();
+        if equal {
+            let side = hx.max(hy);
+            hx = side;
+            hy = side;
+        }
+        return ([a[0] - hx, a[1] - hy], [a[0] + hx, a[1] + hy]);
+    }
+    if equal {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let side = dx.abs().max(dy.abs());
+        return (
+            a,
+            [
+                a[0] + side * if dx < 0.0 { -1.0 } else { 1.0 },
+                a[1] + side * if dy < 0.0 { -1.0 } else { 1.0 },
+            ],
+        );
+    }
+    (a, b)
+}
+
+fn corner_vertex(point: [f64; 2]) -> BezierVertex2D {
+    BezierVertex2D {
+        point,
+        in_h: [0.0, 0.0],
+        out_h: [0.0, 0.0],
+    }
+}
+
+pub(crate) fn build_rounded_rect_contour(
+    a: [f64; 2],
+    b: [f64; 2],
+) -> (Vec<BezierVertex2D>, Vec<String>) {
+    let x0 = a[0].min(b[0]);
+    let x1 = a[0].max(b[0]);
+    let y0 = a[1].min(b[1]);
+    let y1 = a[1].max(b[1]);
+    let r = ((x1 - x0).min(y1 - y0) * 0.15)
+        .min((x1 - x0) * 0.5)
+        .min((y1 - y0) * 0.5);
+    if r <= 1e-4 {
+        return build_rect_contour(a, b);
+    }
+    let k = r * KAPPA_F64;
+    let mut verts = vec![
+        corner_vertex([x0 + r, y0]),
+        corner_vertex([x1 - r, y0]),
+        corner_vertex([x1, y0 + r]),
+        corner_vertex([x1, y1 - r]),
+        corner_vertex([x1 - r, y1]),
+        corner_vertex([x0 + r, y1]),
+        corner_vertex([x0, y1 - r]),
+        corner_vertex([x0, y0 + r]),
+    ];
+    verts[1].out_h = [k, 0.0];
+    verts[2].in_h = [0.0, -k];
+    verts[3].out_h = [0.0, k];
+    verts[4].in_h = [k, 0.0];
+    verts[5].out_h = [-k, 0.0];
+    verts[6].in_h = [0.0, k];
+    verts[7].out_h = [0.0, -k];
+    verts[0].in_h = [-k, 0.0];
+    (verts, vec!["smooth".to_owned(); 8])
+}
+
+pub(crate) fn build_polygon_contour(
+    a: [f64; 2],
+    b: [f64; 2],
+    sides: usize,
+    star: bool,
+) -> (Vec<BezierVertex2D>, Vec<String>) {
+    let sides = sides.max(3);
+    let cx = 0.5 * (a[0] + b[0]);
+    let cy = 0.5 * (a[1] + b[1]);
+    let rx = (b[0] - a[0]).abs() * 0.5;
+    let ry = (b[1] - a[1]).abs() * 0.5;
+    let count = if star { sides * 2 } else { sides };
+    let mut verts = Vec::with_capacity(count);
+    for i in 0..count {
+        let outer = !star || i % 2 == 0;
+        let scale = if outer { 1.0 } else { 0.5 };
+        // Start at the top and proceed clockwise in the path's coordinate plane.
+        let angle =
+            -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU * (i as f64) / (count as f64);
+        verts.push(corner_vertex([
+            cx + rx * scale * angle.cos(),
+            cy + ry * scale * angle.sin(),
+        ]));
+    }
+    (verts, vec!["corner".to_owned(); count])
+}
+
+pub(crate) fn build_quick_shape_contour(
+    kind: QuickShapeKind,
+    start: [f64; 2],
+    current: [f64; 2],
+    center: bool,
+    equal: bool,
+) -> (Vec<BezierVertex2D>, Vec<String>) {
+    let (a, b) = shape_drag_bounds(start, current, center, equal);
+    match kind {
+        QuickShapeKind::Rectangle => build_rect_contour(a, b),
+        QuickShapeKind::RoundedRectangle => build_rounded_rect_contour(a, b),
+        QuickShapeKind::Ellipse => build_ellipse_contour(a, b),
+        QuickShapeKind::Polygon => build_polygon_contour(a, b, 5, false),
+        QuickShapeKind::Star => build_polygon_contour(a, b, 5, true),
+        QuickShapeKind::Freehand => (Vec::new(), Vec::new()),
+    }
 }
 
 pub(crate) fn build_ellipse_contour(
@@ -3847,17 +3107,7 @@ pub(crate) fn handle_and_paint_quick_shape_tool(
     let current = std::mem::take(&mut state.drag_state);
     if let ViewportDragState::QuickShapeDraw(mut drag) = current {
         if let Some(pos) = pointer_pos {
-            let mut cur_src = mapper.screen_to_source(pos);
-            if modifiers.shift && drag.kind != QuickShapeKind::Freehand {
-                let dx = cur_src[0] - drag.start_source[0];
-                let dy = cur_src[1] - drag.start_source[1];
-                let side = dx.abs().max(dy.abs());
-                cur_src = [
-                    drag.start_source[0] + side * if dx < 0.0 { -1.0 } else { 1.0 },
-                    drag.start_source[1] + side * if dy < 0.0 { -1.0 } else { 1.0 },
-                ];
-            }
-            drag.current_source = cur_src;
+            drag.current_source = mapper.screen_to_source(pos);
             if drag.kind == QuickShapeKind::Freehand && pos.distance(drag.last_screen) >= 3.0 {
                 drag.raw_points.push(cur_src);
                 drag.last_screen = pos;
@@ -3893,14 +3143,18 @@ pub(crate) fn handle_and_paint_quick_shape_tool(
                     }
                 }
             }
-            QuickShapeKind::Rectangle => {
-                let (verts, _) = build_rect_contour(drag.start_source, drag.current_source);
-                for (_, pts) in sample_contour_screen_segments(&verts, true, &mapper, 4) {
-                    painter.add(Shape::line(pts, stroke));
-                }
-            }
-            QuickShapeKind::Ellipse => {
-                let (verts, _) = build_ellipse_contour(drag.start_source, drag.current_source);
+            QuickShapeKind::Rectangle
+            | QuickShapeKind::RoundedRectangle
+            | QuickShapeKind::Ellipse
+            | QuickShapeKind::Polygon
+            | QuickShapeKind::Star => {
+                let (verts, _) = build_quick_shape_contour(
+                    drag.kind,
+                    drag.start_source,
+                    drag.current_source,
+                    modifiers.alt,
+                    modifiers.shift,
+                );
                 for (_, pts) in sample_contour_screen_segments(&verts, true, &mapper, 16) {
                     painter.add(Shape::line(pts, stroke));
                 }
@@ -3931,22 +3185,23 @@ pub(crate) fn handle_and_paint_quick_shape_tool(
                 let (v, m) = fit_smooth_bezier_vertices(&simplified, closed);
                 (v, m, closed)
             }
-            QuickShapeKind::Rectangle => {
+            QuickShapeKind::Rectangle
+            | QuickShapeKind::RoundedRectangle
+            | QuickShapeKind::Ellipse
+            | QuickShapeKind::Polygon
+            | QuickShapeKind::Star => {
                 let span = (drag.current_source[0] - drag.start_source[0])
                     .hypot(drag.current_source[1] - drag.start_source[1]);
                 if span < 2.0 {
                     return true;
                 }
-                let (v, m) = build_rect_contour(drag.start_source, drag.current_source);
-                (v, m, true)
-            }
-            QuickShapeKind::Ellipse => {
-                let span = (drag.current_source[0] - drag.start_source[0])
-                    .hypot(drag.current_source[1] - drag.start_source[1]);
-                if span < 2.0 {
-                    return true;
-                }
-                let (v, m) = build_ellipse_contour(drag.start_source, drag.current_source);
+                let (v, m) = build_quick_shape_contour(
+                    drag.kind,
+                    drag.start_source,
+                    drag.current_source,
+                    modifiers.alt,
+                    modifiers.shift,
+                );
                 (v, m, true)
             }
         };
@@ -4554,163 +3809,6 @@ mod tests {
         let contours2 = collect_editable_contours_for_clip(&session, &clip_id, 0.0);
         assert_eq!(contours2[0].vertices.len(), 2);
         assert!(!bs_still_present);
-    }
-
-    #[test]
-    fn keyframed_shape_plus_path_edit_preserves_keyframes_and_syncs_topology() {
-        // 1. Grouped `{ animated: true, keyframes: [...], value: [...] }` format.
-        let f0_verts = vec![
-            BezierVertex2D {
-                point: [-100.0, -100.0],
-                in_h: [0.0, 0.0],
-                out_h: [0.0, 0.0],
-            },
-            BezierVertex2D {
-                point: [100.0, -100.0],
-                in_h: [0.0, 0.0],
-                out_h: [0.0, 0.0],
-            },
-            BezierVertex2D {
-                point: [100.0, 100.0],
-                in_h: [0.0, 0.0],
-                out_h: [0.0, 0.0],
-            },
-            BezierVertex2D {
-                point: [-100.0, 100.0],
-                in_h: [0.0, 0.0],
-                out_h: [0.0, 0.0],
-            },
-        ];
-        let f30_verts = vec![
-            BezierVertex2D {
-                point: [-200.0, -200.0],
-                in_h: [0.0, 0.0],
-                out_h: [0.0, 0.0],
-            },
-            BezierVertex2D {
-                point: [200.0, -200.0],
-                in_h: [0.0, 0.0],
-                out_h: [0.0, 0.0],
-            },
-            BezierVertex2D {
-                point: [200.0, 200.0],
-                in_h: [0.0, 0.0],
-                out_h: [0.0, 0.0],
-            },
-            BezierVertex2D {
-                point: [-200.0, 200.0],
-                in_h: [0.0, 0.0],
-                out_h: [0.0, 0.0],
-            },
-        ];
-        let mut path_val = json!({
-            "animated": true,
-            "value": flatten_bezier_vertices(&f0_verts),
-            "keyframes": [
-                { "frame": 0.0, "value": flatten_bezier_vertices(&f0_verts), "tween": 1 },
-                { "frame": 30.0, "value": flatten_bezier_vertices(&f30_verts), "tween": 1 }
-            ]
-        });
-
-        // Edit at intermediate frame 15 -> inserts keyframe at 15 while keeping 0 and 30!
-        let mut f15_verts = parse_flat_vertices(&extract_json_flat_array(&path_val, 15.0));
-        assert!((f15_verts[0].point[0] - (-150.0)).abs() < 1e-6);
-        f15_verts[0].point[0] = -180.0;
-        update_shape_plus_path_property(
-            &mut path_val,
-            &f15_verts,
-            15.0,
-            &PathTopologyOp::GeometryOnly,
-        );
-        let kfs = path_val["keyframes"].as_array().expect("keyframes array");
-        assert_eq!(kfs.len(), 3);
-        assert!((kfs[0]["frame"].as_f64().unwrap() - 0.0).abs() < 1e-6);
-        assert!((kfs[1]["frame"].as_f64().unwrap() - 15.0).abs() < 1e-6);
-        assert!((kfs[2]["frame"].as_f64().unwrap() - 30.0).abs() < 1e-6);
-        assert!((kfs[0]["value"][0].as_f64().unwrap() - (-100.0)).abs() < 1e-6);
-        assert!((kfs[1]["value"][0].as_f64().unwrap() - (-180.0)).abs() < 1e-6);
-        assert!((kfs[2]["value"][0].as_f64().unwrap() - (-200.0)).abs() < 1e-6);
-
-        // Split segment 0 at t=0.5 -> ALL 3 keyframes grow from 4 vertices (24 floats) to 5 (30 floats).
-        let split_verts = apply_topology_op_to_vertices(
-            &f15_verts,
-            &PathTopologyOp::InsertSplit { seg_idx: 0, t: 0.5 },
-        );
-        update_shape_plus_path_property(
-            &mut path_val,
-            &split_verts,
-            15.0,
-            &PathTopologyOp::InsertSplit { seg_idx: 0, t: 0.5 },
-        );
-        for kf in path_val["keyframes"].as_array().expect("keyframes") {
-            assert_eq!(kf["value"].as_array().expect("kf value").len(), 30);
-        }
-
-        // Delete vertices [1, 3] -> ALL 3 keyframes shrink to 3 vertices (18 floats).
-        let del_verts = apply_topology_op_to_vertices(
-            &split_verts,
-            &PathTopologyOp::DeleteVertices {
-                indices: vec![1, 3],
-            },
-        );
-        update_shape_plus_path_property(
-            &mut path_val,
-            &del_verts,
-            15.0,
-            &PathTopologyOp::DeleteVertices {
-                indices: vec![1, 3],
-            },
-        );
-        for kf in path_val["keyframes"].as_array().expect("keyframes") {
-            assert_eq!(kf["value"].as_array().expect("kf value").len(), 18);
-        }
-
-        // 2. Per-channel `{ objects: [...] }` Zoidium native format.
-        let f0_flat = flatten_bezier_vertices(&f0_verts);
-        let f30_flat = flatten_bezier_vertices(&f30_verts);
-        let mut obj_path = json!({
-            "objects": f0_flat.iter().zip(f30_flat.iter()).map(|(&a, &b)| {
-                json!({
-                    "animated": true,
-                    "keyframes": [
-                        { "frame": 0.0, "value": a, "tween": 1 },
-                        { "frame": 30.0, "value": b, "tween": 1 }
-                    ]
-                })
-            }).collect::<Vec<_>>()
-        });
-        let mid_flat = extract_json_flat_array(&obj_path, 15.0);
-        assert_eq!(mid_flat.len(), 24);
-        assert!((mid_flat[0] - (-150.0)).abs() < 1e-6);
-
-        let mut mid_verts = parse_flat_vertices(&mid_flat);
-        mid_verts[0].point[0] = -175.0;
-        update_shape_plus_path_property(
-            &mut obj_path,
-            &mid_verts,
-            15.0,
-            &PathTopologyOp::GeometryOnly,
-        );
-        assert_eq!(
-            obj_path["objects"][0]["keyframes"]
-                .as_array()
-                .unwrap()
-                .len(),
-            3
-        );
-        assert!((extract_json_flat_array(&obj_path, 15.0)[0] - (-175.0)).abs() < 1e-6);
-
-        let split_obj_verts = apply_topology_op_to_vertices(
-            &mid_verts,
-            &PathTopologyOp::InsertSplit { seg_idx: 0, t: 0.5 },
-        );
-        update_shape_plus_path_property(
-            &mut obj_path,
-            &split_obj_verts,
-            15.0,
-            &PathTopologyOp::InsertSplit { seg_idx: 0, t: 0.5 },
-        );
-        assert_eq!(obj_path["objects"].as_array().unwrap().len(), 30);
     }
 
     #[test]
