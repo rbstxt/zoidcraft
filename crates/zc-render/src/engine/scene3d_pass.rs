@@ -2282,8 +2282,14 @@ impl ProjectRenderEngine {
                 let rate = eval_obj_f32(obj, &["particlesPerSec", "rate"], 60.0, env).max(0.5);
                 let lifetime = eval_obj_f32(obj, &["lifetime", "life", "particleLife"], 3.0, env)
                     .clamp(0.05, 60.0);
-                let life_random =
-                    eval_obj_f32(obj, &["lifeRandom", "lifetimeRandom"], 0.15, env).clamp(0.0, 0.9);
+                let life_random_raw =
+                    eval_obj_f32(obj, &["lifeRandom", "lifetimeRandom"], 15.0, env);
+                let life_random = if life_random_raw > 1.0 {
+                    life_random_raw / 100.0
+                } else {
+                    life_random_raw
+                }
+                .clamp(0.0, 0.9);
                 let pool_count = if lookup_obj_prop_value(obj, &["count", "number"]).is_some() {
                     eval_obj_u32(obj, &["count", "number"], 64, env).clamp(1, 8192)
                 } else {
@@ -2292,18 +2298,34 @@ impl ProjectRenderEngine {
 
                 let base_size =
                     eval_obj_f32(obj, &["size", "particleSize"], 3.0, env).clamp(0.05, 100.0);
-                let size_random = eval_obj_f32(obj, &["sizeRandom"], 0.2, env).clamp(0.0, 0.95);
+                let size_random_raw = eval_obj_f32(obj, &["sizeRandom"], 20.0, env);
+                let size_random = if size_random_raw > 1.0 {
+                    size_random_raw / 100.0
+                } else {
+                    size_random_raw
+                }
+                .clamp(0.0, 0.95);
                 let speed = eval_obj_f32(obj, &["velocity", "speed"], 12.0, env);
-                let vel_random =
-                    eval_obj_f32(obj, &["velocityRandom", "velocitySpread"], 0.35, env)
-                        .clamp(0.0, 2.0);
+                let vel_random_raw =
+                    eval_obj_f32(obj, &["velocityRandom", "velocitySpread"], 35.0, env);
+                let vel_random = if vel_random_raw > 2.0 {
+                    vel_random_raw / 100.0
+                } else {
+                    vel_random_raw
+                }
+                .clamp(0.0, 2.0);
                 let emitter_dir = eval_obj_vec3(
                     obj,
                     &["direction", "velocityDirection"],
                     Vec3::new(0.0, 0.25, 0.0),
                     env,
                 );
-                let spread = eval_obj_vec3(obj, &["emitterSize", "spread"], Vec3::splat(6.0), env);
+                let emitter_size_scalar = eval_obj_f32(obj, &["emitterSize"], 0.0, env);
+                let spread = if emitter_size_scalar > 0.0 {
+                    Vec3::splat(emitter_size_scalar)
+                } else {
+                    eval_obj_vec3(obj, &["emitterSize", "spread"], Vec3::splat(6.0), env)
+                };
                 let emitter_shape = parse_particular_emitter_shape(obj, env);
 
                 let gravity =
@@ -2757,7 +2779,7 @@ impl ProjectRenderEngine {
                         .clamp(0.05, 4.0);
                 let point_size = eval_obj_f32(
                     obj,
-                    &["pointSize", "vertexSize"],
+                    &["pointSize", "vertexSize", "size"],
                     (line_width * 2.2).clamp(0.25, 3.0),
                     env,
                 )
@@ -3704,11 +3726,7 @@ fn particular_curl_turbulence(p: Vec3, freq: f32, time: f32, seed: f32) -> Vec3 
 
 fn parse_particular_emitter_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
     if let Some(s) = eval_obj_str(obj, &["emitterType", "emitterShape", "shape"], env) {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "1" | "box" | "cube" => return 1,
-            "2" | "sphere" | "ball" => return 2,
-            _ => return 0,
-        }
+        return zc_plugin::trapcode::parse_particular_emitter_type(&s, 0);
     }
     eval_obj_u32(obj, &["emitterType", "emitterShape", "shape"], 0, env).min(2)
 }
@@ -3961,29 +3979,14 @@ fn eval_particular_size_over_life(pts: &[(f32, f32)], t: f32) -> f32 {
 pub(super) fn parse_form_base_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
     let keys = ["baseFormType", "baseForm", "baseShape", "formType"];
     if let Some(s) = eval_obj_str(obj, &keys, env) {
-        return match s.trim().to_ascii_lowercase().as_str() {
-            "1" | "sphere" | "fibonacci" => 1,
-            "2" | "sphere-grid" | "sphere_grid" | "spheregrid" => 2,
-            "3" | "cylinder" => 3,
-            "4" | "circle" | "rings" => 4,
-            "5" | "plane" | "grid2d" => 5,
-            "6" | "model" | "3d model" | "3d-model" => 6,
-            "7" | "text" | "mask" | "text/mask" | "text-mask" => 7,
-            _ => 0,
-        };
+        return zc_plugin::trapcode::parse_form_base_type(&s, 0);
     }
     eval_obj_u32(obj, &keys, 0, env).min(7)
 }
 
 fn parse_plexus_primitive_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
     if let Some(s) = eval_obj_str(obj, &["primitiveShape", "primitive", "shape"], env) {
-        return match s.trim().to_ascii_lowercase().as_str() {
-            "1" | "sphere" | "fibonacci" => 1,
-            "2" | "cylinder" => 2,
-            "3" | "plane" | "grid" => 3,
-            "4" | "ring" | "torus" | "circle" => 4,
-            _ => 0,
-        };
+        return zc_plugin::trapcode::parse_plexus_primitive_shape(&s, 0);
     }
     eval_obj_u32(obj, &["primitiveShape", "primitive", "shape"], 0, env).min(4)
 }

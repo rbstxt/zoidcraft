@@ -1,10 +1,11 @@
 use super::*;
 
 /// Maximum source points accepted by the reference Plexus geometry object.
-pub(super) const PLEXUS_MAX_POINTS: u32 = 60_000;
+pub(super) const PLEXUS_MAX_POINTS: u32 = zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_POINTS;
 /// Links are evaluated for the first 12,000 points, matching Zoidium's renderer cap.
-pub(super) const PLEXUS_MAX_LINK_POINTS: usize = 12_000;
-pub(super) const PLEXUS_MAX_CONNECTIONS: u32 = 10;
+pub(super) const PLEXUS_MAX_LINK_POINTS: usize =
+    zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_LINK_POINTS;
+pub(super) const PLEXUS_MAX_CONNECTIONS: u32 = zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_CONNECTIONS;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct PlexusEdge {
