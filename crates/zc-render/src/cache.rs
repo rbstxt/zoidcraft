@@ -248,7 +248,11 @@ impl<'a> Scan<'a> {
             reads: Reads {
                 controls: self.controls || self.expressions,
                 siblings: looks_around,
+                // Expressions can name any clip or layer, whether or not it is active at
+                // this frame, and the audio hooks can read the sound tracks. Only
+                // sequence-wide knowledge is safe for them.
                 sequence: self.layers
+                    || self.expressions
                     || (self.temporal && (self.adjustment || looks_around || cameras)),
             },
             compositions: self.compositions,
@@ -426,6 +430,8 @@ struct ClipEntry {
 struct ScannedSequence {
     settings: Content,
     controls: Content,
+    /// Sound the audio-expression hooks can read.
+    audio: Content,
     /// Name and length, which only expressions can read.
     header: u64,
     clips: Vec<ClipEntry>,
@@ -467,10 +473,23 @@ impl ScannedSequence {
         settings.add(&sequence.exact_fps);
         settings.add(&sequence.background_color);
         settings.add(&sequence.motion_blur);
+        // Sequence-level plugin data can steer rendering. The work area only chooses which
+        // frames playback asks for, so changing it must not throw away finished pictures.
+        for (key, value) in &sequence.preserved {
+            if matches!(key.as_str(), "workAreaStartSeconds" | "workAreaEndSeconds") {
+                continue;
+            }
+            settings.hash.bytes(key.as_bytes());
+            settings.add(value);
+        }
+        settings.hash.word(sequence.preserved.len() as u64);
 
         let mut controls = Scan::new(refs);
         controls.add(&sequence.controls);
         controls.add(extra_controls);
+
+        let mut audio = Scan::new(refs);
+        audio.add(&sequence.audio_tracks);
 
         let mut header = ContentHash::SEED;
         header.bytes(sequence.name.as_bytes());
@@ -513,6 +532,8 @@ impl ScannedSequence {
                 scan.hash.word(u64::from(track.is_3d));
                 scan.add(time_curve);
                 scan.add(preserved);
+                scan.add(&track.preserved);
+                scan.add(&sequence.track_layer_input_ids.get(&track.id));
                 scan_layer(&mut scan, sequence, layer);
                 let mut content = scan.finish(cameras);
                 content.reads.siblings |= uses_track_matte(sequence, track, clip, track_index);
@@ -533,6 +554,7 @@ impl ScannedSequence {
         Self {
             settings: settings.finish(cameras),
             controls: controls.finish(cameras),
+            audio: audio.finish(cameras),
             header: header.0,
             clips,
         }
@@ -544,7 +566,7 @@ impl ScannedSequence {
         let mut reads = Reads::default();
         let mut compositions = Vec::new();
         hash.word(self.header);
-        for content in [&self.settings, &self.controls]
+        for content in [&self.settings, &self.controls, &self.audio]
             .into_iter()
             .chain(self.clips.iter().map(|clip| &clip.content))
         {

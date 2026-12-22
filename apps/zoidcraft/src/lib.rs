@@ -185,7 +185,7 @@ struct ZoidCraftApp {
     last_audio_frame: f64,
     last_audio_loop: bool,
     last_audio_fps: f64,
-    last_audio_range: [f64; 2],
+    last_audio_seq_len: f64,
     /// Non-blocking startup `ffmpeg -version` probe channel.
     #[cfg(not(target_arch = "wasm32"))]
     ffmpeg_probe_rx: Option<Receiver<Result<String, ExportError>>>,
@@ -1098,7 +1098,7 @@ impl ZoidCraftApp {
             last_audio_frame: 0.0,
             last_audio_loop: init_loop,
             last_audio_fps: init_fps,
-            last_audio_range: [0.0, init_seq_len],
+            last_audio_seq_len: init_seq_len,
             #[cfg(not(target_arch = "wasm32"))]
             ffmpeg_probe_rx: Some(probe_rx),
             #[cfg(not(target_arch = "wasm32"))]

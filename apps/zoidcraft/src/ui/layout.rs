@@ -853,6 +853,10 @@ pub struct PlayerPlusState {
     pub sharp_upscale: bool,
     /// Render effects at full sequence scale even when preview quality is reduced.
     pub exact_effects: bool,
+    /// When `false` (default), playback steps through uncached frames without skipping so the
+    /// preview cache builds a contiguous green bar before playing back at real-time speed.
+    /// When `true`, playback always advances in real time and drops uncached frames if needed.
+    pub drop_frames: bool,
 }
 
 impl Default for PlayerPlusState {
@@ -865,6 +869,7 @@ impl Default for PlayerPlusState {
             adaptive_divisor: 1,
             sharp_upscale: false,
             exact_effects: false,
+            drop_frames: false,
         }
     }
 }
@@ -3409,6 +3414,10 @@ save (ctrl-s)"
                     .on_hover_text(
                         "Evaluate effects at full sequence resolution (disables preview downsampling)",
                     );
+                ui.checkbox(&mut self.player_plus.drop_frames, "Drop frames (realtime)")
+                    .on_hover_text(
+                        "Skip uncached frames to keep real-time playback speed instead of caching every frame",
+                    );
             });
         } else {
             self.speed_menu_open = false;
@@ -4156,6 +4165,15 @@ mod tests {
             "dragging horizontal splitter back up -60px must move viewport to ~{}, got {}",
             init_vp_h - 20.0,
             vp_after_up.height()
+        );
+    }
+
+    #[test]
+    fn player_plus_defaults_to_caching_every_frame_without_dropping() {
+        let state = PlayerPlusState::default();
+        assert!(
+            !state.drop_frames,
+            "PlayerPlusState must default drop_frames to false so RAM preview caches every frame cleanly"
         );
     }
 }
