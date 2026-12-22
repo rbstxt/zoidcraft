@@ -457,7 +457,10 @@ mod tests {
             readback.receive(&mut out).unwrap();
             assert_eq!(Some(out.len()), FrameFormat::Yuv420.byte_len(w, h));
 
-            let (ew, eh) = (w.next_multiple_of(2) as usize, h.next_multiple_of(2) as usize);
+            let (ew, eh) = (
+                w.next_multiple_of(2) as usize,
+                h.next_multiple_of(2) as usize,
+            );
             let rgb = |x: usize, y: usize| {
                 let s = (y.min(h as usize - 1) * w as usize + x.min(w as usize - 1)) * 4;
                 [0, 1, 2].map(|k| f64::from(pixels[s + k]))

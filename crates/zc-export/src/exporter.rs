@@ -2459,10 +2459,7 @@ mod tests {
             let text = String::from_utf8_lossy(&probe_out.stdout);
             assert!(text.contains("color_space=bt709"), "probe: {text}");
             assert!(text.contains("color_primaries=bt709"), "probe: {text}");
-            assert!(
-                text.contains("color_transfer=bt709"),
-                "probe: {text}"
-            );
+            assert!(text.contains("color_transfer=bt709"), "probe: {text}");
             assert!(text.contains("color_range=tv"), "probe: {text}");
             assert!(text.contains("r_frame_rate=30000/1001"), "probe: {text}");
         }

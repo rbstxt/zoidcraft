@@ -79,7 +79,10 @@ pub(crate) fn ensure_hw_encoders_probed(
             .name("zc-hw-encoder-probe".to_owned())
             .spawn(move || {
                 let probed = zc_export::probe_hardware_encoders(owned_path.as_deref());
-                HW_PROBE_BITS.store(u64::from(probed.to_bits()) | HW_BIT_PROBED, Ordering::Release);
+                HW_PROBE_BITS.store(
+                    u64::from(probed.to_bits()) | HW_BIT_PROBED,
+                    Ordering::Release,
+                );
             });
     }
     None
@@ -109,6 +112,7 @@ pub(crate) struct ActiveExportJob {
     pub(crate) handle: Option<JoinHandle<()>>,
     pub(crate) started_at: Instant,
     pub(crate) queue_job_id: Option<u64>,
+    pub(crate) label: String,
 }
 
 impl ActiveExportJob {
@@ -255,6 +259,7 @@ pub(crate) fn sync_export_settings_from_session(
     settings.fps = session.document().fps;
     settings.start_frame = 0.0;
     settings.end_frame = session.document().sequence_length.max(1.0);
+    settings.range_custom = false;
 }
 
 pub(crate) fn export_file_dialog_filter(
@@ -644,7 +649,9 @@ impl ZoidCraftApp {
 
         if let Some(res) = finished_result {
             self.workspace.panels.export_preview_rgba = None;
+            let mut finished_label = None;
             let finished_queue_id = if let Some(job) = self.active_export.take() {
+                finished_label = Some(job.label.clone());
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     let mut job = job;
@@ -666,6 +673,7 @@ impl ZoidCraftApp {
             match res {
                 Ok(report) => {
                     self.workspace.panels.export_status.progress = 1.0;
+                    self.workspace.panels.export_status.last_job_label = finished_label;
                     self.workspace.panels.export_status.last_completed_output =
                         Some(report.output_path.clone());
                     if let Some(qid) = finished_queue_id
@@ -1184,6 +1192,7 @@ impl ZoidCraftApp {
             end_seq_frame,
         );
 
+        let label = format_export_job_label(&export_project.name, ui_cfg);
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_worker = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel::<ExportWorkerEvent>();
@@ -1386,6 +1395,7 @@ impl ZoidCraftApp {
             handle: Some(join_handle),
             started_at: Instant::now(),
             queue_job_id,
+            label,
         });
         Ok(())
     }

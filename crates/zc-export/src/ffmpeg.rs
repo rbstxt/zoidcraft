@@ -4,11 +4,11 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, mpsc};
-#[cfg(not(target_arch = "wasm32"))]
-use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -230,7 +230,9 @@ fn hardware_encoder_works(
     options: &ExportEncodeOptions,
 ) -> bool {
     let (width, height) = settings.padded_dimensions();
-    let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error"].map(Into::into).into();
+    let mut args: Vec<OsString> = ["-hide_banner", "-loglevel", "error"]
+        .map(Into::into)
+        .into();
     if encoder.is_vaapi() {
         args.extend(["-vaapi_device".into(), VAAPI_DEVICE.into()]);
     }
@@ -238,7 +240,11 @@ fn hardware_encoder_works(
         "-f".into(),
         "lavfi".into(),
         "-i".into(),
-        format!("color=c=black:s={width}x{height}:r={}", format_fps(settings.fps)).into(),
+        format!(
+            "color=c=black:s={width}x{height}:r={}",
+            format_fps(settings.fps)
+        )
+        .into(),
         "-frames:v".into(),
         "1".into(),
         "-vf".into(),
@@ -797,7 +803,8 @@ pub(crate) fn build_ffmpeg_os_args(
         };
         // One palette for the whole animation makes the smallest file, but FFmpeg has to hold every
         // frame in memory to compute it. Long or large animations get a palette per frame.
-        let raw_bytes = u64::from(enc_w) * u64::from(enc_h) * 4 * u64::from(settings.total_frames());
+        let raw_bytes =
+            u64::from(enc_w) * u64::from(enc_h) * 4 * u64::from(settings.total_frames());
         let (stats, reuse) = if raw_bytes <= GIF_GLOBAL_PALETTE_MAX_BYTES {
             ("", "")
         } else {
@@ -943,8 +950,7 @@ const fn output_pix_fmt(encoder: ResolvedVideoEncoder, transparent: bool) -> &'s
 /// Filter chain that delivers BT.709 limited-range frames tagged BT.709 to the encoder.
 /// RGBA input is converted here; YUV input was already converted on the GPU and only needs tags.
 fn color_filter(encoder: ResolvedVideoEncoder, input: FrameFormat, transparent: bool) -> String {
-    const TAGS: &str =
-        "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
+    const TAGS: &str = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
     let pix_fmt = output_pix_fmt(encoder, transparent);
     let upload = if encoder.is_vaapi() { ",hwupload" } else { "" };
     match input {
@@ -1231,10 +1237,7 @@ mod tests {
                 has_pair(&args, "-color_primaries", "bt709"),
                 "codec={codec:?}"
             );
-            assert!(
-                has_pair(&args, "-color_trc", "bt709"),
-                "codec={codec:?}"
-            );
+            assert!(has_pair(&args, "-color_trc", "bt709"), "codec={codec:?}");
             assert!(
                 args.windows(2).any(|w| {
                     w[0] == "-vf"
@@ -1426,13 +1429,13 @@ Encoders:
         );
         assert!(!has_pair(&vaapi_h264, "-pix_fmt", "yuv420p"));
 
-        let amf = ExportEncodeOptions::default()
-            .with_hardware_acceleration(HardwareAcceleration::Amf);
+        let amf =
+            ExportEncodeOptions::default().with_hardware_acceleration(HardwareAcceleration::Amf);
         let amf_h264 = build_ffmpeg_args_with_hw(&h264, None, &amf, &all_hw).expect("amf args");
         assert!(has_pair(&amf_h264, "-c:v", "h264_amf"));
         assert!(has_pair(&amf_h264, "-qp_i", "18"));
-        let qsv = ExportEncodeOptions::default()
-            .with_hardware_acceleration(HardwareAcceleration::Qsv);
+        let qsv =
+            ExportEncodeOptions::default().with_hardware_acceleration(HardwareAcceleration::Qsv);
         let qsv_h265 = build_ffmpeg_args_with_hw(&h265, None, &qsv, &all_hw).expect("qsv args");
         assert!(has_pair(&qsv_h265, "-c:v", "hevc_qsv"));
         assert!(has_pair(&qsv_h265, "-pix_fmt", "nv12"));

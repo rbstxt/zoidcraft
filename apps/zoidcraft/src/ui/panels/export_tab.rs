@@ -467,6 +467,14 @@ pub(super) fn show_export_tab(
     // Auto-coerce container, video codec, audio codec, alpha, and CRF bounds
     sanitize_export_settings(&mut state.export_settings, mp4_enabled);
 
+    // An untouched frame range is the full sequence: keep it in step with timeline
+    // edits and undo. Once the user types or scrubs a range it stays put instead.
+    if !state.export_settings.range_custom {
+        let seq_len = session.document().sequence_length.max(1.0);
+        state.export_settings.start_frame = 0.0;
+        state.export_settings.end_frame = seq_len;
+    }
+
     ScrollArea::vertical()
         .id_salt("export_tab_scroll")
         .auto_shrink([false, false])
@@ -852,7 +860,20 @@ pub(super) fn show_export_tab(
                             },
                         );
                         if changed {
-                            state.export_settings.container = available_containers[c_idx];
+                            let next = available_containers[c_idx];
+                            let previous = state.export_settings.container;
+                            if next != previous {
+                                state.export_format_memory.insert(
+                                    previous,
+                                    ExportFormatMemory::capture(&state.export_settings),
+                                );
+                                state.export_settings.container = next;
+                                if let Some(memory) =
+                                    state.export_format_memory.get(&next).copied()
+                                {
+                                    memory.restore(&mut state.export_settings);
+                                }
+                            }
                             sanitize_export_settings(&mut state.export_settings, mp4_enabled);
                         }
 
@@ -1391,6 +1412,19 @@ pub(super) fn show_export_tab(
                         if ev.changed || ev.committed {
                             state.export_settings.start_frame = range[0].max(0.0);
                             state.export_settings.end_frame = range[1].max(range[0] + 1.0);
+                            state.export_settings.range_custom = true;
+                        }
+                        if state.export_settings.range_custom {
+                            let seq_len = session.document().sequence_length.max(1.0);
+                            let end = state.export_settings.end_frame;
+                            let detail = if end > seq_len {
+                                format!(
+                                    "Custom frame range: frames past the {seq_len:.0}-frame sequence export as empty frames. Use Sync from sequence to follow timeline edits again."
+                                )
+                            } else {
+                                "Custom frame range: the range no longer follows timeline edits. Use Sync from sequence to reset it.".to_owned()
+                            };
+                            warning_banner(ui, &detail, theme);
                         }
                     }
 
@@ -1404,6 +1438,7 @@ pub(super) fn show_export_tab(
                         state.export_settings.fps = session.document().fps;
                         state.export_settings.start_frame = 0.0;
                         state.export_settings.end_frame = session.document().sequence_length;
+                        state.export_settings.range_custom = false;
                     }
 
                     ui.add_space(8.0);
@@ -1446,13 +1481,19 @@ pub(super) fn show_export_tab(
                         ui.add_space(6.0);
                     }
 
-                    // Live Progress Bar (#222222 track, #384668 accent fill, Spec 01 §2.5)
+                    // Live Progress Bar (#222222 track, #384668 accent fill, Spec 01 §2.5).
+                    // Cancel is pinned beside the bar so it stays in view at any window size.
                     if state.export_status.exporting || state.export_status.progress > 0.0 {
                         let p = state.export_status.progress.clamp(0.0, 1.0);
-                        let (bar_rect, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 20.0),
+                        let exporting = state.export_status.exporting;
+                        let full_w = ui.available_width();
+                        let cancel_w = if exporting { 68.0 } else { 0.0 };
+                        let bar_w = (full_w - cancel_w - if exporting { 4.0 } else { 0.0 }).max(32.0);
+                        let (row_rect, _) = ui.allocate_exact_size(
+                            Vec2::new(full_w, 20.0),
                             Sense::hover(),
                         );
+                        let bar_rect = Rect::from_min_size(row_rect.left_top(), Vec2::new(bar_w, 20.0));
                         ui.painter()
                             .rect_filled(bar_rect, CornerRadius::ZERO, BG_TITLE);
                         let fill_rect = Rect::from_min_size(
@@ -1474,7 +1515,50 @@ pub(super) fn show_export_tab(
                             theme.font(FONT_SMALL),
                             TEXT_BRIGHT,
                         );
+                        if exporting {
+                            let cancel_rect = Rect::from_min_size(
+                                Pos2::new(row_rect.right() - cancel_w, row_rect.top()),
+                                Vec2::new(cancel_w, 20.0),
+                            );
+                            let cancel_resp = ui.interact(
+                                cancel_rect,
+                                Id::unique("exp_cancel_pinned"),
+                                Sense::click(),
+                            );
+                            let fill = if cancel_resp.hovered() { BG_HOVER } else { BG_BUTTON };
+                            ui.painter().rect_filled(cancel_rect, CornerRadius::ZERO, fill);
+                            ui.painter().rect_stroke(
+                                cancel_rect,
+                                CornerRadius::ZERO,
+                                Stroke::new(1.0, BORDER_CONTROL),
+                                StrokeKind::Inside,
+                            );
+                            ui.painter().text(
+                                cancel_rect.center(),
+                                Align2::CENTER_CENTER,
+                                "Cancel",
+                                theme.font(FONT_SMALL),
+                                TEXT_BRIGHT,
+                            );
+                            if cancel_resp.clicked() {
+                                actions.push(PanelAction::CancelExport);
+                            }
+                        }
                         ui.add_space(4.0);
+                    }
+
+                    // A finished job's 100% readout survives further edits; label it as
+                    // the last job so it is never mistaken for the current settings.
+                    if !state.export_status.exporting
+                        && state.export_status.progress >= 1.0
+                        && let Some(last_label) = &state.export_status.last_job_label
+                    {
+                        ui.label(
+                            egui::RichText::new(format!("Last job: {last_label}"))
+                                .font(theme.font(FONT_SMALL))
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(2.0);
                     }
 
                     // Always display non-empty status_message (even when progress == 0.0, e.g. errors)
@@ -1497,11 +1581,7 @@ pub(super) fn show_export_tab(
                     }
 
                     if state.export_status.exporting {
-                        if cm3_prop_button(ui, "Cancel export", ButtonVariant::Danger, true, theme)
-                            .clicked()
-                        {
-                            actions.push(PanelAction::CancelExport);
-                        }
+                        // Cancel is pinned next to the progress bar above.
                     } else {
                         let label = if is_device {
                             match state.export_settings.container {
