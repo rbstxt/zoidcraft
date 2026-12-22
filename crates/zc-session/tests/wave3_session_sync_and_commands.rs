@@ -1495,15 +1495,15 @@ fn markers_controls_text_split_paste_time_and_assets_are_undoable() {
         Some(&json!(200.0))
     );
     assert_eq!(
-        proj_c.sequence.controls[3].kind,
+        proj_c.sequence.controls[2].kind,
         SequenceControlKind::Dropdown
     );
     assert_eq!(
-        proj_c.sequence.controls[3].track.value,
+        proj_c.sequence.controls[2].track.value,
         PropertyValue::Option(2)
     );
     assert_eq!(
-        proj_c.sequence.controls[3].preserved.get("items"),
+        proj_c.sequence.controls[2].preserved.get("items"),
         Some(&json!("Cut;Fade"))
     );
     session

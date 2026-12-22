@@ -951,10 +951,17 @@ mod tests {
         assert_eq!(eval_plus("3 > 2 ? 10 : 20"), Value::Number(10.0));
         assert_eq!(eval_plus("typeof 42"), Value::String("number".into()));
         assert_eq!(eval_plus("typeof 'hi'"), Value::String("string".into()));
-        assert_eq!(
-            eval_plus("typeof undeclaredName"),
-            Value::String("undefined".into())
-        );
+        // Like Zoidium, unknown names fail to compile, even inside `typeof` or a dead branch.
+        for source in ["typeof undeclaredName", "true ? 1 : undeclaredName"] {
+            assert_eq!(
+                eval(
+                    source,
+                    &BasicContext::default(),
+                    &EvalConfig::expressions_plus()
+                ),
+                Err(ExprError::ReferenceError("undeclaredName".into()))
+            );
+        }
     }
 
     #[test]
