@@ -81,6 +81,7 @@ struct ObjectUniforms {
 @group(0) @binding(5) var ies_sampler: sampler;
 @group(0) @binding(6) var ltc1_tex: texture_2d<f32>;
 @group(0) @binding(7) var ltc2_tex: texture_2d<f32>;
+@group(0) @binding(8) var ltc_sampler: sampler;
 
 @group(1) @binding(0) var<uniform> u_obj: ObjectUniforms;
 @group(1) @binding(1) var albedo_tex: texture_2d<f32>;
@@ -481,7 +482,8 @@ fn ltc_evaluate(
 
     var t1 = v - n * dot(v, n);
     if (dot(t1, t1) < 1e-8) {
-        t1 = vec3<f32>(1.0, 0.0, 0.0) - n * n.x;
+        let tangent_seed = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9);
+        t1 = cross(tangent_seed, n);
     }
     t1 = normalize(t1);
     let t2 = -cross(n, t1);
@@ -816,8 +818,8 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
 
             if (shading_mode == 1u || shading_mode == 2u) {
                 let uv = ltc_uv(n, v_dir, roughness);
-                let t1 = textureSampleLevel(ltc1_tex, ies_sampler, uv, 0.0);
-                let t2 = textureSampleLevel(ltc2_tex, ies_sampler, uv, 0.0);
+                let t1 = textureSampleLevel(ltc1_tex, ltc_sampler, uv, 0.0);
+                let t2 = textureSampleLevel(ltc2_tex, ltc_sampler, uv, 0.0);
                 let m_inv = mat3x3<f32>(
                     vec3<f32>(t1.x, 0.0, t1.y),
                     vec3<f32>(0.0, 1.0, 0.0),

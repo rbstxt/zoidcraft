@@ -68,6 +68,7 @@ pub struct Scene3DRenderer {
     point_shadow_fingerprints: [Option<u64>; MAX_POINT_SHADOW_LIGHTS],
     pub(crate) shadow_sampler: wgpu::Sampler,
     pub(crate) linear_sampler: wgpu::Sampler,
+    pub(crate) ltc_sampler: wgpu::Sampler,
     pub(crate) clamp_sampler: wgpu::Sampler,
     pub(crate) mirror_sampler: wgpu::Sampler,
     pub(crate) depth_nearest_sampler: wgpu::Sampler,
@@ -413,6 +414,18 @@ impl Scene3DRenderer {
             ..Default::default()
         });
 
+        let ltc_sampler = ctx.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("zc-render LTC lookup sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            // Zoidium's r91 table textures use linear minification and nearest
+            // magnification rather than bilinear interpolation in both modes.
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
         let mirror_sampler = ctx.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("zc-render linear mirror-repeat sampler"),
             address_mode_u: wgpu::AddressMode::MirrorRepeat,
@@ -526,6 +539,12 @@ impl Scene3DRenderer {
                             },
                             count: None,
                         },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 8,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
                     ],
                 });
 
@@ -634,6 +653,7 @@ impl Scene3DRenderer {
             point_shadow_fingerprints: [None; MAX_POINT_SHADOW_LIGHTS],
             shadow_sampler,
             linear_sampler,
+            ltc_sampler,
             clamp_sampler,
             mirror_sampler,
             depth_nearest_sampler,
@@ -1087,6 +1107,10 @@ impl Scene3DRenderer {
                     wgpu::BindGroupEntry {
                         binding: 7,
                         resource: wgpu::BindingResource::TextureView(&self.ltc2_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::Sampler(&self.ltc_sampler),
                     },
                 ],
             })
