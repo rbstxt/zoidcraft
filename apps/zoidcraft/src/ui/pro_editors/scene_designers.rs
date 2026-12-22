@@ -3767,6 +3767,33 @@ pub fn show_particle_designer_window(
                                                         ScrubConfig::new(0.0, 100_000.0, 1.0, 0),
                                                         theme,
                                                     );
+                                                    let point_count =
+                                                        blk_f64(blk, "count", 200.0).max(0.0);
+                                                    if point_count
+                                                        >= f64::from(
+                                                            zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_POINTS,
+                                                        )
+                                                    {
+                                                        ui.colored_label(
+                                                            Color32::YELLOW,
+                                                            format!(
+                                                                "Point cap reached: {} points.",
+                                                                zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_POINTS
+                                                            ),
+                                                        );
+                                                    }
+                                                    if point_count
+                                                        > zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_LINK_POINTS
+                                                            as f64
+                                                    {
+                                                        ui.colored_label(
+                                                            Color32::YELLOW,
+                                                            format!(
+                                                                "Only the first {} points are linked.",
+                                                                zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_LINK_POINTS
+                                                            ),
+                                                        );
+                                                    }
                                                 }
                                                 (ParticleDesignerKind::Plexus, "lines") => {
                                                     param_changed |= block_num_row(
