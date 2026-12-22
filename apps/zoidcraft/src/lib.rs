@@ -61,7 +61,7 @@ use std::process::{Command as ProcessCommand, Stdio};
 
 use std::sync::Arc;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -884,6 +884,7 @@ impl eframe::App for ZoidCraftApp {
             self.show_update_banner(&ctx);
             self.show_update_modal(&ctx);
             self.show_image_sequence_import_modal(&ctx);
+            self.show_image_sequence_import_progress(&ctx);
         }
         self.update_window_title(&ctx);
         self.save_user_preferences(false);

@@ -342,6 +342,36 @@ impl ProjectRenderEngine {
         Some(self.insert_cached_texture(key, target))
     }
 
+    /// Frame index of the animated image asset at `time_secs` without copying pixels,
+    /// for cache keys. GIF and APNG share this one entry point.
+    pub(super) fn animated_image_frame_index_at_time(
+        &mut self,
+        project: &Project,
+        asset_id: &str,
+        time_secs: f64,
+    ) -> Option<usize> {
+        if let Some(idx) = self.gif_frame_index_at_time(project, asset_id, time_secs) {
+            return Some(idx);
+        }
+        self.ensure_apng_timing(project, asset_id)?;
+        self.apng_frame_index_at(asset_id, time_secs)
+    }
+
+    /// CPU RGBA8 pixels (straight alpha) of the animated image frame at `time_secs`.
+    pub(super) fn animated_image_cpu_frame_at_time(
+        &mut self,
+        project: &Project,
+        asset_id: &str,
+        time_secs: f64,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        if let Some(frame) = self.gif_cpu_frame_at_time(project, asset_id, time_secs) {
+            return Some(frame);
+        }
+        self.ensure_apng_timing(project, asset_id)?;
+        let idx = self.apng_frame_index_at(asset_id, time_secs)?;
+        self.apng_cpu_frame_at_index(project, asset_id, idx)
+    }
+
     /// Returns the animated frame for GIF or APNG assets, using each format's on-demand
     /// implementation and the shared bounded GPU texture cache.
     pub(super) fn ensure_animated_image_frame_texture(
@@ -355,16 +385,16 @@ impl ProjectRenderEngine {
             .or_else(|| self.ensure_apng_frame_texture(project, asset_id, time_secs, premultiply))
     }
 
-    /// Samples one frame of an animated PNG. Unlike the legacy GIF path, only compact chunk
-    /// timing is cached per asset; pixel data is decoded one frame at a time and retained only in
-    /// the bounded GPU texture cache, never as an all-frame CPU vector.
-    pub(super) fn ensure_apng_frame_texture(
-        &mut self,
-        project: &Project,
-        asset_id: &str,
-        time_secs: f64,
-        premultiply: bool,
-    ) -> Option<Arc<RenderTarget>> {
+    fn remove_apng_composition(&mut self, asset_id: &str) {
+        if let Some(entry) = self.apng_composition_cache.remove(asset_id) {
+            self.apng_composition_cache_bytes = self
+                .apng_composition_cache_bytes
+                .saturating_sub(entry.state.canvas.len());
+        }
+    }
+
+    /// Parses and caches compact APNG chunk metadata, returning the effective content hash.
+    fn ensure_apng_timing(&mut self, project: &Project, asset_id: &str) -> Option<u64> {
         let record = project.assets.get(asset_id)?;
         let content_hash = asset_record_effective_hash(record)?;
         let needs_parse = self
@@ -385,7 +415,9 @@ impl ProjectRenderEngine {
                     break;
                 };
                 self.apng_timing_cache.remove(&oldest);
+                self.remove_apng_composition(&oldest);
             }
+            self.remove_apng_composition(asset_id);
             self.cache_tick = self.cache_tick.wrapping_add(1);
             let tick = self.cache_tick;
             self.apng_timing_cache.insert(
@@ -397,13 +429,99 @@ impl ProjectRenderEngine {
                 },
             );
         }
+        Some(content_hash)
+    }
 
-        let (frame_idx, width, height) = {
-            let entry = self.apng_timing_cache.get_mut(asset_id)?;
-            self.cache_tick = self.cache_tick.wrapping_add(1);
-            entry.last_used = self.cache_tick;
-            let frame_idx = crate::apng::apng_frame_index_at(&entry.timing, time_secs);
-            (frame_idx, entry.timing.width, entry.timing.height)
+    fn apng_frame_index_at(&mut self, asset_id: &str, time_secs: f64) -> Option<usize> {
+        let entry = self.apng_timing_cache.get_mut(asset_id)?;
+        self.cache_tick = self.cache_tick.wrapping_add(1);
+        entry.last_used = self.cache_tick;
+        Some(crate::apng::apng_frame_index_at(&entry.timing, time_secs))
+    }
+
+    fn insert_apng_composition(
+        &mut self,
+        asset_id: &str,
+        state: crate::apng::ApngCompositionState,
+    ) {
+        self.remove_apng_composition(asset_id);
+        let bytes = state.canvas.len();
+        if bytes > MAX_CACHED_APNG_COMPOSITION_BYTES {
+            return;
+        }
+        while self.apng_composition_cache_bytes.saturating_add(bytes)
+            > MAX_CACHED_APNG_COMPOSITION_BYTES
+            && !self.apng_composition_cache.is_empty()
+        {
+            let Some(oldest) = self
+                .apng_composition_cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.remove_apng_composition(&oldest);
+        }
+        self.cache_tick = self.cache_tick.wrapping_add(1);
+        let tick = self.cache_tick;
+        self.apng_composition_cache_bytes = self.apng_composition_cache_bytes.saturating_add(bytes);
+        self.apng_composition_cache.insert(
+            asset_id.to_owned(),
+            CachedApngComposition {
+                state,
+                last_used: tick,
+            },
+        );
+    }
+
+    /// Decodes one APNG frame, reusing the asset's bounded post-dispose composition state for
+    /// forward playback and keyframe random access for sequence-style full-frame files.
+    fn apng_cpu_frame_at_index(
+        &mut self,
+        project: &Project,
+        asset_id: &str,
+        frame_idx: usize,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let record = project.assets.get(asset_id)?;
+        let timing = self.apng_timing_cache.get(asset_id)?.timing.clone();
+        let bytes_cow = load_asset_bytes(record)?;
+        let prior_state = self.apng_composition_cache.remove(asset_id).map(|entry| {
+            self.apng_composition_cache_bytes = self
+                .apng_composition_cache_bytes
+                .saturating_sub(entry.state.canvas.len());
+            entry.state
+        });
+        let max_dim = self.ctx.device.limits().max_texture_dimension_2d;
+        let (decoded, next_state) = crate::apng::decode_apng_frame_with_state(
+            bytes_cow.as_ref(),
+            &timing,
+            frame_idx,
+            max_dim,
+            prior_state,
+        )
+        .ok()?;
+        if let Some(state) = next_state {
+            self.insert_apng_composition(asset_id, state);
+        }
+        Some((decoded.width, decoded.height, decoded.rgba_straight))
+    }
+
+    /// Samples one frame of an animated PNG. Only compact chunk metadata and one bounded
+    /// composition canvas are retained per asset; frame pixels live in the shared bounded GPU
+    /// texture cache, never as an all-frame CPU vector.
+    pub(super) fn ensure_apng_frame_texture(
+        &mut self,
+        project: &Project,
+        asset_id: &str,
+        time_secs: f64,
+        premultiply: bool,
+    ) -> Option<Arc<RenderTarget>> {
+        let content_hash = self.ensure_apng_timing(project, asset_id)?;
+        let frame_idx = self.apng_frame_index_at(asset_id, time_secs)?;
+        let (width, height) = {
+            let entry = self.apng_timing_cache.get(asset_id)?;
+            (entry.timing.width, entry.timing.height)
         };
 
         let key = TextureCacheKey {
@@ -415,22 +533,20 @@ impl ProjectRenderEngine {
             return Some(cached);
         }
 
-        let bytes_cow = load_asset_bytes(record)?;
-        let max_dim = self.ctx.device.limits().max_texture_dimension_2d;
-        let decoded =
-            crate::apng::decode_apng_frame(bytes_cow.as_ref(), frame_idx, max_dim).ok()?;
-        if decoded.width != width || decoded.height != height {
+        let (decoded_w, decoded_h, decoded_rgba) =
+            self.apng_cpu_frame_at_index(project, asset_id, frame_idx)?;
+        if decoded_w != width || decoded_h != height {
             return None;
         }
         let target = if premultiply {
-            let mut pixels = decoded.rgba_straight;
+            let mut pixels = decoded_rgba;
             crate::video::fast_premultiply_rgba8(&mut pixels);
             self.ctx
                 .create_rgba8_texture("zc-asset-apng-frame", width, height, &pixels)
                 .ok()?
         } else {
             self.ctx
-                .create_rgba8_texture("zc-asset-apng-frame", width, height, &decoded.rgba_straight)
+                .create_rgba8_texture("zc-asset-apng-frame", width, height, &decoded_rgba)
                 .ok()?
         };
         Some(self.insert_cached_texture(key, target))

@@ -84,9 +84,16 @@ impl ImageSequenceImportState {
     }
 }
 
+pub(crate) struct ImageSequenceImportProgress {
+    completed: AtomicUsize,
+    total: usize,
+}
+
 pub(crate) struct PendingImageSequenceImport {
     title: String,
     place_at_playhead: bool,
+    progress: Arc<ImageSequenceImportProgress>,
+    cancel: Arc<AtomicBool>,
     rx: Receiver<Result<Vec<ImageSequenceImportOutput>, String>>,
 }
 
@@ -95,11 +102,12 @@ struct ImageSequenceImportOutput {
     bytes: Vec<u8>,
 }
 
-fn numbered_png_parts(filename: &str) -> Option<(String, u32)> {
-    if !filename.to_ascii_lowercase().ends_with(".png") {
-        return None;
-    }
-    let stem = &filename[..filename.len().saturating_sub(4)];
+fn numbered_image_parts(filename: &str) -> Option<(String, u32)> {
+    let lower = filename.to_ascii_lowercase();
+    let extension_len = [".jpeg", ".png", ".jpg", ".webp"]
+        .iter()
+        .find_map(|ext| lower.ends_with(ext).then_some(ext.len()))?;
+    let stem = &filename[..filename.len().saturating_sub(extension_len)];
     let digit_count = stem.bytes().rev().take_while(u8::is_ascii_digit).count();
     if digit_count == 0 || digit_count > 9 {
         return None;
@@ -109,7 +117,7 @@ fn numbered_png_parts(filename: &str) -> Option<(String, u32)> {
     Some((stem[..split].to_owned(), number))
 }
 
-/// Finds numbered PNG sequences using Zoidium's rule: unique consecutive numbers, at least two
+/// Finds numbered PNG/JPEG/WebP sequences using Zoidium's rule: unique consecutive numbers, at least two
 /// files, and at least half of the numeric span present (so dates do not become sequences).
 pub(crate) fn find_image_sequence_import(
     paths: &[PathBuf],
@@ -124,7 +132,7 @@ pub(crate) fn find_image_sequence_import(
         let Some(filename) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let Some((prefix, number)) = numbered_png_parts(filename) else {
+        let Some((prefix, number)) = numbered_image_parts(filename) else {
             continue;
         };
         let parent = path
@@ -237,17 +245,41 @@ impl ZoidCraftApp {
                 .saturating_sub(self.existing_embedded_asset_bytes()),
         )
         .unwrap_or(usize::MAX);
+        let total_frames = encode_groups
+            .iter()
+            .map(|(_, inputs)| inputs.len())
+            .sum::<usize>();
+        let progress = Arc::new(ImageSequenceImportProgress {
+            completed: AtomicUsize::new(0),
+            total: total_frames,
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_progress = Arc::clone(&progress);
+        let worker_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
         let spawn_res = thread::Builder::new()
             .name("zc-image-sequence-import".to_owned())
             .spawn(move || {
+                let report_progress = move |done: usize, _total: usize| {
+                    worker_progress.completed.store(done, Ordering::Relaxed);
+                };
+                let is_cancelled = move || worker_cancel.load(Ordering::Relaxed);
                 let mut outputs = Vec::with_capacity(encode_groups.len());
                 let mut remaining = remaining_budget;
+                let mut completed_before_group = 0usize;
                 for (filename, inputs) in encode_groups {
-                    match zc_render::apng::encode_numbered_png_sequence(
-                        &inputs, frame_rate, remaining,
+                    let frame_base = completed_before_group;
+                    let input_count = inputs.len();
+                    match zc_render::apng::encode_numbered_image_sequence_with_progress(
+                        &inputs,
+                        frame_rate,
+                        remaining,
+                        |done, _| report_progress(frame_base.saturating_add(done), total_frames),
+                        &is_cancelled,
                     ) {
                         Ok(bytes) => {
+                            completed_before_group =
+                                completed_before_group.saturating_add(input_count);
                             remaining = remaining.saturating_sub(bytes.len());
                             outputs.push(ImageSequenceImportOutput { filename, bytes });
                         }
@@ -266,6 +298,8 @@ impl ZoidCraftApp {
                     .push(PendingImageSequenceImport {
                         title,
                         place_at_playhead: state_place_at_playhead,
+                        progress,
+                        cancel,
                         rx,
                     });
             }
@@ -323,6 +357,41 @@ impl ZoidCraftApp {
         }
     }
 
+    pub(crate) fn show_image_sequence_import_progress(&mut self, ctx: &egui::Context) {
+        if self.pending_image_sequence_imports.is_empty() {
+            return;
+        }
+        let multiple = self.pending_image_sequence_imports.len() > 1;
+        let pending = &mut self.pending_image_sequence_imports;
+        egui::Window::new("Importing Image Sequence")
+            .id(Id::unique("zc_image_sequence_import_progress"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, 96.0))
+            .min_width(320.0)
+            .show(ctx, |ui| {
+                for (idx, item) in pending.iter_mut().enumerate() {
+                    ui.push_id(idx, |ui| {
+                        let done = item.progress.completed.load(Ordering::Relaxed);
+                        let total = item.progress.total.max(1);
+                        let current = done.saturating_add(1).min(total);
+                        if multiple {
+                            ui.label(&item.title);
+                        }
+                        ui.label(format!("Importing sequence {current}/{total}"));
+                        ui.add(
+                            egui::ProgressBar::new((done as f32 / total as f32).clamp(0.0, 1.0))
+                                .desired_width(280.0),
+                        );
+                        if ui.button("Cancel").clicked() {
+                            item.cancel.store(true, Ordering::Relaxed);
+                        }
+                        ui.add_space(6.0);
+                    });
+                }
+            });
+    }
+
     pub(crate) fn show_image_sequence_import_modal(&mut self, ctx: &egui::Context) {
         let Some(mut state) = self.image_sequence_import.take() else {
             return;
@@ -364,14 +433,14 @@ impl ZoidCraftApp {
                     }
                     if ui
                         .button("Separate Images")
-                        .on_hover_text("Import every numbered PNG as a separate still image")
+                        .on_hover_text("Import every numbered image as a separate still image")
                         .clicked()
                     {
                         action = Action::Separate;
                     }
                     if ui
                         .button("Import as Sequence")
-                        .on_hover_text("Join the numbered PNG files into one animated PNG asset")
+                        .on_hover_text("Join the numbered image files into one animated PNG asset")
                         .clicked()
                     {
                         action = Action::Sequence;
@@ -415,13 +484,21 @@ mod tests {
     }
 
     #[test]
-    fn numbered_png_parser_matches_zoidium_shape() {
+    fn numbered_image_parser_matches_zoidium_shape() {
         assert_eq!(
-            numbered_png_parts("frame_0001.png"),
+            numbered_image_parts("frame_0001.png"),
             Some(("frame_".into(), 1))
         );
-        assert_eq!(numbered_png_parts("123.png"), Some(("".into(), 123)));
-        assert_eq!(numbered_png_parts("frame_1234567890.png"), None);
-        assert_eq!(numbered_png_parts("frame_0001.apng"), None);
+        assert_eq!(numbered_image_parts("123.png"), Some(("".into(), 123)));
+        assert_eq!(numbered_image_parts("frame_1234567890.png"), None);
+        assert_eq!(numbered_image_parts("frame_0001.apng"), None);
+        assert_eq!(
+            numbered_image_parts("frame_0002.jpeg"),
+            Some(("frame_".into(), 2))
+        );
+        assert_eq!(
+            numbered_image_parts("frame_0003.webp"),
+            Some(("frame_".into(), 3))
+        );
     }
 }
