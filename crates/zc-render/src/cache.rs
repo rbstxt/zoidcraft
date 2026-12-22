@@ -853,9 +853,9 @@ impl FrameFingerprint {
             let reach = f64::from(self.reach);
             let first = self.segment(frame - reach);
             let last = self.segment(frame + reach);
-            for neighbour in first..=last {
-                if neighbour != segment {
-                    hash.word(self.hashes[neighbour]);
+            for (offset, neighbour) in self.hashes[first..=last].iter().enumerate() {
+                if first + offset != segment {
+                    hash.word(*neighbour);
                 }
             }
         }
