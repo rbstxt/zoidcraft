@@ -8,8 +8,10 @@ use zc_session::{Command, Session};
 
 #[test]
 fn focus_contrast_color_stays_legible_on_light_and_dark_accents() {
-    let mut palette = ThemePalette::default();
-    palette.focus = zc_color::Rgb::from_u8(0xd8, 0xe4, 0xff);
+    let mut palette = ThemePalette {
+        focus: zc_color::Rgb::from_u8(0xd8, 0xe4, 0xff),
+        ..Default::default()
+    };
     let on_light = focus_contrast_color(&palette);
     assert!(
         on_light.r() < 0x60 && on_light.g() < 0x60 && on_light.b() < 0x60,
