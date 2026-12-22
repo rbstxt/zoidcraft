@@ -475,14 +475,16 @@ impl ScannedSequence {
         settings.add(&sequence.motion_blur);
         // Sequence-level plugin data can steer rendering. The work area only chooses which
         // frames playback asks for, so changing it must not throw away finished pictures.
+        let mut preserved_count = 0u64;
         for (key, value) in &sequence.preserved {
             if matches!(key.as_str(), "workAreaStartSeconds" | "workAreaEndSeconds") {
                 continue;
             }
+            preserved_count += 1;
             settings.hash.bytes(key.as_bytes());
             settings.add(value);
         }
-        settings.hash.word(sequence.preserved.len() as u64);
+        settings.hash.word(preserved_count);
 
         let mut controls = Scan::new(refs);
         controls.add(&sequence.controls);
