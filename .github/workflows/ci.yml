@@ -88,10 +88,11 @@ jobs:
   ui-tour:
     name: UI screenshot tour
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux desktop dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_DEPS ffmpeg mesa-vulkan-drivers libgl1-mesa-dri
+        run: .github/scripts/apt-install.sh $LINUX_DEPS ffmpeg mesa-vulkan-drivers libgl1-mesa-dri
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
