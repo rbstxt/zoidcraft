@@ -1883,6 +1883,7 @@ pub(super) fn build_custom_shader_compile_options(
     let mut opts = CompileOptions::default();
     let cleaned_shader = strip_glsl_comments_for_scan(frag_shader);
     let mut has_time_samples = shader_references_ident(&cleaned_shader, "ZOIDIUM_TIME_SAMPLES");
+    let mut has_feedback = shader_references_ident(&cleaned_shader, "ZOIDIUM_SHADER_FEEDBACK");
 
     for cp in custom_properties {
         let norm_name = fix_property_name(&cp.name);
@@ -1895,6 +1896,9 @@ pub(super) fn build_custom_shader_compile_options(
         let shader_kind_lower = shader_kind.map(str::to_ascii_lowercase);
         if shader_kind_lower.as_deref() == Some("timesample") {
             has_time_samples = true;
+        }
+        if shader_kind_lower.as_deref() == Some("feedback") {
+            has_feedback = true;
         }
 
         // Emit explicit `defines` / `constants` / `macros` maps attached to metadata or `type`.
@@ -1912,7 +1916,9 @@ pub(super) fn build_custom_shader_compile_options(
         let is_texture_or_array = is_layer_source
             || matches!(
                 shader_kind_lower.as_deref(),
-                Some("gradient" | "curve" | "palette" | "text" | "path" | "timesample")
+                Some(
+                    "gradient" | "curve" | "palette" | "text" | "path" | "timesample" | "feedback"
+                )
             )
             || matches!(cp.prop_type, Some(8 | 11))
             || matches!(
@@ -2064,6 +2070,10 @@ pub(super) fn build_custom_shader_compile_options(
     if has_time_samples {
         opts.defines
             .insert("ZOIDIUM_TIME_SAMPLES".to_owned(), "1".to_owned());
+    }
+    if has_feedback {
+        opts.defines
+            .insert("ZOIDIUM_SHADER_FEEDBACK".to_owned(), "1".to_owned());
     }
     opts
 }
