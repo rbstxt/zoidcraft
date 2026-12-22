@@ -2278,10 +2278,13 @@ impl ProjectRenderEngine {
 
         match tc_kind {
             TrapcodeExtendedKind::Particular => {
-                // Deterministic stepped Euler simulation (up to 8192 particles) with gravity,
-                // exponential air-resistance drag, 3D divergence-free curl turbulence, floor bounce
-                // restitution, Color over Life & Size over Life curves, and configurable sprite/blend.
-                let rate = eval_obj_f32(obj, &["particlesPerSec", "rate"], 60.0, env).max(0.5);
+                // Deterministic emission events feed a stepped Euler simulation with wind, mass,
+                // drag, turbulence, optional fluid forces, floor bounce, life curves, and sprites.
+                let rate = eval_obj_f32(obj, &["particlesPerSec", "rate"], 60.0, env).max(0.0);
+                let emitter_behavior =
+                    eval_obj_u32(obj, &["emitterBehavior", "behavior"], 0, env).min(2);
+                let burst_count = eval_obj_u32(obj, &["burstCount", "burst"], 0, env).min(8192);
+                let burst_interval = eval_obj_f32(obj, &["burstInterval"], 1.0, env).max(0.05);
                 let lifetime = eval_obj_f32(obj, &["lifetime", "life", "particleLife"], 3.0, env)
                     .clamp(0.05, 60.0);
                 let life_random_raw =
@@ -2292,10 +2295,10 @@ impl ProjectRenderEngine {
                     life_random_raw
                 }
                 .clamp(0.0, 0.9);
-                let pool_count = if lookup_obj_prop_value(obj, &["count", "number"]).is_some() {
-                    eval_obj_u32(obj, &["count", "number"], 64, env).clamp(1, 8192)
+                let max_particles = if lookup_obj_prop_value(obj, &["count", "number"]).is_some() {
+                    eval_obj_u32(obj, &["count", "number"], 64, env).clamp(1, 8192) as usize
                 } else {
-                    ((rate * lifetime).ceil() as u32).clamp(1, 8192)
+                    8192usize
                 };
 
                 let base_size =
@@ -2316,6 +2319,16 @@ impl ProjectRenderEngine {
                     vel_random_raw
                 }
                 .clamp(0.0, 2.0);
+                let direction_spread_raw =
+                    eval_obj_f32(obj, &["directionSpread", "spreadAngle"], 20.0, env);
+                let direction_spread = if direction_spread_raw > 2.0 {
+                    direction_spread_raw / 360.0
+                } else {
+                    direction_spread_raw
+                }
+                .clamp(0.0, 1.0);
+                let velocity_distribution =
+                    eval_obj_f32(obj, &["velocityDistribution"], 0.5, env).clamp(0.0, 1.0);
                 let emitter_dir = eval_obj_vec3(
                     obj,
                     &["direction", "velocityDirection"],
@@ -2330,6 +2343,14 @@ impl ProjectRenderEngine {
                 };
                 let emitter_shape = parse_particular_emitter_shape(obj, env);
 
+                let gravity_direction =
+                    eval_obj_vec3(obj, &["gravityDirection"], Vec3::new(0.0, 1.0, 0.0), env)
+                        .normalize_or_zero();
+                let gravity_direction = if gravity_direction.length_squared() > 1e-8 {
+                    gravity_direction
+                } else {
+                    Vec3::new(0.0, 1.0, 0.0)
+                };
                 let gravity =
                     if lookup_obj_prop_value(obj, &["gravityVec", "acceleration"]).is_some() {
                         eval_obj_vec3(
@@ -2339,22 +2360,50 @@ impl ProjectRenderEngine {
                             env,
                         )
                     } else {
-                        Vec3::new(0.0, eval_obj_f32(obj, &["gravity"], -4.0, env), 0.0)
+                        gravity_direction * eval_obj_f32(obj, &["gravity"], -4.0, env)
                     };
-                let air_resistance = eval_obj_f32(
+                let wind = eval_obj_vec3(
                     obj,
-                    &["airResistance", "drag", "airDrag", "friction"],
-                    0.15,
+                    &["wind", "windVec"],
+                    Vec3::new(
+                        eval_obj_f32(obj, &["windX"], 0.0, env),
+                        eval_obj_f32(obj, &["windY"], 0.0, env),
+                        eval_obj_f32(obj, &["windZ"], 0.0, env),
+                    ),
+                    env,
+                );
+                let mass_base =
+                    (eval_obj_f32(obj, &["mass"], 10.0, env).max(0.01) / 10.0).clamp(0.01, 100.0);
+                let mass_random_raw = eval_obj_f32(obj, &["massRandom"], 0.0, env);
+                let mass_random = if mass_random_raw > 1.0 {
+                    mass_random_raw / 100.0
+                } else {
+                    mass_random_raw
+                }
+                .clamp(0.0, 1.0);
+                let air_random_raw = eval_obj_f32(obj, &["airResistanceRandom"], 0.0, env);
+                let air_random = if air_random_raw > 1.0 {
+                    air_random_raw / 100.0
+                } else {
+                    air_random_raw
+                }
+                .clamp(0.0, 1.0);
+                let air_density = eval_obj_f32(obj, &["airDensity"], 1.0, env).max(0.0);
+                let drag = eval_obj_f32(
+                    obj,
+                    &["drag", "airResistance", "airDrag", "friction"],
+                    0.0,
                     env,
                 )
                 .clamp(0.0, 20.0);
-                let turb_amp = eval_obj_f32(
+                let turb_amp_raw = eval_obj_f32(
                     obj,
                     &[
                         "turbulence",
                         "turbulenceField",
                         "turbulenceAmplitude",
                         "turbulenceStrength",
+                        "turbulenceAffectPosition",
                         "affectPosition",
                         "curlStrength",
                     ],
@@ -2362,21 +2411,63 @@ impl ProjectRenderEngine {
                     env,
                 )
                 .clamp(0.0, 200.0);
-                let turb_freq = eval_obj_f32(
+                let turb_amp = if lookup_obj_prop_value(obj, &["turbulenceEnabled"]).is_some()
+                    && !eval_obj_bool(obj, &["turbulenceEnabled"], false, env)
+                {
+                    0.0
+                } else {
+                    turb_amp_raw
+                };
+                let turb_scale = eval_obj_f32(
                     obj,
-                    &["turbulenceFrequency", "turbulenceScale", "curlFrequency"],
-                    0.12,
+                    &["turbulenceScale", "turbulenceFrequency", "curlFrequency"],
+                    10.0,
                     env,
                 )
-                .clamp(0.002, 10.0);
+                .clamp(0.01, 10000.0);
                 let turb_speed =
-                    eval_obj_f32(obj, &["turbulenceSpeed", "evolutionSpeed"], 0.75, env)
+                    eval_obj_f32(obj, &["turbulenceSpeed", "evolutionSpeed"], 1.0, env)
                         .clamp(0.0, 20.0);
+
+                let fluid_enabled = eval_obj_bool(obj, &["fluidEnabled"], false, env);
+                let fluid_force_type = eval_obj_u32(obj, &["fluidForceType"], 0, env).min(1);
+                let buoyancy = eval_obj_f32(obj, &["buoyancy"], 5.0, env);
+                let fluid_time_scale = eval_obj_f32(obj, &["fluidTimeScale"], 100.0, env) / 100.0;
+                let fluid_viscosity = eval_obj_f32(obj, &["fluidViscosity"], 0.0, env).max(0.0);
+                let fluid_offset = eval_obj_vec3(obj, &["fluidOffset"], Vec3::ZERO, env);
+                let fluid_center = eval_obj_vec3(
+                    obj,
+                    &["fluidCenter", "spherePosition", "sphericalPosition"],
+                    Vec3::ZERO,
+                    env,
+                ) + fluid_offset;
+                let fluid_radius = eval_obj_f32(
+                    obj,
+                    &["fluidRadius", "sphereRadius", "sphericalRadius"],
+                    100.0,
+                    env,
+                )
+                .max(0.0001);
+                let fluid_cfg = ParticularFluidConfig {
+                    force_type: fluid_force_type,
+                    swirl_enabled: eval_obj_bool(obj, &["fluidSwirlEnabled"], false, env),
+                    swirl_scale: eval_obj_f32(obj, &["fluidSwirlScale"], 100.0, env).max(0.0001),
+                    swirl_strength: eval_obj_f32(obj, &["fluidSwirlStrength"], 100.0, env),
+                    seed: eval_obj_f32(obj, &["fluidSeed"], 0.0, env),
+                    vortex_strength: eval_obj_f32(obj, &["vortexStrength"], 100.0, env),
+                    vortex_core_size: eval_obj_f32(obj, &["vortexCoreSize"], 50.0, env),
+                    vortex_tilt: eval_obj_f32(obj, &["fluidVortexTilt"], 0.0, env),
+                    vortex_rotate: eval_obj_f32(obj, &["fluidVortexRotate"], 0.0, env),
+                    center: fluid_center,
+                    radius: fluid_radius,
+                    time_scale: fluid_time_scale,
+                };
 
                 let has_floor_prop = lookup_obj_prop_value(
                     obj,
                     &[
                         "floorEnabled",
+                        "bounceEnabled",
                         "bounceFloor",
                         "floorBounce",
                         "floorY",
@@ -2387,20 +2478,42 @@ impl ProjectRenderEngine {
                 let floor_enabled = if has_floor_prop {
                     eval_obj_bool(
                         obj,
-                        &["floorEnabled", "bounceFloor", "floorBounce"],
+                        &[
+                            "floorEnabled",
+                            "bounceEnabled",
+                            "bounceFloor",
+                            "floorBounce",
+                        ],
                         lookup_obj_prop_value(obj, &["floorY", "floorLevel"]).is_some(),
                         env,
                     )
                 } else {
                     false
                 };
-                let floor_y = eval_obj_f32(obj, &["floorY", "floorLevel"], -15.0, env);
-                let restitution = eval_obj_f32(
+                let reference_bounce = lookup_obj_prop_value(obj, &["bounceEnabled"]).is_some();
+                let floor_y = eval_obj_f32(
                     obj,
-                    &["bounceRestitution", "restitution", "bounce", "bounciness"],
+                    &["floorY", "floorLevel"],
+                    if reference_bounce { 0.0 } else { -15.0 },
+                    env,
+                );
+                let restitution_raw = eval_obj_f32(
+                    obj,
+                    &[
+                        "bounceRestitution",
+                        "bounceStrength",
+                        "restitution",
+                        "bounce",
+                        "bounciness",
+                    ],
                     0.6,
                     env,
-                )
+                );
+                let restitution = if restitution_raw > 1.0 {
+                    restitution_raw / 100.0
+                } else {
+                    restitution_raw
+                }
                 .clamp(0.0, 1.0);
 
                 let init_rot_rad =
@@ -2414,10 +2527,10 @@ impl ProjectRenderEngine {
                 let blend = parse_particular_blend_mode(obj, env);
                 let prewarm = eval_obj_f32(obj, &["preRun", "prewarm"], lifetime * 0.6, env)
                     .clamp(0.0, lifetime * 4.0);
-                let sim_t = t + prewarm + (seed.unsigned_abs() % 17) as f32 * 0.07;
+                let sim_t = t + prewarm;
 
-                let max_steps: u32 = if turb_amp > 1e-4 {
-                    if pool_count > 2048 { 12 } else { 20 }
+                let max_steps: u32 = if turb_amp > 1e-4 || fluid_enabled {
+                    if max_particles > 2048 { 16 } else { 24 }
                 } else if floor_enabled {
                     24
                 } else {
@@ -2431,73 +2544,94 @@ impl ProjectRenderEngine {
                     1.0
                 };
                 let seed_f64 = f64::from(seed) + 1.0;
-                let seed_f32 = seed as f32 * 0.618_034;
+                let emitter_origin = eval_obj_vec3(obj, &["emitterPosition"], Vec3::ZERO, env);
+                let mut acceleration = gravity + wind;
+                if fluid_enabled && fluid_force_type == 1 {
+                    acceleration.y += gravity_direction.y * buoyancy * 10.0;
+                }
+                let emission_events = particular_emission_events(
+                    ParticularEmissionConfig {
+                        behavior: emitter_behavior,
+                        rate,
+                        burst_count,
+                        burst_interval,
+                        life: lifetime,
+                        life_random,
+                    },
+                    sim_t,
+                    max_particles,
+                );
 
-                let mut instances = Vec::with_capacity(pool_count as usize);
-                for idx in 0..pool_count {
-                    let phase_jitter = text_seeded_random(seed_f64, idx as i32, 0) as f32
-                        * (lifetime / pool_count as f32);
-                    let base_offset = (idx as f32 / pool_count as f32) * lifetime + phase_jitter;
-                    let shifted = sim_t - base_offset;
-                    if shifted < 0.0 {
+                let mut instances = Vec::with_capacity(emission_events.len());
+                for event in emission_events {
+                    let key = event.key;
+                    let age = sim_t - event.birth;
+                    if age < 0.0 {
                         continue;
                     }
-                    let cycle = (shifted / lifetime).floor() as i32;
-                    let age = shifted - (cycle as f32) * lifetime;
-                    let p_seed = seed_f64 + f64::from(cycle) * 131.0;
-
-                    let u_life = text_seeded_random(p_seed, idx as i32, 1) as f32;
-                    let p_life = (lifetime * (1.0 - life_random * u_life)).max(0.05);
+                    let u_life = text_seeded_random(seed_f64, key, 4) as f32;
+                    let life_scale = 1.0 + (u_life - 0.5) * life_random;
+                    let p_life = (lifetime * life_scale).max(0.05);
                     if age >= p_life {
                         continue;
                     }
                     let life_t = (age / p_life).clamp(0.0, 1.0);
 
-                    let r1 = text_seeded_random(p_seed, idx as i32, 2) as f32 * 2.0 - 1.0;
-                    let r2 = text_seeded_random(p_seed, idx as i32, 3) as f32 * 2.0 - 1.0;
-                    let r3 = text_seeded_random(p_seed, idx as i32, 4) as f32 * 2.0 - 1.0;
-                    let r4 = text_seeded_random(p_seed, idx as i32, 5) as f32;
-                    let r5 = text_seeded_random(p_seed, idx as i32, 6) as f32 * 2.0 - 1.0;
-                    let r6 = text_seeded_random(p_seed, idx as i32, 7) as f32 * 2.0 - 1.0;
-                    let r7 = text_seeded_random(p_seed, idx as i32, 8) as f32 * 2.0 - 1.0;
-
-                    // Spawn position according to the reference emitter indexes:
-                    // 0 = point, 1 = box volume, 2 = sphere volume.
+                    let jx = (text_seeded_random(seed_f64, key, 1) as f32 - 0.5) * 2.0;
+                    let jy = (text_seeded_random(seed_f64, key, 2) as f32 - 0.5) * 2.0;
+                    let jz = (text_seeded_random(seed_f64, key, 3) as f32 - 0.5) * 2.0;
+                    let r4 = text_seeded_random(seed_f64, key, 5) as f32;
+                    let jitter = Vec3::new(jx, jy, jz);
                     let mut pos =
-                        particular_spawn_offset(emitter_shape, Vec3::new(r1, r2, r3), r4, spread);
+                        emitter_origin + particular_spawn_offset(emitter_shape, jitter, r4, spread);
 
-                    // Initial velocity (radial + directional + random jitter).
-                    let radial_dir = if pos.length_squared() > 1e-6 {
-                        pos.normalize()
+                    let mut vel = if emitter_dir.length_squared() > 1e-8 {
+                        emitter_dir.normalize() * speed
                     } else {
-                        Vec3::new(r5, r6, r7).normalize_or_zero()
+                        jitter.normalize_or_zero() * speed
                     };
-                    let rand_vec = Vec3::new(r5, r6, r7) * (speed.abs() * vel_random);
-                    let mut vel = radial_dir * speed + emitter_dir * speed + rand_vec;
+                    if (velocity_distribution - 0.5).abs() > 1e-6 && vel_random != 0.0 {
+                        let rv = text_seeded_random(seed_f64, key, 31) as f32;
+                        vel *= 1.0
+                            + 2.0
+                                * vel_random
+                                * (rv.powf(((0.5 - velocity_distribution) * 4.0).exp()) - rv);
+                    }
+                    let spread_amount = speed.abs() * (vel_random + direction_spread);
+                    vel += Vec3::new(
+                        text_seeded_random(seed_f64, key, 11) as f32 - 0.5,
+                        text_seeded_random(seed_f64, key, 12) as f32 - 0.5,
+                        text_seeded_random(seed_f64, key, 13) as f32 - 0.5,
+                    ) * spread_amount;
 
-                    // Deterministic stepped Euler integration from birth to `age`.
                     let steps = ((age * 16.0).ceil() as u32).clamp(1, max_steps);
                     let dt = age / (steps as f32);
-                    let drag_mul = if air_resistance > 1e-5 {
-                        (-air_resistance * dt).exp()
-                    } else {
-                        1.0
-                    };
-                    let birth_t = sim_t - age;
+                    let birth_t = event.birth;
+                    let mass_var = 1.0
+                        + (text_seeded_random(seed_f64, key, 17) as f32 - 0.5) * 2.0 * mass_random;
+                    let drag_var = 1.0
+                        + (text_seeded_random(seed_f64, key, 23) as f32 - 0.5) * 2.0 * air_random;
+                    let mass_div = (mass_base * mass_var).max(0.01);
+                    let viscosity = if fluid_enabled { fluid_viscosity } else { 0.0 };
 
                     for s_idx in 0..steps {
                         let cur_t = birth_t + (s_idx as f32 + 0.5) * dt;
-                        vel += gravity * dt;
-                        if turb_amp > 1e-4 {
-                            let curl = particular_curl_turbulence(
-                                pos,
-                                turb_freq,
+                        if turb_amp != 0.0 {
+                            let n = particular_sim_noise(
+                                pos / turb_scale.max(0.0001),
                                 cur_t * turb_speed,
-                                seed_f32,
                             );
-                            vel += curl * (turb_amp * dt);
+                            vel += n * (turb_amp * dt);
                         }
-                        vel *= drag_mul;
+                        if fluid_enabled {
+                            particular_apply_fluid_forces(pos, &mut vel, &fluid_cfg, cur_t, dt);
+                        }
+                        vel += (acceleration / mass_div) * dt;
+                        let visc = drag * air_density * drag_var + viscosity;
+                        if visc > 0.0 {
+                            let damp = (1.0 - (visc / mass_div) * dt * 10.0).max(0.0);
+                            vel *= damp;
+                        }
                         pos += vel * dt;
 
                         if floor_enabled && pos.y < floor_y {
@@ -2513,7 +2647,7 @@ impl ProjectRenderEngine {
 
                     let life_size = eval_particular_size_over_life(&size_curve, life_t);
                     let rand_size_mul =
-                        1.0 - size_random * (text_seeded_random(p_seed, idx as i32, 9) as f32);
+                        1.0 - size_random * (text_seeded_random(seed_f64, key, 9) as f32);
                     let final_size =
                         (life_size * rand_size_mul * size_factor * world_scale).max(1e-4);
                     if life_size <= 1e-4 {
@@ -2528,7 +2662,7 @@ impl ProjectRenderEngine {
 
                     let wp = world.transform_point3(pos);
                     let rot = init_rot_rad
-                        + (text_seeded_random(p_seed, idx as i32, 10) as f32 * TAU)
+                        + (text_seeded_random(seed_f64, key, 10) as f32 * TAU)
                         + spin_rad * age;
                     instances.push(RenderParticleInstance {
                         position: wp.to_array(),
@@ -3668,40 +3802,6 @@ fn parse_ies_profile_lm63(text: &str) -> Option<[f32; 6]> {
         sample_at(72.0),
         sample_at(90.0),
     ])
-}
-
-/// Divergence-free 3D curl turbulence vector field for Particular physics.
-fn particular_curl_turbulence(p: Vec3, freq: f32, time: f32, seed: f32) -> Vec3 {
-    let eps = 0.02_f32;
-    let q = p * freq;
-    let sample_psi = |x: f32, y: f32, z: f32| -> Vec3 {
-        let s = seed;
-        let t = time;
-        let px = (y * 1.13 + z * 0.79 + t + s).sin() * (x * 0.67 - z * 1.21 + t * 0.7).cos()
-            + 0.5 * (y * 2.27 - z * 1.73 - t * 1.3 + s * 1.7).sin();
-        let py = (z * 1.07 + x * 0.83 - t * 0.9 + s * 2.3).sin()
-            * (y * 0.71 + x * 1.19 + t * 0.6).cos()
-            + 0.5 * (z * 2.11 + x * 1.89 + t * 1.1 - s * 1.3).cos();
-        let pz = (x * 1.23 - y * 0.91 + t * 0.8 + s * 3.1).sin()
-            * (z * 0.73 - y * 1.09 - t * 0.5).cos()
-            + 0.5 * (x * 1.97 + y * 2.17 - t * 1.2 + s * 0.9).sin();
-        Vec3::new(px, py, pz)
-    };
-    let dx_p = sample_psi(q.x + eps, q.y, q.z);
-    let dx_m = sample_psi(q.x - eps, q.y, q.z);
-    let dy_p = sample_psi(q.x, q.y + eps, q.z);
-    let dy_m = sample_psi(q.x, q.y - eps, q.z);
-    let dz_p = sample_psi(q.x, q.y, q.z + eps);
-    let dz_m = sample_psi(q.x, q.y, q.z - eps);
-    let inv_2e = 0.5 / eps;
-    let dpsi_dy = (dy_p - dy_m) * inv_2e;
-    let dpsi_dz = (dz_p - dz_m) * inv_2e;
-    let dpsi_dx = (dx_p - dx_m) * inv_2e;
-    Vec3::new(
-        dpsi_dy.z - dpsi_dz.y,
-        dpsi_dz.x - dpsi_dx.z,
-        dpsi_dx.y - dpsi_dy.x,
-    )
 }
 
 fn parse_particular_emitter_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {

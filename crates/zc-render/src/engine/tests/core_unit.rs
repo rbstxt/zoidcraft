@@ -974,16 +974,17 @@ fn particular_emitter_indexes_match_reference_shapes() {
     assert_eq!(box_p, Vec3::new(6.0, -2.0, 12.0));
 
     let shell_p = particular_spawn_offset(2, jitter, 1.0, size);
-    let center_p = particular_spawn_offset(2, jitter, 0.001, size);
-    assert!(
-        shell_p.length() > center_p.length() * 5.0,
-        "sphere emission must fill the volume instead of staying on one radius"
+    let same_shell_p = particular_spawn_offset(2, jitter, 0.001, size);
+    assert_eq!(
+        shell_p, same_shell_p,
+        "reference sphere emission is a shell independent of the volume random"
     );
+    let ellipsoid_radius = (shell_p.x / (size.x * 0.5)).powi(2)
+        + (shell_p.y / (size.y * 0.5)).powi(2)
+        + (shell_p.z / (size.z * 0.5)).powi(2);
     assert!(
-        shell_p.x.abs() <= size.x * 0.5 + 1e-4
-            && shell_p.y.abs() <= size.y * 0.5 + 1e-4
-            && shell_p.z.abs() <= size.z * 0.5 + 1e-4,
-        "sphere emission must stay inside the emitter ellipsoid"
+        (ellipsoid_radius - 1.0).abs() < 1e-4,
+        "sphere emission must stay on the reference emitter ellipsoid"
     );
 }
 
@@ -1209,4 +1210,98 @@ fn plexus_instances_emit_sprite_nodes_and_endpoint_beams() {
         (inst.params[0] - 1.0).abs() < 1e-6
             && Vec3::from_array(inst.end_position) != Vec3::from_array(inst.position)
     }));
+}
+
+#[test]
+fn particular_emission_schedules_are_deterministic() {
+    let continuous = ParticularEmissionConfig {
+        behavior: 0,
+        rate: 10.0,
+        burst_count: 0,
+        burst_interval: 1.0,
+        life: 1.0,
+        life_random: 0.0,
+    };
+    let first = particular_emission_events(continuous, 1.05, 8192);
+    assert_eq!(first.len(), 10);
+    assert_eq!(first[0].key, 0);
+    assert!((first[0].birth - 0.1).abs() < 1e-5);
+    assert!((first[9].birth - 1.0).abs() < 1e-5);
+    let later = particular_emission_events(continuous, 1.11, 8192);
+    assert_eq!(later.len(), 10);
+    assert_eq!(later[0].key, 1);
+    assert!((later[0].birth - 0.2).abs() < 1e-5);
+    assert!(particular_emission_events(continuous, 0.05, 8192).is_empty());
+
+    let explode = ParticularEmissionConfig {
+        behavior: 1,
+        rate: 0.0,
+        burst_count: 17,
+        burst_interval: 1.0,
+        life: 0.5,
+        life_random: 0.0,
+    };
+    let exploded = particular_emission_events(explode, 0.25, 8192);
+    assert_eq!(exploded.len(), 17);
+    assert!(exploded.iter().all(|event| event.birth == 0.0));
+    assert!(particular_emission_events(explode, 0.75, 8192).is_empty());
+
+    let burst = ParticularEmissionConfig {
+        behavior: 2,
+        rate: 2.0,
+        burst_count: 2,
+        burst_interval: 1.0,
+        life: 0.4,
+        life_random: 0.0,
+    };
+    let bursted = particular_emission_events(burst, 1.1, 8192);
+    assert_eq!(bursted.len(), 1);
+    assert!((bursted[0].birth - 1.0).abs() < 1e-5);
+}
+
+#[test]
+fn particular_fluid_vortex_and_swirl_are_deterministic() {
+    let cfg = ParticularFluidConfig {
+        force_type: 0,
+        swirl_enabled: false,
+        swirl_scale: 100.0,
+        swirl_strength: 0.0,
+        seed: 0.0,
+        vortex_strength: 100.0,
+        vortex_core_size: 50.0,
+        vortex_tilt: 0.0,
+        vortex_rotate: 0.0,
+        center: Vec3::ZERO,
+        radius: 100.0,
+        time_scale: 1.0,
+    };
+    let mut vel = Vec3::ZERO;
+    particular_apply_fluid_forces(Vec3::new(10.0, 0.0, 0.0), &mut vel, &cfg, 0.0, 0.1);
+    assert!(vel.x.abs() < 1e-5);
+    assert!(
+        (vel.z - 9.0).abs() < 1e-4,
+        "unexpected vortex velocity {vel:?}"
+    );
+    assert!(vel.y.abs() > 0.01);
+
+    let swirl_cfg = ParticularFluidConfig {
+        force_type: 1,
+        swirl_enabled: true,
+        swirl_scale: 20.0,
+        swirl_strength: 4.0,
+        seed: 3.0,
+        vortex_strength: 0.0,
+        vortex_core_size: 50.0,
+        vortex_tilt: 0.0,
+        vortex_rotate: 0.0,
+        center: Vec3::ZERO,
+        radius: 100.0,
+        time_scale: 1.0,
+    };
+    let mut a = Vec3::ZERO;
+    let mut b = Vec3::ZERO;
+    particular_apply_fluid_forces(Vec3::new(3.0, 4.0, 5.0), &mut a, &swirl_cfg, 2.0, 0.1);
+    particular_apply_fluid_forces(Vec3::new(3.0, 4.0, 5.0), &mut b, &swirl_cfg, 2.0, 0.1);
+    assert_eq!(a, b);
+    assert!(a.length() > 0.01);
 }

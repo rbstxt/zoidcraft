@@ -1069,6 +1069,117 @@ pub(crate) fn insert_default_trapcode_properties(
                 SessionProperty::static_value(json!(0.0)),
             );
             props.insert(
+                "velocityDistribution".to_owned(),
+                SessionProperty::static_value(json!(0.5)),
+            );
+            props.insert(
+                "mass".to_owned(),
+                SessionProperty::static_value(json!(10.0)),
+            );
+            props.insert(
+                "massRandom".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert("drag".to_owned(), SessionProperty::static_value(json!(0.0)));
+            props.insert(
+                "airResistanceRandom".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "windX".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "windY".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "windZ".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "airDensity".to_owned(),
+                SessionProperty::static_value(json!(1.0)),
+            );
+            props.insert(
+                "turbulenceEnabled".to_owned(),
+                SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
+            );
+            props.insert(
+                "turbulenceAffectPosition".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "turbulenceScale".to_owned(),
+                SessionProperty::static_value(json!(10.0)),
+            );
+            props.insert(
+                "fluidEnabled".to_owned(),
+                SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
+            );
+            props.insert(
+                "fluidForceType".to_owned(),
+                SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
+            );
+            props.insert(
+                "buoyancy".to_owned(),
+                SessionProperty::static_value(json!(5.0)),
+            );
+            props.insert(
+                "fluidSwirlEnabled".to_owned(),
+                SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
+            );
+            props.insert(
+                "fluidSwirlScale".to_owned(),
+                SessionProperty::static_value(json!(100.0)),
+            );
+            props.insert(
+                "fluidSwirlStrength".to_owned(),
+                SessionProperty::static_value(json!(100.0)),
+            );
+            props.insert(
+                "fluidSeed".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "vortexStrength".to_owned(),
+                SessionProperty::static_value(json!(100.0)),
+            );
+            props.insert(
+                "vortexCoreSize".to_owned(),
+                SessionProperty::static_value(json!(50.0)),
+            );
+            props.insert(
+                "fluidVortexTilt".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "fluidVortexRotate".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "fluidOffset".to_owned(),
+                SessionProperty::static_value_with_kind(
+                    json!([0.0, 0.0, 0.0]),
+                    SessionValueKind::Vec3,
+                ),
+            );
+            props.insert(
+                "fluidViscosity".to_owned(),
+                SessionProperty::static_value(json!(0.0)),
+            );
+            props.insert(
+                "fluidTimeScale".to_owned(),
+                SessionProperty::static_value(json!(100.0)),
+            );
+            props.insert(
+                "gravityDirection".to_owned(),
+                SessionProperty::static_value_with_kind(
+                    json!([0.0, 1.0, 0.0]),
+                    SessionValueKind::Vec3,
+                ),
+            );
+            props.insert(
                 "randomSeed".to_owned(),
                 SessionProperty::static_value(json!(100000)),
             );
