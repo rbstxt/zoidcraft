@@ -84,7 +84,7 @@ fn media_import_transaction_marks_session_dirty_and_undoes_cleanly() {
 }
 
 #[test]
-fn destructive_action_backup_writes_manual_restore_point_off_ui_thread() {
+fn destructive_action_backup_writes_verified_restore_point_off_ui_thread() {
     let mut app = make_headless_app_for_test();
     let dir = std::env::temp_dir().join(format!("zoidcraft-backup-test-{}", Uuid::new_v4()));
     app.recovery_dir = dir.clone();
@@ -111,7 +111,7 @@ fn destructive_action_backup_writes_manual_restore_point_off_ui_thread() {
         .recv_timeout(Duration::from_secs(5))
         .expect("backup worker completes")
         .expect("backup snapshot writes");
-    assert!(info.filename.starts_with("manual-"));
+    assert!(info.filename.starts_with("autosave-"));
     assert!(info.path.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -558,6 +558,8 @@ pub(crate) struct PendingProjectSave {
 pub(crate) enum RestorePointContinuation {
     UnsavedAction(PendingUnsavedAction),
     RestoreSnapshot(PathBuf),
+    DisablePlugins(Vec<String>),
+    DisableAllOptionalPlugins,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -955,6 +957,10 @@ fn save_recovery_snapshot_with_kind(
     }
 
     save_zcraft(project, &path).map_err(|e| format!("failed to write recovery snapshot: {e}"))?;
+    if let Err(err) = load_zcraft(&path) {
+        let _ = fs::remove_file(&path);
+        return Err(format!("recovery snapshot failed verification: {err}"));
+    }
     let size_bytes = fs::metadata(&path).map_or(0, |m| m.len());
 
     // Prune older automatic snapshots beyond count and total-size limits. Manual restore
@@ -1357,8 +1363,8 @@ impl ZoidCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn needs_restore_point_before_replace(&self) -> bool {
         // A clean disk-backed project can already be recovered by reopening its file. Dirty
-        // in-memory edits cannot, so destructive replacement first captures them as a manual
-        // restore point that automatic rotation will not remove.
+        // in-memory edits cannot, so destructive replacement first captures them as a verified
+        // automatic restore point.
         self.session.is_dirty()
     }
 
@@ -1379,7 +1385,8 @@ impl ZoidCraftApp {
         match thread::Builder::new()
             .name("zc-restore-point-backup".to_owned())
             .spawn(move || {
-                let res = save_manual_recovery_snapshot_to_dir(&project, &recovery_dir);
+                let res =
+                    save_recovery_snapshot_to_dir(&project, &recovery_dir, MAX_RECOVERY_SNAPSHOTS);
                 let _ = tx.send(res);
             }) {
             Ok(_) => {
@@ -1454,6 +1461,12 @@ impl ZoidCraftApp {
             }
             RestorePointContinuation::RestoreSnapshot(path) => {
                 self.perform_restore_recovery_snapshot(&path);
+            }
+            RestorePointContinuation::DisablePlugins(plugin_ids) => {
+                self.perform_disable_plugins(&plugin_ids);
+            }
+            RestorePointContinuation::DisableAllOptionalPlugins => {
+                self.perform_disable_all_optional_plugins();
             }
         }
     }
@@ -1620,6 +1633,79 @@ impl ZoidCraftApp {
         }
     }
 
+    fn damaged_parts_notice(&self) -> Option<String> {
+        fn has_damaged_payload(preserved: &BTreeMap<String, Value>) -> bool {
+            preserved.contains_key("damaged_payload")
+        }
+        fn push_if_damaged(out: &mut Vec<String>, preserved: &BTreeMap<String, Value>, name: &str) {
+            if has_damaged_payload(preserved) {
+                out.push(name.to_owned());
+            }
+        }
+        fn collect_object(object: &zc_project::Object3D, out: &mut Vec<String>) {
+            push_if_damaged(out, &object.preserved, &object.name);
+            if let zc_project::Object3DKind::Group { children, .. } = &object.kind {
+                for child in children {
+                    collect_object(child, out);
+                }
+            }
+        }
+        fn collect_layer(layer: &zc_project::Layer, out: &mut Vec<String>) {
+            push_if_damaged(out, &layer.preserved, &layer.name);
+            for effect in &layer.effects {
+                push_if_damaged(out, &effect.preserved, &effect.name);
+            }
+            match &layer.kind {
+                LayerKind::Composite { layers } => {
+                    for child in layers {
+                        collect_layer(child, out);
+                    }
+                }
+                LayerKind::Scene3D { objects, .. } => {
+                    for object in objects {
+                        collect_object(object, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn collect_sequence(sequence: &zc_project::Sequence, out: &mut Vec<String>) {
+            for track in &sequence.video_tracks {
+                push_if_damaged(out, &track.preserved, &track.name);
+                for clip in &track.clips {
+                    push_if_damaged(out, &clip.preserved, &clip.name);
+                    collect_layer(&clip.layer, out);
+                }
+            }
+            for track in &sequence.audio_tracks {
+                push_if_damaged(out, &track.preserved, &track.name);
+                for clip in &track.clips {
+                    push_if_damaged(out, &clip.preserved, &clip.name);
+                    push_if_damaged(out, &clip.audio.preserved, &clip.audio.name);
+                }
+            }
+        }
+
+        let mut names = Vec::new();
+        collect_sequence(&self.session.project.sequence, &mut names);
+        for composition in self.session.project.compositions.values() {
+            collect_sequence(composition, &mut names);
+        }
+        if names.is_empty() {
+            return None;
+        }
+        let shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        let extra = names.len().saturating_sub(3);
+        let list = if extra > 0 {
+            format!("{shown}, +{extra} more")
+        } else {
+            shown
+        };
+        Some(format!(
+            "Some parts could not be read: {list}; data preserved"
+        ))
+    }
+
     fn missing_media_relink_notice(&self) -> Option<String> {
         let names: Vec<String> = self
             .session
@@ -1675,6 +1761,10 @@ impl ZoidCraftApp {
                 } else {
                     format!("Imported {name}")
                 };
+                if let Some(damaged) = self.damaged_parts_notice() {
+                    msg.push_str("; ");
+                    msg.push_str(&damaged);
+                }
                 if let Some(missing) = self.missing_media_relink_notice() {
                     msg.push_str("; ");
                     msg.push_str(&missing);
@@ -1717,6 +1807,10 @@ impl ZoidCraftApp {
                     .and_then(|n| n.to_str())
                     .unwrap_or("project.zcraft");
                 let mut msg = format!("Opened {name}");
+                if let Some(damaged) = self.damaged_parts_notice() {
+                    msg.push_str("; ");
+                    msg.push_str(&damaged);
+                }
                 if let Some(missing) = self.missing_media_relink_notice() {
                     msg.push_str("; ");
                     msg.push_str(&missing);
@@ -1903,6 +1997,7 @@ impl ZoidCraftApp {
         msg
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn save_project_to_path(
         &mut self,
         target_path: &Path,
@@ -2262,12 +2357,18 @@ impl ZoidCraftApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn handle_restore_recovery_snapshot(&mut self, path: &Path) {
-        if self.needs_restore_point_before_replace()
-            && self.start_restore_point_backup_then(RestorePointContinuation::RestoreSnapshot(
+        if self.needs_restore_point_before_replace() {
+            // Validate the selected point before spending time and storage backing up the
+            // current project. A broken restore point must leave the current project untouched.
+            if let Err(err) = load_zcraft(path) {
+                self.show_toast(format!("Failed to restore recovery snapshot: {err}"));
+                return;
+            }
+            if self.start_restore_point_backup_then(RestorePointContinuation::RestoreSnapshot(
                 path.to_path_buf(),
-            ))
-        {
-            return;
+            )) {
+                return;
+            }
         }
         self.perform_restore_recovery_snapshot(path);
     }
@@ -2296,6 +2397,81 @@ impl ZoidCraftApp {
             Err(err) => {
                 self.show_toast(format!("Failed to restore recovery snapshot: {err}"));
             }
+        }
+    }
+
+    pub(crate) fn handle_disable_plugins(&mut self, plugin_ids: Vec<String>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.start_restore_point_backup_then(RestorePointContinuation::DisablePlugins(
+            plugin_ids.clone(),
+        )) {
+            return;
+        }
+        self.perform_disable_plugins(&plugin_ids);
+    }
+
+    pub(crate) fn handle_disable_all_optional_plugins(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.start_restore_point_backup_then(RestorePointContinuation::DisableAllOptionalPlugins)
+        {
+            return;
+        }
+        self.perform_disable_all_optional_plugins();
+    }
+
+    fn perform_disable_plugins(&mut self, plugin_ids: &[String]) {
+        let mut blocked = 0usize;
+        for plugin_id in plugin_ids {
+            if self.session.plugins.is_enabled(plugin_id)
+                && self
+                    .session
+                    .execute(Command::DisablePlugin {
+                        plugin_id: plugin_id.clone(),
+                    })
+                    .is_err()
+            {
+                blocked += 1;
+            }
+        }
+        if blocked > 0 {
+            self.workspace.panels.plugin_notice = Some(format!(
+                "{blocked} plugin(s) remained enabled because they are in use by the active project."
+            ));
+        } else {
+            self.workspace.panels.plugin_notice = None;
+        }
+        self.invalidate_project_hash_caches();
+        self.cached_missing_plugins_revision = None;
+        self.force_single_render = true;
+        if let Some(r) = self.renderer.as_mut() {
+            r.invalidate();
+        }
+    }
+
+    fn perform_disable_all_optional_plugins(&mut self) {
+        match self.session.execute(Command::DisableAllOptionalPlugins) {
+            Ok(val) => {
+                let blocked_count = val
+                    .get("blocked")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                if blocked_count > 0 {
+                    self.workspace.panels.plugin_notice = Some(format!(
+                        "{blocked_count} plugin(s) remained enabled because they are in use by the active project."
+                    ));
+                } else {
+                    self.workspace.panels.plugin_notice = Some("Switched to Core Mode.".to_owned());
+                }
+            }
+            Err(err) => {
+                self.workspace.panels.plugin_notice = Some(err.to_string());
+            }
+        }
+        self.invalidate_project_hash_caches();
+        self.cached_missing_plugins_revision = None;
+        self.force_single_render = true;
+        if let Some(r) = self.renderer.as_mut() {
+            r.invalidate();
         }
     }
 

@@ -879,6 +879,8 @@ impl Default for PlayerPlusState {
 pub enum UiAction {
     NewProject,
     OpenProject,
+    DisablePlugins(Vec<String>),
+    DisableAllOptionalPlugins,
     SaveProject {
         include_assets: bool,
     },
@@ -1012,6 +1014,8 @@ impl LayoutLeaf {
 fn map_panel_action(act: PanelAction) -> UiAction {
     match act {
         PanelAction::NewProject => UiAction::NewProject,
+        PanelAction::DisablePlugins(ids) => UiAction::DisablePlugins(ids),
+        PanelAction::DisableAllOptionalPlugins => UiAction::DisableAllOptionalPlugins,
         PanelAction::ImportMedia => UiAction::ImportMedia,
         #[cfg(target_arch = "wasm32")]
         PanelAction::RelinkWebAsset(id) => UiAction::RelinkWebAsset(id),
@@ -1706,12 +1710,15 @@ impl Cm3Workspace {
             self.dirty_since_sec = None;
         }
         let reminder_secs = f64::from(self.panels.app_settings.save_reminder_minutes) * 60.0;
-        let save_overdue = reminder_secs > 0.0
+        let reminder_enabled = reminder_secs > 0.0;
+        let save_overdue = reminder_enabled
             && self
                 .dirty_since_sec
                 .is_some_and(|start| now - start >= reminder_secs);
-        let unsaved_to_disk = is_dirty || !self.project_has_disk_backing;
-        let save_tooltip = if is_dirty {
+        let unsaved_to_disk = reminder_enabled && (is_dirty || !self.project_has_disk_backing);
+        let save_tooltip = if !reminder_enabled {
+            "save (ctrl-s)".to_owned()
+        } else if is_dirty {
             let elapsed = self
                 .dirty_since_sec
                 .map_or(0.0, |start| (now - start).max(0.0));

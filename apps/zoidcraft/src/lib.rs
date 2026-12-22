@@ -651,6 +651,8 @@ impl eframe::App for ZoidCraftApp {
             match action {
                 UiAction::NewProject => self.handle_new_project(),
                 UiAction::OpenProject => self.handle_open_project(),
+                UiAction::DisablePlugins(plugin_ids) => self.handle_disable_plugins(plugin_ids),
+                UiAction::DisableAllOptionalPlugins => self.handle_disable_all_optional_plugins(),
                 UiAction::SaveProject { include_assets } => {
                     let _ = self.handle_save_project(include_assets);
                 }

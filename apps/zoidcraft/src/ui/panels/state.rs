@@ -435,6 +435,8 @@ pub enum PanelAction {
     #[cfg(target_arch = "wasm32")]
     ImportWebSvg(zc_project::Uuid),
     NewProject,
+    DisablePlugins(Vec<String>),
+    DisableAllOptionalPlugins,
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),
     RunExportQueue,
