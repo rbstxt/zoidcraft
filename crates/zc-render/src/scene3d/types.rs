@@ -746,22 +746,28 @@ pub enum ParticleBlend {
 }
 
 /// Per-instance GPU data for one camera-facing point-sprite particle quad.
+/// Beam instances reuse `position` and `end_position` as world-space endpoints;
+/// `params.x` is `0.0` for sprites and `1.0` for screen-aligned beams.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
 pub struct ParticleInstance {
     pub position: [f32; 3],
     pub size: f32,
     pub rotation: f32,
     /// Premultiplied RGBA color.
     pub color: [f32; 4],
+    pub end_position: [f32; 3],
+    pub params: [f32; 4],
 }
 
 impl ParticleInstance {
-    const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    const ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
         0 => Float32x3,
         1 => Float32,
         2 => Float32,
         3 => Float32x4,
+        4 => Float32x3,
+        5 => Float32x4,
     ];
 
     pub(crate) fn layout() -> wgpu::VertexBufferLayout<'static> {

@@ -1178,3 +1178,35 @@ fn plexus_primitive_base_is_reused_and_parallel_noise_is_bitwise_serial() {
         "chunked threaded displacement must be bitwise identical to serial evaluation"
     );
 }
+
+#[test]
+fn plexus_instances_emit_sprite_nodes_and_endpoint_beams() {
+    let mut workspace = PlexusWorkspace::default();
+    let cfg = TrapcodePlexusConfig {
+        count: 8,
+        radius: 5.0,
+        size: [10.0, 10.0, 10.0],
+        primitive_shape: 0,
+        max_distance: 11.0,
+        max_connections: 10,
+        noise_amplitude: 0.0,
+        noise_frequency: 0.08,
+        point_size: 2.0,
+        line_width: 0.5,
+        time: 0.0,
+        seed: 1,
+    };
+    let instances = build_trapcode_plexus_instances_ex(&cfg, &mut workspace);
+    let beam_count = workspace.edges.len();
+    assert!(beam_count > 0);
+    assert_eq!(instances.len(), 8 + beam_count);
+    assert!(
+        instances[..8]
+            .iter()
+            .all(|inst| inst.params[0].abs() < 1e-6)
+    );
+    assert!(instances[8..].iter().all(|inst| {
+        (inst.params[0] - 1.0).abs() < 1e-6
+            && Vec3::from_array(inst.end_position) != Vec3::from_array(inst.position)
+    }));
+}

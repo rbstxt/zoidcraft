@@ -2099,6 +2099,8 @@ impl ProjectRenderEngine {
                                 size: (p.size * world_scale).max(1e-4),
                                 rotation: p.angle,
                                 color: [p.color[0] * a, p.color[1] * a, p.color[2] * a, a],
+                                end_position: [0.0; 3],
+                                params: [0.0; 4],
                             });
                         }
                         if !instances.is_empty() {
@@ -2533,6 +2535,8 @@ impl ProjectRenderEngine {
                         size: final_size,
                         rotation: rot,
                         color: [rgba[0] * a, rgba[1] * a, rgba[2] * a, a],
+                        end_position: [0.0; 3],
+                        params: [0.0; 4],
                     });
                 }
 
@@ -2681,6 +2685,8 @@ impl ProjectRenderEngine {
                                 size: sprite_size,
                                 rotation: 0.0,
                                 color: [rgb[0] * alpha, rgb[1] * alpha, rgb[2] * alpha, alpha],
+                                end_position: [0.0; 3],
+                                params: [0.0; 4],
                             });
                         }
                     }
@@ -2791,83 +2797,57 @@ impl ProjectRenderEngine {
                         .clamp(0.005, 10.0);
 
                 if count > 0 {
-                    let mut h = fnv1a_hash64(b"trapcode_plexus_ex_v4");
-                    h = hash_u64(
-                        h,
-                        u64::from(count)
-                            ^ (u64::from(primitive_shape) << 16)
-                            ^ (u64::from(max_connections) << 24),
-                    );
-                    h = hash_u64(h, u64::from(primitive_size.x.to_bits()));
-                    h = hash_u64(h, u64::from(primitive_size.y.to_bits()));
-                    h = hash_u64(h, u64::from(primitive_size.z.to_bits()));
-                    h = hash_u64(h, u64::from(max_distance.to_bits()));
-                    h = hash_u64(h, u64::from(noise_amplitude.to_bits()));
-                    h = hash_u64(h, u64::from(noise_frequency.to_bits()));
-                    h = hash_u64(h, u64::from(point_size.to_bits()));
-                    h = hash_u64(h, u64::from(line_width.to_bits()));
-                    if noise_amplitude.abs() > 1e-5 {
-                        h = hash_f64(h, f64::from(t));
-                    }
-                    h = hash_u64(h, seed as u64);
-                    let key = MeshCacheKey {
-                        object_id: obj.id,
-                        content_hash: h,
+                    let cfg = TrapcodePlexusConfig {
+                        count,
+                        radius,
+                        size: primitive_size.to_array(),
+                        primitive_shape,
+                        max_distance,
+                        max_connections,
+                        noise_amplitude,
+                        noise_frequency,
+                        point_size,
+                        line_width,
+                        time: t,
+                        seed,
                     };
-                    let cached = if let Some(hit) = self.touch_cached_mesh(key) {
-                        Some(hit)
-                    } else {
-                        let cfg = TrapcodePlexusConfig {
-                            count,
-                            radius,
-                            size: primitive_size.to_array(),
-                            primitive_shape,
-                            max_distance,
-                            max_connections,
-                            noise_amplitude,
-                            noise_frequency,
-                            point_size,
-                            line_width,
-                            time: t,
-                            seed,
-                        };
-                        let mesh = build_trapcode_plexus_mesh_ex(&cfg, &mut self.plexus_workspace);
-                        if mesh.indices.is_empty() {
-                            None
-                        } else {
-                            Some(self.insert_cached_mesh(key, &mesh, "zc-trapcode-plexus"))
+                    let mut instances =
+                        build_trapcode_plexus_instances_ex(&cfg, &mut self.plexus_workspace);
+                    let alpha = opacity.clamp(0.0, 1.0);
+                    if alpha > 1e-4 && !instances.is_empty() {
+                        let instance_size_scale = world_scale * 0.02;
+                        for inst in &mut instances {
+                            inst.position = world
+                                .transform_point3(Vec3::from_array(inst.position))
+                                .to_array();
+                            if inst.params[0] > 0.5 {
+                                inst.end_position = world
+                                    .transform_point3(Vec3::from_array(inst.end_position))
+                                    .to_array();
+                            }
+                            inst.size *= instance_size_scale;
+                            if inst.params[0] > 0.5 {
+                                inst.size = inst.size.max(0.008 * world_scale);
+                            }
+                            let rgb = [
+                                (inst.color[0] * color[0]).clamp(0.0, 1.0),
+                                (inst.color[1] * color[1]).clamp(0.0, 1.0),
+                                (inst.color[2] * color[2]).clamp(0.0, 1.0),
+                            ];
+                            let a = (inst.color[3] * alpha).clamp(0.0, 1.0);
+                            inst.color = [rgb[0] * a, rgb[1] * a, rgb[2] * a, a];
                         }
-                    };
-                    if let Some(cached) = cached {
-                        let mat_eval = obj
-                            .material
-                            .as_ref()
-                            .map(|m| self.evaluate_material(Some(m), env))
-                            .unwrap_or_else(|| EvaluatedMaterial {
-                                params: MaterialParams {
-                                    shading: ShadingModel::Basic,
-                                    base_color: color,
-                                    opacity,
-                                    blend: if opacity < 0.999 {
-                                        MaterialBlend::Normal
-                                    } else {
-                                        MaterialBlend::Opaque
-                                    },
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            });
-                        push_prepared_mesh_3d(
-                            out,
-                            obj.id,
-                            &cached,
-                            world,
-                            &mat_eval,
-                            &HashMap::new(),
-                            cast_sh,
-                            recv_sh,
-                            false,
-                        );
+                        instances.retain(|inst| inst.color[3] > 1e-4 && inst.size > 1e-6);
+                    } else {
+                        instances.clear();
+                    }
+                    if !instances.is_empty() {
+                        let sprite = self.ensure_particle_sprite_preset_texture("circle_soft");
+                        out.particles.push(PreparedParticlesSpec {
+                            instances,
+                            sprite,
+                            blend: ParticleBlend::Normal,
+                        });
                     }
                 }
             }

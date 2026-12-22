@@ -623,6 +623,8 @@ fn particle_screen_space_size_matches_cm3_gl_point_size() {
         size: 0.149,
         rotation: 0.0,
         color: [1.0, 1.0, 1.0, 1.0],
+        end_position: [0.0; 3],
+        params: [0.0; 4],
     }];
     let pdraw = [ParticleDrawCall {
         instances: &inst,

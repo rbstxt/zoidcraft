@@ -360,21 +360,21 @@ pub(super) fn displace_plexus_points(
     }
 }
 
-/// Builds a Trapcode Plexus 3D proximity network. Primitive points and the
-/// uniform-grid link search reuse `workspace`; only the final render mesh is
-/// freshly encoded when the evaluated geometry changes.
-pub(super) fn build_trapcode_plexus_mesh_ex(
+/// Builds Trapcode Plexus point and beam instances. Primitive points and the
+/// uniform-grid link search reuse `workspace`; the returned instance list is
+/// uploaded through the renderer's GPU-instanced particle path.
+pub(super) fn build_trapcode_plexus_instances_ex(
     cfg: &TrapcodePlexusConfig,
     workspace: &mut PlexusWorkspace,
-) -> MeshData {
+) -> Vec<RenderParticleInstance> {
     workspace.set_primitive_points(cfg.count, cfg.primitive_shape, cfg.size);
     let n = workspace.points.len();
     if n == 0 {
-        return MeshData::empty();
+        return Vec::new();
     }
     let max_dist = cfg.max_distance.max(0.0);
-    let beam_r = cfg.line_width.clamp(0.04, 4.0);
-    let node_r = cfg.point_size.clamp(0.08, 6.0);
+    let beam_r = cfg.line_width.max(0.0);
+    let node_size = cfg.point_size.clamp(0.0, 10.0);
     let seed_f = cfg.seed as f32 * 0.917;
     let noise_freq = cfg.noise_frequency.max(0.005);
     let evol = cfg.time * 0.7;
@@ -391,73 +391,44 @@ pub(super) fn build_trapcode_plexus_mesh_ex(
 
     workspace.build_distance_edges(max_dist, cfg.max_connections);
 
-    let unit_node = build_octahedron(node_r, 0);
-    let mut vertices = Vec::with_capacity(n * unit_node.vertices.len());
-    let mut colors = Vec::with_capacity(n * unit_node.vertices.len());
-    let mut indices = Vec::with_capacity(n * unit_node.indices.len());
+    let node_count = if node_size > 1e-5 { n } else { 0 };
+    let beam_count = if beam_r > 1e-5 {
+        workspace.edges.len()
+    } else {
+        0
+    };
+    let mut instances = Vec::with_capacity(node_count + beam_count);
 
-    // Emit octahedral point nodes at every source point, including points beyond
-    // the reference renderer's 12,000-point link cap.
-    for &pt in &workspace.points {
-        let base_v = vertices.len() as u32;
-        for v in &unit_node.vertices {
-            let mut nv = *v;
-            nv.position[0] += pt.x;
-            nv.position[1] += pt.y;
-            nv.position[2] += pt.z;
-            vertices.push(nv);
-            colors.push([1.0, 1.0, 1.0, 1.0]);
-        }
-        for &idx in &unit_node.indices {
-            indices.push(base_v + idx);
+    // Emit point nodes at every source point, including points beyond the
+    // reference renderer's 12,000-point link cap.
+    if node_count > 0 {
+        for &pt in &workspace.points {
+            instances.push(RenderParticleInstance {
+                position: pt.to_array(),
+                size: node_size,
+                rotation: 0.0,
+                color: [1.0, 1.0, 1.0, 1.0],
+                end_position: [0.0; 3],
+                params: [0.0; 4],
+            });
         }
     }
 
-    for edge in &workspace.edges {
-        let dist_frac = (edge.distance_squared.sqrt() / max_dist.max(0.0001)).clamp(0.0, 1.0);
-        let falloff = (1.0 - dist_frac * 0.62).clamp(0.38, 1.0);
-        let w = beam_r * (0.65 + 0.35 * falloff);
-        let beam_col = [falloff, falloff, (falloff * 1.05).min(1.0), 1.0];
-        push_crossed_beam(
-            &mut vertices,
-            &mut colors,
-            &mut indices,
-            workspace.points[edge.a],
-            workspace.points[edge.b],
-            w,
-            beam_col,
-            beam_col,
-        );
+    if beam_count > 0 {
+        for edge in &workspace.edges {
+            let dist_frac = (edge.distance_squared.sqrt() / max_dist.max(0.0001)).clamp(0.0, 1.0);
+            let falloff = (1.0 - dist_frac * 0.62).clamp(0.38, 1.0);
+            let width = beam_r * (0.65 + 0.35 * falloff);
+            instances.push(RenderParticleInstance {
+                position: workspace.points[edge.a].to_array(),
+                size: width,
+                rotation: 0.0,
+                color: [falloff, falloff, (falloff * 1.05).min(1.0), 1.0],
+                end_position: workspace.points[edge.b].to_array(),
+                params: [1.0, 0.0, 0.0, 0.0],
+            });
+        }
     }
 
-    MeshData::with_colors(vertices, indices, colors)
-}
-
-#[allow(dead_code)]
-pub(super) fn build_trapcode_plexus_mesh(
-    count: u32,
-    radius: f32,
-    max_dist: f32,
-    beam_r: f32,
-    time: f32,
-    seed: i32,
-) -> MeshData {
-    let mut workspace = PlexusWorkspace::default();
-    build_trapcode_plexus_mesh_ex(
-        &TrapcodePlexusConfig {
-            count,
-            radius,
-            primitive_shape: 0,
-            size: [radius * 2.0, radius * 2.0, radius * 2.0],
-            max_distance: max_dist,
-            max_connections: 6,
-            noise_amplitude: radius * 0.14,
-            noise_frequency: 0.08,
-            point_size: (beam_r * 2.2).clamp(0.25, 3.0),
-            line_width: beam_r,
-            time,
-            seed,
-        },
-        &mut workspace,
-    )
+    instances
 }
