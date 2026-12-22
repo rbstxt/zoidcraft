@@ -389,32 +389,48 @@ impl ProjectRenderEngine {
         let vp_mat = Mat4::from_cols_array_2d(&camera.view_proj);
         let mut optical_flares_draw: Vec<OpticalFlareDrawCall> =
             Vec::with_capacity(collected.optical_flares.len());
+        let make_draw_call = |flare: &CollectedOpticalFlare,
+                              screen_pos_ndc: [f32; 2],
+                              depth_ndc: f32,
+                              occlusion_enabled: bool| {
+            OpticalFlareDrawCall {
+                screen_pos_ndc,
+                depth_ndc,
+                color: flare.color,
+                brightness: flare.brightness,
+                scale: flare.scale,
+                anamorphic: flare.anamorphic,
+                ghosts: flare.ghosts,
+                starburst_rays: flare.starburst_rays,
+                ring_intensity: flare.ring_intensity,
+                occlusion_enabled,
+                rotation_rad: flare.rotation_rad,
+                center_layout: flare.center_layout,
+                global_aspect_ratio: flare.global_aspect_ratio,
+                evolution_rad: flare.evolution_rad,
+                time_seconds: flare.time_seconds,
+                flicker_amount: flare.flicker_amount,
+                flicker_speed: flare.flicker_speed,
+                gpu_quality: flare.gpu_quality,
+                color_mode: flare.color_mode,
+                element_count: flare.element_count,
+                elements: flare.elements,
+            }
+        };
         for (idx, flare) in collected.optical_flares.iter().enumerate() {
             let mode = collected
                 .optical_flare_modes
                 .get(idx)
                 .copied()
                 .unwrap_or(OpticalFlareSourceMode::World3D);
-            match mode {
+            let (screen_pos_ndc, depth_ndc, occlusion_enabled) = match mode {
                 OpticalFlareSourceMode::Screen2D { uv } => {
                     let ndc_x = uv[0] * 2.0 - 1.0;
                     let ndc_y = 1.0 - uv[1] * 2.0;
                     if !ndc_x.is_finite() || !ndc_y.is_finite() {
                         continue;
                     }
-                    optical_flares_draw.push(OpticalFlareDrawCall {
-                        screen_pos_ndc: [ndc_x, ndc_y],
-                        depth_ndc: 0.0,
-                        color: flare.color,
-                        brightness: flare.brightness,
-                        scale: flare.scale,
-                        anamorphic: flare.anamorphic,
-                        ghosts: flare.ghosts,
-                        starburst_rays: flare.starburst_rays,
-                        ring_intensity: flare.ring_intensity,
-                        occlusion_enabled: false,
-                        rotation_rad: flare.rotation_rad,
-                    });
+                    ([ndc_x, ndc_y], 0.0, false)
                 }
                 OpticalFlareSourceMode::TrackLight { light_index } => {
                     let light_opt = collected.lights.get(light_index).or_else(|| {
@@ -438,19 +454,7 @@ impl ProjectRenderEngine {
                     if !ndc_x.is_finite() || !ndc_y.is_finite() {
                         continue;
                     }
-                    optical_flares_draw.push(OpticalFlareDrawCall {
-                        screen_pos_ndc: [ndc_x, ndc_y],
-                        depth_ndc: ndc_z,
-                        color: flare.color,
-                        brightness: flare.brightness,
-                        scale: flare.scale,
-                        anamorphic: flare.anamorphic,
-                        ghosts: flare.ghosts,
-                        starburst_rays: flare.starburst_rays,
-                        ring_intensity: flare.ring_intensity,
-                        occlusion_enabled: flare.occlusion_enabled,
-                        rotation_rad: flare.rotation_rad,
-                    });
+                    ([ndc_x, ndc_y], ndc_z, flare.occlusion_enabled)
                 }
                 OpticalFlareSourceMode::World3D => {
                     let clip = vp_mat
@@ -464,21 +468,15 @@ impl ProjectRenderEngine {
                     if !ndc_x.is_finite() || !ndc_y.is_finite() {
                         continue;
                     }
-                    optical_flares_draw.push(OpticalFlareDrawCall {
-                        screen_pos_ndc: [ndc_x, ndc_y],
-                        depth_ndc: ndc_z,
-                        color: flare.color,
-                        brightness: flare.brightness,
-                        scale: flare.scale,
-                        anamorphic: flare.anamorphic,
-                        ghosts: flare.ghosts,
-                        starburst_rays: flare.starburst_rays,
-                        ring_intensity: flare.ring_intensity,
-                        occlusion_enabled: flare.occlusion_enabled,
-                        rotation_rad: flare.rotation_rad,
-                    });
+                    ([ndc_x, ndc_y], ndc_z, flare.occlusion_enabled)
                 }
-            }
+            };
+            optical_flares_draw.push(make_draw_call(
+                flare,
+                screen_pos_ndc,
+                depth_ndc,
+                occlusion_enabled,
+            ));
         }
 
         let is_editing_view = scene_override.is_some_and(|ov| ov.show_editor_overlays);
@@ -3118,6 +3116,16 @@ pub(super) struct CollectedOpticalFlare {
     pub(super) ring_intensity: f32,
     pub(super) occlusion_enabled: bool,
     pub(super) rotation_rad: f32,
+    pub(super) center_layout: [f32; 2],
+    pub(super) global_aspect_ratio: f32,
+    pub(super) evolution_rad: f32,
+    pub(super) time_seconds: f32,
+    pub(super) flicker_amount: f32,
+    pub(super) flicker_speed: f32,
+    pub(super) gpu_quality: f32,
+    pub(super) color_mode: u32,
+    pub(super) element_count: u32,
+    pub(super) elements: [OpticalFlareElement; MAX_OPTICAL_FLARE_ELEMENTS],
 }
 
 pub(super) fn transform_aabb_world(bounds: Aabb3, world: Mat4) -> ([f32; 3], [f32; 3]) {
@@ -3338,22 +3346,33 @@ fn parse_optical_flare_source_mode(
 
     match mode_code {
         0 => {
-            let mut xy = lookup_nested_obj_json(obj, &["positioning", "positionXY"])
-                .or_else(|| lookup_nested_obj_json(obj, &["positioning", "position2D"]))
-                .or_else(|| lookup_nested_obj_json(obj, &["positioning", "screenPos"]))
+            // Zoidium stores `flareSetup.positionXY` as a pixel offset from the screen
+            // center (positive Y down), not as UV. Convert it with the viewport dimensions
+            // exactly like `optflares-math.js:offsetToLayout` followed by NDC conversion.
+            let zoidium_offset = lookup_nested_obj_json(obj, &["flareSetup", "positionXY"])
                 .or_else(|| lookup_nested_obj_json(obj, &["positionXY"]))
-                .or_else(|| lookup_nested_obj_json(obj, &["position2D"]))
-                .or_else(|| lookup_nested_obj_json(obj, &["screenPos"]))
-                .map(|v| eval_json_anim_vec2(Some(v), env.frame, [0.5, 0.5]))
-                .unwrap_or_else(|| {
-                    let x = eval_obj_f32(obj, &["posX", "screenX", "x2d"], 0.5, env);
-                    let y = eval_obj_f32(obj, &["posY", "screenY", "y2d"], 0.5, env);
-                    [x, y]
+                .map(|v| {
+                    let track = json_to_property_track(v, PropertyValue::Vec2([0.0, 0.0]));
+                    eval_vec2(&track, env)
                 });
-            if xy[0].abs() > 1.5 || xy[1].abs() > 1.5 {
-                xy[0] /= viewport_dims[0].max(1.0);
-                xy[1] /= viewport_dims[1].max(1.0);
-            }
+            let xy = if let Some(offset) = zoidium_offset {
+                [
+                    0.5 + offset[0] / viewport_dims[0].max(1.0),
+                    0.5 + offset[1] / viewport_dims[1].max(1.0),
+                ]
+            } else {
+                // Legacy ZoidCraft flat properties are normalized UV/screen positions.
+                lookup_nested_obj_json(obj, &["positioning", "position2D"])
+                    .or_else(|| lookup_nested_obj_json(obj, &["positioning", "screenPos"]))
+                    .or_else(|| lookup_nested_obj_json(obj, &["position2D"]))
+                    .or_else(|| lookup_nested_obj_json(obj, &["screenPos"]))
+                    .map(|v| eval_json_anim_vec2(Some(v), env.frame, [0.5, 0.5]))
+                    .unwrap_or_else(|| {
+                        let x = eval_obj_f32(obj, &["posX", "screenX", "x2d"], 0.5, env);
+                        let y = eval_obj_f32(obj, &["posY", "screenY", "y2d"], 0.5, env);
+                        [x, y]
+                    })
+            };
             OpticalFlareSourceMode::Screen2D { uv: xy }
         }
         2 => {

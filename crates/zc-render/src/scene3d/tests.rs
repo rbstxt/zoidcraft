@@ -1884,6 +1884,7 @@ fn optical_flares_render_bright_unoccluded_and_dimmed_when_depth_occluded() {
         ring_intensity: 0.5,
         occlusion_enabled: true,
         rotation_rad: 0.0,
+        ..OpticalFlareDrawCall::default()
     };
 
     // 1. Empty scene (depth = 1.0 everywhere) -> flare at depth_ndc = 0.5 is fully unoccluded.
@@ -1983,6 +1984,88 @@ fn optical_flares_render_bright_unoccluded_and_dimmed_when_depth_occluded() {
     let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
     let err = crate::context::pop_validation_error(scope);
     assert!(err.is_none(), "Optical flare GPU validation error: {err:?}");
+}
+
+#[test]
+fn optical_flare_stack_elements_keep_independent_axis_positions_and_colors() {
+    let Some(ctx) = headless_ctx_or_skip() else {
+        return;
+    };
+    let mut renderer = Scene3DRenderer::new(&ctx).expect("scene3d renderer");
+    let color =
+        RenderTarget::new(&ctx, 64, 64, wgpu::TextureFormat::Rgba8Unorm, Some("c")).expect("color");
+    let depth = RenderTarget::new(&ctx, 64, 64, wgpu::TextureFormat::Depth32Float, Some("d"))
+        .expect("depth");
+    let cam = ortho_front_camera();
+
+    let element = |distance: f32, rgb: [f32; 3]| OpticalFlareElement {
+        element_type: 10, // Caustic: compact disc, ideal for testing independent anchors.
+        visible: true,
+        distance,
+        rotation_rad: 0.0,
+        opacity: 1.0,
+        scale: 0.2,
+        aspect_ratio: 1.0,
+        animate: 0.0,
+        texture_mode: 0,
+        illumination_radius: 100.0,
+        falloff: 0.5,
+        matte_shape: 0,
+        matte_start: 25.0,
+        matte_fade: 25.0,
+        blend_mode: 0,
+        seed: 6.0,
+        color: rgb,
+    };
+    let mut elements = [OpticalFlareElement::default(); MAX_OPTICAL_FLARE_ELEMENTS];
+    elements[0] = element(0.0, [0.0, 1.0, 0.0]);
+    elements[1] = element(1.0, [1.0, 0.0, 0.0]);
+    let flare = OpticalFlareDrawCall {
+        screen_pos_ndc: [-0.5, 0.0],
+        depth_ndc: 0.5,
+        color: [1.0, 1.0, 1.0],
+        brightness: 2.0,
+        scale: 1.0,
+        occlusion_enabled: false,
+        color_mode: 1,
+        element_count: 2,
+        elements,
+        ..OpticalFlareDrawCall::default()
+    };
+
+    renderer
+        .render_with_extended_options(
+            &ctx,
+            &color,
+            &depth,
+            &Scene3DPassInput {
+                camera: cam,
+                lights: &[],
+                meshes: &[],
+                particles: &[],
+                compat_mode: CompatMode::Current,
+                editing_camera: false,
+                selection_aabb: None,
+            },
+            &Scene3DExtendedOptions {
+                optical_flares: &[flare],
+                ..Default::default()
+            },
+        )
+        .expect("render independent optical flare elements");
+    let px = readback_rgba8(&ctx, &color);
+    let source_px = (32 * 64 + 16) * 4;
+    let center_px = (32 * 64 + 32) * 4;
+    assert!(
+        px[source_px + 1] > 30 && px[source_px + 1] > px[source_px] * 2,
+        "distance-zero element must anchor green at the source, got {:?}",
+        &px[source_px..source_px + 4]
+    );
+    assert!(
+        px[center_px] > 30 && px[center_px] > px[center_px + 1] * 2,
+        "distance-one element must anchor red at the screen center, got {:?}",
+        &px[center_px..center_px + 4]
+    );
 }
 
 #[test]

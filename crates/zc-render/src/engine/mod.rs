@@ -83,10 +83,10 @@ use crate::readback::FrameReadback;
 use crate::scene3d::{
     CameraParams, CompatMode as RenderCompatMode, CullSide, CustomMaterial3DDrawCall,
     DofPassParams, GlslCustomMaterial3DDrawCall, GpuMesh, LightKind as RenderLightKind, LineVertex,
-    MAX_SCENE_LIGHTS, MaterialBlend, MaterialParams, MeshDrawCall, MeshExtraMaps, MeshVertex,
-    OpticalFlareDrawCall, ParticleBlend, ParticleDrawCall,
-    ParticleInstance as RenderParticleInstance, Scene3DExtendedOptions, Scene3DPassInput,
-    Scene3DRenderOptions, Scene3DRenderer, SceneLight, ShadingModel, TextureWrap,
+    MAX_OPTICAL_FLARE_ELEMENTS, MAX_SCENE_LIGHTS, MaterialBlend, MaterialParams, MeshDrawCall,
+    MeshExtraMaps, MeshVertex, OpticalFlareDrawCall, OpticalFlareElement, ParticleBlend,
+    ParticleDrawCall, ParticleInstance as RenderParticleInstance, Scene3DExtendedOptions,
+    Scene3DPassInput, Scene3DRenderOptions, Scene3DRenderer, SceneLight, ShadingModel, TextureWrap,
     build_camera_helper_lines, build_light_helper_lines, mat4_identity, mat4_mul,
     mat4_orthographic_rh, mat4_perspective_rh,
 };

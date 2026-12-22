@@ -86,6 +86,107 @@ fn spline_numeric_cap_indices_match_text_cap_meshes() {
 }
 
 #[test]
+fn optical_flare_serialized_stack_evaluates_independent_element_parameters() {
+    let project = Project::new_cm3_default();
+    let plugins = PluginRegistry::new();
+    let controls = RefCell::new(BTreeMap::new());
+    let props = BTreeMap::new();
+    let stack = RefCell::new(HashSet::new());
+    let env = test_eval_env(
+        &project, &plugins, &controls, &props, &stack, 0.0, 0.0, 30.0,
+    );
+
+    let mut obj = Object3D::new(
+        "Flare",
+        Object3DKind::Group {
+            reflection_visibility: 0,
+            custom_properties: Vec::new(),
+            children: Vec::new(),
+        },
+    );
+    obj.preserved.insert(
+        "property.flareSetup".to_owned(),
+        serde_json::json!({
+            "centerPosition": [10.0, -20.0],
+            "stack": [
+                {
+                    "type": 3,
+                    "properties": {
+                        "element": {
+                            "enabled": 1,
+                            "solo": 0,
+                            "opacity": 50.0,
+                            "distance": 25.0,
+                            "rotation": 30.0,
+                            "animate": 1,
+                            "elementType": 3
+                        },
+                        "globalParams": {
+                            "scale": 80.0,
+                            "scaleOffset": 0,
+                            "aspectRatio": 6.0,
+                            "blendMode": 1,
+                            "color": [1.0, 0.0, 0.0],
+                            "globalSeed": 5300.0
+                        },
+                        "lensTexture": {
+                            "textureImage": 2,
+                            "illuminationRadius": 120.0,
+                            "falloff": 0.7
+                        },
+                        "matteBox": {
+                            "shape": 3,
+                            "startRange": 30.0,
+                            "fadeAmount": 40.0
+                        }
+                    }
+                },
+                {
+                    "type": 8,
+                    "properties": {
+                        "element": { "enabled": 0, "opacity": 100.0, "distance": 120.0 },
+                        "globalParams": { "scale": 100.0, "color": [0.0, 1.0, 0.0] }
+                    }
+                }
+            ]
+        }),
+    );
+    obj.preserved.insert(
+        "property.global".to_owned(),
+        serde_json::json!({
+            "globalSeed": 5000.0,
+            "color": [0.5, 1.0, 1.0]
+        }),
+    );
+
+    let (elements, count) = evaluate_optical_flare_elements(&obj, &env);
+    assert_eq!(count, 1, "trailing invisible elements are trimmed");
+    let el = elements[0];
+    assert_eq!(el.element_type, 3);
+    assert!(el.visible);
+    assert!((el.distance - 0.25).abs() < 1e-6);
+    assert!((el.opacity - 0.5).abs() < 1e-6);
+    assert!((el.scale - 0.8).abs() < 1e-6);
+    assert!((el.rotation_rad - 30.0_f32.to_radians()).abs() < 1e-6);
+    assert!((el.aspect_ratio - 6.0).abs() < 1e-6);
+    assert_eq!(el.blend_mode, 1);
+    assert_eq!(el.texture_mode, 2);
+    assert!((el.illumination_radius - 120.0).abs() < 1e-6);
+    assert!((el.falloff - 0.7).abs() < 1e-6);
+    assert_eq!(el.matte_shape, 3);
+    assert!((el.matte_start - 30.0).abs() < 1e-6);
+    assert!((el.matte_fade - 40.0).abs() < 1e-6);
+    assert!((el.seed - 5.305).abs() < 1e-5);
+    assert!((el.color[0] - 0.5).abs() < 1e-6);
+    assert_eq!(el.color[1], 0.0);
+
+    let center = evaluate_optical_flare_center_layout(&obj, &env);
+    let h = project.sequence.resolution[1].max(1) as f32;
+    assert!((center[0] - 20.0 / h).abs() < 1e-6);
+    assert!((center[1] - 40.0 / h).abs() < 1e-6);
+}
+
+#[test]
 fn headless_project_engine_renders_default_scene_and_selftest_effects() {
     let mut engine = match ProjectRenderEngine::new_headless() {
         Ok(engine) => engine,

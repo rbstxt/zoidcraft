@@ -350,14 +350,19 @@ fn lookup_nested_json<'a>(obj: &'a Object3D, path: &[&str]) -> Option<&'a serde_
             return Some(v);
         }
     }
-    if let Some((&first, rest)) = path.split_first()
-        && let Some(root) = obj.preserved.get(first)
-    {
-        if rest.is_empty() {
-            return Some(root);
-        }
-        if let Some(v) = walk(root, rest) {
-            return Some(v);
+    if let Some((&first, rest)) = path.split_first() {
+        let property_key = format!("property.{first}");
+        let root = obj
+            .preserved
+            .get(first)
+            .or_else(|| obj.preserved.get(&property_key));
+        if let Some(root) = root {
+            if rest.is_empty() {
+                return Some(root);
+            }
+            if let Some(v) = walk(root, rest) {
+                return Some(v);
+            }
         }
     }
     None
@@ -589,6 +594,209 @@ fn summarize_optical_flare_stack(
     }
 }
 
+fn eval_optical_element_color(
+    el: &serde_json::Value,
+    group: &str,
+    key: &str,
+    default: [f32; 3],
+    env: &EvalEnv<'_>,
+) -> [f32; 3] {
+    let Some(val) = el
+        .get("properties")
+        .and_then(|p| p.get(group))
+        .and_then(|g| g.get(key))
+    else {
+        return default;
+    };
+    if let Some(rgba) = parse_json_rgba(val) {
+        return [rgba[0], rgba[1], rgba[2]];
+    }
+    let track = json_to_property_track(
+        val,
+        PropertyValue::Color([
+            f64::from(default[0]),
+            f64::from(default[1]),
+            f64::from(default[2]),
+        ]),
+    );
+    eval_color_rgb(&track, env, default)
+}
+
+fn eval_optical_element_vec2(
+    obj: &Object3D,
+    path: &[&str],
+    default: [f32; 2],
+    env: &EvalEnv<'_>,
+) -> Option<[f32; 2]> {
+    let val = lookup_nested_json(obj, path)?;
+    let track = json_to_property_track(
+        val,
+        PropertyValue::Vec2([f64::from(default[0]), f64::from(default[1])]),
+    );
+    Some(eval_vec2(&track, env))
+}
+
+/// Evaluates the serialized Optical Flares element stack as independent shader elements.
+///
+/// This is the CPU counterpart of Zoidium `plugins/optical-flares/optflares.js:update()`:
+/// it preserves stack order, per-element distance, rotation, aspect ratio, color, opacity,
+/// blend mode, matte, procedural lens texture and solo/enabled visibility instead of folding
+/// the stack into aggregate streak/ring/ghost scalars. ZoidCraft's simplified stack editor
+/// stores normalized `globalParams.distance`/`position`; native Zoidium projects store
+/// percentage distances in `element.distance`.
+pub(super) fn evaluate_optical_flare_elements(
+    obj: &Object3D,
+    env: &EvalEnv<'_>,
+) -> ([OpticalFlareElement; MAX_OPTICAL_FLARE_ELEMENTS], u32) {
+    let mut out = [OpticalFlareElement::default(); MAX_OPTICAL_FLARE_ELEMENTS];
+    let Some(stack) = lookup_nested_json(obj, &["flareSetup", "stack"])
+        .or_else(|| lookup_nested_json(obj, &["stack"]))
+        .and_then(serde_json::Value::as_array)
+    else {
+        return (out, 0);
+    };
+    if stack.is_empty() {
+        return (out, 0);
+    }
+
+    let read_el_num = |el: &serde_json::Value, group: &str, key: &str, default: f32| -> f32 {
+        el.get("properties")
+            .and_then(|p| p.get(group))
+            .and_then(|g| g.get(key))
+            .map_or(default, |v| {
+                let tr = json_to_property_track(v, PropertyValue::Number(f64::from(default)));
+                eval_property_track(&tr, env)
+                    .as_f64()
+                    .map_or(default, |n| n as f32)
+            })
+    };
+
+    let any_solo = stack
+        .iter()
+        .any(|el| read_el_num(el, "element", "solo", 0.0) >= 0.5);
+    let root_offset = eval_nested_f32(obj, &["global", "scaleOffset"], env).unwrap_or(0.0) >= 0.5
+        || eval_nested_f32(obj, &["flareSetup", "scaleOffset"], env).unwrap_or(0.0) >= 0.5;
+    let seed_base = eval_nested_f32(obj, &["global", "globalSeed"], env).unwrap_or(5000.0) * 0.001;
+    let global_color = eval_nested_color_rgb(obj, &["global", "color"], env).unwrap_or([1.0; 3]);
+
+    let count = stack.len().min(MAX_OPTICAL_FLARE_ELEMENTS);
+    let mut last_visible = None::<usize>;
+    for (i, el) in stack.iter().take(count).enumerate() {
+        let element_distance_raw = el
+            .get("properties")
+            .and_then(|p| p.get("element"))
+            .and_then(|g| g.get("distance"))
+            .map(|v| {
+                let tr = json_to_property_track(v, PropertyValue::Number(0.0));
+                eval_property_track(&tr, env)
+                    .as_f64()
+                    .map_or(0.0, |n| n as f32)
+            });
+        let (distance_percent, distance_axis) = if let Some(raw) = element_distance_raw {
+            (raw, raw / 100.0)
+        } else {
+            // ZoidCraft's simplified editor stores axis-normalized positions directly.
+            let axis = read_el_num(el, "globalParams", "position", f32::NAN);
+            let axis = if axis.is_finite() {
+                axis
+            } else {
+                read_el_num(el, "globalParams", "distance", 0.0)
+            };
+            (axis * 100.0, axis)
+        };
+
+        let element_scale_offset = read_el_num(el, "globalParams", "scaleOffset", 0.0) >= 0.5;
+        let element_scale = if element_scale_offset {
+            1.0 / (1.0 + distance_percent.max(0.0) / 100.0)
+        } else {
+            1.0
+        };
+        let offset_factor = if root_offset {
+            1.0 / (1.0 + distance_percent.max(0.0) / 100.0)
+        } else {
+            1.0
+        };
+        let opacity = read_el_num(el, "element", "opacity", 100.0) / 100.0;
+        let size_factor = (read_el_num(el, "globalParams", "scale", 100.0) / 100.0)
+            * element_scale
+            * offset_factor;
+        let etype = el
+            .get("type")
+            .and_then(serde_json::Value::as_u64)
+            .map_or_else(
+                || {
+                    read_el_num(el, "element", "elementType", 0.0)
+                        .round()
+                        .max(0.0) as u32
+                },
+                |v| v as u32,
+            )
+            .min(11);
+        let enabled = read_el_num(el, "element", "enabled", 1.0) >= 0.5;
+        let solod = read_el_num(el, "element", "solo", 0.0) >= 0.5;
+        let zero_contribution = opacity == 0.0 || size_factor == 0.0;
+        let visible = enabled && (!any_solo || solod) && !zero_contribution;
+        if visible {
+            last_visible = Some(i);
+        }
+        let element_color = eval_optical_element_color(el, "globalParams", "color", [1.0; 3], env);
+        out[i] = OpticalFlareElement {
+            element_type: etype,
+            visible,
+            distance: distance_axis,
+            rotation_rad: read_el_num(el, "element", "rotation", 0.0).to_radians(),
+            opacity,
+            scale: size_factor,
+            aspect_ratio: read_el_num(el, "globalParams", "aspectRatio", 1.0).max(0.01),
+            animate: if read_el_num(el, "element", "animate", 1.0) >= 0.5 {
+                1.0
+            } else {
+                0.0
+            },
+            texture_mode: read_el_num(el, "lensTexture", "textureImage", 0.0)
+                .round()
+                .clamp(0.0, 9.0) as u32,
+            illumination_radius: read_el_num(el, "lensTexture", "illuminationRadius", 100.0),
+            falloff: read_el_num(el, "lensTexture", "falloff", 0.5),
+            matte_shape: read_el_num(el, "matteBox", "shape", 0.0)
+                .round()
+                .clamp(0.0, 5.0) as u32,
+            matte_start: read_el_num(el, "matteBox", "startRange", 25.0),
+            matte_fade: read_el_num(el, "matteBox", "fadeAmount", 25.0),
+            blend_mode: read_el_num(el, "globalParams", "blendMode", 0.0)
+                .round()
+                .clamp(0.0, 2.0) as u32,
+            seed: (read_el_num(
+                el,
+                "globalParams",
+                "globalSeed",
+                5000.0 + etype as f32 * 100.0,
+            ) + seed_base)
+                * 0.001,
+            color: [
+                element_color[0] * global_color[0],
+                element_color[1] * global_color[1],
+                element_color[2] * global_color[2],
+            ],
+        };
+    }
+
+    // Match Zoidium's trimmed loop bound: trailing invisible elements cannot contribute,
+    // while order and values of all visible/invisible elements before the last visible one
+    // remain unchanged for blend-mode composition.
+    let shader_count = last_visible.map_or(0, |idx| idx + 1) as u32;
+    (out, shader_count)
+}
+
+pub(super) fn evaluate_optical_flare_center_layout(obj: &Object3D, env: &EvalEnv<'_>) -> [f32; 2] {
+    let resolution_y = env.sequence_resolution[1].max(1) as f32;
+    let offset = eval_optical_element_vec2(obj, &["flareSetup", "centerPosition"], [0.0, 0.0], env)
+        .or_else(|| eval_optical_element_vec2(obj, &["centerPosition"], [0.0, 0.0], env))
+        .unwrap_or([0.0, 0.0]);
+    let scale = 2.0 / resolution_y;
+    [offset[0] * scale, -offset[1] * scale]
+}
+
 pub(super) fn collect_optical_flare(
     obj: &Object3D,
     world: Mat4,
@@ -599,7 +807,6 @@ pub(super) fn collect_optical_flare(
 
     // Resolve color: flat `color`/`flareColor`/`tint` overrides nested Zoidium `flareSetup.color * global.color` & preset.
     let nested_setup_color = eval_nested_color_rgb(obj, &["flareSetup", "color"], env);
-    let nested_global_color = eval_nested_color_rgb(obj, &["global", "color"], env);
     let base_color = if lookup_obj_prop_value(obj, &["color", "flareColor", "tint"]).is_some()
         || obj.preserved.contains_key("color")
         || obj.preserved.contains_key("flareColor")
@@ -607,12 +814,9 @@ pub(super) fn collect_optical_flare(
     {
         eval_obj_color_rgb(obj, &["color", "flareColor", "tint"], preset.color, env)
     } else if let Some(sc) = nested_setup_color {
-        let gc = nested_global_color.unwrap_or([1.0, 1.0, 1.0]);
-        [
-            (sc[0] * gc[0] * preset.color[0].max(0.25)).clamp(0.0, 1.0),
-            (sc[1] * gc[1] * preset.color[1].max(0.25)).clamp(0.0, 1.0),
-            (sc[2] * gc[2] * preset.color[2].max(0.25)).clamp(0.0, 1.0),
-        ]
+        // `flareSetup.color` is the shader tint exactly. Element colors already include
+        // `global.color` during stack evaluation; the preset profile is only a legacy fallback.
+        sc
     } else {
         preset.color
     };
@@ -620,7 +824,7 @@ pub(super) fn collect_optical_flare(
     let brightness = if lookup_obj_prop_value(obj, &["brightness", "intensity"]).is_some() {
         eval_obj_f32(obj, &["brightness", "intensity"], preset.brightness, env)
     } else if let Some(pct) = eval_nested_f32(obj, &["flareSetup", "brightness"], env) {
-        (pct / 100.0) * preset.brightness
+        pct / 100.0
     } else {
         preset.brightness
     }
@@ -630,7 +834,7 @@ pub(super) fn collect_optical_flare(
         eval_obj_f32(obj, &["scale", "size"], preset.scale, env)
     } else if let Some(setup_pct) = eval_nested_f32(obj, &["flareSetup", "scale"], env) {
         let global_pct = eval_nested_f32(obj, &["global", "scale"], env).unwrap_or(100.0);
-        (setup_pct / 100.0) * (global_pct / 100.0) * preset.scale
+        (setup_pct / 100.0) * (global_pct / 100.0)
     } else {
         preset.scale
     }
@@ -712,14 +916,7 @@ pub(super) fn collect_optical_flare(
             .to_radians()
     };
 
-    let flicker_mul = if flicker_amount > 1e-4 {
-        let phase = env.clock_time() as f32 * flicker_speed * TAU + evolution;
-        let wave = 0.5 + 0.5 * (phase.sin() * 0.65 + (phase * 2.31 + 1.1).sin() * 0.35);
-        (1.0 - flicker_amount) + flicker_amount * wave
-    } else {
-        1.0
-    };
-    let brightness = (brightness * flicker_mul).clamp(0.0, 10.0);
+    let brightness = brightness.clamp(0.0, 10.0);
 
     let rotation_rad = if obj.preserved.contains_key("property.rotation")
         || obj.preserved.contains_key("rotation")
@@ -731,7 +928,19 @@ pub(super) fn collect_optical_flare(
         eval_nested_f32(obj, &["flareSetup", "rotationOffset"], env)
             .unwrap_or(0.0)
             .to_radians()
-    } + evolution * 0.1;
+    };
+
+    let (elements, element_count) = evaluate_optical_flare_elements(obj, env);
+    let global_aspect_ratio = aspect_ratio;
+    let color_mode = eval_nested_f32(obj, &["flareSetup", "colorMode"], env)
+        .unwrap_or(0.0)
+        .round()
+        .clamp(0.0, 2.0) as u32;
+    let gpu_quality = if eval_nested_f32(obj, &["flareSetup", "gpu"], env).unwrap_or(1.0) >= 0.5 {
+        1.0
+    } else {
+        0.0
+    };
 
     CollectedOpticalFlare {
         world_pos,
@@ -744,6 +953,16 @@ pub(super) fn collect_optical_flare(
         ring_intensity,
         occlusion_enabled,
         rotation_rad,
+        center_layout: evaluate_optical_flare_center_layout(obj, env),
+        global_aspect_ratio,
+        evolution_rad: evolution,
+        time_seconds: env.clock_time() as f32,
+        flicker_amount,
+        flicker_speed,
+        gpu_quality,
+        color_mode,
+        element_count,
+        elements,
     }
 }
 
