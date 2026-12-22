@@ -51,6 +51,11 @@ impl SessionDocument {
                 }
                 for fx in &clip.effects {
                     inspect_kind(&fx.kind, &mut deps);
+                    if let Some(plugin_id) = fx.pack_plugin_id.as_deref()
+                        && !plugin_id.is_empty()
+                    {
+                        deps.insert(plugin_id.to_string());
+                    }
                     if let Some(plugin_id) = zc_project::zoidium_effect_plugin_id(&fx.kind)
                         && !plugin_id.is_empty()
                     {
@@ -61,6 +66,24 @@ impl SessionDocument {
                     }
                 }
                 if clip.properties.values().any(|p| p.expression.is_some()) {
+                    deps.insert("expressions-plus".to_string());
+                }
+            }
+        }
+        for children in self.effect_group_children.values() {
+            for fx in children {
+                inspect_kind(&fx.kind, &mut deps);
+                if let Some(plugin_id) = fx.pack_plugin_id.as_deref()
+                    && !plugin_id.is_empty()
+                {
+                    deps.insert(plugin_id.to_string());
+                }
+                if let Some(plugin_id) = zc_project::zoidium_effect_plugin_id(&fx.kind)
+                    && !plugin_id.is_empty()
+                {
+                    deps.insert(plugin_id.to_string());
+                }
+                if fx.properties.values().any(|p| p.expression.is_some()) {
                     deps.insert("expressions-plus".to_string());
                 }
             }
@@ -118,6 +141,12 @@ fn collect_plugin_deps_from_preserved(
     deps: &mut BTreeSet<String>,
 ) {
     for (k, v) in preserved {
+        if k == "zoidcraftPackPlugin"
+            && let Some(id) = v.as_str()
+            && !id.is_empty()
+        {
+            deps.insert(id.to_string());
+        }
         if matches!(k.as_str(), "required_plugins" | "plugin_requirements")
             && let Some(req) = v.as_array()
         {

@@ -513,3 +513,17 @@ pub fn serialize_pz_masks_json(masks: &[LayerMask]) -> String {
     };
     serde_json::to_string_pretty(&val).unwrap_or_else(|_| "[]".to_owned())
 }
+
+/// Parses a normalized CM3 / Zoidium effect or effect-group preset JSON object into an
+/// [`EffectInstance`] with freshly regenerated UUIDs, returning any detected plugin
+/// requirements and non-fatal compatibility warnings.
+#[must_use]
+pub fn parse_effect_preset_json(val: &Value) -> (EffectInstance, BTreeSet<String>, Vec<String>) {
+    let normalized = normalize_effect_json(val);
+    let mut side_tables = SequenceSideTables::default();
+    let mut plugins = BTreeSet::new();
+    let mut warnings = Vec::new();
+    let mut instance = parse_effect(&normalized, &mut side_tables, &mut plugins, &mut warnings);
+    regenerate_effect_ids(&mut instance);
+    (instance, plugins, warnings)
+}
