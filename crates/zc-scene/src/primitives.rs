@@ -33,15 +33,20 @@ pub fn build_tube(
     let mut vertices = Vec::with_capacity((stride * if end_caps { 8 } else { 4 }) as usize);
     let mut indices = Vec::with_capacity((segs * if end_caps { 24 } else { 12 }) as usize);
 
+    let circle_sc: Vec<(f32, f32, f32)> = (0..=segs)
+        .map(|i| {
+            let u = i as f32 / segs as f32;
+            let (sin_t, cos_t) = (u * TAU).sin_cos();
+            (u, sin_t, cos_t)
+        })
+        .collect();
+
     // Outer wall (outward normal: +[sin, 0, cos])
     let outer_base = vertices.len() as u32;
     for row in 0..2_u32 {
         let v = row as f32;
         let y = if row == 0 { -half_h } else { half_h };
-        for i in 0..=segs {
-            let u = i as f32 / segs as f32;
-            let theta = u * TAU;
-            let (sin_t, cos_t) = theta.sin_cos();
+        for &(u, sin_t, cos_t) in &circle_sc {
             vertices.push(Vertex3D::new(
                 [outer_r * sin_t, y, outer_r * cos_t],
                 [sin_t, 0.0, cos_t],
@@ -63,10 +68,7 @@ pub fn build_tube(
     for row in 0..2_u32 {
         let v = row as f32;
         let y = if row == 0 { -half_h } else { half_h };
-        for i in 0..=segs {
-            let u = i as f32 / segs as f32;
-            let theta = u * TAU;
-            let (sin_t, cos_t) = theta.sin_cos();
+        for &(u, sin_t, cos_t) in &circle_sc {
             vertices.push(Vertex3D::new(
                 [inner_r * sin_t, y, inner_r * cos_t],
                 [-sin_t, 0.0, -cos_t],
@@ -88,9 +90,7 @@ pub fn build_tube(
 
         // Top annular cap (+Y)
         let top_outer = vertices.len() as u32;
-        for i in 0..=segs {
-            let theta = (i as f32 / segs as f32) * TAU;
-            let (sin_t, cos_t) = theta.sin_cos();
+        for &(_, sin_t, cos_t) in &circle_sc {
             vertices.push(Vertex3D::new(
                 [outer_r * sin_t, half_h, outer_r * cos_t],
                 [0.0, 1.0, 0.0],
@@ -99,9 +99,7 @@ pub fn build_tube(
             ));
         }
         let top_inner = vertices.len() as u32;
-        for i in 0..=segs {
-            let theta = (i as f32 / segs as f32) * TAU;
-            let (sin_t, cos_t) = theta.sin_cos();
+        for &(_, sin_t, cos_t) in &circle_sc {
             vertices.push(Vertex3D::new(
                 [inner_r * sin_t, half_h, inner_r * cos_t],
                 [0.0, 1.0, 0.0],
@@ -119,9 +117,7 @@ pub fn build_tube(
 
         // Bottom annular cap (-Y)
         let bot_outer = vertices.len() as u32;
-        for i in 0..=segs {
-            let theta = (i as f32 / segs as f32) * TAU;
-            let (sin_t, cos_t) = theta.sin_cos();
+        for &(_, sin_t, cos_t) in &circle_sc {
             vertices.push(Vertex3D::new(
                 [outer_r * sin_t, -half_h, outer_r * cos_t],
                 [0.0, -1.0, 0.0],
@@ -130,9 +126,7 @@ pub fn build_tube(
             ));
         }
         let bot_inner = vertices.len() as u32;
-        for i in 0..=segs {
-            let theta = (i as f32 / segs as f32) * TAU;
-            let (sin_t, cos_t) = theta.sin_cos();
+        for &(_, sin_t, cos_t) in &circle_sc {
             vertices.push(Vertex3D::new(
                 [inner_r * sin_t, -half_h, inner_r * cos_t],
                 [0.0, -1.0, 0.0],
@@ -265,13 +259,13 @@ fn extrude_star_contour_z(
         rings_spec.push((-half_z, 0.0));
     }
 
-    let mut vertices: Vec<Vertex3D> = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
+    let stride = (n + 1) as u32;
+    let ring_count = rings_spec.len() as u32;
+    let mut vertices: Vec<Vertex3D> = Vec::with_capacity(rings_spec.len() * (n + 1) + 2 * (n + 1));
+    let mut indices: Vec<u32> = Vec::with_capacity(((ring_count - 1) as usize * n + n) * 6);
 
     // 1. Side + bevel strip rings.
     let strip_vert_start = vertices.len();
-    let stride = (n + 1) as u32;
-    let ring_count = rings_spec.len() as u32;
 
     for &(z, inset) in &rings_spec {
         let v_coord = (z + half_z) / d;
@@ -444,9 +438,16 @@ pub fn build_rounded_box_ext(
         rings_spec.push((-half_z, 0.0, 1.0, 0.0));
     }
 
-    let mut vertices: Vec<Vertex3D> = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
     let ring_count = rings_spec.len() as u32;
+    let est_ring_verts = if radius <= 1e-5 {
+        8
+    } else {
+        4 * (c_segs as usize + 1) + 1
+    };
+    let mut vertices: Vec<Vertex3D> =
+        Vec::with_capacity(rings_spec.len() * est_ring_verts + 2 * (est_ring_verts + 1));
+    let mut indices: Vec<u32> =
+        Vec::with_capacity((ring_count as usize - 1) * est_ring_verts * 6 + est_ring_verts * 6);
 
     if radius <= 1e-5 {
         // Sharp 90-degree XY corners: emit 4 independent planar side strips so flat walls
@@ -854,6 +855,14 @@ fn sweep_tube_mesh(
     let stride = r_segs + 1;
     let (tangents, normals, binormals) = compute_parallel_transport_frames(centerline, closed_loop);
 
+    let radial_sc: Vec<(f32, f32, f32)> = (0..=r_segs)
+        .map(|j| {
+            let v = j as f32 / r_segs as f32;
+            let (sin_t, cos_t) = (v * TAU).sin_cos();
+            (v, sin_t, cos_t)
+        })
+        .collect();
+
     let mut vertices = Vec::with_capacity(ring_count * stride as usize);
     let mut indices = Vec::with_capacity((ring_count - 1) * r_segs as usize * 6);
 
@@ -864,10 +873,8 @@ fn sweep_tube_mesh(
         let r = radii[i].max(1e-4);
         let n_vec = normals[i];
         let b_vec = binormals[i];
-        for j in 0..=r_segs {
-            let v = j as f32 / r_segs as f32;
-            let theta = v * TAU;
-            let radial = (theta.cos() * n_vec + theta.sin() * b_vec).normalize_or_zero();
+        for &(v, sin_t, cos_t) in &radial_sc {
+            let radial = (cos_t * n_vec + sin_t * b_vec).normalize_or_zero();
             let pos = center + radial * r;
             vertices.push(Vertex3D::new(pos.to_array(), radial.to_array(), [u, v], 0));
         }
@@ -940,9 +947,7 @@ fn sweep_tube_mesh(
             let c_idx = vertices.len() as u32;
             vertices.push(Vertex3D::new(center.to_array(), n_arr, [0.5, 0.5], 0));
             let ring_start = vertices.len() as u32;
-            for j in 0..=r_segs {
-                let theta = (j as f32 / r_segs as f32) * TAU;
-                let (sin_t, cos_t) = theta.sin_cos();
+            for &(_, sin_t, cos_t) in &radial_sc {
                 let radial = (cos_t * n_vec + sin_t * b_vec).normalize_or_zero();
                 let pos = center + radial * r;
                 vertices.push(Vertex3D::new(
@@ -983,10 +988,8 @@ fn sweep_tube_mesh(
                 let offset = cap_r * sin_a * direction;
                 let ring_center = base_center + t_vec * offset;
                 let u_coord = if direction < 0.0 { 0.0 } else { 1.0 };
-                for j in 0..=r_segs {
-                    let v_coord = j as f32 / r_segs as f32;
-                    let theta = v_coord * TAU;
-                    let radial = (theta.cos() * n_vec + theta.sin() * b_vec).normalize_or_zero();
+                for &(v_coord, sin_t, cos_t) in &radial_sc {
+                    let radial = (cos_t * n_vec + sin_t * b_vec).normalize_or_zero();
                     let pos = ring_center + radial * ring_r;
                     let normal = (radial * cos_a + t_vec * (sin_a * direction)).normalize_or_zero();
                     vertices.push(Vertex3D::new(
@@ -1129,7 +1132,67 @@ fn sample_catmull_rom_spline(points: &[Vec3], amount: f32, closed: bool, tension
     sample_hermite_span(p0, p1, p2, p3, t, tension)
 }
 
-fn sample_akima_spline(points: &[Vec3], amount: f32, closed: bool) -> Vec3 {
+fn compute_akima_tangents(points: &[Vec3], closed: bool) -> Vec<Vec3> {
+    let count = points.len();
+    let mut tangents = vec![Vec3::ZERO; count];
+    if closed {
+        let mut slopes = Vec::with_capacity(count);
+        for k in 0..count {
+            slopes.push(points[(k + 1) % count] - points[k]);
+        }
+        for k in 0..count {
+            let s0 = slopes[(k + count - 2) % count];
+            let s1 = slopes[(k + count - 1) % count];
+            let s2 = slopes[k];
+            let s3 = slopes[(k + 1) % count];
+            let mut m = [0.0_f32; 3];
+            for axis in 0..3 {
+                let w1 = (s3[axis] - s2[axis]).abs();
+                let w2 = (s1[axis] - s0[axis]).abs();
+                m[axis] = if w1 + w2 < 1e-12 {
+                    0.5 * (s1[axis] + s2[axis])
+                } else {
+                    (w1 * s1[axis] + w2 * s2[axis]) / (w1 + w2)
+                };
+            }
+            tangents[k] = Vec3::from_array(m);
+        }
+    } else {
+        let mut slopes = vec![Vec3::ZERO; count + 4];
+        for k in 0..(count - 1) {
+            slopes[k + 2] = points[k + 1] - points[k];
+        }
+        slopes[1] = 2.0 * slopes[2] - slopes[3];
+        slopes[0] = 2.0 * slopes[1] - slopes[2];
+        slopes[count + 1] = 2.0 * slopes[count] - slopes[count - 1];
+        slopes[count + 2] = 2.0 * slopes[count + 1] - slopes[count];
+        for k in 0..count {
+            let s0 = slopes[k];
+            let s1 = slopes[k + 1];
+            let s2 = slopes[k + 2];
+            let s3 = slopes[k + 3];
+            let mut m = [0.0_f32; 3];
+            for axis in 0..3 {
+                let w1 = (s3[axis] - s2[axis]).abs();
+                let w2 = (s1[axis] - s0[axis]).abs();
+                m[axis] = if w1 + w2 < 1e-12 {
+                    0.5 * (s1[axis] + s2[axis])
+                } else {
+                    (w1 * s1[axis] + w2 * s2[axis]) / (w1 + w2)
+                };
+            }
+            tangents[k] = Vec3::from_array(m);
+        }
+    }
+    tangents
+}
+
+fn sample_akima_spline_prepared(
+    points: &[Vec3],
+    tangents: &[Vec3],
+    amount: f32,
+    closed: bool,
+) -> Vec3 {
     let count = points.len();
     let spans = if closed { count } else { count - 1 };
     let scaled = amount.clamp(0.0, 1.0) * spans as f32;
@@ -1137,60 +1200,15 @@ fn sample_akima_spline(points: &[Vec3], amount: f32, closed: bool) -> Vec3 {
     let t = scaled - index as f32;
     let t2 = t * t;
     let t3 = t2 * t;
-
-    let mut out = [0.0_f32; 3];
-    for (axis, out_slot) in out.iter_mut().enumerate() {
-        let values: Vec<f32> = points.iter().map(|p| p[axis]).collect();
-        let mut tangents = Vec::with_capacity(count);
-        if closed {
-            let mut slopes = Vec::with_capacity(count);
-            for k in 0..count {
-                slopes.push(values[(k + 1) % count] - values[k]);
-            }
-            for k in 0..count {
-                let s0 = slopes[(k + count - 2) % count];
-                let s1 = slopes[(k + count - 1) % count];
-                let s2 = slopes[k];
-                let s3 = slopes[(k + 1) % count];
-                let w1 = (s3 - s2).abs();
-                let w2 = (s1 - s0).abs();
-                let m = if w1 + w2 < 1e-12 {
-                    0.5 * (s1 + s2)
-                } else {
-                    (w1 * s1 + w2 * s2) / (w1 + w2)
-                };
-                tangents.push(m);
-            }
-        } else {
-            let mut slopes = vec![0.0_f32; count + 4];
-            for k in 0..(count - 1) {
-                slopes[k + 2] = values[k + 1] - values[k];
-            }
-            slopes[1] = 2.0 * slopes[2] - slopes[3];
-            slopes[0] = 2.0 * slopes[1] - slopes[2];
-            slopes[count + 1] = 2.0 * slopes[count] - slopes[count - 1];
-            slopes[count + 2] = 2.0 * slopes[count + 1] - slopes[count];
-            for k in 0..count {
-                let w1 = (slopes[k + 3] - slopes[k + 2]).abs();
-                let w2 = (slopes[k + 1] - slopes[k]).abs();
-                let m = if w1 + w2 < 1e-12 {
-                    0.5 * (slopes[k + 1] + slopes[k + 2])
-                } else {
-                    (w1 * slopes[k + 1] + w2 * slopes[k + 2]) / (w1 + w2)
-                };
-                tangents.push(m);
-            }
-        }
-        let y0 = values[index];
-        let y1 = values[(index + 1) % count];
-        let m0 = tangents[index];
-        let m1 = tangents[(index + 1) % count];
-        *out_slot = (2.0 * t3 - 3.0 * t2 + 1.0) * y0
-            + (t3 - 2.0 * t2 + t) * m0
-            + (-2.0 * t3 + 3.0 * t2) * y1
-            + (t3 - t2) * m1;
-    }
-    Vec3::from_array(out)
+    let next = (index + 1) % count;
+    let y0 = points[index];
+    let y1 = points[next];
+    let m0 = tangents[index];
+    let m1 = tangents[next];
+    y0 * (2.0 * t3 - 3.0 * t2 + 1.0)
+        + m0 * (t3 - 2.0 * t2 + t)
+        + y1 * (-2.0 * t3 + 3.0 * t2)
+        + m1 * (t3 - t2)
 }
 
 fn sample_bspline_spline(points: &[Vec3], amount: f32, closed: bool) -> Vec3 {
@@ -1229,11 +1247,11 @@ fn sample_bspline_spline(points: &[Vec3], amount: f32, closed: bool) -> Vec3 {
     if t >= spans as f32 {
         t = spans as f32 - 1e-6;
     }
-    let mut span = degree;
-    while span < count - 1 && t >= knot(span + 1) {
-        span += 1;
+    let span = ((t.floor() as usize) + degree).min(count - 1);
+    let mut d = [Vec3::ZERO; 4];
+    for j in 0..=degree {
+        d[j] = points[j + span - degree];
     }
-    let mut d: Vec<Vec3> = (0..=degree).map(|j| points[j + span - degree]).collect();
     for r in 1..=degree {
         for j in (r..=degree).rev() {
             let i = j + span - degree;
@@ -1249,34 +1267,19 @@ fn sample_bspline_spline(points: &[Vec3], amount: f32, closed: bool) -> Vec3 {
     d[degree]
 }
 
-fn sample_spline_curve(
-    points: &[Vec3],
-    interpolation: u32,
-    amount: f32,
-    closed: bool,
-    tension: f32,
-) -> Vec3 {
-    if !closed && points.len() == 2 {
-        return sample_linear_spline(points, amount, false);
-    }
-    match interpolation {
-        0 => sample_linear_spline(points, amount, closed),
-        2 => sample_akima_spline(points, amount, closed),
-        3 => sample_bspline_spline(points, amount, closed),
-        _ => sample_catmull_rom_spline(points, amount, closed, tension),
-    }
-}
-
-fn sample_thickness_stops(stops: &[(f32, f32)], position: f32) -> f32 {
-    if stops.is_empty() {
-        return 1.0;
-    }
+fn prepare_thickness_stops(stops: &[(f32, f32)]) -> Vec<(f32, f32)> {
     let mut sorted: Vec<(f32, f32)> = stops
         .iter()
         .map(|&(p, v)| (p.clamp(0.0, 1.0), v.max(0.0)))
         .collect();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    sorted
+}
 
+fn sample_sorted_thickness_stops(sorted: &[(f32, f32)], position: f32) -> f32 {
+    if sorted.is_empty() {
+        return 1.0;
+    }
     let u = position.clamp(0.0, 1.0);
     if u <= sorted[0].0 {
         return sorted[0].1;
@@ -1285,16 +1288,15 @@ fn sample_thickness_stops(stops: &[(f32, f32)], position: f32) -> f32 {
     if u >= last.0 {
         return last.1;
     }
-    for pair in sorted.windows(2) {
-        let (p0, v0) = pair[0];
-        let (p1, v1) = pair[1];
-        if u <= p1 {
-            let span = p1 - p0;
-            let frac = if span > 1e-6 { (u - p0) / span } else { 0.0 };
-            return v0 + (v1 - v0) * frac;
-        }
+    let idx = sorted.partition_point(|&(p, _)| p < u);
+    if idx == 0 {
+        return sorted[0].1;
     }
-    last.1
+    let (p0, v0) = sorted[idx - 1];
+    let (p1, v1) = sorted[idx];
+    let span = p1 - p0;
+    let frac = if span > 1e-6 { (u - p0) / span } else { 0.0 };
+    v0 + (v1 - v0) * frac
 }
 
 /// Geometry+ `Spline` (`zoidium:geometry-plus/spline`): swept variable-radius tube along a 3D
@@ -1345,19 +1347,26 @@ pub fn build_spline(
         pts.len() - 1
     };
     let total_segments = (spans * p_segs).max(1);
+    let sorted_stops = prepare_thickness_stops(thickness_stops);
+    let linear_fallback = !closed && pts.len() == 2;
+    let akima_tangents =
+        (!linear_fallback && interpolation == 2).then(|| compute_akima_tangents(&pts, closed));
 
     let mut centerline = Vec::with_capacity(total_segments + 1);
     let mut radii = Vec::with_capacity(total_segments + 1);
     for k in 0..=total_segments {
         let amount = s + (e - s) * (k as f32 / total_segments as f32);
-        centerline.push(sample_spline_curve(
-            &pts,
-            interpolation,
-            amount,
-            closed,
-            tension,
-        ));
-        let mult = sample_thickness_stops(thickness_stops, amount);
+        let sample = if linear_fallback || interpolation == 0 {
+            sample_linear_spline(&pts, amount, closed)
+        } else if let Some(ref tangents) = akima_tangents {
+            sample_akima_spline_prepared(&pts, tangents, amount, closed)
+        } else if interpolation == 3 {
+            sample_bspline_spline(&pts, amount, closed)
+        } else {
+            sample_catmull_rom_spline(&pts, amount, closed, tension)
+        };
+        centerline.push(sample);
+        let mult = sample_sorted_thickness_stops(&sorted_stops, amount);
         radii.push((base_radius * mult).max(1e-4));
     }
 
@@ -1561,33 +1570,56 @@ pub fn build_superquadric_mesh(
     let mut vertices = Vec::with_capacity(((u_s + 1) * (v_s + 1)) as usize);
     let mut indices = Vec::with_capacity((u_s * v_s * 6) as usize);
 
+    let inv_rx = 1.0 / rx;
+    let inv_ry = 1.0 / ry;
+    let inv_rz = 1.0 / rz;
+    let u_table: Vec<(f32, f32, f32, f32, f32, f32, f32)> = (0..=u_s)
+        .map(|ix| {
+            let u = ix as f32 / u_s as f32;
+            let (sin_o, cos_o) = (u * TAU).sin_cos();
+            let s_e2 = superquadric_sgn_pow(sin_o, e2);
+            let c_e2 = superquadric_sgn_pow(cos_o, e2);
+            let (ns_e2, nc_e2) = if use_analytical_normals {
+                (
+                    superquadric_sgn_pow(sin_o, 2.0 - e2),
+                    superquadric_sgn_pow(cos_o, 2.0 - e2),
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            (u, sin_o, cos_o, s_e2, c_e2, ns_e2, nc_e2)
+        })
+        .collect();
+
     for iy in 0..=v_s {
         let v = iy as f32 / v_s as f32;
         // Latitude eta runs from +PI/2 (top pole +Y) to -PI/2 (bottom pole -Y).
         let eta = FRAC_PI_2 - v * PI;
-        let cos_eta = eta.cos().max(0.0);
-        let sin_eta = eta.sin();
+        let (sin_eta, raw_cos_eta) = eta.sin_cos();
+        let cos_eta = raw_cos_eta.max(0.0);
         let c_e1 = superquadric_sgn_pow(cos_eta, e1);
         let s_e1 = superquadric_sgn_pow(sin_eta, e1);
+        let (nc_e1, ns_e1_ry) = if use_analytical_normals && iy != 0 && iy != v_s {
+            (
+                superquadric_sgn_pow(cos_eta, 2.0 - e1),
+                superquadric_sgn_pow(sin_eta, 2.0 - e1) * inv_ry,
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let rx_c_e1 = rx * c_e1;
+        let ry_s_e1 = ry * s_e1;
+        let rz_c_e1 = rz * c_e1;
+        let v_inv = 1.0 - v;
 
-        for ix in 0..=u_s {
-            let u = ix as f32 / u_s as f32;
-            let omega = u * TAU;
-            let (sin_o, cos_o) = omega.sin_cos();
-            let s_e2 = superquadric_sgn_pow(sin_o, e2);
-            let c_e2 = superquadric_sgn_pow(cos_o, e2);
-
-            let pos = [rx * c_e1 * s_e2, ry * s_e1, rz * c_e1 * c_e2];
+        for &(u, sin_o, cos_o, s_e2, c_e2, ns_e2, nc_e2) in &u_table {
+            let pos = [rx_c_e1 * s_e2, ry_s_e1, rz_c_e1 * c_e2];
             let normal = if iy == 0 {
                 [0.0, 1.0, 0.0]
             } else if iy == v_s {
                 [0.0, -1.0, 0.0]
             } else if use_analytical_normals {
-                let nc_e1 = superquadric_sgn_pow(cos_eta, 2.0 - e1);
-                let ns_e1 = superquadric_sgn_pow(sin_eta, 2.0 - e1);
-                let ns_e2 = superquadric_sgn_pow(sin_o, 2.0 - e2);
-                let nc_e2 = superquadric_sgn_pow(cos_o, 2.0 - e2);
-                let nv = Vec3::new(nc_e1 * ns_e2 / rx, ns_e1 / ry, nc_e1 * nc_e2 / rz);
+                let nv = Vec3::new(nc_e1 * ns_e2 * inv_rx, ns_e1_ry, nc_e1 * nc_e2 * inv_rz);
                 if nv.length_squared() > 1e-12 {
                     nv.normalize().to_array()
                 } else {
@@ -1597,7 +1629,7 @@ pub fn build_superquadric_mesh(
                 [0.0, 0.0, 1.0]
             };
 
-            vertices.push(Vertex3D::new(pos, normal, [u, 1.0 - v], 0));
+            vertices.push(Vertex3D::new(pos, normal, [u, v_inv], 0));
         }
     }
 
@@ -2968,6 +3000,36 @@ mod uv_index_tests {
                 (p0 - p1).length() < 1e-3,
                 "closed wire seam ring mismatch at {j}: {p0:?} vs {p1:?}"
             );
+        }
+
+        // 4. Akima & B-Spline with unsorted thickness stops produce valid meshes & match stops
+        let pts = [
+            [-6.0, 0.0, 0.0],
+            [-2.0, 3.0, 1.0],
+            [2.0, -2.0, 2.0],
+            [6.0, 1.0, -1.0],
+            [9.0, 4.0, 0.0],
+        ];
+        let unsorted_stops = [(1.0, 0.5), (0.0, 1.5), (0.5, 2.0)];
+        for interp in [0_u32, 1, 2, 3] {
+            for closed in [false, true] {
+                let m = build_spline(
+                    &pts,
+                    interp,
+                    closed,
+                    0.0,
+                    1.0,
+                    1.2,
+                    &unsorted_stops,
+                    0.5,
+                    6,
+                    8,
+                    true,
+                    1,
+                    true,
+                );
+                assert_valid_primitive_mesh(&m, "spline_interp");
+            }
         }
     }
 }

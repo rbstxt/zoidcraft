@@ -132,7 +132,9 @@ impl MeshData {
         }
         self.recompute_bounds();
         let center = (self.bounds.min + self.bounds.max) * 0.5;
-        self.translate(-center);
+        if center != Vec3::ZERO {
+            self.translate(-center);
+        }
     }
 
     /// Splits shared vertices per triangle and assigns exact geometric flat normals.
@@ -235,9 +237,13 @@ impl MeshData {
             linear
         };
 
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
         for v in &mut self.vertices {
             let p = matrix.transform_point3(Vec3::from_array(v.position));
             v.position = p.to_array();
+            min = min.min(p);
+            max = max.max(p);
 
             let n = normal_mat.transform_vector3(Vec3::from_array(v.normal));
             let unit = if n.length_squared() > 1e-12 {
@@ -254,7 +260,14 @@ impl MeshData {
             }
         }
 
-        self.recompute_bounds();
+        self.bounds = if self.vertices.is_empty() {
+            Aabb3 {
+                min: Vec3::ZERO,
+                max: Vec3::ZERO,
+            }
+        } else {
+            Aabb3 { min, max }
+        };
     }
 
     /// Uniform 4-way barycentric triangle subdivision (`1, 4, 16, 64, 256` triangles per source
@@ -396,6 +409,7 @@ pub fn subdivide_mesh(mesh: &MeshData, polygon_count: u32) -> MeshData {
             [1.0; 4]
         };
 
+        let flat_normal = v0.normal == v1.normal && v0.normal == v2.normal;
         for sub in &template {
             let base = vertices.len() as u32;
             for w in sub {
@@ -404,15 +418,19 @@ pub fn subdivide_mesh(mesh: &MeshData, polygon_count: u32) -> MeshData {
                     w[0] * v0.position[1] + w[1] * v1.position[1] + w[2] * v2.position[1],
                     w[0] * v0.position[2] + w[1] * v1.position[2] + w[2] * v2.position[2],
                 ];
-                let raw_n = Vec3::new(
-                    w[0] * v0.normal[0] + w[1] * v1.normal[0] + w[2] * v2.normal[0],
-                    w[0] * v0.normal[1] + w[1] * v1.normal[1] + w[2] * v2.normal[1],
-                    w[0] * v0.normal[2] + w[1] * v1.normal[2] + w[2] * v2.normal[2],
-                );
-                let n = if raw_n.length_squared() > 1e-12 {
-                    raw_n.normalize().to_array()
-                } else {
+                let n = if flat_normal {
                     v0.normal
+                } else {
+                    let raw_n = Vec3::new(
+                        w[0] * v0.normal[0] + w[1] * v1.normal[0] + w[2] * v2.normal[0],
+                        w[0] * v0.normal[1] + w[1] * v1.normal[1] + w[2] * v2.normal[1],
+                        w[0] * v0.normal[2] + w[1] * v1.normal[2] + w[2] * v2.normal[2],
+                    );
+                    if raw_n.length_squared() > 1e-12 {
+                        raw_n.normalize().to_array()
+                    } else {
+                        v0.normal
+                    }
                 };
                 let uv = [
                     w[0] * v0.uv[0] + w[1] * v1.uv[0] + w[2] * v2.uv[0],
@@ -509,10 +527,24 @@ pub fn build_cylinder(
     let half_h = h * 0.5;
     let segs = radial_segments.max(3);
 
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
+    let stride = segs + 1;
+    let cap_count =
+        usize::from(!open_ended && r_top > 1e-6) + usize::from(!open_ended && r_bot > 1e-6);
+    let mut vertices =
+        Vec::with_capacity((2 * stride) as usize + cap_count * (stride as usize + 1));
+    let mut indices = Vec::with_capacity((segs * (6 + cap_count as u32 * 3)) as usize);
+
+    let circle_sc: Vec<(f32, f32, f32)> = (0..=segs)
+        .map(|i| {
+            let u_coord = i as f32 / segs as f32;
+            let (sin_t, cos_t) = (u_coord * TAU).sin_cos();
+            (u_coord, sin_t, cos_t)
+        })
+        .collect();
 
     let slope = if h > 1e-6 { (r_bot - r_top) / h } else { 0.0 };
+    let inv_n_len = 1.0 / (1.0 + slope * slope).sqrt();
+    let ny = slope * inv_n_len;
 
     // Side wall: two rows (bottom = 0, top = 1)
     let side_base = vertices.len() as u32;
@@ -520,23 +552,13 @@ pub fn build_cylinder(
         let v_coord = row as f32;
         let y = if row == 0 { -half_h } else { half_h };
         let r = if row == 0 { r_bot } else { r_top };
-        for i in 0..=segs {
-            let u_coord = i as f32 / segs as f32;
-            let theta = u_coord * TAU;
-            let sin_t = theta.sin();
-            let cos_t = theta.cos();
+        for &(u_coord, sin_t, cos_t) in &circle_sc {
             let pos = [r * sin_t, y, r * cos_t];
-            let normal = Vec3::new(sin_t, slope, cos_t).normalize_or_zero();
-            let n_arr = if normal.length_squared() > 1e-12 {
-                normal.to_array()
-            } else {
-                [sin_t, 0.0, cos_t]
-            };
+            let n_arr = [sin_t * inv_n_len, ny, cos_t * inv_n_len];
             vertices.push(Vertex3D::new(pos, n_arr, [u_coord, v_coord], 0));
         }
     }
 
-    let stride = segs + 1;
     for i in 0..segs {
         let b0 = side_base + i;
         let b1 = side_base + i + 1;
@@ -552,10 +574,17 @@ pub fn build_cylinder(
 
     if !open_ended {
         if r_top > 1e-6 {
-            add_cylinder_cap(&mut vertices, &mut indices, r_top, half_h, segs, true);
+            add_cylinder_cap(&mut vertices, &mut indices, r_top, half_h, &circle_sc, true);
         }
         if r_bot > 1e-6 {
-            add_cylinder_cap(&mut vertices, &mut indices, r_bot, -half_h, segs, false);
+            add_cylinder_cap(
+                &mut vertices,
+                &mut indices,
+                r_bot,
+                -half_h,
+                &circle_sc,
+                false,
+            );
         }
     }
 
@@ -569,7 +598,7 @@ fn add_cylinder_cap(
     indices: &mut Vec<u32>,
     radius: f32,
     y: f32,
-    segs: u32,
+    circle_sc: &[(f32, f32, f32)],
     is_top: bool,
 ) {
     let normal = if is_top {
@@ -581,10 +610,7 @@ fn add_cylinder_cap(
     vertices.push(Vertex3D::new([0.0, y, 0.0], normal, [0.5, 0.5], 0));
 
     let ring_start = vertices.len() as u32;
-    for i in 0..=segs {
-        let theta = (i as f32 / segs as f32) * TAU;
-        let sin_t = theta.sin();
-        let cos_t = theta.cos();
+    for &(_, sin_t, cos_t) in circle_sc {
         let u = 0.5 + 0.5 * sin_t;
         let v = if is_top {
             0.5 + 0.5 * cos_t
@@ -599,6 +625,7 @@ fn add_cylinder_cap(
         ));
     }
 
+    let segs = (circle_sc.len() - 1) as u32;
     for i in 0..segs {
         let r0 = ring_start + i;
         let r1 = ring_start + i + 1;
@@ -669,28 +696,27 @@ pub fn build_sphere(radius: f32, width_segments: u32, height_segments: u32) -> M
     let mut vertices = Vec::with_capacity(((w_segs + 1) * (h_segs + 1)) as usize);
     let mut indices = Vec::with_capacity((w_segs * h_segs * 6) as usize);
 
+    let phi_sc: Vec<(f32, f32, f32)> = (0..=w_segs)
+        .map(|ix| {
+            let u = ix as f32 / w_segs as f32;
+            let (sin_p, cos_p) = (u * TAU).sin_cos();
+            (u, sin_p, cos_p)
+        })
+        .collect();
+
     for iy in 0..=h_segs {
         let v = iy as f32 / h_segs as f32;
-        let theta = v * PI;
-        let sin_t = theta.sin();
-        let cos_t = theta.cos();
+        let (sin_t, cos_t) = (v * PI).sin_cos();
+        let v_inv = 1.0 - v;
 
-        for ix in 0..=w_segs {
-            let u = ix as f32 / w_segs as f32;
-            let phi = u * TAU;
-            let nx = sin_t * phi.sin();
+        for &(u, sin_p, cos_p) in &phi_sc {
+            let nx = sin_t * sin_p;
             let ny = cos_t;
-            let nz = sin_t * phi.cos();
-            let normal = Vec3::new(nx, ny, nz).normalize_or_zero();
-            let n_arr = if normal.length_squared() > 1e-12 {
-                normal.to_array()
-            } else {
-                [0.0, if iy == 0 { 1.0 } else { -1.0 }, 0.0]
-            };
+            let nz = sin_t * cos_p;
             vertices.push(Vertex3D::new(
                 [r * nx, r * ny, r * nz],
-                n_arr,
-                [u, 1.0 - v],
+                [nx, ny, nz],
+                [u, v_inv],
                 0,
             ));
         }
@@ -733,18 +759,19 @@ pub fn build_donut(
     let mut vertices = Vec::with_capacity(((t_segs + 1) * (r_segs + 1)) as usize);
     let mut indices = Vec::with_capacity((t_segs * r_segs * 6) as usize);
 
+    let v_sc: Vec<(f32, f32, f32)> = (0..=r_segs)
+        .map(|iv| {
+            let v_frac = iv as f32 / r_segs as f32;
+            let (sin_v, cos_v) = (v_frac * TAU).sin_cos();
+            (v_frac, sin_v, cos_v)
+        })
+        .collect();
+
     for iu in 0..=t_segs {
         let u_frac = iu as f32 / t_segs as f32;
-        let u = u_frac * TAU;
-        let cos_u = u.cos();
-        let sin_u = u.sin();
+        let (sin_u, cos_u) = (u_frac * TAU).sin_cos();
 
-        for iv in 0..=r_segs {
-            let v_frac = iv as f32 / r_segs as f32;
-            let v = v_frac * TAU;
-            let cos_v = v.cos();
-            let sin_v = v.sin();
-
+        for &(v_frac, sin_v, cos_v) in &v_sc {
             let radial = big_r + small_r * cos_v;
             let pos = [radial * cos_u, radial * sin_u, small_r * sin_v];
             let normal = [cos_v * cos_u, cos_v * sin_u, sin_v];
@@ -893,6 +920,14 @@ pub fn build_wire(
         prev_n = n;
     }
 
+    let inner_sc: Vec<(f32, f32, f32)> = (0..=inner)
+        .map(|j| {
+            let v = j as f32 / inner as f32;
+            let (sin_t, cos_t) = (v * TAU).sin_cos();
+            (v, sin_t, cos_t)
+        })
+        .collect();
+
     let mut vertices = Vec::with_capacity(spine.len() * (inner as usize + 1));
     let mut indices = Vec::with_capacity(steps * inner as usize * 6);
 
@@ -901,10 +936,8 @@ pub fn build_wire(
         let center = spine[i];
         let n_vec = normals[i];
         let b_vec = binormals[i];
-        for j in 0..=inner {
-            let v = j as f32 / inner as f32;
-            let theta = v * TAU;
-            let radial_dir = (theta.cos() * n_vec + theta.sin() * b_vec).normalize_or_zero();
+        for &(v, sin_t, cos_t) in &inner_sc {
+            let radial_dir = (cos_t * n_vec + sin_t * b_vec).normalize_or_zero();
             let pos = center + radial_dir * radius;
             vertices.push(Vertex3D::new(
                 pos.to_array(),
@@ -1004,8 +1037,9 @@ pub fn build_rounded_box(
         (Vec3::NEG_Y, Vec3::X, Vec3::Z, &xs, &zs, hy),
     ];
 
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
+    let axis_len = 2 * segments as usize + 2;
+    let mut vertices = Vec::with_capacity(6 * axis_len * axis_len);
+    let mut indices = Vec::with_capacity(6 * (axis_len - 1) * (axis_len - 1) * 6);
 
     for (face_n, right, up, u_coords, v_coords, half_n) in faces {
         let cols = u_coords.len();
@@ -1329,23 +1363,23 @@ pub fn build_capsule(
     let mut vertices = Vec::with_capacity((ring_count * (rad_segs + 1)) as usize);
     let mut indices = Vec::with_capacity(((ring_count - 1) * rad_segs * 6) as usize);
 
+    let phi_sc: Vec<(f32, f32, f32)> = (0..=rad_segs)
+        .map(|ix| {
+            let u = ix as f32 / rad_segs as f32;
+            let (sin_p, cos_p) = (u * TAU).sin_cos();
+            (u, sin_p, cos_p)
+        })
+        .collect();
+
     for &(ring_r, y, sin_t, cos_t) in &rings {
         let v = ((y + half_l + r) / total_h).clamp(0.0, 1.0);
-        for ix in 0..=rad_segs {
-            let u = ix as f32 / rad_segs as f32;
-            let phi = u * TAU;
-            let nx = sin_t * phi.sin();
+        for &(u, sin_p, cos_p) in &phi_sc {
+            let nx = sin_t * sin_p;
             let ny = cos_t;
-            let nz = sin_t * phi.cos();
-            let normal = Vec3::new(nx, ny, nz).normalize_or_zero();
-            let n_arr = if normal.length_squared() > 1e-12 {
-                normal.to_array()
-            } else {
-                [0.0, if y >= 0.0 { 1.0 } else { -1.0 }, 0.0]
-            };
+            let nz = sin_t * cos_p;
             vertices.push(Vertex3D::new(
-                [ring_r * phi.sin(), y, ring_r * phi.cos()],
-                n_arr,
+                [ring_r * sin_p, y, ring_r * cos_p],
+                [nx, ny, nz],
                 [u, v],
                 0,
             ));
