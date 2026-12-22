@@ -2443,6 +2443,25 @@ fn singular_perspective_camera_frustum_clamps_to_finite_projection() {
 }
 
 #[test]
+fn rectangular_lights_do_not_allocate_shadow_maps() {
+    let rectangular = SceneLight {
+        kind: LightKind::Point,
+        penumbra: -1010.0,
+        cast_shadow: true,
+        ..Default::default()
+    };
+    let portal = SceneLight {
+        penumbra: -3010.0,
+        ..rectangular.clone()
+    };
+    let lights = [rectangular, portal];
+    let assign = assign_shadow_lights(&lights, &[], CompatMode::Current);
+    assert!(assign.spot_dir_casters.is_empty());
+    assert_eq!(assign.light_slots[0], -1.0);
+    assert_eq!(assign.light_slots[1], -1.0);
+}
+
+#[test]
 fn ies_light_uniform_carries_atlas_slot_not_vertical_lut() {
     let cam = CameraParams::perspective_look_at(
         [0.0, 0.0, 5.0],

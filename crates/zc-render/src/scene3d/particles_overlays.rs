@@ -1023,11 +1023,13 @@ pub(crate) fn assign_shadow_lights_with_aabbs(
             CompatMode::Legacy => 0.0,
         };
 
-        if is_portal_light_sentinel(light) {
+        // Three.js r91 RectAreaLight has no shadow support. Portal lights use
+        // the same rectangular emitter, so neither rectangular kind casts one.
+        if is_area_light_sentinel(light) || is_portal_light_sentinel(light) {
             continue;
         }
 
-        if is_area_light_sentinel(light) || is_ies_light_sentinel(light) {
+        if is_ies_light_sentinel(light) {
             if spot_dir_casters.len() < MAX_SHADOW_MAPS_2D {
                 let slot = spot_dir_casters.len();
                 let vp = compute_light_view_proj_with_aabbs(
