@@ -58,8 +58,7 @@ jobs:
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          .github/scripts/apt-install.sh \
             libasound2-dev \
             libwayland-dev \
             libxkbcommon-dev \
