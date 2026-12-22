@@ -1184,13 +1184,7 @@ impl ProjectRenderEngine {
                                     Vec3::NEG_Z
                                 }
                             };
-                            let mut u_axis = world.x_axis.truncate().normalize_or_zero();
-                            u_axis = (u_axis - fwd * u_axis.dot(fwd)).normalize_or_zero();
-                            if u_axis.length_squared() < 1e-4 {
-                                let fallback_up =
-                                    if fwd.y.abs() > 0.95 { Vec3::Z } else { Vec3::Y };
-                                u_axis = fallback_up.cross(fwd).normalize_or_zero();
-                            }
+                            let u_axis = rectangular_light_width_axis(fwd);
                             target = (p + fwd * 50.0).to_array();
                             kind = RenderLightKind::Point;
                             helper_kind = RenderLightKind::Spot;
@@ -1255,13 +1249,7 @@ impl ProjectRenderEngine {
                                     Vec3::NEG_Z
                                 }
                             };
-                            let mut u_axis = world.x_axis.truncate().normalize_or_zero();
-                            u_axis = (u_axis - fwd * u_axis.dot(fwd)).normalize_or_zero();
-                            if u_axis.length_squared() < 1e-4 {
-                                let fallback_up =
-                                    if fwd.y.abs() > 0.95 { Vec3::Z } else { Vec3::Y };
-                                u_axis = fallback_up.cross(fwd).normalize_or_zero();
-                            }
+                            let u_axis = rectangular_light_width_axis(fwd);
                             target = (p + fwd * 50.0).to_array();
                             kind = RenderLightKind::Point;
                             helper_kind = RenderLightKind::Spot;
@@ -3083,6 +3071,20 @@ pub(super) struct PreparedCustomMaterialMesh {
     pub(super) glsl_uniforms: BTreeMap<String, UniformValue>,
 }
 
+/// Width axis of a RectAreaLight after Zoidium's `lookAt(target)` orientation.
+/// Three.js r91 chooses `x = normalize(cross(up, forward))`; when the forward
+/// axis is vertical its tiny singularity epsilon still resolves to world X.
+fn rectangular_light_width_axis(forward: Vec3) -> Vec3 {
+    let z = forward.normalize_or(Vec3::NEG_Z);
+    let mut x = Vec3::Y.cross(z);
+    if x.length_squared() < 1e-8 {
+        let mut perturbed = z;
+        perturbed.z += 0.0001;
+        x = Vec3::Y.cross(perturbed.normalize_or(Vec3::NEG_Z));
+    }
+    x.normalize_or(Vec3::X)
+}
+
 fn kelvin_to_rgb(kelvin: f32) -> [f32; 3] {
     let temp = (kelvin.clamp(1000.0, 40_000.0)) / 100.0;
     let r = if temp <= 66.0 {
@@ -4043,6 +4045,17 @@ mod ies_tests {
             "90-degree row must retain the dim C-plane, got {row16}"
         );
         assert_ne!(row0, row16);
+    }
+
+    #[test]
+    fn rectangular_light_width_axis_matches_three_look_at_frame() {
+        let horizontal = rectangular_light_width_axis(Vec3::NEG_Z);
+        assert!((horizontal - Vec3::NEG_X).length() < 1e-5);
+        let diagonal = rectangular_light_width_axis(Vec3::new(1.0, -1.0, -1.0).normalize());
+        assert!(diagonal.dot(Vec3::new(1.0, -1.0, -1.0).normalize()).abs() < 1e-5);
+        assert!((diagonal.length() - 1.0).abs() < 1e-5);
+        let vertical = rectangular_light_width_axis(Vec3::NEG_Y);
+        assert!((vertical - Vec3::X).length() < 1e-3);
     }
 
     #[test]
