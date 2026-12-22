@@ -977,7 +977,8 @@ impl Scene3DRenderer {
         }
 
         let mut prepared_meshes = Vec::with_capacity(input.meshes.len());
-        let mut mesh_object_bgs: HashMap<MeshObjectBindGroupKey, wgpu::BindGroup> = HashMap::new();
+        let mut mesh_object_bgs: HashMap<u64, Vec<(MeshObjectBindGroupKey, wgpu::BindGroup)>> =
+            HashMap::new();
         for (draw_idx, draw) in input.meshes.iter().enumerate() {
             if draw.mesh.index_count == 0 {
                 continue;
@@ -1035,8 +1036,21 @@ impl Scene3DRenderer {
                 env_map: env_map.clone(),
                 ao_map: ao_map.clone(),
             };
-            let obj_bg = mesh_object_bgs.entry(bg_key).or_insert_with(|| {
-                ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let cache_hash = {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                bg_key.hash(&mut hasher);
+                hasher.finish()
+            };
+            let bucket = mesh_object_bgs.entry(cache_hash).or_default();
+            let cached_bg = bucket
+                .iter()
+                .find(|(key, _)| *key == bg_key)
+                .map(|(_, bg)| bg.clone());
+            let obj_bg = if let Some(bg) = cached_bg {
+                bg
+            } else {
+                let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("zc-render scene3d group1"),
                     layout: &self.mesh_obj_bgl,
                     entries: &[
@@ -1089,8 +1103,10 @@ impl Scene3DRenderer {
                             resource: wgpu::BindingResource::TextureView(ao_map),
                         },
                     ],
-                })
-            });
+                });
+                bucket.push((bg_key, bg.clone()));
+                bg
+            };
 
             let world_origin = [draw.model[3][0], draw.model[3][1], draw.model[3][2]];
             let view_z = view_space_z(&input.camera.view, world_origin);

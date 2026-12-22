@@ -458,7 +458,7 @@ pub(crate) fn encode_shadow_layer_pass(
     label: &str,
 ) {
     let mut shadow_draws = Vec::new();
-    let mut shadow_bgs: HashMap<wgpu::Buffer, wgpu::BindGroup> = HashMap::new();
+    let mut shadow_bgs: Vec<(wgpu::Buffer, wgpu::BindGroup)> = Vec::new();
     for draw in meshes {
         if !draw.cast_shadow || draw.mesh.index_count == 0 {
             continue;
@@ -475,16 +475,17 @@ pub(crate) fn encode_shadow_layer_pass(
         };
         let buf = ctx.uniform(bytemuck::bytes_of(&u));
         let buffer = buf.buffer_handle();
-        shadow_bgs.entry(buffer.clone()).or_insert_with(|| {
-            ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        if !shadow_bgs.iter().any(|(cached, _)| *cached == buffer) {
+            let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("zc-render shadow bg"),
                 layout: shadow_bgl,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: buf.dynamic_binding(size_of::<ShadowUniforms>() as u64),
                 }],
-            })
-        });
+            });
+            shadow_bgs.push((buffer.clone(), bg));
+        }
         shadow_draws.push((draw.mesh, buffer, buf.dynamic_offset()));
     }
 
@@ -507,7 +508,11 @@ pub(crate) fn encode_shadow_layer_pass(
     if !shadow_draws.is_empty() {
         spass.set_pipeline(shadow_pipeline);
         for (mesh, buffer, offset) in &shadow_draws {
-            spass.set_bind_group(0, &shadow_bgs[buffer], &[*offset]);
+            let (_, bg) = shadow_bgs
+                .iter()
+                .find(|(cached, _)| cached == buffer)
+                .expect("shadow bind group cached above");
+            spass.set_bind_group(0, bg, &[*offset]);
             spass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
             spass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             spass.draw_indexed(0..mesh.index_count, 0, 0..1);
