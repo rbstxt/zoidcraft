@@ -1498,6 +1498,7 @@ impl ProjectRenderEngine {
                                     Vec<usize>,
                                     EvaluatedMaterial,
                                     HashMap<u32, EvaluatedMaterial>,
+                                    bool,
                                 )> = Vec::new();
                                 for &(g_idx, g_kind) in &text_plus_groups {
                                     if g_kind == TextPlus3DGroupKind::CharacterMaterial {
@@ -1528,7 +1529,9 @@ impl ProjectRenderEngine {
                                             self.evaluate_material(g_obj.material.as_ref(), &g_env);
                                         let gsm =
                                             self.evaluate_object_slot_materials(g_obj, &g_env);
-                                        tp_char_mats.push((sel, gm, gsm));
+                                        let bevel_front =
+                                            eval_obj_i32(g_obj, &["bevelMaterial"], 0, &g_env) != 1;
+                                        tp_char_mats.push((sel, gm, gsm, bevel_front));
                                     }
                                 }
 
@@ -1589,7 +1592,7 @@ impl ProjectRenderEngine {
                                     // Resolve per-character material override (`character-material` group).
                                     let mut ch_mat = mat_eval.clone();
                                     let mut ch_slot_mats = slot_mats.clone();
-                                    for (sel, gm, gsm) in &tp_char_mats {
+                                    for (sel, gm, gsm, _) in &tp_char_mats {
                                         if sel.contains(&ch.index) {
                                             if gm.albedo.is_some()
                                                 || gm.matcap.is_some()
@@ -1615,6 +1618,23 @@ impl ProjectRenderEngine {
                                         * Mat4::from_scale(ch.mesh_scale);
                                     let char_world = container_world * anchor_mat * glyph_mat;
                                     let char_salt = (ch.index as u64).wrapping_add(1);
+                                    // The last Character Material holding the letter decides.
+                                    let bevel_front = text_data.bevel
+                                        && tp_char_mats
+                                            .iter()
+                                            .rev()
+                                            .find(|m| m.0.contains(&ch.index))
+                                            .is_some_and(|m| m.3);
+                                    let glyph = || {
+                                        let mut mesh = ch.mesh.clone();
+                                        if bevel_front {
+                                            paint_bevel_as_front(
+                                                &mut mesh,
+                                                text_data.size[1].max(0.0) as f32,
+                                            );
+                                        }
+                                        mesh
+                                    };
 
                                     // Filter out any VoronoiFracture effector whose `characters`/`invertCharacters` range excludes this character.
                                     let filtered_chain: Vec<usize> = if voronoi_char_masks
@@ -1656,6 +1676,7 @@ impl ProjectRenderEngine {
                                             hash_text3d_and_effectors(text_data, obj, &node_env);
                                         h = hash_u64(h, 0xE7_0001);
                                         h = hash_u64(h, char_salt);
+                                        h = hash_u64(h, u64::from(bevel_front));
                                         let key = MeshCacheKey {
                                             object_id: obj.id,
                                             content_hash: h,
@@ -1664,11 +1685,8 @@ impl ProjectRenderEngine {
                                             if let Some(hit) = self.touch_cached_mesh(key) {
                                                 Some(hit)
                                             } else {
-                                                let mut ch_mesh = apply_object_effectors(
-                                                    ch.mesh.clone(),
-                                                    obj,
-                                                    &node_env,
-                                                );
+                                                let mut ch_mesh =
+                                                    apply_object_effectors(glyph(), obj, &node_env);
                                                 if object_uses_normalized_uv(obj) {
                                                     apply_normalized_uv_layout(&mut ch_mesh);
                                                 }
@@ -1757,7 +1775,7 @@ impl ProjectRenderEngine {
                                     // 3. ExpressText+ Voronoi shatter effector (`shatter_glyph_triangles` + `apply_chunk_pose_to_positions`).
                                     // Keep the glyph completely intact when `distance == 0 && scatter == 0`.
                                     let mut ch_mesh =
-                                        apply_object_effectors(ch.mesh.clone(), obj, &node_env);
+                                        apply_object_effectors(glyph(), obj, &node_env);
                                     if object_uses_normalized_uv(obj) {
                                         apply_normalized_uv_layout(&mut ch_mesh);
                                     }
@@ -1782,6 +1800,7 @@ impl ProjectRenderEngine {
                                             );
                                             h = hash_u64(h, 0xE7_0001);
                                             h = hash_u64(h, char_salt);
+                                            h = hash_u64(h, u64::from(bevel_front));
                                             if let Some(vparams) = &et_voronoi_params
                                                 && et_voronoi_applied
                                             {

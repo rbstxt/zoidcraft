@@ -3122,6 +3122,35 @@ pub(super) fn show_extended_3d_object_props(
             theme,
             actions,
         ),
+        k if k.ends_with("/character-material") => {
+            show_session_text_prop(
+                ui,
+                session,
+                &obj.id,
+                "characterNumbers",
+                "Characters",
+                "",
+                local_frame,
+                state,
+                theme,
+            );
+            show_session_option_prop_ex(
+                ui,
+                session,
+                &obj.id,
+                "bevelMaterial",
+                "Bevel material",
+                &["Front", "Side"],
+                0,
+                false,
+                local_frame,
+                clip_start,
+                viewport_rect,
+                state,
+                theme,
+                actions,
+            );
+        }
         k if k.contains("text-plus") => {
             show_session_number_prop(
                 ui,

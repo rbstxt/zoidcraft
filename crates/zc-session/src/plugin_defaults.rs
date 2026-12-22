@@ -935,9 +935,14 @@ pub(crate) fn insert_default_text_plus_properties(
             );
         }
         "zoidium:text-plus/character-material" => {
+            // Empty means every character.
             props.insert(
                 "characterNumbers".to_owned(),
-                SessionProperty::static_value_with_kind(json!("1"), SessionValueKind::Text),
+                SessionProperty::static_value_with_kind(json!(""), SessionValueKind::Text),
+            );
+            props.insert(
+                "bevelMaterial".to_owned(),
+                SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
             );
         }
         _ => {}

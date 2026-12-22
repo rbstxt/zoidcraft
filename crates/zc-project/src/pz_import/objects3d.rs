@@ -347,7 +347,7 @@ pub(crate) fn parse_object3d(
     }
 
     // Unpack Zoidium plugin property containers (`characterProperties`, `repeaterProperties`,
-    // `effectorProperties`, `fieldProperties`, `expressProperties`) into `preserved["property.<k>"]` so both the
+    // `effectorProperties`, `fieldProperties`, `expressProperties`, `bevelProperties`) into `preserved["property.<k>"]` so both the
     // renderer (`effectors.rs`) and `zc-session` (`sync_from_project.rs`) see them directly
     // with keyframes & expressions intact.
     for container_key in [
@@ -356,6 +356,7 @@ pub(crate) fn parse_object3d(
         "effectorProperties",
         "fieldProperties",
         "expressProperties",
+        "bevelProperties",
     ] {
         let container_map = obj
             .get(container_key)

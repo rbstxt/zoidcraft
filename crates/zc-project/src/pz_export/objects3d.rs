@@ -16,17 +16,15 @@ use super::tracks::{
     serialize_gradient_stops, serialize_property_track, serialize_static_or_animated_track,
 };
 
-/// `expressProperties` of an ExpressText+ object: the imported block with the edited rows written
-/// over it in CM3 track form. Unchanged rows keep their imported form.
-fn express_properties(
+/// A Zoidium plugin property block: the imported `bag` with the edited rows it owns written over
+/// it in CM3 track form. Unchanged rows keep their imported form.
+fn plugin_bag(
     obj: &Object3D,
-    container: bool,
+    bag: &str,
+    owns: impl Fn(&str) -> bool,
     remap: &BTreeMap<String, String>,
 ) -> Map<String, Value> {
-    let saved = obj
-        .preserved
-        .get("expressProperties")
-        .and_then(Value::as_object);
+    let saved = obj.preserved.get(bag).and_then(Value::as_object);
     let mut out = saved.cloned().unwrap_or_default();
     let row = |value: &Value| {
         let track = value
@@ -37,7 +35,7 @@ fn express_properties(
         serialize_property_track(&track, remap)
     };
     for (k, v) in &obj.preserved {
-        let Some(key) = k.strip_prefix("property.") else {
+        let Some(key) = k.strip_prefix("property.").filter(|key| owns(key)) else {
             continue;
         };
         let unchanged = saved
@@ -47,14 +45,30 @@ fn express_properties(
             out.insert(key.to_owned(), row(v));
         }
     }
+    out
+}
+
+/// `expressProperties` of an ExpressText+ object.
+fn express_properties(
+    obj: &Object3D,
+    container: bool,
+    remap: &BTreeMap<String, String>,
+) -> Map<String, Value> {
+    let mut out = plugin_bag(obj, "expressProperties", |_| true, remap);
     if container {
         // Without these Zoidium takes the container for one saved before the Letters setting.
+        let row =
+            |value: u32| serialize_property_track(&PropertyTrack::number(value.into()), remap);
         if !out.contains_key("lettersMode") && !out.contains_key("lettersVersion") {
-            let across = saved.is_some_and(|m| !m.is_empty());
-            out.insert("lettersMode".to_owned(), row(&json!(u32::from(across))));
+            let across = obj
+                .preserved
+                .get("expressProperties")
+                .and_then(Value::as_object)
+                .is_some_and(|m| !m.is_empty());
+            out.insert("lettersMode".to_owned(), row(u32::from(across)));
         }
         out.entry("lettersVersion".to_owned())
-            .or_insert_with(|| row(&json!(1)));
+            .or_insert_with(|| row(1));
     }
     out
 }
@@ -165,6 +179,14 @@ pub(super) fn serialize_object3d_with_ctx(
     if let Some(sub) = plugin_obj_type.and_then(|t| t.strip_prefix("zoidium:expresstext-plus/")) {
         let express = express_properties(obj, sub == "expresstext", remap);
         out.insert("expressProperties".to_owned(), Value::Object(express));
+    } else if plugin_obj_type.is_some_and(|t| t.starts_with("zoidium:text-plus/")) {
+        let bevel = |key: &str| key == "bevelMaterial";
+        let character = plugin_bag(obj, "characterProperties", |key| !bevel(key), remap);
+        out.insert("characterProperties".to_owned(), Value::Object(character));
+        let bevel_rows = plugin_bag(obj, "bevelProperties", bevel, remap);
+        if !bevel_rows.is_empty() {
+            out.insert("bevelProperties".to_owned(), Value::Object(bevel_rows));
+        }
     } else {
         for (k, v) in &obj.preserved {
             if let Some(pk) = k.strip_prefix("property.") {

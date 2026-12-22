@@ -1151,6 +1151,30 @@ pub(super) fn show_object_inspector(
                     && !is_container_object(&obj.kind)
                     && !obj.kind.contains("optical-flares")
                     && !obj.kind.contains("trapcode-suite");
+                // Character Material carries the two materials it gives to its letters.
+                if obj.kind.ends_with("/character-material") {
+                    state.inspector_root_indent = false;
+                    for (prefix, title) in [
+                        ("frontMaterial", "Front Material"),
+                        ("sideMaterial", "Side Material"),
+                    ] {
+                        show_material_slot_inspector(
+                            ui,
+                            session,
+                            &clip.id,
+                            &obj.id,
+                            &obj.name,
+                            prefix,
+                            title,
+                            local_frame,
+                            clip_start,
+                            viewport_rect,
+                            state,
+                            theme,
+                            actions,
+                        );
+                    }
+                }
                 if is_mesh_object {
                     state.inspector_root_indent = false;
                     show_material_slot_inspector(
@@ -2676,6 +2700,7 @@ pub(super) fn is_standard_3d_object_property(obj_kind: &str, key: &str) -> bool 
                     | "offset"
                     | "characters"
                     | "characterNumbers"
+                    | "bevelMaterial"
                     | "invertCharacters"
                     | "charPosition"
                     | "charRotation"
