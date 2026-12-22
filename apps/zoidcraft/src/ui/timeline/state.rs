@@ -114,7 +114,9 @@ pub(crate) const COLOR_TRIM_SELECTED: Color32 = Color32::from_rgb(0x98, 0x2b, 0x
 
 pub(crate) const COLOR_WAVEFORM: Color32 = Color32::from_rgb(0x24, 0x2d, 0x42);
 
-pub(crate) const COLOR_PLAYHEAD: Color32 = Color32::from_rgb(0xb7, 0x1e, 0x1e);
+pub(crate) const COLOR_PLAYHEAD: Color32 = Color32::from_rgb(0xff, 0x42, 0x35);
+
+pub(crate) const COLOR_PLAYHEAD_HALO: Color32 = Color32::BLACK;
 
 pub(crate) const COLOR_PLAYHEAD_CAP: Color32 = Color32::from_rgb(0x53, 0xc8, 0x6b);
 
