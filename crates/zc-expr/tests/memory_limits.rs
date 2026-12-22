@@ -370,7 +370,7 @@ fn rejects_string_repeat_concat_array_and_dag_export_memory_bombs() {
 
     // 21. Recursive array call spreads must charge argument buffer allocations against the 64 MiB budget.
     let err = eval(
-        r#"var a = Array(65535); function sink() { return arguments_ignored(); } function descend(n) { if (n <= 0) return 0; return sink(...a, descend(n - 1)); } descend(64)"#,
+        r#"var a = Array(65535); function sink() { return 0; } function descend(n) { if (n <= 0) return 0; return sink(...a, descend(n - 1)); } descend(64)"#,
         &ctx,
         &cfg,
     )
