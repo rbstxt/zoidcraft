@@ -328,23 +328,42 @@ pub(super) fn show_effects_tab(
 
                     // Pre-compute visible flattened order (top-level effects + expanded EffectGroup
                     // children) so Shift-click range selection works across all visible rows.
-                    let group_children_per_fx: Vec<Vec<EffectGroupChildRow>> = clip
-                        .effects
-                        .iter()
-                        .map(|fx| {
-                            if fx.kind == "group" && !state.collapsed_effect_groups.contains(&fx.id)
-                            {
-                                collect_effect_group_child_rows(
-                                    session,
-                                    &clip_id,
-                                    &fx.id,
-                                    &state.collapsed_effect_groups,
-                                )
-                            } else {
-                                Vec::new()
-                            }
-                        })
-                        .collect();
+                    let group_children_per_fx: Vec<Vec<EffectGroupChildRow>> = {
+                        let has_expanded_groups = clip.effects.iter().any(|fx| {
+                            fx.kind == "group" && !state.collapsed_effect_groups.contains(&fx.id)
+                        });
+                        let project_clip = has_expanded_groups
+                            .then(|| find_project_video_clip(session, &clip_id))
+                            .flatten();
+                        clip.effects
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, fx)| {
+                                if fx.kind != "group"
+                                    || state.collapsed_effect_groups.contains(&fx.id)
+                                {
+                                    return Vec::new();
+                                }
+                                let project_fx = project_clip.and_then(|vc| {
+                                    vc.layer
+                                        .effects
+                                        .get(idx)
+                                        .filter(|project_fx| project_fx.id.to_string() == fx.id)
+                                        .or_else(|| {
+                                            vc.layer.effects.iter().find(|project_fx| {
+                                                project_fx.id.to_string() == fx.id
+                                            })
+                                        })
+                                });
+                                project_fx.map_or_else(Vec::new, |project_fx| {
+                                    collect_effect_group_rows(
+                                        project_fx,
+                                        &state.collapsed_effect_groups,
+                                    )
+                                })
+                            })
+                            .collect()
+                    };
 
                     for (idx, fx) in clip.effects.iter().enumerate() {
                         let row_w = ui.available_width();
@@ -1011,61 +1030,64 @@ fn effect_track_bool(track: &PropertyTrack, default: bool) -> bool {
     }
 }
 
-pub(super) fn collect_effect_group_child_rows(
-    session: &Session,
-    clip_id: &str,
-    group_effect_id: &str,
+fn collect_effect_group_rows(
+    group_fx: &EffectInstance,
     collapsed: &BTreeSet<String>,
 ) -> Vec<EffectGroupChildRow> {
-    fn enabled(prop: Option<&SessionProperty>) -> bool {
-        match prop.map(|p| &p.default_value) {
-            Some(Value::Bool(b)) => *b,
-            Some(Value::Number(n)) => n.as_f64().is_some_and(|v| v != 0.0),
-            _ => true,
-        }
-    }
-
     fn push_children(
-        doc: &zc_session::SessionDocument,
-        children: &[zc_session::SessionEffect],
+        children: &[EffectInstance],
         depth: usize,
         collapsed: &BTreeSet<String>,
         out: &mut Vec<EffectGroupChildRow>,
     ) {
         let count = children.len();
         for (i, child) in children.iter().enumerate() {
-            let cid = child.id.clone();
-            let sub_children = doc.effect_children(&cid);
+            let cid = child.id.to_string();
+            let sub_children = match &child.kind {
+                EffectKind::EffectGroup { children, .. } => children.as_slice(),
+                _ => &[],
+            };
             let has_children = !sub_children.is_empty();
             out.push(EffectGroupChildRow {
                 id: cid.clone(),
-                kind_id: child.kind.clone(),
+                kind_id: effect_instance_kind_id(&child.kind),
                 name: child.name.clone(),
-                enabled: enabled(child.properties.get("enabled")),
+                enabled: effect_track_bool(&child.enabled, true),
                 depth,
                 is_last: i + 1 == count,
                 has_children,
             });
             if has_children && !collapsed.contains(&cid) {
-                push_children(doc, sub_children, depth + 1, collapsed, out);
+                push_children(sub_children, depth + 1, collapsed, out);
             }
         }
     }
 
-    // Read the already-synced session document. Searching the project's clip and effect arrays
-    // for every group made each frame quadratic in the length of the effect stack. Effect ids
-    // are document-wide unique, so the clip id is only part of this helper's call contract.
-    let _ = clip_id;
-    let doc = session.document();
     let mut out = Vec::new();
-    push_children(
-        doc,
-        doc.effect_children(group_effect_id),
-        1,
-        collapsed,
-        &mut out,
-    );
+    if let EffectKind::EffectGroup { children, .. } = &group_fx.kind {
+        push_children(children, 1, collapsed, &mut out);
+    }
     out
+}
+
+pub(super) fn collect_effect_group_child_rows(
+    session: &Session,
+    clip_id: &str,
+    group_effect_id: &str,
+    collapsed: &BTreeSet<String>,
+) -> Vec<EffectGroupChildRow> {
+    let Some(vc) = find_project_video_clip(session, clip_id) else {
+        return Vec::new();
+    };
+    let Some(group_fx) = vc
+        .layer
+        .effects
+        .iter()
+        .find(|e| e.id.to_string() == group_effect_id)
+    else {
+        return Vec::new();
+    };
+    collect_effect_group_rows(group_fx, collapsed)
 }
 
 fn visible_effect_order(
