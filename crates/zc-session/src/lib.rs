@@ -216,6 +216,8 @@ pub struct Session {
     /// `sync_document_to_project()` pass.
     pub(crate) doc_already_synced_with_project: bool,
     pub(crate) next_id: u64,
+    /// Clips converted from `document` into `project` (see [`Self::synced_clip_count`]).
+    pub(crate) synced_clips: u64,
 }
 
 impl Default for Session {
@@ -268,6 +270,7 @@ impl Session {
             pending_clip_side_table_shifts: BTreeMap::new(),
             doc_already_synced_with_project: false,
             next_id,
+            synced_clips: 0,
         }
     }
 
@@ -367,11 +370,13 @@ impl Session {
         self.history.mark_saved();
     }
 
-    /// Monotonic revision counter that advances on every edit, undo/redo, transaction edit,
-    /// and plugin toggle.
+    /// Revision counter that changes on every edit, undo/redo, transaction edit, and plugin
+    /// toggle. Undo returns to the earlier value, so compare it for equality only.
     #[must_use]
     pub fn revision(&self) -> u64 {
-        self.history.revision().wrapping_add(self.plugin_revision)
+        // Separate bit ranges: undoing an edit that also toggled a plugin lowers one counter
+        // and raises the other, which a plain sum would report as "unchanged".
+        self.history.revision() ^ (self.plugin_revision << 40)
     }
 
     /// Captures a complete undo snapshot of the current session (including any embedded asset bytes).
@@ -715,7 +720,7 @@ impl Session {
             track.clips[clip_idx].time_animated = true;
         }
 
-        self.sync_document_to_project();
+        self.sync_target_to_project(target_id);
         self.playback.bump_epoch();
         if let Some(before_snap) = before {
             self.history.push("Edit Bezier Handles", before_snap);
@@ -800,6 +805,17 @@ impl Session {
                 Some(self.capture_history_snapshot())
             };
             self.doc_already_synced_with_project = false;
+            // Property edits name the one target they change.
+            let edited_target = match &command {
+                Command::SetPropertyValue { target_id, .. }
+                | Command::TogglePropertyAnimated { target_id, .. }
+                | Command::SetKeyframe { target_id, .. }
+                | Command::DeleteKeyframe { target_id, .. }
+                | Command::SetExpression { target_id, .. }
+                | Command::RemoveProperty { target_id, .. }
+                | Command::ResetPropertyList { target_id } => Some(target_id.clone()),
+                _ => None,
+            };
             let result = match self.execute_inner(command) {
                 Ok(val) => val,
                 Err(err) => {
@@ -820,6 +836,8 @@ impl Session {
             if self.doc_already_synced_with_project {
                 self.doc_already_synced_with_project = false;
                 self.refresh_plugin_requirements_from_document();
+            } else if let Some(target_id) = edited_target {
+                self.sync_target_to_project(&target_id);
             } else {
                 self.sync_document_to_project();
             }
