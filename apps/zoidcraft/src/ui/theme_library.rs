@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
-use zc_color::{Rgb, ThemePalette, ThemeProfile, contrast_ratio, selected_custom_clip_color};
+use zc_color::{Rgb, ThemePalette, selected_custom_clip_color};
 
 /// Theme files larger than this are rejected (Zoidium's limit).
 pub const MAX_THEME_FILE_BYTES: usize = 262_144;
@@ -431,6 +431,7 @@ pub fn clip_selection_needs_outline(unselected: Rgb, selected: Rgb) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zc_color::{ThemeProfile, contrast_ratio};
 
     fn sample() -> UserTheme {
         let mut clips = BTreeMap::new();
