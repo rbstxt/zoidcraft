@@ -1008,6 +1008,12 @@ impl ZoidCraftApp {
         } else {
             None
         };
+        // Without this an imported animation would silently stay on its first frame.
+        if animated_duration_secs.is_some() && !self.session.plugins.is_enabled("gif-support") {
+            let _ = self.session.execute(Command::EnablePlugin {
+                plugin_id: "gif-support".to_owned(),
+            });
+        }
         let asset_id = self
             .session
             .project

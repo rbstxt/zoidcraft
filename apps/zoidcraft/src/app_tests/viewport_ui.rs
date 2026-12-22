@@ -869,3 +869,41 @@ fn missing_plugins_banner_clears_viewport_hud_toolbar() {
         assert!(banner_w <= vp.width() - 16.0 + 0.5);
     }
 }
+
+#[test]
+fn importing_an_animated_image_makes_it_play() {
+    let animation = |frames: u32| {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        if frames > 1 {
+            encoder.set_animated(frames, 0).expect("animation");
+            encoder.set_frame_delay(1, 2).expect("delay");
+        }
+        let mut writer = encoder.write_header().expect("header");
+        for _ in 0..frames {
+            writer
+                .write_image_data(&[255, 0, 0, 255])
+                .expect("frame data");
+        }
+        writer.finish().expect("finish");
+        bytes
+    };
+    let mut app = make_headless_app_for_test();
+    let _ = app.session.execute(Command::DisablePlugin {
+        plugin_id: "gif-support".to_owned(),
+    });
+    for (frames, plays) in [(1, false), (3, true)] {
+        app.import_media_bytes_with_placement(
+            format!("{frames}.png"),
+            "png".to_owned(),
+            AssetKind::Image,
+            animation(frames),
+            None,
+            true,
+        )
+        .expect("import");
+        assert_eq!(app.session.plugins.is_enabled("gif-support"), plays);
+    }
+}

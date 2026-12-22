@@ -160,6 +160,8 @@ const MAX_EFFECT_GROUP_DEPTH: usize = 16;
 /// Maximum nested temporal sampling recursion depth (Adjustment + stacked temporal effects).
 const MAX_TEMPORAL_DEPTH: usize = 4;
 const MAX_CACHED_GIFS: usize = 32;
+/// Assets remembered as animated or still PNG; small entries, so every image of a large project fits.
+const MAX_CACHED_APNG_TIMINGS: usize = 1024;
 /// Maximum CPU bytes retained in post-dispose APNG composition states across all assets.
 const MAX_CACHED_APNG_COMPOSITION_BYTES: usize = 256 * 1024 * 1024;
 const MAX_CACHED_NODE_MATERIALS: usize = 64;

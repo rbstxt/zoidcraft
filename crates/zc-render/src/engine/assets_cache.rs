@@ -406,7 +406,7 @@ impl ProjectRenderEngine {
             let timing =
                 crate::apng::parse_apng_timing(bytes_cow.as_ref(), crate::apng::MAX_APNG_FRAMES)
                     .map(Arc::new);
-            while self.apng_timing_cache.len() >= MAX_CACHED_GIFS {
+            while self.apng_timing_cache.len() >= MAX_CACHED_APNG_TIMINGS {
                 let Some(oldest) = self
                     .apng_timing_cache
                     .iter()
