@@ -21,6 +21,7 @@ mod preferences;
 mod preview_cache;
 mod preview_worker;
 mod project_io;
+mod shader_packs;
 mod theme_files;
 mod ui;
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,6 +45,7 @@ use preferences::{
     UserPreferences, apply_default_project_fps, default_preferences_path, preferences_fingerprint,
 };
 use project_io::*;
+use shader_packs::*;
 #[cfg(not(target_arch = "wasm32"))]
 use update_check::*;
 use viewport_presenter::*;
@@ -203,6 +205,9 @@ struct ZoidCraftApp {
     update_check: UpdateCheckState,
     /// In-flight background video imports processed off the UI thread.
     pending_media_imports: Vec<PendingMediaImport>,
+    /// Background shader pack startup scanner, lazy loader, and importer state.
+    #[cfg(not(target_arch = "wasm32"))]
+    shader_packs: ShaderPackWorkerState,
     /// Confirmed numbered-image sequences being encoded as APNG off the UI thread.
     #[cfg(not(target_arch = "wasm32"))]
     pending_image_sequence_imports: Vec<PendingImageSequenceImport>,
@@ -381,6 +386,8 @@ impl eframe::App for ZoidCraftApp {
             self.poll_frame_export(&ctx);
             self.poll_viewport_color();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_shader_pack_workers(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.maybe_periodic_autosave(&ctx);
 
@@ -686,6 +693,11 @@ impl eframe::App for ZoidCraftApp {
                 UiAction::OpenProject => self.handle_open_project(),
                 UiAction::DisablePlugins(plugin_ids) => self.handle_disable_plugins(plugin_ids),
                 UiAction::DisableAllOptionalPlugins => self.handle_disable_all_optional_plugins(),
+                UiAction::ImportEffectPackZip => self.handle_import_effect_pack_zip(),
+                #[cfg(not(target_arch = "wasm32"))]
+                UiAction::ImportEffectPackFolder => self.handle_import_effect_pack_folder(),
+                UiAction::RemoveEffectPack(pack_id) => self.handle_remove_effect_pack(&pack_id),
+                UiAction::OpenPluginsTab => self.workspace.open_tab(SideTab::Plugins),
                 UiAction::SaveProject { include_assets } => {
                     let _ = self.handle_save_project(include_assets);
                 }
@@ -738,6 +750,7 @@ impl eframe::App for ZoidCraftApp {
                         self.workspace.panels.pending_focus_text_clip_id = Some(clip_id);
                     }
                 }
+                UiAction::OpenSideTab(tab) => self.workspace.open_tab(tab),
                 UiAction::StartExport(cfg) => self.handle_start_export(cfg),
                 UiAction::AddToExportQueue(cfg) => self.handle_add_to_export_queue(cfg),
                 UiAction::RunExportQueue => self.handle_run_export_queue(),
@@ -1007,7 +1020,16 @@ impl ZoidCraftApp {
         let preferences_path = default_preferences_path();
         let mut session = Session::new();
         let mut workspace = Cm3Workspace::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut saved_enabled_plugins = BTreeSet::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut has_saved_preferences = false;
         let theme = if let Some(preferences) = UserPreferences::load(&preferences_path) {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                has_saved_preferences = true;
+                saved_enabled_plugins = preferences.enabled_plugins.iter().cloned().collect();
+            }
             preferences.restore_plugins(&mut session.plugins);
             workspace.panels.app_settings = preferences.app_settings;
             workspace.player_plus.preview_quality = preferences.preview_quality;
@@ -1135,6 +1157,12 @@ impl ZoidCraftApp {
             update_check: UpdateCheckState::default(),
             pending_media_imports: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
+            shader_packs: ShaderPackWorkerState::new_idle(
+                default_shader_packs_dir(),
+                saved_enabled_plugins,
+                has_saved_preferences,
+            ),
+            #[cfg(not(target_arch = "wasm32"))]
             pending_image_sequence_imports: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             image_sequence_import: None,
@@ -1185,6 +1213,8 @@ impl ZoidCraftApp {
             status_toast: None,
             last_viewport_render_error: None,
         };
+        #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+        app.spawn_startup_shader_pack_scan();
         #[cfg(all(not(target_arch = "wasm32"), not(test)))]
         if app.workspace.panels.app_settings.check_updates_on_startup {
             app.trigger_update_check(false);

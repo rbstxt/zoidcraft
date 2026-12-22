@@ -1601,6 +1601,22 @@ pub(crate) fn video_audio_split_exactly_fits_tracks_when_the_timeline_is_tall() 
 }
 
 #[test]
+pub(crate) fn compact_timeline_split_preserves_two_full_video_rows() {
+    let split = compute_video_audio_split_y_for_activity(
+        135.0,
+        3,
+        1,
+        DEFAULT_VIDEO_TRACK_HEIGHT,
+        DEFAULT_AUDIO_TRACK_HEIGHT,
+        true,
+    );
+    assert!(
+        split >= TRACK_PANE_BAR_HEIGHT + 2.0 * DEFAULT_VIDEO_TRACK_HEIGHT,
+        "compact timelines must keep two full video rows visible, got {split}"
+    );
+}
+
+#[test]
 pub(crate) fn clip_label_elision_appends_ellipsis_cleanly_when_narrower_than_full_label() {
     let ctx = egui::Context::default();
     let raw = egui::RawInput {

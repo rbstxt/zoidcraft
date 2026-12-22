@@ -80,6 +80,11 @@ mod state;
 mod tests;
 mod theme_editor;
 
+#[cfg(test)]
+pub(crate) use effects_tab::{
+    build_effect_picker_items, cached_effect_picker_items, decode_pack_thumbnail_rgba,
+    resolve_effect_picker_thumbnail_budgeted,
+};
 #[allow(unused_imports)]
 pub(crate) use export_tab::{
     allowed_audio_codecs, allowed_video_codecs, available_export_containers,
