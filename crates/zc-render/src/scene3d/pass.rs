@@ -57,6 +57,8 @@ pub struct Scene3DRenderer {
     pub(crate) shadow_initialized: bool,
     pub(crate) shadow_2d_dirty: [bool; MAX_SHADOW_MAPS_2D],
     pub(crate) point_shadow_dirty: [bool; MAX_POINT_SHADOW_LIGHTS],
+    shadow_2d_fingerprints: [Option<u64>; MAX_SHADOW_MAPS_2D],
+    point_shadow_fingerprints: [Option<u64>; MAX_POINT_SHADOW_LIGHTS],
     pub(crate) shadow_sampler: wgpu::Sampler,
     pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) clamp_sampler: wgpu::Sampler,
@@ -71,6 +73,68 @@ pub struct Scene3DRenderer {
     msaa_attachments: Option<SceneMsaaAttachments>,
     pub(crate) grid_vertex_buffer: wgpu::Buffer,
     pub(crate) grid_vertex_count: u32,
+}
+
+#[derive(Clone, Copy)]
+enum ShadowLightKey {
+    Matrix([[f32; 4]; 4]),
+    Point {
+        position: [f32; 3],
+        near: f32,
+        far: f32,
+    },
+}
+
+fn hash_mat4(hasher: &mut std::collections::hash_map::DefaultHasher, matrix: &[[f32; 4]; 4]) {
+    for row in matrix {
+        for value in row {
+            std::hash::Hash::hash(&value.to_bits(), hasher);
+        }
+    }
+}
+
+/// Exact identity of everything a shadow depth pass rasterizes. Camera motion, light colors,
+/// materials and receiver settings are deliberately absent: they do not alter the depth map.
+fn shadow_pass_fingerprint(
+    meshes: &[MeshDrawCall<'_>],
+    compat_mode: CompatMode,
+    light: ShadowLightKey,
+) -> u64 {
+    use std::hash::Hasher;
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&compat_mode, &mut hasher);
+    match light {
+        ShadowLightKey::Matrix(matrix) => {
+            std::hash::Hash::hash(&0_u8, &mut hasher);
+            hash_mat4(&mut hasher, &matrix);
+        }
+        ShadowLightKey::Point {
+            position,
+            near,
+            far,
+        } => {
+            std::hash::Hash::hash(&1_u8, &mut hasher);
+            for value in position {
+                std::hash::Hash::hash(&value.to_bits(), &mut hasher);
+            }
+            std::hash::Hash::hash(&near.to_bits(), &mut hasher);
+            std::hash::Hash::hash(&far.to_bits(), &mut hasher);
+        }
+    }
+    let mut caster_count = 0_u32;
+    for draw in meshes {
+        if !draw.cast_shadow || draw.mesh.index_count == 0 {
+            continue;
+        }
+        caster_count += 1;
+        std::hash::Hash::hash(&draw.mesh.mesh_id, &mut hasher);
+        std::hash::Hash::hash(&draw.mesh.index_count, &mut hasher);
+        std::hash::Hash::hash(&draw.material.material_slot_filter, &mut hasher);
+        hash_mat4(&mut hasher, &draw.model);
+    }
+    std::hash::Hash::hash(&caster_count, &mut hasher);
+    hasher.finish()
 }
 
 impl Scene3DRenderer {
@@ -438,6 +502,8 @@ impl Scene3DRenderer {
             shadow_initialized: false,
             shadow_2d_dirty: [false; MAX_SHADOW_MAPS_2D],
             point_shadow_dirty: [false; MAX_POINT_SHADOW_LIGHTS],
+            shadow_2d_fingerprints: [None; MAX_SHADOW_MAPS_2D],
+            point_shadow_fingerprints: [None; MAX_POINT_SHADOW_LIGHTS],
             shadow_sampler,
             linear_sampler,
             clamp_sampler,
@@ -724,23 +790,32 @@ impl Scene3DRenderer {
             for &(slot, light_view_proj, _) in &shadow_assign.spot_dir_casters {
                 active_2d_layers[slot] = true;
                 if has_shadow_casters {
-                    encode_shadow_layer_pass(
-                        ctx,
-                        &mut encoder,
-                        shadow_pipeline,
-                        &shadow_bgl,
-                        &self.shadow_maps_2d_layer_views[slot],
-                        light_view_proj,
+                    let fingerprint = shadow_pass_fingerprint(
                         input.meshes,
-                        "zc-render shadow 2d pass",
+                        input.compat_mode,
+                        ShadowLightKey::Matrix(light_view_proj),
                     );
-                    self.shadow_2d_dirty[slot] = true;
+                    if self.shadow_2d_fingerprints[slot] != Some(fingerprint) {
+                        encode_shadow_layer_pass(
+                            ctx,
+                            &mut encoder,
+                            shadow_pipeline,
+                            &shadow_bgl,
+                            &self.shadow_maps_2d_layer_views[slot],
+                            light_view_proj,
+                            input.meshes,
+                            "zc-render shadow 2d pass",
+                        );
+                        self.shadow_2d_fingerprints[slot] = Some(fingerprint);
+                        self.shadow_2d_dirty[slot] = true;
+                    }
                 } else if !self.shadow_initialized || self.shadow_2d_dirty[slot] {
                     clear_depth_layer(
                         &mut encoder,
                         &self.shadow_maps_2d_layer_views[slot],
                         "zc-render shadow 2d empty clear",
                     );
+                    self.shadow_2d_fingerprints[slot] = None;
                     self.shadow_2d_dirty[slot] = false;
                 }
             }
@@ -748,6 +823,7 @@ impl Scene3DRenderer {
                 for (slot, view) in self.shadow_maps_2d_layer_views.iter().enumerate() {
                     if !active_2d_layers[slot] {
                         clear_depth_layer(&mut encoder, view, "zc-render shadow 2d init clear");
+                        self.shadow_2d_fingerprints[slot] = None;
                         self.shadow_2d_dirty[slot] = false;
                     }
                 }
@@ -759,20 +835,32 @@ impl Scene3DRenderer {
                 active_point_slots[pslot] = true;
                 if has_shadow_casters {
                     let faces = point_light_cube_face_matrices(pos, near, far);
-                    for (face_idx, &face_vp) in faces.iter().enumerate() {
-                        let layer = pslot * 6 + face_idx;
-                        encode_shadow_layer_pass(
-                            ctx,
-                            &mut encoder,
-                            shadow_pipeline,
-                            &shadow_bgl,
-                            &self.point_shadow_maps_layer_views[layer],
-                            face_vp,
-                            input.meshes,
-                            "zc-render shadow point face pass",
-                        );
+                    let fingerprint = shadow_pass_fingerprint(
+                        input.meshes,
+                        input.compat_mode,
+                        ShadowLightKey::Point {
+                            position: pos,
+                            near,
+                            far,
+                        },
+                    );
+                    if self.point_shadow_fingerprints[pslot] != Some(fingerprint) {
+                        for (face_idx, &face_vp) in faces.iter().enumerate() {
+                            let layer = pslot * 6 + face_idx;
+                            encode_shadow_layer_pass(
+                                ctx,
+                                &mut encoder,
+                                shadow_pipeline,
+                                &shadow_bgl,
+                                &self.point_shadow_maps_layer_views[layer],
+                                face_vp,
+                                input.meshes,
+                                "zc-render shadow point face pass",
+                            );
+                        }
+                        self.point_shadow_fingerprints[pslot] = Some(fingerprint);
+                        self.point_shadow_dirty[pslot] = true;
                     }
-                    self.point_shadow_dirty[pslot] = true;
                 } else if !self.shadow_initialized || self.point_shadow_dirty[pslot] {
                     for face_idx in 0..6 {
                         let layer = pslot * 6 + face_idx;
@@ -782,6 +870,7 @@ impl Scene3DRenderer {
                             "zc-render shadow point empty clear",
                         );
                     }
+                    self.point_shadow_fingerprints[pslot] = None;
                     self.point_shadow_dirty[pslot] = false;
                 }
             }
@@ -796,6 +885,7 @@ impl Scene3DRenderer {
                                 "zc-render shadow point init clear",
                             );
                         }
+                        self.point_shadow_fingerprints[pslot] = None;
                         self.point_shadow_dirty[pslot] = false;
                     }
                 }
