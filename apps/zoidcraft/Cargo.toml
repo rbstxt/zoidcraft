@@ -49,4 +49,5 @@ web-sys = { workspace = true }
 web-time = { workspace = true }
 
 [dev-dependencies]
+pollster = { workspace = true }
 ttf-parser = { workspace = true }

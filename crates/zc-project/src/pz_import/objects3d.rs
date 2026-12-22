@@ -14,8 +14,8 @@ use super::effects::parse_custom_properties_from_maps;
 use super::materials::parse_material;
 use super::tracks::{
     infer_default_value, parse_gradient_stops, parse_particle_color_stops,
-    parse_particle_size_stops, parse_property_track, prop_f64, prop_str, prop_vec2, prop_vec3,
-    prop_vec4, value_as_bool, value_as_f64, value_as_f64_array, value_as_u32,
+    parse_particle_size_stops, parse_property_track, prop_f64, prop_str, prop_str_or_number,
+    prop_vec2, prop_vec3, prop_vec4, value_as_bool, value_as_f64, value_as_f64_array, value_as_u32,
 };
 
 pub(crate) fn parse_object3d(
@@ -859,7 +859,7 @@ pub(super) fn parse_string_typed_object3d(
                 points.push(pt);
             }
             let interpolation = props
-                .and_then(|p| prop_str(p, "interpolation"))
+                .and_then(|p| prop_str_or_number(p, "interpolation"))
                 .unwrap_or_else(|| "Cubic".to_owned());
             let closed = props
                 .and_then(|p| p.get("closed"))
@@ -879,7 +879,7 @@ pub(super) fn parse_string_typed_object3d(
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(GradientStop::white_default);
             let gradient_space = props
-                .and_then(|p| prop_str(p, "gradientSpace"))
+                .and_then(|p| prop_str_or_number(p, "gradientSpace"))
                 .unwrap_or_else(|| "Curve".to_owned());
             let tension = props
                 .and_then(|p| prop_track_f64(p, "tension"))
@@ -891,10 +891,10 @@ pub(super) fn parse_string_typed_object3d(
                 .and_then(|p| prop_track_f64(p, "radialSegments"))
                 .map_or(8, |v| v.round().max(3.0) as u32);
             let caps = props
-                .and_then(|p| prop_str(p, "caps"))
+                .and_then(|p| prop_str_or_number(p, "caps"))
                 .unwrap_or_else(|| "Both".to_owned());
             let cap_style = props
-                .and_then(|p| prop_str(p, "capStyle"))
+                .and_then(|p| prop_str_or_number(p, "capStyle"))
                 .unwrap_or_else(|| "Flat".to_owned());
             let shading = props
                 .and_then(|p| p.get("shading"))

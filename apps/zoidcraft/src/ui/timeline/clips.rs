@@ -2017,8 +2017,7 @@ pub(crate) fn compute_video_audio_split_y_for_activity(
         let max_v = (avail - min_a_empty).max(min_v);
 
         let desired_v = if v_need + a_need <= avail {
-            let slack = avail - (v_need + a_need);
-            (v_need + slack * 0.70).floor()
+            v_need.floor()
         } else if v_need + a_compact_need <= avail || v_need + min_a_empty <= avail {
             v_need.ceil()
         } else {
@@ -2034,13 +2033,7 @@ pub(crate) fn compute_video_audio_split_y_for_activity(
     let max_v = (avail - min_a).max(min_v);
 
     let desired_v = if total_need <= avail {
-        let slack = avail - total_need;
-        let v_slack_weight = if video_count >= audio_count {
-            0.70
-        } else {
-            0.35
-        };
-        (v_need + slack * v_slack_weight).floor()
+        v_need.floor()
     } else if v_need <= avail - min_a && a_need > avail - v_need {
         // Video fits completely while Audio overflows: give Video what it needs plus minimal breathing room.
         (v_need + 4.0).min(max_v).floor()

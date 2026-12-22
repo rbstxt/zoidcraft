@@ -1258,6 +1258,7 @@ pub(crate) const PBR_PLUS_SURFACE_KEYS: &[&str] = &[
     "bumpNoise",
     "bumpStrength",
     "bumpNoiseScale",
+    "bumpMipFalloff",
     "projection",
     "projScale",
     "projTranslate",

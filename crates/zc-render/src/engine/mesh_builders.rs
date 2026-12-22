@@ -1314,6 +1314,7 @@ pub(super) fn build_shape_mesh_cpu(shape: &Shape3DKind, env: &EvalEnv<'_>) -> Me
             end,
             thickness,
             thickness_map,
+            gradient_space,
             tension,
             path_segments,
             radial_segments,
@@ -1344,10 +1345,16 @@ pub(super) fn build_shape_mesh_cpu(shape: &Shape3DKind, env: &EvalEnv<'_>) -> Me
                 "bspline" | "b-spline" | "3" => 3,
                 _ => 1,
             };
-            let has_caps = !matches!(
-                caps.to_ascii_lowercase().as_str(),
-                "none" | "off" | "0" | "false"
-            );
+            let gradient_space_mode = match gradient_space.to_ascii_lowercase().as_str() {
+                "trimmed" | "1" => zc_scene::SplineGradientSpace::Trimmed,
+                _ => zc_scene::SplineGradientSpace::Curve,
+            };
+            let caps_mode = match caps.to_ascii_lowercase().as_str() {
+                "none" | "off" | "0" | "false" => zc_scene::SplineCaps::None,
+                "start" | "2" => zc_scene::SplineCaps::Start,
+                "end" | "3" => zc_scene::SplineCaps::End,
+                _ => zc_scene::SplineCaps::Both,
+            };
             let cap_style_code = match cap_style.to_ascii_lowercase().as_str() {
                 "hemisphere" | "round" | "sphere" | "1" => 1,
                 _ => 0,
@@ -1360,10 +1367,11 @@ pub(super) fn build_shape_mesh_cpu(shape: &Shape3DKind, env: &EvalEnv<'_>) -> Me
                 *end as f32,
                 *thickness as f32,
                 &thickness_stops,
+                gradient_space_mode,
                 *tension as f32,
                 *path_segments,
                 *radial_segments,
-                has_caps,
+                caps_mode,
                 cap_style_code,
                 *shading == 0,
             )

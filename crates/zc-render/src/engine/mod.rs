@@ -50,16 +50,17 @@ use zc_scene::{
     RepeaterParams, SPRING_CYCLES, SPRING_DAMPING, ShearParams, Text3DExtendedOptions,
     Text3DParams, TextAlignMode, TextScaleMode, TwistParams, UvMode, VelocityDistribution,
     Vertex3D, VoronoiFractureParams, VoronoiFractureStage, WarpAxis, WarpParams, apply_delay,
-    apply_normalized_uv_layout, apply_plain, apply_repeater_with_params, apply_shear_with_params,
-    apply_twist_with_params, apply_voronoi_fracture_with_params, apply_voronoi_fragment_motion,
-    apply_warp_with_params, build_box, build_capsule, build_circle, build_cylinder,
-    build_dodecahedron, build_donut, build_fallback_text_mesh,
-    build_fallback_text_mesh_with_options, build_icosahedron, build_octahedron, build_preset_model,
-    build_rectangle, build_sphere, build_tetrahedron, build_text3d_mesh_with_fallback,
-    build_voronoi_fracture_stage, build_wire_in_bounds, compute_deformer_frame,
-    compute_shared_deformer_bounds, evaluate_camera_shake, evaluate_particles_cm3_lut,
-    font_has_missing_glyphs, generate_particle_sprite_by_name, parse_character_ranges,
-    parse_gltf_or_glb, parse_obj, repeater_echo_frames, repeater_instance_transform,
+    apply_normalized_uv_layout, apply_normalized_uv_layout_with_reference, apply_plain,
+    apply_repeater_with_params, apply_shear_with_params, apply_twist_with_params,
+    apply_voronoi_fracture_with_params, apply_voronoi_fragment_motion, apply_warp_with_params,
+    build_box, build_capsule, build_circle, build_cylinder, build_dodecahedron, build_donut,
+    build_fallback_text_mesh, build_fallback_text_mesh_with_options, build_icosahedron,
+    build_octahedron, build_preset_model, build_rectangle, build_sphere, build_tetrahedron,
+    build_text3d_mesh_with_fallback, build_voronoi_fracture_stage, build_wire_in_bounds,
+    compute_deformer_frame, compute_shared_deformer_bounds, evaluate_camera_shake,
+    evaluate_particles_cm3_lut, font_has_missing_glyphs, generate_particle_sprite_by_name,
+    parse_character_ranges, parse_gltf_or_glb, parse_obj, repeater_echo_frames,
+    repeater_instance_transform,
 };
 use zc_shader::{
     CompileOptions, CompiledCustomShader, CompiledNodeEffect, GradientColorSpace,
@@ -166,6 +167,8 @@ const MAX_EFFECT_GROUP_DEPTH: usize = 16;
 const MAX_TEMPORAL_DEPTH: usize = 4;
 const MAX_CACHED_GIFS: usize = 32;
 const MAX_CACHED_NODE_MATERIALS: usize = 64;
+/// Total GPU byte budget for baked node-material texture maps held by the eval cache.
+const NODE_MATERIAL_CACHE_BYTE_BUDGET: usize = 256 * 1024 * 1024;
 /// One entry per distinct text and style; "Split into letters" makes one per character.
 const MAX_CACHED_TEXT_CHAR_MESHES: usize = 512;
 const MAX_CACHED_CUBE_LUTS: usize = 32;
@@ -366,6 +369,8 @@ pub(crate) fn parse_gif_loop_count(bytes: &[u8]) -> Option<u16> {
 struct CachedNodeMaterial {
     eval: EvaluatedMaterial,
     last_used: u64,
+    /// Approximate GPU byte cost of the baked maps held alive by this entry.
+    byte_cost: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -584,6 +589,7 @@ pub struct ProjectRenderEngine {
     gif_cache: HashMap<String, CachedGifAnimation>,
     video_pool: crate::video::VideoDecoderPool,
     node_material_cache: HashMap<u64, CachedNodeMaterial>,
+    node_material_cache_bytes: usize,
     text_char_mesh_cache: HashMap<TextCharMeshCacheKey, CachedTextCharMeshes>,
     cube_lut_cache: HashMap<u64, CachedCubeLut>,
     node_effect_cache: HashMap<u64, CachedNodeEffect>,
@@ -671,6 +677,7 @@ impl ProjectRenderEngine {
             gif_cache: HashMap::new(),
             video_pool: crate::video::VideoDecoderPool::new(),
             node_material_cache: HashMap::new(),
+            node_material_cache_bytes: 0,
             text_char_mesh_cache: HashMap::new(),
             cube_lut_cache: HashMap::new(),
             node_effect_cache: HashMap::new(),
@@ -756,6 +763,7 @@ impl ProjectRenderEngine {
         self.gif_cache.clear();
         self.video_pool.clear();
         self.node_material_cache.clear();
+        self.node_material_cache_bytes = 0;
         self.text_char_mesh_cache.clear();
         self.cube_lut_cache.clear();
         self.node_effect_cache.clear();

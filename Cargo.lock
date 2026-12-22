@@ -4101,6 +4101,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "js-sys",
+ "pollster",
  "rfd",
  "serde_json",
  "tracing",

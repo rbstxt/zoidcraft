@@ -796,6 +796,22 @@ pub(crate) fn prop_str_static(
         .map(str::to_owned)
 }
 
+/// Reads a text-valued dropdown property while accepting legacy numeric option indices.
+pub(crate) fn prop_str_or_index_static(
+    props: &BTreeMap<String, SessionProperty>,
+    key: &str,
+) -> Option<String> {
+    prop_str_static(props, key).or_else(|| {
+        prop_f64_static(props, key).map(|v| {
+            if v.fract().abs() < f64::EPSILON {
+                format!("{v:.0}")
+            } else {
+                v.to_string()
+            }
+        })
+    })
+}
+
 pub(crate) fn prop_vec2_static(
     props: &BTreeMap<String, SessionProperty>,
     key: &str,
