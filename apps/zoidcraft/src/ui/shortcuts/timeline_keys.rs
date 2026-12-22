@@ -75,6 +75,9 @@ pub(super) fn dispatch(
     if key == Key::D {
         split_selected_clips_at_playhead(session, key, outcome);
     } else if matches!(key, Key::J | Key::K) {
+        if !timeline.focused {
+            return false;
+        }
         let current = session.playback.current_frame;
         let rows = timeline.keyframe_rows_cached(session);
         let frames = rows.iter().flat_map(|row| {

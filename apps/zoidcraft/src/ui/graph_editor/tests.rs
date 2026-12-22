@@ -770,7 +770,7 @@ fn graph_editor_fits_animated_values_and_time_on_first_open() {
     state.open = true;
     let ctx = egui::Context::default();
     let palette = zc_color::ThemePalette::default();
-    let _ = ctx.run_ui(
+    let mut out = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
@@ -782,6 +782,7 @@ fn graph_editor_fits_animated_values_and_time_on_first_open() {
             show_graph_editor_panel(ui, &mut session, &mut state, &palette);
         },
     );
+    out.textures_delta.clear();
     assert!(!state.needs_initial_fit);
     assert!(
         (state.center_x - 130.0).abs() < 1.0,
@@ -796,7 +797,7 @@ fn graph_editor_fits_animated_values_and_time_on_first_open() {
 
     // Subsequent frames must not override manual pan/zoom.
     state.center_x = 12.0;
-    let _ = ctx.run_ui(
+    let mut out2 = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
@@ -808,5 +809,6 @@ fn graph_editor_fits_animated_values_and_time_on_first_open() {
             show_graph_editor_panel(ui, &mut session, &mut state, &palette);
         },
     );
+    out2.textures_delta.clear();
     assert!((state.center_x - 12.0).abs() < 1e-6);
 }
