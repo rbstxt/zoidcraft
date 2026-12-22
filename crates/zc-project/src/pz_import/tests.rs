@@ -1898,7 +1898,7 @@ fn handles_legacy_semver_upgrades_flat_camera_plus_geometry_plus_extras_and_blen
                             },
                             { "type": "zoidium:geometry-plus/gear", "properties": { "name": "MyGear" } },
                             { "type": "zoidium:geometry-plus/helix", "properties": { "name": "MyHelix" } },
-                            { "type": "zoidium:geometry-plus/spline", "properties": { "name": "MySpline" } }
+                            { "type": "zoidium:geometry-plus/spline", "properties": { "name": "MySpline", "interpolation": 2, "gradientSpace": 1, "caps": 2, "capStyle": 1 } }
                         ]
                     }
                 }]
@@ -1975,6 +1975,20 @@ fn handles_legacy_semver_upgrades_flat_camera_plus_geometry_plus_extras_and_blen
         objects[5].kind,
         Object3DKind::Shape3D(Shape3DKind::Spline { ref points, .. }) if points.len() == 3
     ));
+    let Object3DKind::Shape3D(Shape3DKind::Spline {
+        ref interpolation,
+        ref gradient_space,
+        ref caps,
+        ref cap_style,
+        ..
+    }) = objects[5].kind
+    else {
+        panic!("expected spline");
+    };
+    assert_eq!(interpolation, "2");
+    assert_eq!(gradient_space, "1");
+    assert_eq!(caps, "2");
+    assert_eq!(cap_style, "1");
 
     // Verify rebase_time_curve_for_clipped_prefix respects Hold (tween=0) & EaseIn (tween=2).
     let mut hold_curve = PropertyTrack {

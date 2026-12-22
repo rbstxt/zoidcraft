@@ -11,9 +11,9 @@ use crate::plugin_defaults::{
     session_property_to_preserved_value, uses_preserved_plugin_properties,
 };
 use crate::property_conv::{
-    euler_order_from_value, parse_preserved_bool_u64, prop_f64_static, prop_str_static,
-    prop_vec2_static, prop_vec3_static, prop_vec4_static, property_track_matches_session,
-    session_property_to_track,
+    euler_order_from_value, parse_preserved_bool_u64, prop_f64_static, prop_str_or_index_static,
+    prop_str_static, prop_vec2_static, prop_vec3_static, prop_vec4_static,
+    property_track_matches_session, session_property_to_track,
 };
 use crate::sync_from_project::{material_type_index, parse_uuid_or_new};
 
@@ -1426,7 +1426,8 @@ fn build_object_3d_from_session(
                         *points = pts;
                     }
                 }
-                if let Some(s) = prop_str_static(&sobj.properties, "spline.interpolation") {
+                if let Some(s) = prop_str_or_index_static(&sobj.properties, "spline.interpolation")
+                {
                     *interpolation = s;
                 }
                 if let Some(v) = prop_f64_static(&sobj.properties, "spline.closed") {
@@ -1447,7 +1448,8 @@ fn build_object_3d_from_session(
                 {
                     *thickness_map = stops;
                 }
-                if let Some(s) = prop_str_static(&sobj.properties, "spline.gradientSpace") {
+                if let Some(s) = prop_str_or_index_static(&sobj.properties, "spline.gradientSpace")
+                {
                     *gradient_space = s;
                 }
                 if let Some(v) = prop_f64_static(&sobj.properties, "spline.tension") {
@@ -1459,10 +1461,10 @@ fn build_object_3d_from_session(
                 if let Some(v) = prop_f64_static(&sobj.properties, "spline.radialSegments") {
                     *radial_segments = v.round().max(3.0) as u32;
                 }
-                if let Some(s) = prop_str_static(&sobj.properties, "spline.caps") {
+                if let Some(s) = prop_str_or_index_static(&sobj.properties, "spline.caps") {
                     *caps = s;
                 }
-                if let Some(s) = prop_str_static(&sobj.properties, "spline.capStyle") {
+                if let Some(s) = prop_str_or_index_static(&sobj.properties, "spline.capStyle") {
                     *cap_style = s;
                 }
                 if let Some(v) = prop_f64_static(&sobj.properties, "spline.shading") {
@@ -2113,6 +2115,59 @@ mod tests {
         assert_eq!(pt2.size.len(), 2);
         assert_eq!(pt2.size[0].color, "1.25");
         assert_eq!(pt2.size[1].color, "0.5");
+    }
+
+    #[test]
+    fn spline_numeric_and_text_dropdown_values_sync_to_shape_model() {
+        let numeric = make_session_obj(
+            "zoidium:geometry-plus/spline",
+            vec![
+                ("spline.interpolation", json!(2)),
+                ("spline.gradientSpace", json!(1)),
+                ("spline.caps", json!(2)),
+                ("spline.capStyle", json!(1)),
+            ],
+        );
+        let obj = build_object_3d_from_session(&numeric, None, Vec::new());
+        let zc_project::Object3DKind::Shape3D(zc_project::Shape3DKind::Spline {
+            interpolation,
+            gradient_space,
+            caps,
+            cap_style,
+            ..
+        }) = obj.kind
+        else {
+            panic!("expected spline shape");
+        };
+        assert_eq!(interpolation, "2");
+        assert_eq!(gradient_space, "1");
+        assert_eq!(caps, "2");
+        assert_eq!(cap_style, "1");
+
+        let text = make_session_obj(
+            "zoidium:geometry-plus/spline",
+            vec![
+                ("spline.interpolation", json!("Akima")),
+                ("spline.gradientSpace", json!("Trimmed")),
+                ("spline.caps", json!("Start")),
+                ("spline.capStyle", json!("Round")),
+            ],
+        );
+        let obj = build_object_3d_from_session(&text, None, Vec::new());
+        let zc_project::Object3DKind::Shape3D(zc_project::Shape3DKind::Spline {
+            interpolation,
+            gradient_space,
+            caps,
+            cap_style,
+            ..
+        }) = obj.kind
+        else {
+            panic!("expected spline shape");
+        };
+        assert_eq!(interpolation, "Akima");
+        assert_eq!(gradient_space, "Trimmed");
+        assert_eq!(caps, "Start");
+        assert_eq!(cap_style, "Round");
     }
 
     #[test]

@@ -51,6 +51,41 @@ fn property_track_evaluates_keyframes_bezier_and_expression_modes() {
 }
 
 #[test]
+fn spline_numeric_cap_indices_match_text_cap_meshes() {
+    let project = Project::new_cm3_default();
+    let plugins = PluginRegistry::new();
+    let controls = RefCell::new(BTreeMap::new());
+    let props = BTreeMap::new();
+    let stack = RefCell::new(HashSet::new());
+    let env = test_eval_env(
+        &project, &plugins, &controls, &props, &stack, 0.0, 0.0, 30.0,
+    );
+
+    let shape = |caps: &str| Shape3DKind::Spline {
+        points: vec![[-20.0, 0.0, 0.0], [0.0, 12.0, 0.0], [20.0, 0.0, 0.0]],
+        interpolation: "Cubic".to_owned(),
+        closed: false,
+        start: 0.0,
+        end: 1.0,
+        thickness: 2.0,
+        thickness_map: zc_project::GradientStop::white_default(),
+        gradient_space: "Curve".to_owned(),
+        tension: 1.0,
+        path_segments: 8,
+        radial_segments: 6,
+        caps: caps.to_owned(),
+        cap_style: "Flat".to_owned(),
+        shading: 0,
+    };
+    let mesh = |caps: &str| build_shape_mesh_cpu(&shape(caps), &env);
+
+    assert_eq!(mesh("2").vertices, mesh("Start").vertices);
+    assert_eq!(mesh("3").vertices, mesh("End").vertices);
+    assert_ne!(mesh("2").vertices, mesh("1").vertices);
+    assert_ne!(mesh("3").vertices, mesh("1").vertices);
+}
+
+#[test]
 fn headless_project_engine_renders_default_scene_and_selftest_effects() {
     let mut engine = match ProjectRenderEngine::new_headless() {
         Ok(engine) => engine,

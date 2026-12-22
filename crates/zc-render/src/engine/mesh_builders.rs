@@ -1875,8 +1875,8 @@ pub(super) fn build_shape_mesh_cpu(shape: &Shape3DKind, env: &EvalEnv<'_>) -> Me
             };
             let caps_mode = match caps.to_ascii_lowercase().as_str() {
                 "none" | "off" | "0" | "false" => zc_scene::SplineCaps::None,
-                "start" => zc_scene::SplineCaps::Start,
-                "end" => zc_scene::SplineCaps::End,
+                "start" | "2" => zc_scene::SplineCaps::Start,
+                "end" | "3" => zc_scene::SplineCaps::End,
                 _ => zc_scene::SplineCaps::Both,
             };
             let cap_style_code = match cap_style.to_ascii_lowercase().as_str() {
