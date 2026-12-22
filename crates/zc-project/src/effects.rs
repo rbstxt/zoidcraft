@@ -98,6 +98,24 @@ pub const ASCII_CHARSET_ITEMS: [&str; 5] = ["standard", "blocks", "detailed", "m
 /// zero-based index into this list.
 pub const TRACERY_LINE_TYPE_ITEMS: [&str; 4] = ["spline", "pcb traces", "smooth bend", "step bend"];
 
+/// Canonical OpenZoid Legacy Tracery detection-quality choices.
+pub const TRACERY_DETECTION_QUALITY_ITEMS: [&str; 4] = ["low", "medium", "high", "extreme"];
+/// Canonical OpenZoid Legacy Tracery box-shape choices.
+pub const TRACERY_BOX_SHAPE_ITEMS: [&str; 4] = ["rectangle", "square", "ellipse", "circle"];
+/// Canonical OpenZoid Legacy Tracery box-fill choices.
+pub const TRACERY_BOX_FILL_ITEMS: [&str; 4] = ["none", "solid", "diagonal hatch", "invert"];
+/// Canonical OpenZoid Legacy Tracery marker-shape choices.
+pub const TRACERY_MARKER_SHAPE_ITEMS: [&str; 4] = ["dot", "plus", "cross", "polygon"];
+/// Canonical OpenZoid Legacy Tracery grid-mode choices.
+pub const TRACERY_GRID_MODE_ITEMS: [&str; 2] = ["cartesian", "edge"];
+/// Canonical OpenZoid Legacy Tracery label-mode choices.
+pub const TRACERY_LABEL_MODE_ITEMS: [&str; 5] =
+    ["coordinates", "dimensions", "area", "node id", "custom"];
+
+/// Canonical Smart Motion Blur Lite analysis-quality choices. The numeric saved value is
+/// the zero-based index into this list.
+pub const ZSMB_QUALITY_ITEMS: [&str; 4] = ["full", "1/2", "1/4", "1/8"];
+
 /// Returns the canonical zero-based choice list for an effect option parameter.
 ///
 /// UI pickers, project defaults, import/export, and renderers must use this single source so
@@ -115,6 +133,13 @@ pub fn effect_option_items(effect_id: &str, key: &str) -> Option<&'static [&'sta
         ("ascii", "fontFamily") => Some(&ASCII_FONT_ITEMS),
         ("ascii", "charset") => Some(&ASCII_CHARSET_ITEMS),
         ("tracery", "lineType") => Some(&TRACERY_LINE_TYPE_ITEMS),
+        ("tracery", "detectionQuality") => Some(&TRACERY_DETECTION_QUALITY_ITEMS),
+        ("tracery", "boxShape") => Some(&TRACERY_BOX_SHAPE_ITEMS),
+        ("tracery", "boxFill") => Some(&TRACERY_BOX_FILL_ITEMS),
+        ("tracery", "markerShape") => Some(&TRACERY_MARKER_SHAPE_ITEMS),
+        ("tracery", "gridMode") => Some(&TRACERY_GRID_MODE_ITEMS),
+        ("tracery", "labelMode") => Some(&TRACERY_LABEL_MODE_ITEMS),
+        ("smart-motion-blur-lite", "quality") => Some(&ZSMB_QUALITY_ITEMS),
         _ => None,
     }
 }
@@ -1646,8 +1671,8 @@ fn default_zoidium_params(id: &str) -> Option<BTreeMap<String, PropertyTrack>> {
                     format!("point{n}Label"),
                     PropertyTrack::text(format!("P{n}")),
                 );
-                p.insert(format!("point{n}LabelDX"), PropertyTrack::number(140.0));
-                p.insert(format!("point{n}LabelDY"), PropertyTrack::number(-80.0));
+                p.insert(format!("point{n}LabelDX"), PropertyTrack::number(150.0));
+                p.insert(format!("point{n}LabelDY"), PropertyTrack::number(-70.0));
             }
         }
         "ascii" => {

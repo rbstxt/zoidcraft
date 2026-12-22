@@ -377,6 +377,75 @@ pub(crate) fn sample_contour_screen_segments(
     out
 }
 
+fn midpoint_pos2(a: Pos2, b: Pos2) -> Pos2 {
+    Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+}
+
+fn point_line_distance_px(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let abx = b.x - a.x;
+    let aby = b.y - a.y;
+    let len = (abx * abx + aby * aby).sqrt();
+    if len <= 1e-6 {
+        p.distance(a)
+    } else {
+        ((p.x - a.x) * aby - (p.y - a.y) * abx).abs() / len
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flatten_screen_cubic(
+    out: &mut Vec<Pos2>,
+    p0: Pos2,
+    p1: Pos2,
+    p2: Pos2,
+    p3: Pos2,
+    tolerance_px: f32,
+    depth: usize,
+) {
+    let flatness = point_line_distance_px(p1, p0, p3).max(point_line_distance_px(p2, p0, p3));
+    if flatness <= tolerance_px || depth >= 12 {
+        out.push(p3);
+        return;
+    }
+    let p01 = midpoint_pos2(p0, p1);
+    let p12 = midpoint_pos2(p1, p2);
+    let p23 = midpoint_pos2(p2, p3);
+    let p012 = midpoint_pos2(p01, p12);
+    let p123 = midpoint_pos2(p12, p23);
+    let pm = midpoint_pos2(p012, p123);
+    flatten_screen_cubic(out, p0, p01, p012, pm, tolerance_px, depth + 1);
+    flatten_screen_cubic(out, pm, p123, p23, p3, tolerance_px, depth + 1);
+}
+
+pub(crate) fn flatten_contour_screen_segments(
+    vertices: &[BezierVertex2D],
+    closed: bool,
+    mapper: &CanvasPathMapper,
+    tolerance_px: f32,
+) -> Vec<(usize, Vec<Pos2>)> {
+    if vertices.len() < 2 {
+        return Vec::new();
+    }
+    let seg_count = if closed {
+        vertices.len()
+    } else {
+        vertices.len() - 1
+    };
+    let mut out = Vec::with_capacity(seg_count);
+    for seg_idx in 0..seg_count {
+        let v0 = &vertices[seg_idx];
+        let v1 = &vertices[(seg_idx + 1) % vertices.len()];
+        let c0 = mapper.source_to_screen(v0.point);
+        let c1 = mapper.source_to_screen([v0.point[0] + v0.out_h[0], v0.point[1] + v0.out_h[1]]);
+        let c2 = mapper.source_to_screen([v1.point[0] + v1.in_h[0], v1.point[1] + v1.in_h[1]]);
+        let c3 = mapper.source_to_screen(v1.point);
+        let mut pts = vec![c0];
+        flatten_screen_cubic(&mut pts, c0, c1, c2, c3, tolerance_px.max(0.05), 0);
+        out.push((seg_idx, pts));
+    }
+    out
+}
+
 pub(crate) fn hit_test_contour_segment(
     pointer: Pos2,
     vertices: &[BezierVertex2D],
