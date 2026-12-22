@@ -657,7 +657,7 @@ pub(super) fn sanitize_control_identifier(raw: &str, fallback: &str) -> String {
 
 fn parse_sequence_control_items_text(text: &str) -> Vec<String> {
     let pieces: Vec<&str> = if text.contains(';') || text.contains('\n') {
-        text.split(|c| c == ';' || c == '\n').collect()
+        text.split([';', '\n']).collect()
     } else {
         text.split(',').collect()
     };

@@ -119,8 +119,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install macOS FFmpeg
-        if: runner.os == 'macOS'
-        run: brew install ffmpeg || true
+        if: matrix.os == 'macos-15'
+        run: brew install ffmpeg
+      # Homebrew has no Intel bottles any more; building FFmpeg there takes almost two hours.
+      - name: Download Intel macOS FFmpeg
+        if: matrix.os == 'macos-15-intel'
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: ffmpeg
+          create-args: ffmpeg
+      - name: Link Intel macOS FFmpeg
+        if: matrix.os == 'macos-15-intel'
+        run: |
+          for tool in ffmpeg ffprobe; do
+            ln -sf "$MAMBA_ROOT_PREFIX/envs/ffmpeg/bin/$tool" "/usr/local/bin/$tool"
+            "$tool" -version | head -1
+          done
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run workspace tests
