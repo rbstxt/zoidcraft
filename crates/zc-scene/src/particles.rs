@@ -326,25 +326,57 @@ pub struct ParticleInstance {
     pub alive: bool,
 }
 
-fn evaluate_particle_kinematics(
+#[derive(Copy, Clone)]
+struct PreparedParticleParams {
+    inv_lifetime: f32,
+    half_gravity: Vec3,
+    init_angle_rad: f32,
+    angle_spread_rad: f32,
+    ang_vel_rad: f32,
+    ang_vel_spread_rad: f32,
+    valid: bool,
+}
+
+impl PreparedParticleParams {
+    #[inline]
+    fn new(params: &ParticleSystemParams) -> Self {
+        let valid = params.rate > 0.0 && params.lifetime > 0.0;
+        Self {
+            inv_lifetime: if valid { 1.0 / params.lifetime } else { 0.0 },
+            half_gravity: 0.5 * params.gravity,
+            init_angle_rad: params.initial_angle_deg.to_radians(),
+            angle_spread_rad: params.angle_spread_deg.to_radians(),
+            ang_vel_rad: params.angular_velocity_deg.to_radians(),
+            ang_vel_spread_rad: params.angular_velocity_spread_deg.to_radians(),
+            valid,
+        }
+    }
+}
+
+#[inline]
+fn evaluate_particle_kinematics_prepared(
     pid: u32,
     time: f32,
     params: &ParticleSystemParams,
+    prep: &PreparedParticleParams,
 ) -> Option<(Vec3, f32, f32, bool)> {
-    if params.rate <= 0.0 || params.lifetime <= 0.0 {
+    if !prep.valid {
         return None;
     }
 
-    let delay = pid as f32 / params.rate;
-    let alive = time >= delay;
+    let seed = pid as f32;
+    let delay = seed / params.rate;
+    if time < delay {
+        return Some((params.origin, 0.0, 0.0, false));
+    }
+
     let elapsed = time - delay;
-    let cycles_floor = (elapsed / params.lifetime).floor();
+    let cycles_floor = (elapsed * prep.inv_lifetime).floor();
     let tau = elapsed - cycles_floor * params.lifetime;
     let cycle = cycles_floor + 1.0;
     // Exact CM3 `pid` indexing (`0..number-1`): same `pid` drives delay AND every rand() call.
-    let seed = pid as f32;
     let k = seed * cycle;
-    let u = (tau / params.lifetime).clamp(0.0, 1.0);
+    let u = (tau * prep.inv_lifetime).clamp(0.0, 1.0);
 
     let r1 = particle_hash(k, seed);
     let r2 = particle_hash(k, 2.0 * seed);
@@ -354,16 +386,16 @@ fn evaluate_particle_kinematics(
         PositionDistribution::Box => {
             Vec3::new(r1 - 0.5, r2 - 0.5, r3 - 0.5) * params.position_spread
         }
-        PositionDistribution::Sphere | PositionDistribution::Disk => {
-            let phi = TAU * r1;
-            let z_mode = match params.position_dist {
-                PositionDistribution::Sphere => 1.0,
-                PositionDistribution::Disk => 0.0,
-                PositionDistribution::Box => 0.0,
-            };
-            let theta = PI * z_mode * r2;
+        PositionDistribution::Sphere => {
+            let (sin_phi, cos_phi) = (TAU * r1).sin_cos();
+            let (sin_theta, cos_theta) = (PI * r2).sin_cos();
             let rho = params.radius + (r3 - 0.5) * params.radius_spread;
-            Vec3::new(phi.sin() * theta.cos(), phi.sin() * theta.sin(), phi.cos()) * rho
+            Vec3::new(sin_phi * cos_theta, sin_phi * sin_theta, cos_phi) * rho
+        }
+        PositionDistribution::Disk => {
+            let (sin_phi, cos_phi) = (TAU * r1).sin_cos();
+            let rho = params.radius + (r3 - 0.5) * params.radius_spread;
+            Vec3::new(sin_phi, 0.0, cos_phi) * rho
         }
     };
 
@@ -376,10 +408,10 @@ fn evaluate_particle_kinematics(
             let dir = if spawn_offset.length_squared() > 1e-8 {
                 spawn_offset.normalize()
             } else {
-                let phi = TAU * r1;
+                let (sin_phi, cos_phi) = (TAU * r1).sin_cos();
                 let cos_theta = 1.0 - 2.0 * r2;
                 let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
-                Vec3::new(sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta)
+                Vec3::new(sin_theta * cos_phi, sin_theta * sin_phi, cos_theta)
             };
             dir * speed
         }
@@ -388,32 +420,39 @@ fn evaluate_particle_kinematics(
             let dir = if spawn_offset.length_squared() > 1e-8 {
                 spawn_offset.normalize()
             } else {
-                let phi = TAU * r1;
-                Vec3::new(phi.cos(), 0.0, phi.sin())
+                let (sin_phi, cos_phi) = (TAU * r1).sin_cos();
+                Vec3::new(cos_phi, 0.0, sin_phi)
             };
             params.velocity + dir * speed
         }
     };
 
-    let pos = 0.5 * params.gravity * (tau * tau) + init_vel * tau + spawn_offset + params.origin;
+    let pos = prep.half_gravity * (tau * tau) + init_vel * tau + spawn_offset + params.origin;
 
-    let a0 = (params.initial_angle_deg + (r1 - 0.5) * params.angle_spread_deg).to_radians();
-    let r_av = particle_hash(k, 10.0);
-    let omega = (params.angular_velocity_deg + (r_av - 0.5) * params.angular_velocity_spread_deg)
-        .to_radians();
+    let a0 = prep.init_angle_rad + (r1 - 0.5) * prep.angle_spread_rad;
+    let omega = if prep.ang_vel_spread_rad == 0.0 {
+        prep.ang_vel_rad
+    } else {
+        let r_av = particle_hash(k, 10.0);
+        prep.ang_vel_rad + (r_av - 0.5) * prep.ang_vel_spread_rad
+    };
     let angle = a0 + omega * tau;
 
-    Some((pos, angle, u, alive))
+    Some((pos, angle, u, true))
 }
 
+#[inline]
 fn evaluate_particle_with_sorted_gradients(
     pid: u32,
     time: f32,
     params: &ParticleSystemParams,
+    prep: &PreparedParticleParams,
     color_stops: &[GradientStop],
     size_stops: &[GradientStop],
 ) -> ParticleInstance {
-    let Some((pos, angle, u, alive)) = evaluate_particle_kinematics(pid, time, params) else {
+    let Some((pos, angle, u, alive)) =
+        evaluate_particle_kinematics_prepared(pid, time, params, prep)
+    else {
         return ParticleInstance {
             position: params.origin.to_array(),
             size: 0.0,
@@ -447,9 +486,38 @@ fn evaluate_particle_with_sorted_gradients(
 /// in `angle` (use [`cm3_quad_rotation_rad`] when rotating billboard quad vertices).
 #[must_use]
 pub fn evaluate_particle(pid: u32, time: f32, params: &ParticleSystemParams) -> ParticleInstance {
+    let prep = PreparedParticleParams::new(params);
     let color_stops = ensure_sorted_stops(&params.color_gradient);
     let size_stops = ensure_sorted_stops(&params.size_gradient);
-    evaluate_particle_with_sorted_gradients(pid, time, params, &color_stops, &size_stops)
+    evaluate_particle_with_sorted_gradients(pid, time, params, &prep, &color_stops, &size_stops)
+}
+
+#[inline]
+fn sample_cm3_lut_f32_rgba(lut: &[[f32; 4]; CM3_GRADIENT_LUT_SIZE], u: f32) -> [f32; 4] {
+    let pos = (u.clamp(0.0, 1.0) * (CM3_GRADIENT_LUT_SIZE as f32) - 0.5)
+        .clamp(0.0, (CM3_GRADIENT_LUT_SIZE - 1) as f32);
+    let i0 = pos.floor() as usize;
+    let i1 = (i0 + 1).min(CM3_GRADIENT_LUT_SIZE - 1);
+    let frac = pos - (i0 as f32);
+    let a = lut[i0];
+    let b = lut[i1];
+    [
+        a[0] + (b[0] - a[0]) * frac,
+        a[1] + (b[1] - a[1]) * frac,
+        a[2] + (b[2] - a[2]) * frac,
+        a[3] + (b[3] - a[3]) * frac,
+    ]
+}
+
+#[inline]
+fn sample_cm3_lut_f32_scalar(lut: &[f32; CM3_GRADIENT_LUT_SIZE], u: f32) -> f32 {
+    let pos = (u.clamp(0.0, 1.0) * (CM3_GRADIENT_LUT_SIZE as f32) - 0.5)
+        .clamp(0.0, (CM3_GRADIENT_LUT_SIZE - 1) as f32);
+    let i0 = pos.floor() as usize;
+    let i1 = (i0 + 1).min(CM3_GRADIENT_LUT_SIZE - 1);
+    let frac = pos - (i0 as f32);
+    let a = lut[i0];
+    a + (lut[i1] - a) * frac
 }
 
 /// Evaluates a single particle `pid` using exact CM3 32-texel RGBA8 `DataTexture` gradient LUT
@@ -465,7 +533,10 @@ pub fn evaluate_particle_cm3_lut(
     color_lut: &[[u8; 4]; CM3_GRADIENT_LUT_SIZE],
     size_lut: &[[u8; 4]; CM3_GRADIENT_LUT_SIZE],
 ) -> ParticleInstance {
-    let Some((pos, angle, u, alive)) = evaluate_particle_kinematics(pid, time, params) else {
+    let prep = PreparedParticleParams::new(params);
+    let Some((pos, angle, u, alive)) =
+        evaluate_particle_kinematics_prepared(pid, time, params, &prep)
+    else {
         return ParticleInstance {
             position: params.origin.to_array(),
             size: 0.0,
@@ -475,16 +546,18 @@ pub fn evaluate_particle_cm3_lut(
         };
     };
 
-    let size = sample_cm3_gradient_lut(size_lut, u)[0];
-    let color = if alive {
-        sample_cm3_gradient_lut(color_lut, u)
+    let (size, color) = if alive {
+        (
+            sample_cm3_gradient_lut(size_lut, u)[0],
+            sample_cm3_gradient_lut(color_lut, u),
+        )
     } else {
-        [0.0, 0.0, 0.0, 0.0]
+        (0.0, [0.0, 0.0, 0.0, 0.0])
     };
 
     ParticleInstance {
         position: pos.to_array(),
-        size: if alive { size } else { 0.0 },
+        size,
         color,
         angle,
         alive,
@@ -499,23 +572,71 @@ pub fn evaluate_particles_cm3_lut(
     params: &ParticleSystemParams,
     premultiply_color: bool,
 ) -> Vec<ParticleInstance> {
-    let color_lut = bake_cm3_gradient_lut_rgba8(&params.color_gradient, premultiply_color);
-    let size_lut = bake_cm3_gradient_lut_rgba8(&params.size_gradient, false);
-    (0..params.count)
-        .map(|pid| evaluate_particle_cm3_lut(pid, time, params, &color_lut, &size_lut))
-        .collect()
+    let prep = PreparedParticleParams::new(params);
+    let color_lut_u8 = bake_cm3_gradient_lut_rgba8(&params.color_gradient, premultiply_color);
+    let size_lut_u8 = bake_cm3_gradient_lut_rgba8(&params.size_gradient, false);
+    const INV255: f32 = 1.0 / 255.0;
+    let color_lut: [[f32; 4]; CM3_GRADIENT_LUT_SIZE] = color_lut_u8.map(|c| {
+        [
+            f32::from(c[0]) * INV255,
+            f32::from(c[1]) * INV255,
+            f32::from(c[2]) * INV255,
+            f32::from(c[3]) * INV255,
+        ]
+    });
+    let size_lut: [f32; CM3_GRADIENT_LUT_SIZE] = size_lut_u8.map(|c| f32::from(c[0]) * INV255);
+
+    let mut out = Vec::with_capacity(params.count as usize);
+    for pid in 0..params.count {
+        let Some((pos, angle, u, alive)) =
+            evaluate_particle_kinematics_prepared(pid, time, params, &prep)
+        else {
+            out.push(ParticleInstance {
+                position: params.origin.to_array(),
+                size: 0.0,
+                color: [0.0, 0.0, 0.0, 0.0],
+                angle: 0.0,
+                alive: false,
+            });
+            continue;
+        };
+        let (size, color) = if alive {
+            (
+                sample_cm3_lut_f32_scalar(&size_lut, u),
+                sample_cm3_lut_f32_rgba(&color_lut, u),
+            )
+        } else {
+            (0.0, [0.0, 0.0, 0.0, 0.0])
+        };
+        out.push(ParticleInstance {
+            position: pos.to_array(),
+            size,
+            color,
+            angle,
+            alive,
+        });
+    }
+    out
 }
 
 /// Evaluates all `params.count` particles deterministically at `time` (seconds).
 #[must_use]
 pub fn evaluate_particles(time: f32, params: &ParticleSystemParams) -> Vec<ParticleInstance> {
+    let prep = PreparedParticleParams::new(params);
     let color_stops = ensure_sorted_stops(&params.color_gradient);
     let size_stops = ensure_sorted_stops(&params.size_gradient);
-    (0..params.count)
-        .map(|pid| {
-            evaluate_particle_with_sorted_gradients(pid, time, params, &color_stops, &size_stops)
-        })
-        .collect()
+    let mut out = Vec::with_capacity(params.count as usize);
+    for pid in 0..params.count {
+        out.push(evaluate_particle_with_sorted_gradients(
+            pid,
+            time,
+            params,
+            &prep,
+            &color_stops,
+            &size_stops,
+        ));
+    }
+    out
 }
 
 /// Computes CM3 view-space perspective point-sprite size in pixels (Spec 03 §3.8).
@@ -682,17 +803,12 @@ fn eval_sprite_alpha(kind: ParticleSpriteKind, x: f32, y: f32) -> f32 {
             1.0 - smoothstep(-edge * 0.6, edge * 0.6, d)
         }
         ParticleSpriteKind::Dots => {
-            let mut best = 0.0_f32;
-            for iy in -1..=1_i32 {
-                for ix in -1..=1_i32 {
-                    let cx = ix as f32 * 0.52;
-                    let cy = iy as f32 * 0.52;
-                    let dist = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
-                    let a = 1.0 - smoothstep(0.14 - edge * 0.5, 0.14 + edge * 0.5, dist);
-                    best = best.max(a);
-                }
-            }
-            best
+            let ix = (x / 0.52).round().clamp(-1.0, 1.0);
+            let iy = (y / 0.52).round().clamp(-1.0, 1.0);
+            let dx = x - ix * 0.52;
+            let dy = y - iy * 0.52;
+            let dist = (dx * dx + dy * dy).sqrt();
+            1.0 - smoothstep(0.14 - edge * 0.5, 0.14 + edge * 0.5, dist)
         }
         ParticleSpriteKind::Square => {
             let d = x.abs().max(y.abs()) - 0.78;
@@ -849,7 +965,12 @@ fn pp_periodic_dist(val: f32, spacing: f32) -> f32 {
 }
 
 #[inline]
-fn pp_segment_dist(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+fn pp_gaussian_sq(dist_sq: f32, sigma: f32) -> f32 {
+    (-(dist_sq / (2.0 * sigma * sigma))).exp()
+}
+
+#[inline]
+fn pp_segment_dist_sq(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let dx = bx - ax;
     let dy = by - ay;
     let len2 = dx * dx + dy * dy;
@@ -858,14 +979,17 @@ fn pp_segment_dist(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     } else {
         (((x - ax) * dx + (y - ay) * dy) / len2).clamp(0.0, 1.0)
     };
-    (x - (ax + dx * t)).hypot(y - (ay + dy * t))
+    let rx = x - (ax + dx * t);
+    let ry = y - (ay + dy * t);
+    rx * rx + ry * ry
 }
 
 fn pp_regular_polygon_verts(sides: usize, radius: f32, rotation: f32) -> Vec<[f32; 2]> {
     (0..sides)
         .map(|i| {
             let a = rotation + (TAU * i as f32) / sides as f32;
-            [a.cos() * radius, a.sin() * radius]
+            let (s, c) = a.sin_cos();
+            [c * radius, s * radius]
         })
         .collect()
 }
@@ -876,23 +1000,25 @@ fn pp_star_verts(points: usize, outer_r: f32, inner_r: f32, rotation: f32) -> Ve
         .map(|i| {
             let r = if i % 2 == 0 { outer_r } else { inner_r };
             let a = rotation + (TAU * i as f32) / total as f32;
-            [a.cos() * r, a.sin() * r]
+            let (s, c) = a.sin_cos();
+            [c * r, s * r]
         })
         .collect()
 }
 
 fn pp_polygon_signed_dist(x: f32, y: f32, verts: &[[f32; 2]]) -> f32 {
-    let mut min_d = f32::INFINITY;
+    let mut min_d2 = f32::INFINITY;
     let mut inside = false;
     let n = verts.len();
     for i in 0..n {
         let [ax, ay] = verts[i];
         let [bx, by] = verts[(i + 1) % n];
-        min_d = min_d.min(pp_segment_dist(x, y, ax, ay, bx, by));
+        min_d2 = min_d2.min(pp_segment_dist_sq(x, y, ax, ay, bx, by));
         if (ay > y) != (by > y) && x < ((bx - ax) * (y - ay)) / (by - ay) + ax {
             inside = !inside;
         }
     }
+    let min_d = min_d2.sqrt();
     if inside { -min_d } else { min_d }
 }
 
@@ -963,19 +1089,18 @@ impl PpRay {
     #[inline]
     fn eval(&self, x: f32, y: f32) -> f32 {
         let along = x * self.ux + y * self.uy;
-        if along < self.start {
+        let fade_end_dist = self.length * self.fade_end;
+        if along < self.start || along >= fade_end_dist {
             return 0.0;
         }
         let progress = (along / self.length.max(0.001)).clamp(0.0, 1.0);
         let tapered = self.width * (0.98 + 0.48 * self.spread * (1.0 - progress));
-        let len_fade = 1.0
-            - pp_smoothstep(
-                self.length * self.fade_start,
-                self.length * self.fade_end,
-                along,
-            );
-        let start_fade = pp_smoothstep(self.start, self.start + 0.05, along);
         let perp = (x * self.uy - y * self.ux).abs();
+        if perp > tapered * 6.0 {
+            return 0.0;
+        }
+        let len_fade = 1.0 - pp_smoothstep(self.length * self.fade_start, fade_end_dist, along);
+        let start_fade = pp_smoothstep(self.start, self.start + 0.05, along);
         pp_gaussian(perp, tapered) * len_fade * start_fade * self.intensity
     }
 }
@@ -1051,9 +1176,13 @@ fn pp_flare_core(
 
 #[inline]
 fn pp_satellites(x: f32, y: f32, pts: &[[f32; 3]], sigma: f32, mult: f32) -> f32 {
+    let inv_2s2 = -0.5 / (sigma * sigma);
     let mut best = 0.0_f32;
     for &[px, py, s] in pts {
-        best = best.max(pp_gaussian((x - px).hypot(y - py), sigma) * s * mult);
+        let dx = x - px;
+        let dy = y - py;
+        let d2 = dx * dx + dy * dy;
+        best = best.max((d2 * inv_2s2).exp() * s * mult);
     }
     best
 }
@@ -1605,25 +1734,35 @@ impl SpriteField {
                     * (1.0 - pp_smoothstep(0.78, 0.86, edge))
             }
             Self::DotGrid => {
-                let mut best = 0.0_f32;
-                for ix in -3..=3_i32 {
-                    for iy in -3..=3_i32 {
-                        let d = (x - ix as f32 * 0.23).hypot(y - iy as f32 * 0.23);
-                        best = best.max(pp_gaussian(d, 0.040));
-                    }
-                }
+                let ix = (x / 0.23).round().clamp(-3.0, 3.0);
+                let iy = (y / 0.23).round().clamp(-3.0, 3.0);
+                let dx = x - ix * 0.23;
+                let dy = y - iy * 0.23;
+                let best = pp_gaussian_sq(dx * dx + dy * dy, 0.040);
                 best * (1.0 - pp_smoothstep(0.78, 0.88, x.abs().max(y.abs())))
             }
             Self::RadialLines => {
+                const RADIAL_SC: [(f32, f32); 12] = [
+                    (0.0, 1.0),
+                    (0.5, 0.866_025_4),
+                    (0.866_025_4, 0.5),
+                    (1.0, 0.0),
+                    (0.866_025_4, -0.5),
+                    (0.5, -0.866_025_4),
+                    (0.0, -1.0),
+                    (-0.5, -0.866_025_4),
+                    (-0.866_025_4, -0.5),
+                    (-1.0, 0.0),
+                    (-0.866_025_4, 0.5),
+                    (-0.5, 0.866_025_4),
+                ];
                 let radial_mask =
                     pp_smoothstep(0.04, 0.15, r) * (1.0 - pp_smoothstep(0.78, 0.86, r));
-                let mut best = 0.0_f32;
-                for i in 0..12 {
-                    let a = (TAU * i as f32) / 12.0;
-                    let d = (x * a.sin() - y * a.cos()).abs();
-                    best = best.max(pp_gaussian(d, 0.012));
+                let mut min_d = f32::INFINITY;
+                for &(s, c) in &RADIAL_SC {
+                    min_d = min_d.min((x * s - y * c).abs());
                 }
-                best * radial_mask
+                pp_gaussian(min_d, 0.012) * radial_mask
             }
             Self::Spiral => {
                 let angle = y.atan2(x);
@@ -1634,21 +1773,24 @@ impl SpriteField {
                     * (1.0 - pp_smoothstep(0.76, 0.86, r))
             }
             Self::Snowflake(segs) => {
-                let mut best = 0.0_f32;
+                let mut min_d2 = f32::INFINITY;
                 for &[ax, ay, bx, by] in segs {
-                    best = best.max(pp_gaussian(pp_segment_dist(x, y, ax, ay, bx, by), 0.015));
+                    min_d2 = min_d2.min(pp_segment_dist_sq(x, y, ax, ay, bx, by));
                 }
-                best
+                pp_gaussian_sq(min_d2, 0.015)
             }
             Self::Lattice => {
                 let d1 = pp_periodic_dist(x + y, 0.34);
                 let d2 = pp_periodic_dist(x - y, 0.34);
-                pp_gaussian(d1, 0.012).max(pp_gaussian(d2, 0.012))
+                pp_gaussian(d1.min(d2), 0.012)
                     * (1.0 - pp_smoothstep(0.80, 0.88, x.abs().max(y.abs())))
             }
-            Self::ConcentricRings => [0.20_f32, 0.39, 0.58, 0.77]
-                .into_iter()
-                .fold(0.0_f32, |acc, rr| acc.max(pp_ring(r, rr, 0.014, 0.92))),
+            Self::ConcentricRings => {
+                let min_d = [0.20_f32, 0.39, 0.58, 0.77]
+                    .into_iter()
+                    .fold(f32::INFINITY, |acc, rr| acc.min((r - rr).abs()));
+                0.92 * pp_gaussian(min_d, 0.014)
+            }
             Self::BrokenRing => {
                 let angle = y.atan2(x);
                 let base = pp_ring(r, 0.65, 0.026, 0.98);

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 use lyon_tessellation::math::point;
@@ -8,6 +7,7 @@ use lyon_tessellation::{
 };
 use zc_geom::{Aabb3, EulerOrder, Mat4, Transform3D, Vec2, Vec3};
 
+use crate::fxhash::{FxBuildHasher, FxHashMap};
 use crate::mesh::{MeshData, Vertex3D, subdivide_mesh};
 
 const TINY: f64 = 1e-9;
@@ -83,6 +83,49 @@ pub fn effector_hash_unit_vector(seed: i32, index: i32, channel: i32) -> [f64; 3
     }
 }
 
+#[inline]
+fn rotate_xyz_mat3(degrees: [f64; 3], inverse: bool) -> [f64; 9] {
+    let sign = if inverse { -1.0 } else { 1.0 };
+    let angle = |d: f64| (if d.is_finite() { d } else { 0.0 }) * (PI / 180.0) * sign;
+    let (sx, cx) = angle(degrees[0]).sin_cos();
+    let (sy, cy) = angle(degrees[1]).sin_cos();
+    let (sz, cz) = angle(degrees[2]).sin_cos();
+    if !inverse {
+        [
+            cz * cy,
+            cz * sy * sx - sz * cx,
+            cz * sy * cx + sz * sx,
+            sz * cy,
+            sz * sy * sx + cz * cx,
+            sz * sy * cx - cz * sx,
+            -sy,
+            cy * sx,
+            cy * cx,
+        ]
+    } else {
+        [
+            cy * cz,
+            -cy * sz,
+            sy,
+            cx * sz + sx * sy * cz,
+            cx * cz - sx * sy * sz,
+            -sx * cy,
+            sx * sz - cx * sy * cz,
+            sx * cz + cx * sy * sz,
+            cx * cy,
+        ]
+    }
+}
+
+#[inline]
+fn mul_mat3_vec3(m: &[f64; 9], v: [f64; 3]) -> [f64; 3] {
+    [
+        m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+        m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+        m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+    ]
+}
+
 /// Exact Zoidium `rotateXYZ(point, degrees, inverse)` (`effector-core.js:111-120`).
 #[must_use]
 pub fn rotate_xyz_deg(point: [f64; 3], degrees: [f64; 3], inverse: bool) -> [f64; 3] {
@@ -96,9 +139,7 @@ pub fn rotate_xyz_deg(point: [f64; 3], degrees: [f64; 3], inverse: bool) -> [f64
         } else {
             0.0
         };
-        let angle = deg * (PI / 180.0) * sign;
-        let c = angle.cos();
-        let s = angle.sin();
+        let (s, c) = (deg * (PI / 180.0) * sign).sin_cos();
         let x = out[a];
         let y = out[b];
         out[a] = c * x - s * y;
@@ -216,57 +257,143 @@ impl Default for EffectorField {
 }
 
 /// Precomputed field bounds and world-space scale for evaluating vertex weights.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct PreparedEffectorField {
     pub field: EffectorField,
     pub world_scale: [f64; 3],
     pub low: f64,
     pub high: f64,
+    pos: [f64; 3],
+    inv_rot: [f64; 9],
+    has_rotation: bool,
+    is_legacy_fast: bool,
+    inv_half_scale: [f64; 3],
+    falloff: f64,
+    inv_falloff: f64,
+    linear_sweep: f64,
+    linear_width: f64,
+    linear_plane: f64,
+    noise_inv_scale: [f64; 3],
+    noise_evo: [f64; 3],
+    noise_seed: i32,
+}
+
+impl PartialEq for PreparedEffectorField {
+    fn eq(&self, other: &Self) -> bool {
+        self.field == other.field
+            && self.world_scale == other.world_scale
+            && self.low == other.low
+            && self.high == other.high
+    }
+}
+
+impl PreparedEffectorField {
+    fn from_parts(field: EffectorField, world_scale: [f64; 3], low: f64, high: f64) -> Self {
+        let rot_deg = [
+            f64::from(field.rotation_deg.x),
+            f64::from(field.rotation_deg.y),
+            f64::from(field.rotation_deg.z),
+        ];
+        let has_rotation = rot_deg.iter().any(|&v| v.is_finite() && v != 0.0);
+        let inv_rot = if has_rotation {
+            rotate_xyz_mat3(rot_deg, true)
+        } else {
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        };
+        let is_legacy_fast = field.legacy
+            && !has_rotation
+            && rot_deg.iter().all(|&v| v == 0.0)
+            && (f64::from(field.sweep) - 100.0).abs() <= 1e-6
+            && (f64::from(field.falloff) - 100.0).abs() <= 1e-6
+            && field.curve == FieldFalloffCurve::Linear
+            && !field.invert
+            && matches!(
+                field.field_type,
+                EffectorFieldType::Linear | EffectorFieldType::Box | EffectorFieldType::Sphere
+            );
+        let sx = world_scale[0].abs().max(TINY);
+        let sy = world_scale[1].abs().max(TINY);
+        let sz = world_scale[2].abs().max(TINY);
+        let falloff = clamp_unit(finite_or(f64::from(field.falloff), 100.0) / 100.0);
+        let inv_falloff = if falloff > 0.0 { 1.0 / falloff } else { 0.0 };
+        let linear_sweep = clamp_unit(finite_or(f64::from(field.sweep), 100.0) / 100.0);
+        let low_f = finite_or(low, -sx * 0.5);
+        let high_f = finite_or(high, sx * 0.5);
+        let linear_width = ((high_f - low_f) * falloff).max(TINY);
+        let linear_plane = low_f - linear_width + (high_f - low_f + linear_width) * linear_sweep;
+        let ns = (finite_or(f64::from(field.noise_scale), 100.0).abs() / 100.0).max(TINY);
+        let evo = finite_or(f64::from(field.evolution), 0.0);
+        let pos = [
+            f64::from(field.position.x),
+            f64::from(field.position.y),
+            f64::from(field.position.z),
+        ];
+        Self {
+            noise_seed: if field.seed == 0 { 1 } else { field.seed },
+            field,
+            world_scale,
+            low,
+            high,
+            pos,
+            inv_rot,
+            has_rotation,
+            is_legacy_fast,
+            inv_half_scale: [2.0 / sx, 2.0 / sy, 2.0 / sz],
+            falloff,
+            inv_falloff,
+            linear_sweep,
+            linear_width,
+            linear_plane,
+            noise_inv_scale: [1.0 / (sx * ns), 1.0 / (sy * ns), 1.0 / (sz * ns)],
+            noise_evo: [evo, evo * 0.73, evo * 0.37],
+        }
+    }
 }
 
 fn value_noise_3d(x: f64, y: f64, z: f64, seed: i32) -> f64 {
-    let ix = x.floor() as i32;
-    let iy = y.floor() as i32;
-    let iz = z.floor() as i32;
+    let fx = x.floor();
+    let fy = y.floor();
+    let fz = z.floor();
+    let ix = fx as i32;
+    let iy = fy as i32;
+    let iz = fz as i32;
     let smooth = |t: f64| t * t * (3.0 - 2.0 * t);
-    let tx = smooth(x - x.floor());
-    let ty = smooth(y - y.floor());
-    let tz = smooth(z - z.floor());
+    let tx = smooth(x - fx);
+    let ty = smooth(y - fy);
+    let tz = smooth(z - fz);
     let mut value = 0.0;
     for a in 0..2_i32 {
+        let wa = if a != 0 { tx } else { 1.0 - tx };
+        let hx = ix.wrapping_add(a).wrapping_mul(73_856_093);
         for b in 0..2_i32 {
+            let wab = wa * if b != 0 { ty } else { 1.0 - ty };
+            let hxy = hx ^ iy.wrapping_add(b).wrapping_mul(19_349_663);
             for c in 0..2_i32 {
-                let index = ix.wrapping_add(a).wrapping_mul(73_856_093)
-                    ^ iy.wrapping_add(b).wrapping_mul(19_349_663)
-                    ^ iz.wrapping_add(c).wrapping_mul(83_492_791);
-                let wa = if a != 0 { tx } else { 1.0 - tx };
-                let wb = if b != 0 { ty } else { 1.0 - ty };
+                let index = hxy ^ iz.wrapping_add(c).wrapping_mul(83_492_791);
                 let wc = if c != 0 { tz } else { 1.0 - tz };
-                value += effector_hash01(seed, index, 91) * wa * wb * wc;
+                value += effector_hash01(seed, index, 91) * wab * wc;
             }
         }
     }
     value
 }
 
-/// Prepares an [`EffectorField`] from raw vertex positions (matching `effector-core.js:prepareField`).
-#[must_use]
-pub fn prepare_field_from_positions(
+fn prepare_field_from_iter(
     field: &EffectorField,
-    positions: &[[f32; 3]],
+    positions: impl Iterator<Item = [f32; 3]>,
     matrix: Option<Mat4>,
 ) -> PreparedEffectorField {
     if field.field_type == EffectorFieldType::Infinite {
-        return PreparedEffectorField {
-            field: field.clone(),
-            world_scale: [
+        return PreparedEffectorField::from_parts(
+            field.clone(),
+            [
                 f64::from(field.scale.x).abs().max(TINY),
                 f64::from(field.scale.y).abs().max(TINY),
                 f64::from(field.scale.z).abs().max(TINY),
             ],
-            low: -0.5,
-            high: 0.5,
-        };
+            -0.5,
+            0.5,
+        );
     }
 
     let rot_deg = [
@@ -281,7 +408,7 @@ pub fn prepare_field_from_positions(
     let mut low = f64::INFINITY;
     let mut high = f64::NEG_INFINITY;
 
-    for &raw_p in positions {
+    for raw_p in positions {
         let p = match matrix {
             Some(m) => m.transform_point3(Vec3::from_array(raw_p)).to_array(),
             None => raw_p,
@@ -316,12 +443,25 @@ pub fn prepare_field_from_positions(
         (raw_scale[2].abs() * (max[2] - min[2]).max(TINY) / 100.0).max(TINY),
     ];
 
-    PreparedEffectorField {
-        field: field.clone(),
-        world_scale,
-        low,
-        high,
-    }
+    PreparedEffectorField::from_parts(field.clone(), world_scale, low, high)
+}
+
+/// Prepares an [`EffectorField`] from raw vertex positions (matching `effector-core.js:prepareField`).
+#[must_use]
+pub fn prepare_field_from_positions(
+    field: &EffectorField,
+    positions: &[[f32; 3]],
+    matrix: Option<Mat4>,
+) -> PreparedEffectorField {
+    prepare_field_from_iter(field, positions.iter().copied(), matrix)
+}
+
+fn prepare_field_from_vertices(
+    field: &EffectorField,
+    vertices: &[Vertex3D],
+    matrix: Option<Mat4>,
+) -> PreparedEffectorField {
+    prepare_field_from_iter(field, vertices.iter().map(|v| v.position), matrix)
 }
 
 /// Prepares an [`EffectorField`] from shared AABB bounds (matching `effector-core.js:fieldForBounds`).
@@ -381,72 +521,50 @@ pub fn evaluate_field(point: Vec3, prepared: &PreparedEffectorField) -> f64 {
     }
 
     let (x, y, z) = (f64::from(point.x), f64::from(point.y), f64::from(point.z));
-    let rot_deg = [
-        f64::from(field.rotation_deg.x),
-        f64::from(field.rotation_deg.y),
-        f64::from(field.rotation_deg.z),
-    ];
-    let is_legacy = field.legacy
-        && rot_deg.iter().all(|&v| v == 0.0)
-        && (f64::from(field.sweep) - 100.0).abs() <= 1e-6
-        && (f64::from(field.falloff) - 100.0).abs() <= 1e-6
-        && field.curve == FieldFalloffCurve::Linear
-        && !field.invert;
-    if is_legacy
-        && matches!(
-            field.field_type,
-            EffectorFieldType::Linear | EffectorFieldType::Box | EffectorFieldType::Sphere
-        )
-    {
+    if prepared.is_legacy_fast {
         return legacy_field_weight(x, y, z, field);
     }
 
-    let q = rotate_xyz_deg(
-        [
-            x - f64::from(field.position.x),
-            y - f64::from(field.position.y),
-            z - f64::from(field.position.z),
-        ],
-        rot_deg,
-        true,
-    );
-    let sx = prepared.world_scale[0].abs().max(TINY);
-    let sy = prepared.world_scale[1].abs().max(TINY);
-    let sz = prepared.world_scale[2].abs().max(TINY);
-    let falloff = clamp_unit(finite_or(f64::from(field.falloff), 100.0) / 100.0);
+    let rel = [
+        x - prepared.pos[0],
+        y - prepared.pos[1],
+        z - prepared.pos[2],
+    ];
+    let q = if prepared.has_rotation {
+        mul_mat3_vec3(&prepared.inv_rot, rel)
+    } else {
+        rel
+    };
 
     let mut weight = match field.field_type {
         EffectorFieldType::Infinite => 1.0,
         EffectorFieldType::Linear => {
-            let sweep = clamp_unit(finite_or(f64::from(field.sweep), 100.0) / 100.0);
-            let low = finite_or(prepared.low, -sx * 0.5);
-            let high = finite_or(prepared.high, sx * 0.5);
-            let width = ((high - low) * falloff).max(TINY);
-            let plane = low - width + (high - low + width) * sweep;
-            if sweep == 0.0 {
+            if prepared.linear_sweep == 0.0 {
                 0.0
-            } else if sweep == 1.0 {
+            } else if prepared.linear_sweep == 1.0 {
                 1.0
-            } else if falloff > 0.0 {
-                clamp_unit((plane + width - q[0]) / width)
-            } else if q[0] <= plane {
+            } else if prepared.falloff > 0.0 {
+                clamp_unit(
+                    (prepared.linear_plane + prepared.linear_width - q[0]) / prepared.linear_width,
+                )
+            } else if q[0] <= prepared.linear_plane {
                 1.0
             } else {
                 0.0
             }
         }
         EffectorFieldType::Box | EffectorFieldType::Sphere | EffectorFieldType::Cylinder => {
-            let dx = q[0] / (sx * 0.5);
-            let dy = q[1] / (sy * 0.5);
-            let dz = q[2] / (sz * 0.5);
+            let dx = q[0] * prepared.inv_half_scale[0];
+            let dy = q[1] * prepared.inv_half_scale[1];
+            let dz = q[2] * prepared.inv_half_scale[2];
             let dist = match field.field_type {
                 EffectorFieldType::Box => dx.abs().max(dy.abs()).max(dz.abs()),
                 EffectorFieldType::Sphere => (dx * dx + dy * dy + dz * dz).sqrt(),
                 EffectorFieldType::Cylinder => dx.hypot(dz).max(dy.abs()),
                 _ => 0.0,
             };
-            if falloff > 0.0 {
-                clamp_unit((1.0 - dist) / falloff)
+            if prepared.falloff > 0.0 {
+                clamp_unit((1.0 - dist) * prepared.inv_falloff)
             } else if dist <= 1.0 {
                 1.0
             } else {
@@ -454,17 +572,14 @@ pub fn evaluate_field(point: Vec3, prepared: &PreparedEffectorField) -> f64 {
             }
         }
         EffectorFieldType::Noise => {
-            let ns = (finite_or(f64::from(field.noise_scale), 100.0).abs() / 100.0).max(TINY);
-            let evolution = finite_or(f64::from(field.evolution), 0.0);
-            let seed = if field.seed == 0 { 1 } else { field.seed };
             let n = value_noise_3d(
-                q[0] / sx / ns + evolution,
-                q[1] / sy / ns + evolution * 0.73,
-                q[2] / sz / ns + evolution * 0.37,
-                seed,
+                q[0] * prepared.noise_inv_scale[0] + prepared.noise_evo[0],
+                q[1] * prepared.noise_inv_scale[1] + prepared.noise_evo[1],
+                q[2] * prepared.noise_inv_scale[2] + prepared.noise_evo[2],
+                prepared.noise_seed,
             );
-            if falloff > 0.0 {
-                clamp_unit((n - 0.5) / falloff + 0.5)
+            if prepared.falloff > 0.0 {
+                clamp_unit((n - 0.5) * prepared.inv_falloff + 0.5)
             } else if n >= 0.5 {
                 1.0
             } else {
@@ -581,12 +696,14 @@ pub fn connected_pieces(mesh: &MeshData) -> (Vec<u32>, usize) {
     let extent = size.x.max(size.y).max(size.z).max(1.0);
     let eps = extent * 1e-7;
 
-    let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(count);
+    let mut weld: FxHashMap<(i64, i64, i64), usize> =
+        FxHashMap::with_capacity_and_hasher(count, FxBuildHasher);
+    let inv_eps = 1.0 / eps;
     for (i, v) in mesh.vertices.iter().enumerate() {
         let key = (
-            (v.position[0] / eps).round() as i64,
-            (v.position[1] / eps).round() as i64,
-            (v.position[2] / eps).round() as i64,
+            (v.position[0] * inv_eps).round() as i64,
+            (v.position[1] * inv_eps).round() as i64,
+            (v.position[2] * inv_eps).round() as i64,
         );
         if let Some(&prev) = weld.get(&key) {
             let ra = find(&mut parent, i);
@@ -608,7 +725,7 @@ pub fn connected_pieces(mesh: &MeshData) -> (Vec<u32>, usize) {
         }
     }
 
-    let mut ids: HashMap<usize, u32> = HashMap::new();
+    let mut ids: FxHashMap<usize, u32> = FxHashMap::with_hasher(FxBuildHasher);
     let mut piece_ids = vec![0_u32; count];
     for (i, slot) in piece_ids.iter_mut().enumerate() {
         let r = find(&mut parent, i);
@@ -628,7 +745,8 @@ fn recompute_deformed_normals(mesh: &mut MeshData, rest_vertices: &[Vertex3D]) {
     }
 
     type NormalWeldKey = (i64, i64, i64, i32, i32, i32, u32);
-    let mut lookup: HashMap<NormalWeldKey, usize> = HashMap::with_capacity(count);
+    let mut lookup: FxHashMap<NormalWeldKey, usize> =
+        FxHashMap::with_capacity_and_hasher(count, FxBuildHasher);
     let mut slots = vec![0_usize; count];
     for (i, v) in rest_vertices.iter().enumerate() {
         let key = (
@@ -850,9 +968,11 @@ pub fn apply_repeater_with_params(mesh: &MeshData, params: &RepeaterParams) -> M
     let mut out = MeshData::empty();
     out.vertices.reserve(mesh.vertices.len() * count as usize);
     out.indices.reserve(mesh.indices.len() * count as usize);
+    if !mesh.colors.is_empty() {
+        out.colors.reserve(mesh.colors.len() * count as usize);
+    }
 
     for i in 0..count {
-        let mut instance = mesh.clone();
         let tr = repeater_instance_transform(params, i);
         let tf = Transform3D {
             position: tr.position,
@@ -861,10 +981,11 @@ pub fn apply_repeater_with_params(mesh: &MeshData, params: &RepeaterParams) -> M
             euler_order: params.euler_order,
         };
         let mat = tf.to_matrix();
-        if !is_approx_identity(mat) {
-            instance.apply_matrix(mat);
+        if is_approx_identity(mat) {
+            out.merge(mesh);
+        } else {
+            out.merge_transformed(mesh, mat);
         }
-        out.merge(&instance);
     }
 
     out
@@ -984,8 +1105,7 @@ pub fn apply_twist_with_params(
         if let Some(sb) = shared_bounds {
             prepare_field_for_bounds(f, sb)
         } else {
-            let pos_list: Vec<[f32; 3]> = out.vertices.iter().map(|v| v.position).collect();
-            prepare_field_from_positions(f, &pos_list, None)
+            prepare_field_from_vertices(f, &out.vertices, None)
         }
     });
 
@@ -1148,8 +1268,7 @@ pub fn apply_warp_with_params(
         if let Some(sb) = shared_bounds {
             prepare_field_for_bounds(f, sb)
         } else {
-            let pos_list: Vec<[f32; 3]> = out.vertices.iter().map(|v| v.position).collect();
-            prepare_field_from_positions(f, &pos_list, None)
+            prepare_field_from_vertices(f, &out.vertices, None)
         }
     });
 
@@ -1276,8 +1395,7 @@ pub fn apply_shear_with_params(
         if let Some(sb) = shared_bounds {
             prepare_field_for_bounds(f, sb)
         } else {
-            let pos_list: Vec<[f32; 3]> = out.vertices.iter().map(|v| v.position).collect();
-            prepare_field_from_positions(f, &pos_list, None)
+            prepare_field_from_vertices(f, &out.vertices, None)
         }
     });
 
@@ -1395,8 +1513,7 @@ pub fn apply_plain(
         if let Some(sb) = shared_bounds {
             prepare_field_for_bounds(f, sb)
         } else {
-            let pos_list: Vec<[f32; 3]> = out.vertices.iter().map(|v| v.position).collect();
-            prepare_field_from_positions(f, &pos_list, None)
+            prepare_field_from_vertices(f, &out.vertices, None)
         }
     });
 
@@ -1416,10 +1533,12 @@ pub fn apply_plain(
         f64::from(params.rotation_offset_deg.z),
     ];
 
+    let has_rot = rot_deg.iter().any(|&v| v.is_finite() && v != 0.0);
+
     let mut centers = Vec::with_capacity(count);
     let mut weights = Vec::with_capacity(count);
     let mut scales = Vec::with_capacity(count);
-    let mut rots = Vec::with_capacity(count);
+    let mut rot_mats = Vec::with_capacity(if has_rot { count } else { 0 });
 
     for id in 0..count {
         let denom = f64::from(sizes[id].max(1));
@@ -1438,7 +1557,12 @@ pub fn apply_plain(
             1.0 + (target_scale[1] - 1.0) * w,
             1.0 + (target_scale[2] - 1.0) * w,
         ]);
-        rots.push([rot_deg[0] * w, rot_deg[1] * w, rot_deg[2] * w]);
+        if has_rot {
+            rot_mats.push(rotate_xyz_mat3(
+                [rot_deg[0] * w, rot_deg[1] * w, rot_deg[2] * w],
+                false,
+            ));
+        }
     }
 
     for (i, v) in out.vertices.iter_mut().enumerate() {
@@ -1451,7 +1575,11 @@ pub fn apply_plain(
             (f64::from(v.position[1]) - c[1]) * s[1],
             (f64::from(v.position[2]) - c[2]) * s[2],
         ];
-        let r = rotate_xyz_deg(q, rots[id], false);
+        let r = if has_rot {
+            mul_mat3_vec3(&rot_mats[id], q)
+        } else {
+            q
+        };
         v.position = [
             (c[0] + r[0] + pos_off[0] * w) as f32,
             (c[1] + r[1] + pos_off[1] * w) as f32,
@@ -1672,12 +1800,15 @@ fn build_piece_transform_basis(rest: &MeshData) -> PieceTransformBasis {
     }
 }
 
-fn fit_piece_transforms(
+fn fit_piece_transforms_into(
     rest: &MeshData,
     deformed: &MeshData,
     basis: &PieceTransformBasis,
-) -> Vec<Option<FittedPieceTransform>> {
-    let mut centers = vec![[0.0_f64; 3]; basis.count];
+    centers: &mut [[f64; 3]],
+    cross: &mut [[f64; 9]],
+    out: &mut [Option<FittedPieceTransform>],
+) {
+    centers.fill([0.0; 3]);
     for (v, vert) in deformed.vertices.iter().enumerate() {
         let id = basis.piece_ids[v] as usize;
         centers[id][0] += f64::from(vert.position[0]);
@@ -1691,7 +1822,7 @@ fn fit_piece_transforms(
         center[2] /= denom;
     }
 
-    let mut cross = vec![[0.0_f64; 9]; basis.count];
+    cross.fill([0.0; 9]);
     for (v, (rv, dv)) in rest.vertices.iter().zip(&deformed.vertices).enumerate() {
         let id = basis.piece_ids[v] as usize;
         let dr = [
@@ -1714,11 +1845,8 @@ fn fit_piece_transforms(
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let norm = |a: [f64; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
 
-    basis
-        .inverses
-        .iter()
-        .enumerate()
-        .map(|(id, inv_opt)| {
+    for (id, (inv_opt, slot)) in basis.inverses.iter().zip(out.iter_mut()).enumerate() {
+        *slot = (|| {
             let inv = (*inv_opt)?;
             let h = cross[id];
             let mut m = [0.0_f64; 9];
@@ -1774,8 +1902,8 @@ fn fit_piece_transforms(
                 scale,
                 rotation: rot,
             })
-        })
-        .collect()
+        })();
+    }
 }
 
 /// Applies Zoidium `Delay` (`effector-evaluate.js:205-252`) over `history_meshes` ordered from
@@ -1807,9 +1935,27 @@ pub fn apply_delay(
     let vcount = current_mesh.vertices.len();
     let mut sum = vec![[0.0_f64; 3]; vcount];
     let basis = (!curved).then(|| build_piece_transform_basis(rest_mesh));
-    let current_transforms = basis
+    let mut fit_centers = basis
         .as_ref()
-        .map(|b| fit_piece_transforms(rest_mesh, current_mesh, b));
+        .map_or_else(Vec::new, |b| vec![[0.0_f64; 3]; b.count]);
+    let mut fit_cross = basis
+        .as_ref()
+        .map_or_else(Vec::new, |b| vec![[0.0_f64; 9]; b.count]);
+    let mut sample_transforms: Vec<Option<FittedPieceTransform>> = basis
+        .as_ref()
+        .map_or_else(Vec::new, |b| vec![None; b.count]);
+    let current_transforms = basis.as_ref().map(|b| {
+        let mut cur = vec![None; b.count];
+        fit_piece_transforms_into(
+            rest_mesh,
+            current_mesh,
+            b,
+            &mut fit_centers,
+            &mut fit_cross,
+            &mut cur,
+        );
+        cur
+    });
     let mut filtered: Option<Vec<Option<FittedPieceTransform>>> =
         current_transforms.as_ref().map(|ct| {
             ct.iter()
@@ -1839,8 +1985,15 @@ pub fn apply_delay(
             current_transforms.as_ref(),
             filtered.as_mut(),
         ) {
-            let sample_t = fit_piece_transforms(rest_mesh, sample, b);
-            for (id, t_opt) in sample_t.into_iter().enumerate() {
+            fit_piece_transforms_into(
+                rest_mesh,
+                sample,
+                b,
+                &mut fit_centers,
+                &mut fit_cross,
+                &mut sample_transforms,
+            );
+            for (id, t_opt) in sample_transforms.iter().enumerate() {
                 match (t_opt, &cur[id], &mut filt[id]) {
                     (Some(t), Some(c), Some(acc)) => {
                         let qdot = t.rotation[0] * c.rotation[0]
@@ -1882,24 +2035,22 @@ pub fn apply_delay(
         return current_mesh.clone();
     }
 
+    let inv_total = 1.0 / total;
+    let one_minus_strength = 1.0 - strength;
     let mut out = current_mesh.clone();
-    for (vert, avg) in out.vertices.iter_mut().zip(&sum) {
-        for (coord, &acc) in vert.position.iter_mut().zip(avg.iter()) {
-            let cur = f64::from(*coord);
-            *coord = (cur + (acc / total - cur) * strength) as f32;
-        }
-    }
 
     if let (Some(b), Some(cur), Some(mut filt)) = (basis, current_transforms, filtered) {
         for id in 0..b.count {
             if let (Some(c), Some(t)) = (&cur[id], &mut filt[id]) {
                 for a in 0..3 {
-                    t.center[a] = c.center[a] * (1.0 - strength) + (t.center[a] / total) * strength;
-                    t.scale[a] = c.scale[a] * (1.0 - strength) + (t.scale[a] / total) * strength;
+                    t.center[a] =
+                        c.center[a] * one_minus_strength + (t.center[a] * inv_total) * strength;
+                    t.scale[a] =
+                        c.scale[a] * one_minus_strength + (t.scale[a] * inv_total) * strength;
                 }
                 for a in 0..4 {
                     t.rotation[a] =
-                        c.rotation[a] * (1.0 - strength) + (t.rotation[a] / total) * strength;
+                        c.rotation[a] * one_minus_strength + (t.rotation[a] * inv_total) * strength;
                 }
                 let qlen = (t.rotation[0] * t.rotation[0]
                     + t.rotation[1] * t.rotation[1]
@@ -1909,37 +2060,51 @@ pub fn apply_delay(
                 if qlen < 1e-8 {
                     t.rotation = c.rotation;
                 } else {
+                    let inv_qlen = 1.0 / qlen;
                     for r in &mut t.rotation {
-                        *r /= qlen;
+                        *r *= inv_qlen;
                     }
                 }
             }
         }
 
-        for (v, vert) in out.vertices.iter_mut().enumerate() {
+        for (v, (vert, avg)) in out.vertices.iter_mut().zip(&sum).enumerate() {
             let id = b.piece_ids[v] as usize;
-            let Some(t) = &filt[id] else { continue };
-            let [qx, qy, qz, qw] = t.rotation;
-            let p = [
-                (f64::from(rest_mesh.vertices[v].position[0]) - b.centers[id][0]) * t.scale[0],
-                (f64::from(rest_mesh.vertices[v].position[1]) - b.centers[id][1]) * t.scale[1],
-                (f64::from(rest_mesh.vertices[v].position[2]) - b.centers[id][2]) * t.scale[2],
-            ];
-            let uv = [
-                qy * p[2] - qz * p[1],
-                qz * p[0] - qx * p[2],
-                qx * p[1] - qy * p[0],
-            ];
-            let uuv = [
-                qy * uv[2] - qz * uv[1],
-                qz * uv[0] - qx * uv[2],
-                qx * uv[1] - qy * uv[0],
-            ];
-            vert.position = [
-                (t.center[0] + p[0] + 2.0 * (qw * uv[0] + uuv[0])) as f32,
-                (t.center[1] + p[1] + 2.0 * (qw * uv[1] + uuv[1])) as f32,
-                (t.center[2] + p[2] + 2.0 * (qw * uv[2] + uuv[2])) as f32,
-            ];
+            if let Some(t) = &filt[id] {
+                let [qx, qy, qz, qw] = t.rotation;
+                let p = [
+                    (f64::from(rest_mesh.vertices[v].position[0]) - b.centers[id][0]) * t.scale[0],
+                    (f64::from(rest_mesh.vertices[v].position[1]) - b.centers[id][1]) * t.scale[1],
+                    (f64::from(rest_mesh.vertices[v].position[2]) - b.centers[id][2]) * t.scale[2],
+                ];
+                let uv = [
+                    qy * p[2] - qz * p[1],
+                    qz * p[0] - qx * p[2],
+                    qx * p[1] - qy * p[0],
+                ];
+                let uuv = [
+                    qy * uv[2] - qz * uv[1],
+                    qz * uv[0] - qx * uv[2],
+                    qx * uv[1] - qy * uv[0],
+                ];
+                vert.position = [
+                    (t.center[0] + p[0] + 2.0 * (qw * uv[0] + uuv[0])) as f32,
+                    (t.center[1] + p[1] + 2.0 * (qw * uv[1] + uuv[1])) as f32,
+                    (t.center[2] + p[2] + 2.0 * (qw * uv[2] + uuv[2])) as f32,
+                ];
+            } else {
+                for (coord, &acc) in vert.position.iter_mut().zip(avg.iter()) {
+                    let cur_v = f64::from(*coord);
+                    *coord = (cur_v + (acc * inv_total - cur_v) * strength) as f32;
+                }
+            }
+        }
+    } else {
+        for (vert, avg) in out.vertices.iter_mut().zip(&sum) {
+            for (coord, &acc) in vert.position.iter_mut().zip(avg.iter()) {
+                let cur_v = f64::from(*coord);
+                *coord = (cur_v + (acc * inv_total - cur_v) * strength) as f32;
+            }
         }
     }
 
@@ -2237,6 +2402,75 @@ fn clip_polygon_halfspace(
     }
 }
 
+struct PolyPool {
+    verts: Vec<ClipVert>,
+    spans: Vec<(usize, usize)>,
+}
+
+impl PolyPool {
+    fn with_capacity(vert_cap: usize, poly_cap: usize) -> Self {
+        Self {
+            verts: Vec::with_capacity(vert_cap),
+            spans: Vec::with_capacity(poly_cap),
+        }
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.verts.clear();
+        self.spans.clear();
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.spans.is_empty()
+    }
+
+    #[inline]
+    fn push_slice(&mut self, poly: &[ClipVert]) {
+        let start = self.verts.len();
+        self.verts.extend_from_slice(poly);
+        self.spans.push((start, self.verts.len()));
+    }
+
+    #[inline]
+    fn push_tri(&mut self, tri: [ClipVert; 3]) {
+        let start = self.verts.len();
+        self.verts.extend_from_slice(&tri);
+        self.spans.push((start, start + 3));
+    }
+}
+
+type CapEdgeRecord = ((usize, usize), usize, (usize, usize));
+
+struct CapScratch {
+    tessellator: FillTessellator,
+    cap_geo: VertexBuffers<[f32; 2], u32>,
+    points: Vec<Vec2>,
+    buckets: FxHashMap<(i64, i64), Vec<usize>>,
+    edges: Vec<CapEdgeRecord>,
+    segments_2d: Vec<(Vec2, Vec2)>,
+    endpoint_grid: FxHashMap<(i64, i64), Vec<usize>>,
+    used: Vec<bool>,
+    loops: Vec<Vec<Vec2>>,
+}
+
+impl CapScratch {
+    fn new() -> Self {
+        Self {
+            tessellator: FillTessellator::new(),
+            cap_geo: VertexBuffers::new(),
+            points: Vec::new(),
+            buckets: FxHashMap::with_hasher(FxBuildHasher),
+            edges: Vec::new(),
+            segments_2d: Vec::new(),
+            endpoint_grid: FxHashMap::with_hasher(FxBuildHasher),
+            used: Vec::new(),
+            loops: Vec::new(),
+        }
+    }
+}
+
 #[inline]
 fn cap_grid_key(p: Vec2, inv_cell: f32) -> (i64, i64) {
     (
@@ -2249,7 +2483,7 @@ fn extend_cap_chain(
     chain: &mut Vec<Vec2>,
     segments_2d: &[(Vec2, Vec2)],
     used: &mut [bool],
-    endpoint_grid: &HashMap<(i64, i64), Vec<usize>>,
+    endpoint_grid: &FxHashMap<(i64, i64), Vec<usize>>,
     inv_cell: f32,
     snap_eps2: f32,
 ) -> bool {
@@ -2305,9 +2539,8 @@ fn build_planar_cap_polys(
     plane_origin: Vec3,
     inward_normal: Vec3,
     weld_eps: f32,
-    cell_polys: &mut Vec<Vec<ClipVert>>,
-    tessellator: &mut FillTessellator,
-    cap_geo: &mut VertexBuffers<[f32; 2], u32>,
+    cell_pool: &mut PolyPool,
+    scratch: &mut CapScratch,
 ) {
     if segments.len() < 3 {
         return;
@@ -2328,31 +2561,11 @@ fn build_planar_cap_polys(
 
     // Weld 2D endpoints using neighbor buckets and cancel duplicate undirected edges
     // (exact match to Zoidium `cutLoops`, `effector-fracture.js:300-343`).
-    let mut points: Vec<Vec2> = Vec::with_capacity(segments.len());
-    let mut buckets: HashMap<(i64, i64), Vec<usize>> = HashMap::with_capacity(segments.len() * 2);
-    let mut edge_set: std::collections::BTreeMap<(usize, usize), (usize, usize)> =
-        std::collections::BTreeMap::new();
+    scratch.points.clear();
+    scratch.buckets.clear();
+    scratch.edges.clear();
 
-    let mut weld_pt = |p: Vec2| -> usize {
-        let (gx, gy) = cap_grid_key(p, inv_cell);
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                if let Some(list) = buckets.get(&(gx + dx, gy + dy)) {
-                    for &id in list {
-                        if points[id].distance_squared(p) <= weld2 {
-                            return id;
-                        }
-                    }
-                }
-            }
-        }
-        let id = points.len();
-        points.push(p);
-        buckets.entry((gx, gy)).or_default().push(id);
-        id
-    };
-
-    for &(a, b) in segments.iter().take(MAX_CAP_CONTOUR_VERTS) {
+    for (seq, &(a, b)) in segments.iter().take(MAX_CAP_CONTOUR_VERTS).enumerate() {
         let da = a - plane_origin;
         let db = b - plane_origin;
         let p0 = Vec2::new(da.dot(tangent_u), da.dot(tangent_v));
@@ -2360,78 +2573,108 @@ fn build_planar_cap_polys(
         if !p0.x.is_finite() || !p0.y.is_finite() || !p1.x.is_finite() || !p1.y.is_finite() {
             continue;
         }
+        let mut weld_pt = |p: Vec2| -> usize {
+            let (gx, gy) = cap_grid_key(p, inv_cell);
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if let Some(list) = scratch.buckets.get(&(gx + dx, gy + dy)) {
+                        for &id in list {
+                            if scratch.points[id].distance_squared(p) <= weld2 {
+                                return id;
+                            }
+                        }
+                    }
+                }
+            }
+            let id = scratch.points.len();
+            scratch.points.push(p);
+            scratch.buckets.entry((gx, gy)).or_default().push(id);
+            id
+        };
         let i = weld_pt(p0);
         let j = weld_pt(p1);
         if i == j {
             continue;
         }
         let key = if i < j { (i, j) } else { (j, i) };
-        if edge_set.remove(&key).is_none() {
-            edge_set.insert(key, (i, j));
-        }
+        scratch.edges.push((key, seq, (i, j)));
     }
 
-    let segments_2d: Vec<(Vec2, Vec2)> = edge_set
-        .values()
-        .map(|&(i, j)| (points[i], points[j]))
-        .collect();
+    // Cancel pairs of duplicate undirected edges in sorted key order (matches BTreeMap toggle).
+    scratch.edges.sort_unstable_by_key(|&(k, seq, _)| (k, seq));
+    scratch.segments_2d.clear();
+    let mut e_idx = 0_usize;
+    while e_idx < scratch.edges.len() {
+        let key = scratch.edges[e_idx].0;
+        let mut end = e_idx + 1;
+        while end < scratch.edges.len() && scratch.edges[end].0 == key {
+            end += 1;
+        }
+        if !(end - e_idx).is_multiple_of(2) {
+            let (i, j) = scratch.edges[end - 1].2;
+            scratch
+                .segments_2d
+                .push((scratch.points[i], scratch.points[j]));
+        }
+        e_idx = end;
+    }
 
-    if segments_2d.len() < 3 {
+    if scratch.segments_2d.len() < 3 {
         return;
     }
 
     let snap_eps2 = (weld * 4.0).powi(2).max(1e-8);
     let snap_inv_cell = 1.0 / snap_eps2.sqrt();
-    let mut endpoint_grid: HashMap<(i64, i64), Vec<usize>> =
-        HashMap::with_capacity(segments_2d.len() * 2);
-    for (idx, &(a, b)) in segments_2d.iter().enumerate() {
+    scratch.endpoint_grid.clear();
+    for (idx, &(a, b)) in scratch.segments_2d.iter().enumerate() {
         let ka = cap_grid_key(a, snap_inv_cell);
         let kb = cap_grid_key(b, snap_inv_cell);
-        endpoint_grid.entry(ka).or_default().push(idx);
+        scratch.endpoint_grid.entry(ka).or_default().push(idx);
         if kb != ka {
-            endpoint_grid.entry(kb).or_default().push(idx);
+            scratch.endpoint_grid.entry(kb).or_default().push(idx);
         }
     }
 
-    let mut used = vec![false; segments_2d.len()];
-    let mut loops: Vec<Vec<Vec2>> = Vec::new();
+    scratch.used.clear();
+    scratch.used.resize(scratch.segments_2d.len(), false);
+    scratch.loops.clear();
 
-    for start_idx in (0..segments_2d.len()).rev() {
-        if used[start_idx] {
+    for start_idx in (0..scratch.segments_2d.len()).rev() {
+        if scratch.used[start_idx] {
             continue;
         }
-        used[start_idx] = true;
-        let (start, next) = segments_2d[start_idx];
+        scratch.used[start_idx] = true;
+        let (start, next) = scratch.segments_2d[start_idx];
         let mut chain = vec![start, next];
         if !extend_cap_chain(
             &mut chain,
-            &segments_2d,
-            &mut used,
-            &endpoint_grid,
+            &scratch.segments_2d,
+            &mut scratch.used,
+            &scratch.endpoint_grid,
             snap_inv_cell,
             snap_eps2,
         ) {
             chain.reverse();
             extend_cap_chain(
                 &mut chain,
-                &segments_2d,
-                &mut used,
-                &endpoint_grid,
+                &scratch.segments_2d,
+                &mut scratch.used,
+                &scratch.endpoint_grid,
                 snap_inv_cell,
                 snap_eps2,
             );
         }
         if chain.len() >= 3 && polygon_area_2d(&chain).abs() > 1e-8 {
-            loops.push(chain);
+            scratch.loops.push(chain);
         }
     }
 
-    if loops.is_empty() {
+    if scratch.loops.is_empty() {
         return;
     }
 
     let mut path_builder = Path::builder();
-    for contour in &loops {
+    for contour in &scratch.loops {
         if let Some((&first, rest)) = contour.split_first() {
             path_builder.begin(point(first.x, first.y));
             for &p in rest {
@@ -2442,39 +2685,44 @@ fn build_planar_cap_polys(
     }
     let path = path_builder.build();
 
-    cap_geo.vertices.clear();
-    cap_geo.indices.clear();
+    scratch.cap_geo.vertices.clear();
+    scratch.cap_geo.indices.clear();
     let options = FillOptions::default()
         .with_fill_rule(FillRule::EvenOdd)
         .with_tolerance(0.01);
-    if tessellator
+    if scratch
+        .tessellator
         .tessellate_path(
             &path,
             &options,
-            &mut BuffersBuilder::new(cap_geo, |v: FillVertex| {
+            &mut BuffersBuilder::new(&mut scratch.cap_geo, |v: FillVertex| {
                 let p = v.position();
                 [p.x, p.y]
             }),
         )
         .is_err()
-        || cap_geo.vertices.is_empty()
-        || cap_geo.indices.len() < 3
+        || scratch.cap_geo.vertices.is_empty()
+        || scratch.cap_geo.indices.len() < 3
     {
         return;
     }
 
     let mut min_uv = Vec2::splat(f32::INFINITY);
     let mut max_uv = Vec2::splat(f32::NEG_INFINITY);
-    for &[x, y] in &cap_geo.vertices {
+    for &[x, y] in &scratch.cap_geo.vertices {
         let p = Vec2::new(x, y);
         min_uv = min_uv.min(p);
         max_uv = max_uv.max(p);
     }
     let span = (max_uv - min_uv).max(Vec2::splat(1e-5));
+    let inv_span = Vec2::new(1.0 / span.x, 1.0 / span.y);
 
     let make_vert = |p2: [f32; 2]| -> ClipVert {
         let pos = plane_origin + tangent_u * p2[0] + tangent_v * p2[1];
-        let uv = [(p2[0] - min_uv.x) / span.x, (p2[1] - min_uv.y) / span.y];
+        let uv = [
+            (p2[0] - min_uv.x) * inv_span.x,
+            (p2[1] - min_uv.y) * inv_span.y,
+        ];
         ClipVert {
             pos,
             normal: cap_normal,
@@ -2483,10 +2731,10 @@ fn build_planar_cap_polys(
         }
     };
 
-    for tri in cap_geo.indices.as_chunks::<3>().0 {
-        let p0 = cap_geo.vertices[tri[0] as usize];
-        let p1 = cap_geo.vertices[tri[1] as usize];
-        let p2 = cap_geo.vertices[tri[2] as usize];
+    for tri in scratch.cap_geo.indices.as_chunks::<3>().0 {
+        let p0 = scratch.cap_geo.vertices[tri[0] as usize];
+        let p1 = scratch.cap_geo.vertices[tri[1] as usize];
+        let p2 = scratch.cap_geo.vertices[tri[2] as usize];
         let area2 = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
         if area2.abs() <= 1e-10 {
             continue;
@@ -2496,7 +2744,7 @@ fn build_planar_cap_polys(
         } else {
             [make_vert(p0), make_vert(p2), make_vert(p1)]
         };
-        cell_polys.push(ordered.to_vec());
+        cell_pool.push_tri(ordered);
     }
 }
 
@@ -2688,26 +2936,21 @@ pub fn build_voronoi_fracture_stage(
             .powi(2),
     ];
 
-    let mut source_tris: Vec<Vec<ClipVert>> = Vec::with_capacity(mesh.indices.len() / 3);
+    let mut source_tris: Vec<[ClipVert; 3]> = Vec::with_capacity(mesh.indices.len() / 3);
+    let mut source_min = Vec3::splat(f32::INFINITY);
+    let mut source_max = Vec3::splat(f32::NEG_INFINITY);
     for tri in mesh.indices.as_chunks::<3>().0 {
         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
         if i0 < mesh.vertices.len() && i1 < mesh.vertices.len() && i2 < mesh.vertices.len() {
-            source_tris.push(vec![
-                ClipVert::from_vertex(mesh.vertices[i0]),
-                ClipVert::from_vertex(mesh.vertices[i1]),
-                ClipVert::from_vertex(mesh.vertices[i2]),
-            ]);
+            let v0 = ClipVert::from_vertex(mesh.vertices[i0]);
+            let v1 = ClipVert::from_vertex(mesh.vertices[i1]);
+            let v2 = ClipVert::from_vertex(mesh.vertices[i2]);
+            source_min = source_min.min(v0.pos).min(v1.pos).min(v2.pos);
+            source_max = source_max.max(v0.pos).max(v1.pos).max(v2.pos);
+            source_tris.push([v0, v1, v2]);
         }
     }
 
-    let mut source_min = Vec3::splat(f32::INFINITY);
-    let mut source_max = Vec3::splat(f32::NEG_INFINITY);
-    for poly in &source_tris {
-        for v in poly {
-            source_min = source_min.min(v.pos);
-            source_max = source_max.max(v.pos);
-        }
-    }
     let extent_v = source_max - source_min;
     let max_extent = extent_v.x.max(extent_v.y).max(extent_v.z).max(1e-4);
     let plane_eps = (max_extent * 1e-6).clamp(1e-6, 1e-4);
@@ -2729,27 +2972,21 @@ pub fn build_voronoi_fracture_stage(
     let mut out_colors: Vec<[f32; 4]> = Vec::new();
     let mut piece_centroids: Vec<Vec3> = Vec::with_capacity(cells);
 
-    let mut tessellator = FillTessellator::new();
-    let mut cap_geo: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
+    let mut cap_scratch = CapScratch::new();
     let mut dists_scratch: Vec<f32> = Vec::with_capacity(16);
     let mut out_scratch: Vec<ClipVert> = Vec::with_capacity(16);
     let mut cut_segs: Vec<(Vec3, Vec3)> = Vec::new();
-    let mut next_polys: Vec<Vec<ClipVert>> = Vec::with_capacity(source_tris.len());
+    let mut cur_pool =
+        PolyPool::with_capacity(source_tris.len().min(1024) * 4, source_tris.len().min(1024));
+    let mut next_pool =
+        PolyPool::with_capacity(source_tris.len().min(1024) * 4, source_tris.len().min(1024));
     let mut neighbors: Vec<(usize, f64)> = Vec::with_capacity(sites.len());
 
     for (ci, &site_c) in sites.iter().enumerate() {
-        if out_indices.len() / 3 >= MAX_VORONOI_OUTPUT_TRIS {
+        if out_indices.len() / 3 >= MAX_VORONOI_OUTPUT_TRIS || source_tris.is_empty() {
             piece_centroids.push(site_c);
             continue;
         }
-        let mut cell_polys = source_tris.clone();
-        if cell_polys.is_empty() {
-            piece_centroids.push(site_c);
-            continue;
-        }
-        let mut cell_min = source_min;
-        let mut cell_max = source_max;
-        let mut break_threshold = compute_break_threshold(cell_min, cell_max, site_c);
 
         neighbors.clear();
         for (cj, &site_j) in sites.iter().enumerate() {
@@ -2764,8 +3001,14 @@ pub fn build_voronoi_fracture_stage(
         }
         neighbors.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
 
+        cur_pool.clear();
+        let mut seeded_from_source = false;
+        let mut cell_min = source_min;
+        let mut cell_max = source_max;
+        let mut break_threshold = compute_break_threshold(cell_min, cell_max, site_c);
+
         for &(cj, dist_m_sq) in &neighbors {
-            if cell_polys.is_empty() || dist_m_sq > break_threshold {
+            if (seeded_from_source && cur_pool.is_empty()) || dist_m_sq > break_threshold {
                 break;
             }
             let site_j = sites[cj];
@@ -2824,61 +3067,85 @@ pub fn build_voronoi_fracture_stage(
                 },
             );
             if (best - mid).dot(inward_n) < -plane_eps * 10.0 {
-                cell_polys.clear();
+                cur_pool.clear();
+                seeded_from_source = true;
                 break;
             }
 
             cut_segs.clear();
-            next_polys.clear();
+            next_pool.clear();
             let mut any_changed = false;
-            for mut poly in cell_polys.drain(..) {
-                match clip_polygon_halfspace(
-                    &poly,
-                    mid,
-                    inward_n,
-                    plane_eps,
-                    &mut dists_scratch,
-                    &mut out_scratch,
-                    &mut cut_segs,
-                ) {
-                    ClipOutcome::AllIn => {
-                        next_polys.push(poly);
+            if !seeded_from_source {
+                // Clip directly from `source_tris` on the first active plane, skipping an extra copy.
+                seeded_from_source = true;
+                for tri in &source_tris {
+                    match clip_polygon_halfspace(
+                        tri,
+                        mid,
+                        inward_n,
+                        plane_eps,
+                        &mut dists_scratch,
+                        &mut out_scratch,
+                        &mut cut_segs,
+                    ) {
+                        ClipOutcome::AllIn => {
+                            next_pool.push_tri(*tri);
+                        }
+                        ClipOutcome::AllOut => {
+                            any_changed = true;
+                        }
+                        ClipOutcome::Clipped => {
+                            any_changed = true;
+                            next_pool.push_slice(&out_scratch);
+                        }
                     }
-                    ClipOutcome::AllOut => {
-                        any_changed = true;
-                    }
-                    ClipOutcome::Clipped => {
-                        any_changed = true;
-                        poly.clear();
-                        poly.extend_from_slice(&out_scratch);
-                        next_polys.push(poly);
+                }
+            } else {
+                for &(start, end) in &cur_pool.spans {
+                    let poly = &cur_pool.verts[start..end];
+                    match clip_polygon_halfspace(
+                        poly,
+                        mid,
+                        inward_n,
+                        plane_eps,
+                        &mut dists_scratch,
+                        &mut out_scratch,
+                        &mut cut_segs,
+                    ) {
+                        ClipOutcome::AllIn => {
+                            next_pool.push_slice(poly);
+                        }
+                        ClipOutcome::AllOut => {
+                            any_changed = true;
+                        }
+                        ClipOutcome::Clipped => {
+                            any_changed = true;
+                            next_pool.push_slice(&out_scratch);
+                        }
                     }
                 }
             }
-            std::mem::swap(&mut cell_polys, &mut next_polys);
+            std::mem::swap(&mut cur_pool, &mut next_pool);
 
             if any_changed {
-                if params.closed && !cell_polys.is_empty() && !cut_segs.is_empty() {
+                if params.closed && !cur_pool.is_empty() && !cut_segs.is_empty() {
                     build_planar_cap_polys(
                         &cut_segs,
                         mid,
                         inward_n,
                         weld_eps,
-                        &mut cell_polys,
-                        &mut tessellator,
-                        &mut cap_geo,
+                        &mut cur_pool,
+                        &mut cap_scratch,
                     );
                 }
-                if cell_polys.is_empty() {
+                if cur_pool.is_empty() {
                     break;
                 }
                 let mut next_min = Vec3::splat(f32::INFINITY);
                 let mut next_max = Vec3::splat(f32::NEG_INFINITY);
-                for poly in &cell_polys {
-                    for v in poly {
-                        next_min = next_min.min(v.pos);
-                        next_max = next_max.max(v.pos);
-                    }
+                for v in &cur_pool.verts {
+                    next_min = next_min.min(v.pos);
+                    next_max = next_max.max(v.pos);
                 }
                 cell_min = next_min;
                 cell_max = next_max;
@@ -2886,7 +3153,13 @@ pub fn build_voronoi_fracture_stage(
             }
         }
 
-        if cell_polys.is_empty() {
+        if !seeded_from_source {
+            for tri in &source_tris {
+                cur_pool.push_tri(*tri);
+            }
+        }
+
+        if cur_pool.is_empty() {
             piece_centroids.push(site_c);
             continue;
         }
@@ -2895,18 +3168,16 @@ pub fn build_voronoi_fracture_stage(
         let mut outer_count = 0_usize;
         let mut all_sum = [0.0_f64; 3];
         let mut all_count = 0_usize;
-        for poly in &cell_polys {
-            for v in poly {
-                all_sum[0] += f64::from(v.pos.x);
-                all_sum[1] += f64::from(v.pos.y);
-                all_sum[2] += f64::from(v.pos.z);
-                all_count += 1;
-                if v.material_slot != 1 {
-                    outer_sum[0] += f64::from(v.pos.x);
-                    outer_sum[1] += f64::from(v.pos.y);
-                    outer_sum[2] += f64::from(v.pos.z);
-                    outer_count += 1;
-                }
+        for v in &cur_pool.verts {
+            all_sum[0] += f64::from(v.pos.x);
+            all_sum[1] += f64::from(v.pos.y);
+            all_sum[2] += f64::from(v.pos.z);
+            all_count += 1;
+            if v.material_slot != 1 {
+                outer_sum[0] += f64::from(v.pos.x);
+                outer_sum[1] += f64::from(v.pos.y);
+                outer_sum[2] += f64::from(v.pos.z);
+                outer_count += 1;
             }
         }
         let rest_centroid = if outer_count > 0 {
@@ -2928,10 +3199,11 @@ pub fn build_voronoi_fracture_stage(
 
         let c = voronoi_piece_color(seed, ci as i32);
         let piece_rgba = [c[0], c[1], c[2], 1.0];
-        for poly in &cell_polys {
+        for &(start, end) in &cur_pool.spans {
             if out_indices.len() / 3 >= MAX_VORONOI_OUTPUT_TRIS {
                 break;
             }
+            let poly = &cur_pool.verts[start..end];
             let base = out_verts.len() as u32;
             for v in poly {
                 out_verts.push(Vertex3D::new(
@@ -3003,13 +3275,11 @@ pub fn apply_voronoi_fragment_motion(
         if let Some(sb) = shared_bounds {
             prepare_field_for_bounds(f, sb)
         } else {
-            let pos_list: Vec<[f32; 3]> = stage
-                .rest_mesh
-                .vertices
-                .iter()
-                .map(|v| v.position)
-                .collect();
-            prepare_field_from_positions(f, &pos_list, if use_frame { forward } else { None })
+            prepare_field_from_vertices(
+                f,
+                &stage.rest_mesh.vertices,
+                if use_frame { forward } else { None },
+            )
         }
     });
 

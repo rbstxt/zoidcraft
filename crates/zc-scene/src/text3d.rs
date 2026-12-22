@@ -1,4 +1,7 @@
+use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::hash::Hash;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use lyon_tessellation::math::point;
 use lyon_tessellation::path::Path;
@@ -6,10 +9,288 @@ use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers,
 };
 use thiserror::Error;
-use ttf_parser::{Face, OutlineBuilder};
+use ttf_parser::{Face, GlyphId, OutlineBuilder};
 use zc_geom::{Vec2, Vec3};
 
 use crate::mesh::{MeshData, Vertex3D};
+
+const MAX_FONT_CACHE_ENTRIES: usize = 2_048;
+
+/// Fast content fingerprint for font byte slices used to key glyph outline and tessellation caches.
+/// Hashes all bytes for fonts <= 64 KiB; for larger fonts (e.g. CJK), hashes the length,
+/// table directory, and 128 strided 32-byte windows (~4 KiB total).
+fn font_fingerprint(bytes: &[u8]) -> (u64, usize) {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    #[inline]
+    fn mix_slice(mut h: u64, slice: &[u8]) -> u64 {
+        let (chunks, rem) = slice.as_chunks::<8>();
+        for &chunk in chunks {
+            let word = u64::from_le_bytes(chunk);
+            h ^= word;
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+        for &b in rem {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+        h
+    }
+
+    let len = bytes.len();
+    let mut h = FNV_OFFSET ^ (len as u64);
+    h = h.wrapping_mul(FNV_PRIME);
+    if len <= 65_536 {
+        h = mix_slice(h, bytes);
+    } else {
+        let dir_len = if len >= 12 {
+            let num_tables = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+            (12 + num_tables.saturating_mul(16)).min(4_096).min(len)
+        } else {
+            len
+        };
+        h = mix_slice(h, &bytes[..dir_len]);
+        const WINDOWS: usize = 128;
+        const WIN_LEN: usize = 32;
+        let span = len - WIN_LEN;
+        for i in 0..WINDOWS {
+            let off = (i * span) / (WINDOWS - 1);
+            h = mix_slice(h, &bytes[off..off + WIN_LEN]);
+        }
+    }
+    (h, len)
+}
+
+struct BoundedCache<K, V> {
+    map: HashMap<K, V>,
+    max_entries: usize,
+}
+
+impl<K: Eq + Hash, V: Clone> BoundedCache<K, V> {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            map: HashMap::with_capacity(max_entries.min(256)),
+            max_entries,
+        }
+    }
+
+    fn get(&self, key: &K) -> Option<V> {
+        self.map.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: K, val: V) {
+        if self.map.len() >= self.max_entries {
+            self.map.clear();
+        }
+        self.map.insert(key, val);
+    }
+}
+
+/// Cached unit-height (`1.0 / upem`) 3D glyph contours and pre-tessellated CCW cap triangles.
+struct CachedGlyph3D {
+    contours: Vec<Vec<Vec2>>,
+    cap_vertices: Vec<[f32; 2]>,
+    cap_indices: Vec<u32>,
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+}
+
+struct CachedFallbackGlyph3D {
+    glyph: Arc<CachedGlyph3D>,
+    advance_norm: f32,
+}
+
+type Glyph3DCacheKey = (u64, usize, u16, u32);
+type FallbackGlyphKey = (char, u32);
+type Outline2DCacheKey = (u64, usize, char, u32);
+type Bezier2DCacheKey = (u64, usize, char);
+type Kern2DCacheKey = (u64, usize, char, char);
+
+fn glyph_3d_cache() -> &'static Mutex<BoundedCache<Glyph3DCacheKey, Arc<CachedGlyph3D>>> {
+    static CACHE: OnceLock<Mutex<BoundedCache<Glyph3DCacheKey, Arc<CachedGlyph3D>>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BoundedCache::new(MAX_FONT_CACHE_ENTRIES)))
+}
+
+fn fallback_glyph_cache()
+-> &'static Mutex<BoundedCache<FallbackGlyphKey, Arc<CachedFallbackGlyph3D>>> {
+    static CACHE: OnceLock<Mutex<BoundedCache<FallbackGlyphKey, Arc<CachedFallbackGlyph3D>>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BoundedCache::new(512)))
+}
+
+fn outline_2d_cache() -> &'static Mutex<BoundedCache<Outline2DCacheKey, Option<Arc<GlyphOutline2D>>>>
+{
+    static CACHE: OnceLock<Mutex<BoundedCache<Outline2DCacheKey, Option<Arc<GlyphOutline2D>>>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BoundedCache::new(MAX_FONT_CACHE_ENTRIES)))
+}
+
+fn bezier_2d_cache()
+-> &'static Mutex<BoundedCache<Bezier2DCacheKey, Option<Arc<GlyphBezierOutline2D>>>> {
+    static CACHE: OnceLock<
+        Mutex<BoundedCache<Bezier2DCacheKey, Option<Arc<GlyphBezierOutline2D>>>>,
+    > = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BoundedCache::new(MAX_FONT_CACHE_ENTRIES)))
+}
+
+fn kern_2d_cache() -> &'static Mutex<BoundedCache<Kern2DCacheKey, (f64, bool)>> {
+    static CACHE: OnceLock<Mutex<BoundedCache<Kern2DCacheKey, (f64, bool)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BoundedCache::new(MAX_FONT_CACHE_ENTRIES)))
+}
+
+fn tessellate_contours_ccw(
+    contours: &[Vec<Vec2>],
+    tolerance: f32,
+    tessellator: &mut FillTessellator,
+) -> Result<(Vec<[f32; 2]>, Vec<u32>), Text3DError> {
+    if contours.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut path_builder = Path::builder();
+    for contour in contours {
+        if let Some((&first, rest)) = contour.split_first() {
+            path_builder.begin(point(first.x, first.y));
+            for &p in rest {
+                path_builder.line_to(point(p.x, p.y));
+            }
+            path_builder.end(true);
+        }
+    }
+    let path = path_builder.build();
+
+    let mut cap_geo: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
+    let fill_options = FillOptions::default()
+        .with_fill_rule(FillRule::NonZero)
+        .with_tolerance(tolerance);
+    tessellator
+        .tessellate_path(
+            &path,
+            &fill_options,
+            &mut BuffersBuilder::new(&mut cap_geo, |v: FillVertex| {
+                let p = v.position();
+                [p.x, p.y]
+            }),
+        )
+        .map_err(|e| Text3DError::Tessellation(format!("{e:?}")))?;
+
+    for tri in cap_geo.indices.as_chunks_mut::<3>().0 {
+        let p0 = cap_geo.vertices[tri[0] as usize];
+        let p1 = cap_geo.vertices[tri[1] as usize];
+        let p2 = cap_geo.vertices[tri[2] as usize];
+        let area2 = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
+        if area2 < 0.0 {
+            tri.swap(1, 2);
+        }
+    }
+    Ok((cap_geo.vertices, cap_geo.indices))
+}
+
+fn build_cached_glyph_3d_from_contours(
+    contours: Vec<Vec<Vec2>>,
+    tessellator: &mut FillTessellator,
+) -> Result<Arc<CachedGlyph3D>, Text3DError> {
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for contour in &contours {
+        for &p in contour {
+            min_x = min_x.min(p.x);
+            max_x = max_x.max(p.x);
+            min_y = min_y.min(p.y);
+            max_y = max_y.max(p.y);
+        }
+    }
+    let (cap_vertices, cap_indices) = tessellate_contours_ccw(&contours, 5e-4, tessellator)?;
+    Ok(Arc::new(CachedGlyph3D {
+        contours,
+        cap_vertices,
+        cap_indices,
+        min_x,
+        max_x,
+        min_y,
+        max_y,
+    }))
+}
+
+fn get_or_build_glyph_3d(
+    fp: (u64, usize),
+    face: &Face<'_>,
+    gid: GlyphId,
+    curve_segments: u32,
+    tessellator: &mut FillTessellator,
+) -> Result<Arc<CachedGlyph3D>, Text3DError> {
+    let segs = curve_segments.max(1);
+    let key = (fp.0, fp.1, gid.0, segs);
+    if let Some(hit) = glyph_3d_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        return Ok(hit);
+    }
+    let unit_scale = 1.0 / f32::from(face.units_per_em().max(1));
+    let mut collector = GlyphContourCollector::new(unit_scale, Vec2::ZERO, segs);
+    face.outline_glyph(gid, &mut collector);
+    collector.finish_current();
+    let oriented = clean_and_orient_contours_tol(&collector.contours, 1e-14, 1e-12);
+    let entry = build_cached_glyph_3d_from_contours(oriented, tessellator)?;
+    glyph_3d_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, Arc::clone(&entry));
+    Ok(entry)
+}
+
+fn get_or_build_fallback_glyph_3d(
+    ch: char,
+    curve_segments: u32,
+    tessellator: &mut FillTessellator,
+) -> Arc<CachedFallbackGlyph3D> {
+    let segs = curve_segments.clamp(4, 16);
+    let key = (ch, segs);
+    if let Some(hit) = fallback_glyph_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        return hit;
+    }
+    let (raw_contours, advance_norm) = fallback_glyph_contours(ch, segs);
+    let mut contours = Vec::with_capacity(raw_contours.len());
+    for (loop_pts, is_hole) in raw_contours {
+        if let Some(mut cleaned) = clean_contour_points_tol(&loop_pts, 1e-14, 1e-12) {
+            let area = signed_area_2d(&cleaned);
+            if (!is_hole && area < 0.0) || (is_hole && area > 0.0) {
+                cleaned.reverse();
+            }
+            contours.push(cleaned);
+        }
+    }
+    let glyph = build_cached_glyph_3d_from_contours(contours, tessellator).unwrap_or_else(|_| {
+        Arc::new(CachedGlyph3D {
+            contours: Vec::new(),
+            cap_vertices: Vec::new(),
+            cap_indices: Vec::new(),
+            min_x: f32::INFINITY,
+            max_x: f32::NEG_INFINITY,
+            min_y: f32::INFINITY,
+            max_y: f32::NEG_INFINITY,
+        })
+    });
+    let entry = Arc::new(CachedFallbackGlyph3D {
+        glyph,
+        advance_norm,
+    });
+    fallback_glyph_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, Arc::clone(&entry));
+    entry
+}
 
 /// Errors produced when parsing a font or tessellating 3D text geometry.
 #[derive(Debug, Error)]
@@ -267,7 +548,7 @@ impl OutlineBuilder for GlyphContourCollector {
 
     fn line_to(&mut self, x: f32, y: f32) {
         let p = self.transform(x, y);
-        if p.distance_squared(self.cursor) > 1e-10 {
+        if p.distance_squared(self.cursor) > 1e-14 {
             self.current.push(p);
             self.cursor = p;
         }
@@ -282,7 +563,7 @@ impl OutlineBuilder for GlyphContourCollector {
             let t = step as f32 / segs as f32;
             let omt = 1.0 - t;
             let p = p0 * (omt * omt) + p1 * (2.0 * omt * t) + p2 * (t * t);
-            if p.distance_squared(self.cursor) > 1e-10 {
+            if p.distance_squared(self.cursor) > 1e-14 {
                 self.current.push(p);
                 self.cursor = p;
             }
@@ -302,7 +583,7 @@ impl OutlineBuilder for GlyphContourCollector {
                 + p1 * (3.0 * omt * omt * t)
                 + p2 * (3.0 * omt * t * t)
                 + p3 * (t * t * t);
-            if p.distance_squared(self.cursor) > 1e-10 {
+            if p.distance_squared(self.cursor) > 1e-14 {
                 self.current.push(p);
                 self.cursor = p;
             }
@@ -404,19 +685,33 @@ pub fn build_text3d_mesh_with_fallback(
     let fb_scale = fb_face
         .as_ref()
         .map_or(scale, |fb| height / f32::from(fb.units_per_em().max(1)));
+    let primary_fp = font_fingerprint(font_bytes);
+    let fb_fp = fallback_font_bytes.map(font_fingerprint);
     let line_step = compute_font_line_step(&face, params, options);
     let space_advance = face
         .glyph_index(' ')
         .and_then(|gid| face.glyph_hor_advance(gid))
         .map_or(params.height * 0.35, |a| f32::from(a) * scale);
 
-    struct LineContours {
-        contours: Vec<Vec<Vec2>>,
+    struct PlacedGlyph {
+        glyph: Arc<CachedGlyph3D>,
+        offset: Vec2,
+    }
+    struct LinePlacement {
+        glyphs: Vec<PlacedGlyph>,
         width: f32,
+        min_y: f32,
+        max_y: f32,
+        has_x_overlap: bool,
     }
 
-    let mut lines: Vec<LineContours> = Vec::new();
-    let mut cur_contours: Vec<Vec<Vec2>> = Vec::new();
+    let mut tessellator = FillTessellator::new();
+    let mut lines: Vec<LinePlacement> = Vec::new();
+    let mut cur_glyphs: Vec<PlacedGlyph> = Vec::new();
+    let mut cur_line_max_x = f32::NEG_INFINITY;
+    let mut cur_line_min_y = f32::INFINITY;
+    let mut cur_line_max_y = f32::NEG_INFINITY;
+    let mut cur_has_x_overlap = false;
     let mut pen_x = 0.0_f32;
     let mut pen_y = 0.0_f32;
     let mut line_has_chars = false;
@@ -429,10 +724,17 @@ pub fn build_text3d_mesh_with_fallback(
             } else {
                 0.0
             };
-            lines.push(LineContours {
-                contours: std::mem::take(&mut cur_contours),
+            lines.push(LinePlacement {
+                glyphs: std::mem::take(&mut cur_glyphs),
                 width: line_w,
+                min_y: cur_line_min_y,
+                max_y: cur_line_max_y,
+                has_x_overlap: cur_has_x_overlap,
             });
+            cur_line_max_x = f32::NEG_INFINITY;
+            cur_line_min_y = f32::INFINITY;
+            cur_line_max_y = f32::NEG_INFINITY;
+            cur_has_x_overlap = false;
             pen_x = 0.0;
             pen_y -= line_step;
             line_has_chars = false;
@@ -450,22 +752,22 @@ pub fn build_text3d_mesh_with_fallback(
         }
 
         let resolved = if let Some(gid) = face.glyph_index(ch) {
-            Some((&face, gid, scale, true))
+            Some((&face, primary_fp, gid, scale, true))
         } else if let Some(fb) = fb_face.as_ref()
             && let Some(gid) = fb.glyph_index(ch)
         {
-            Some((fb, gid, fb_scale, false))
+            Some((fb, fb_fp.unwrap_or(primary_fp), gid, fb_scale, false))
         } else if let Some(gid) = face.glyph_index('?') {
-            Some((&face, gid, scale, true))
+            Some((&face, primary_fp, gid, scale, true))
         } else if let Some(fb) = fb_face.as_ref()
             && let Some(gid) = fb.glyph_index('?')
         {
-            Some((fb, gid, fb_scale, false))
+            Some((fb, fb_fp.unwrap_or(primary_fp), gid, fb_scale, false))
         } else {
             None
         };
 
-        let Some((glyph_face, gid, glyph_scale, is_primary)) = resolved else {
+        let Some((glyph_face, glyph_fp, gid, glyph_scale, is_primary)) = resolved else {
             pen_x += space_advance + params.letter_spacing;
             line_has_chars = true;
             prev_primary_glyph = None;
@@ -488,11 +790,29 @@ pub fn build_text3d_mesh_with_fallback(
             }
         }
 
-        let mut collector =
-            GlyphContourCollector::new(glyph_scale, Vec2::new(pen_x, pen_y), params.curve_segments);
-        glyph_face.outline_glyph(gid, &mut collector);
-        collector.finish_current();
-        cur_contours.extend(clean_and_orient_contours(&collector.contours));
+        let cached = get_or_build_glyph_3d(
+            glyph_fp,
+            glyph_face,
+            gid,
+            params.curve_segments,
+            &mut tessellator,
+        )?;
+        if !cached.contours.is_empty() {
+            let gx_min = cached.min_x * height + pen_x;
+            let gx_max = cached.max_x * height + pen_x;
+            let gy_min = cached.min_y * height + pen_y;
+            let gy_max = cached.max_y * height + pen_y;
+            if gx_min <= cur_line_max_x + 1e-4 {
+                cur_has_x_overlap = true;
+            }
+            cur_line_max_x = cur_line_max_x.max(gx_max);
+            cur_line_min_y = cur_line_min_y.min(gy_min);
+            cur_line_max_y = cur_line_max_y.max(gy_max);
+            cur_glyphs.push(PlacedGlyph {
+                glyph: cached,
+                offset: Vec2::new(pen_x, pen_y),
+            });
+        }
 
         let advance = glyph_face
             .glyph_hor_advance(gid)
@@ -507,28 +827,44 @@ pub fn build_text3d_mesh_with_fallback(
     } else {
         0.0
     };
-    lines.push(LineContours {
-        contours: cur_contours,
+    lines.push(LinePlacement {
+        glyphs: cur_glyphs,
         width: final_line_w,
+        min_y: cur_line_min_y,
+        max_y: cur_line_max_y,
+        has_x_overlap: cur_has_x_overlap,
     });
 
     let max_line_w = lines.iter().map(|l| l.width).fold(0.0_f32, f32::max);
-    let mut all_contours: Vec<Vec<Vec2>> = Vec::new();
+    let mut any_overlap = false;
+    let mut prev_min_y = f32::INFINITY;
+    let mut runs: Vec<(Arc<CachedGlyph3D>, Vec2)> = Vec::new();
     for line in lines {
+        if line.glyphs.is_empty() {
+            continue;
+        }
+        if line.has_x_overlap || line.max_y >= prev_min_y - 1e-4 {
+            any_overlap = true;
+        }
+        prev_min_y = prev_min_y.min(line.min_y);
         let dx = line_horizontal_offset(params.align, line.width, max_line_w);
-        if dx.abs() > 1e-6 {
-            for mut contour in line.contours {
-                for p in &mut contour {
-                    p.x += dx;
-                }
-                all_contours.push(contour);
-            }
-        } else {
-            all_contours.extend(line.contours);
+        for g in line.glyphs {
+            runs.push((g.glyph, Vec2::new(g.offset.x + dx, g.offset.y)));
         }
     }
 
-    let mut tessellator = FillTessellator::new();
+    if !any_overlap {
+        return Ok(extrude_cached_glyph_runs(
+            &runs, height, params, options, true,
+        ));
+    }
+
+    let mut all_contours: Vec<Vec<Vec2>> = Vec::new();
+    for (glyph, off) in &runs {
+        for c in &glyph.contours {
+            all_contours.push(c.iter().map(|&p| p * height + *off).collect());
+        }
+    }
     extrude_oriented_contours_with_options(&all_contours, params, options, true, &mut tessellator)
 }
 
@@ -585,9 +921,12 @@ pub fn build_text3d_character_meshes_with_fallback(
         mesh: MeshData,
     }
 
-    let mut pending: Vec<PendingChar> = Vec::new();
+    let mut pending: Vec<PendingChar> = Vec::with_capacity(params.text.len());
     let mut line_widths: Vec<f32> = Vec::new();
     let mut tessellator = FillTessellator::new();
+    let primary_fp = font_fingerprint(font_bytes);
+    let fb_fp = fallback_font_bytes.map(font_fingerprint);
+    let mut char_mesh_cache: HashMap<(bool, u16), MeshData> = HashMap::new();
 
     let mut pen_x = 0.0_f32;
     let mut pen_y = 0.0_f32;
@@ -658,23 +997,37 @@ pub fn build_text3d_character_meshes_with_fallback(
         }
 
         let mesh = if ch != ' '
-            && let Some((glyph_face, gid, glyph_scale, _)) = resolved
+            && let Some((glyph_face, gid, _glyph_scale, is_primary)) = resolved
         {
-            let mut collector =
-                GlyphContourCollector::new(glyph_scale, Vec2::ZERO, params.curve_segments);
-            glyph_face.outline_glyph(gid, &mut collector);
-            collector.finish_current();
-            let oriented = clean_and_orient_contours(&collector.contours);
-            if oriented.is_empty() {
-                MeshData::empty()
+            let local_key = (is_primary, gid.0);
+            if let Some(cached_mesh) = char_mesh_cache.get(&local_key) {
+                cached_mesh.clone()
             } else {
-                extrude_oriented_contours_with_options(
-                    &oriented,
-                    params,
-                    options,
-                    false,
+                let glyph_fp = if is_primary {
+                    primary_fp
+                } else {
+                    fb_fp.unwrap_or(primary_fp)
+                };
+                let cached = get_or_build_glyph_3d(
+                    glyph_fp,
+                    glyph_face,
+                    gid,
+                    params.curve_segments,
                     &mut tessellator,
-                )?
+                )?;
+                let built = if cached.contours.is_empty() {
+                    MeshData::empty()
+                } else {
+                    extrude_cached_glyph_runs(
+                        &[(cached, Vec2::ZERO)],
+                        height,
+                        params,
+                        options,
+                        false,
+                    )
+                };
+                char_mesh_cache.insert(local_key, built.clone());
+                built
             }
         } else {
             MeshData::empty()
@@ -782,8 +1135,20 @@ pub fn build_fallback_text_mesh_with_options(
 
     let h = params.height.max(1e-3);
     let line_step = h * params.line_height.max(0.1);
-    let mut lines: Vec<(Vec<Vec<Vec2>>, f32)> = Vec::new();
-    let mut cur_contours: Vec<Vec<Vec2>> = Vec::new();
+    let mut tessellator = FillTessellator::new();
+    struct FallbackLine {
+        glyphs: Vec<(Arc<CachedGlyph3D>, Vec2)>,
+        width: f32,
+        min_y: f32,
+        max_y: f32,
+        has_x_overlap: bool,
+    }
+    let mut lines: Vec<FallbackLine> = Vec::new();
+    let mut cur_glyphs: Vec<(Arc<CachedGlyph3D>, Vec2)> = Vec::new();
+    let mut cur_line_max_x = f32::NEG_INFINITY;
+    let mut cur_line_min_y = f32::INFINITY;
+    let mut cur_line_max_y = f32::NEG_INFINITY;
+    let mut cur_has_x_overlap = false;
     let mut pen_x = 0.0_f32;
     let mut pen_y = 0.0_f32;
     let mut line_has_chars = false;
@@ -795,7 +1160,17 @@ pub fn build_fallback_text_mesh_with_options(
             } else {
                 0.0
             };
-            lines.push((std::mem::take(&mut cur_contours), lw));
+            lines.push(FallbackLine {
+                glyphs: std::mem::take(&mut cur_glyphs),
+                width: lw,
+                min_y: cur_line_min_y,
+                max_y: cur_line_max_y,
+                has_x_overlap: cur_has_x_overlap,
+            });
+            cur_line_max_x = f32::NEG_INFINITY;
+            cur_line_min_y = f32::INFINITY;
+            cur_line_max_y = f32::NEG_INFINITY;
+            cur_has_x_overlap = false;
             pen_x = 0.0;
             pen_y -= line_step;
             line_has_chars = false;
@@ -804,21 +1179,21 @@ pub fn build_fallback_text_mesh_with_options(
         if ch == '\r' {
             continue;
         }
-        let (glyph_contours, advance_norm) = fallback_glyph_contours(ch, params.curve_segments);
-        for (loop_pts, is_hole) in glyph_contours {
-            let scaled: Vec<Vec2> = loop_pts
-                .into_iter()
-                .map(|p| Vec2::new(pen_x + p.x * h, pen_y + p.y * h))
-                .collect();
-            if let Some(mut cleaned) = clean_contour_points(&scaled) {
-                let area = signed_area_2d(&cleaned);
-                if (!is_hole && area < 0.0) || (is_hole && area > 0.0) {
-                    cleaned.reverse();
-                }
-                cur_contours.push(cleaned);
+        let cached = get_or_build_fallback_glyph_3d(ch, params.curve_segments, &mut tessellator);
+        if !cached.glyph.contours.is_empty() {
+            let gx_min = cached.glyph.min_x * h + pen_x;
+            let gx_max = cached.glyph.max_x * h + pen_x;
+            let gy_min = cached.glyph.min_y * h + pen_y;
+            let gy_max = cached.glyph.max_y * h + pen_y;
+            if gx_min <= cur_line_max_x + 1e-4 {
+                cur_has_x_overlap = true;
             }
+            cur_line_max_x = cur_line_max_x.max(gx_max);
+            cur_line_min_y = cur_line_min_y.min(gy_min);
+            cur_line_max_y = cur_line_max_y.max(gy_max);
+            cur_glyphs.push((Arc::clone(&cached.glyph), Vec2::new(pen_x, pen_y)));
         }
-        pen_x += advance_norm * h + params.letter_spacing;
+        pen_x += cached.advance_norm * h + params.letter_spacing;
         line_has_chars = true;
     }
 
@@ -827,25 +1202,42 @@ pub fn build_fallback_text_mesh_with_options(
     } else {
         0.0
     };
-    lines.push((cur_contours, final_lw));
+    lines.push(FallbackLine {
+        glyphs: cur_glyphs,
+        width: final_lw,
+        min_y: cur_line_min_y,
+        max_y: cur_line_max_y,
+        has_x_overlap: cur_has_x_overlap,
+    });
 
-    let max_lw = lines.iter().map(|(_, w)| *w).fold(0.0_f32, f32::max);
-    let mut contours: Vec<Vec<Vec2>> = Vec::new();
-    for (line_contours, lw) in lines {
-        let dx = line_horizontal_offset(params.align, lw, max_lw);
-        if dx.abs() > 1e-6 {
-            for mut c in line_contours {
-                for p in &mut c {
-                    p.x += dx;
-                }
-                contours.push(c);
-            }
-        } else {
-            contours.extend(line_contours);
+    let max_lw = lines.iter().map(|l| l.width).fold(0.0_f32, f32::max);
+    let mut any_overlap = false;
+    let mut prev_min_y = f32::INFINITY;
+    let mut runs: Vec<(Arc<CachedGlyph3D>, Vec2)> = Vec::new();
+    for line in lines {
+        if line.glyphs.is_empty() {
+            continue;
+        }
+        if line.has_x_overlap || line.max_y >= prev_min_y - 1e-4 {
+            any_overlap = true;
+        }
+        prev_min_y = prev_min_y.min(line.min_y);
+        let dx = line_horizontal_offset(params.align, line.width, max_lw);
+        for (glyph, off) in line.glyphs {
+            runs.push((glyph, Vec2::new(off.x + dx, off.y)));
         }
     }
 
-    let mut tessellator = FillTessellator::new();
+    if !any_overlap {
+        return extrude_cached_glyph_runs(&runs, h, params, options, true);
+    }
+
+    let mut contours: Vec<Vec<Vec2>> = Vec::new();
+    for (glyph, off) in &runs {
+        for c in &glyph.contours {
+            contours.push(c.iter().map(|&p| p * h + *off).collect());
+        }
+    }
     extrude_oriented_contours_with_options(&contours, params, options, true, &mut tessellator)
         .unwrap_or_else(|_| MeshData::empty())
 }
@@ -872,30 +1264,10 @@ pub fn extrude_contours_with_options(
     extrude_oriented_contours_with_options(&cleaned, params, options, true, &mut tessellator)
 }
 
-fn extrude_oriented_contours_with_options(
-    cleaned: &[Vec<Vec2>],
+fn build_loft_rings(
     params: &Text3DParams,
     options: &Text3DExtendedOptions,
-    apply_alignment: bool,
-    tessellator: &mut FillTessellator,
-) -> Result<MeshData, Text3DError> {
-    if cleaned.is_empty() {
-        return Ok(MeshData::empty());
-    }
-
-    let mut min_x = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for contour in cleaned {
-        for &p in contour {
-            min_x = min_x.min(p.x);
-            max_x = max_x.max(p.x);
-            min_y = min_y.min(p.y);
-            max_y = max_y.max(p.y);
-        }
-    }
-
+) -> (f32, f32, Vec<(f32, f32)>) {
     let thickness = params.thickness.max(0.0);
     let use_bevel =
         params.bevel_enabled && params.bevel_thickness > 1e-5 && params.bevel_size > 1e-5;
@@ -919,112 +1291,12 @@ fn extrude_oriented_contours_with_options(
     } else {
         thickness
     };
-    let height_scale = {
-        let span_y = max_y - min_y;
-        if span_y > 1e-6 { span_y } else { 1.0 }
-    };
 
-    // Always tessellate caps from the clean, un-shifted glyph contours so narrow strokes
-    // and inner holes (`A`, `B`, `G`, `&`, `8`, `R`, `O`) never self-intersect or drop cap holes.
-    let mut path_builder = Path::builder();
-    for contour in cleaned {
-        if let Some((&first, rest)) = contour.split_first() {
-            path_builder.begin(point(first.x, first.y));
-            for &p in rest {
-                path_builder.line_to(point(p.x, p.y));
-            }
-            path_builder.end(true);
-        }
-    }
-    let path = path_builder.build();
-
-    let mut cap_geo: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
-    let fill_options = FillOptions::default()
-        .with_fill_rule(FillRule::NonZero)
-        .with_tolerance(0.01);
-    tessellator
-        .tessellate_path(
-            &path,
-            &fill_options,
-            &mut BuffersBuilder::new(&mut cap_geo, |v: FillVertex| {
-                let p = v.position();
-                [p.x, p.y]
-            }),
-        )
-        .map_err(|e| Text3DError::Tessellation(format!("{e:?}")))?;
-
-    let mut vertices = Vec::with_capacity(cap_geo.vertices.len() * 2 + cleaned.len() * 64);
-    let mut indices = Vec::with_capacity(cap_geo.indices.len() * 2 + cleaned.len() * 192);
-
-    let cap_uv = |x: f32, y: f32| -> [f32; 2] {
-        match params.uv_mode {
-            UvMode::Current => [(x - min_x) / height_scale, (y - min_y) / height_scale],
-            UvMode::Legacy => [x, y],
-        }
-    };
-
-    // Front cap (z = z_front, normal = +Z, material_slot = 0)
-    let front_base = vertices.len() as u32;
-    for &[x, y] in &cap_geo.vertices {
-        vertices.push(Vertex3D::new(
-            [x, y, z_front],
-            [0.0, 0.0, 1.0],
-            cap_uv(x, y),
-            0,
-        ));
-    }
-    for tri in cap_geo.indices.as_chunks::<3>().0 {
-        let p0 = cap_geo.vertices[tri[0] as usize];
-        let p1 = cap_geo.vertices[tri[1] as usize];
-        let p2 = cap_geo.vertices[tri[2] as usize];
-        let area2 = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
-        if area2 >= 0.0 {
-            indices.extend_from_slice(&[
-                front_base + tri[0],
-                front_base + tri[1],
-                front_base + tri[2],
-            ]);
-        } else {
-            indices.extend_from_slice(&[
-                front_base + tri[0],
-                front_base + tri[2],
-                front_base + tri[1],
-            ]);
-        }
-    }
-
-    // Back cap (z = z_back, normal = -Z, material_slot = 0)
-    let back_base = vertices.len() as u32;
-    for &[x, y] in &cap_geo.vertices {
-        vertices.push(Vertex3D::new(
-            [x, y, z_back],
-            [0.0, 0.0, -1.0],
-            cap_uv(x, y),
-            0,
-        ));
-    }
-    for tri in cap_geo.indices.as_chunks::<3>().0 {
-        let p0 = cap_geo.vertices[tri[0] as usize];
-        let p1 = cap_geo.vertices[tri[1] as usize];
-        let p2 = cap_geo.vertices[tri[2] as usize];
-        let area2 = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
-        if area2 <= 0.0 {
-            indices.extend_from_slice(&[
-                back_base + tri[0],
-                back_base + tri[1],
-                back_base + tri[2],
-            ]);
-        } else {
-            indices.extend_from_slice(&[
-                back_base + tri[0],
-                back_base + tri[2],
-                back_base + tri[1],
-            ]);
-        }
-    }
-
-    // Build loft profile rings: (xy_outset, z) for Both / Front / Back bevel modes.
-    let mut rings: Vec<(f32, f32)> = Vec::new();
+    let mut rings: Vec<(f32, f32)> = Vec::with_capacity(if use_bevel {
+        params.bevel_segments.max(1) as usize * 2 + 4
+    } else {
+        2
+    });
     let push_ring = |rings: &mut Vec<(f32, f32)>, ring: (f32, f32)| {
         if let Some(&last) = rings.last()
             && (last.0 - ring.0).abs() < 1e-6
@@ -1057,7 +1329,6 @@ fn extrude_oriented_contours_with_options(
             (u_out, fa)
         };
 
-        // Back side: bevel from (0, -bevel_t) -> (bevel_s, 0) OR flat rim (0, 0) -> (bevel_s, 0).
         if bevel_back {
             for r in 0..steps {
                 let (u_out, fa) = eval_bevel_step(r);
@@ -1067,13 +1338,11 @@ fn extrude_oriented_contours_with_options(
             push_ring(&mut rings, (0.0, 0.0));
         }
 
-        // Extrusion body: z = 0 to z = thickness at outset = bevel_s.
         push_ring(&mut rings, (bevel_s, 0.0));
         if thickness > 1e-6 {
             push_ring(&mut rings, (bevel_s, thickness));
         }
 
-        // Front side: bevel from (bevel_s, thickness) -> (0, thickness + bevel_t) OR flat rim to (0, thickness).
         if bevel_front {
             for r in (0..steps).rev() {
                 let (u_out, fa) = eval_bevel_step(r);
@@ -1085,6 +1354,213 @@ fn extrude_oriented_contours_with_options(
     } else if thickness > 1e-6 {
         rings.push((0.0, 0.0));
         rings.push((0.0, thickness));
+    }
+
+    (z_back, z_front, rings)
+}
+
+fn extrude_cached_glyph_runs(
+    runs: &[(Arc<CachedGlyph3D>, Vec2)],
+    scale: f32,
+    params: &Text3DParams,
+    options: &Text3DExtendedOptions,
+    apply_alignment: bool,
+) -> MeshData {
+    if runs.is_empty() {
+        return MeshData::empty();
+    }
+
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut total_cap_verts = 0_usize;
+    let mut total_cap_indices = 0_usize;
+    let mut total_contour_pts = 0_usize;
+    for (glyph, off) in runs {
+        if glyph.contours.is_empty() {
+            continue;
+        }
+        min_x = min_x.min(glyph.min_x * scale + off.x);
+        max_x = max_x.max(glyph.max_x * scale + off.x);
+        min_y = min_y.min(glyph.min_y * scale + off.y);
+        max_y = max_y.max(glyph.max_y * scale + off.y);
+        total_cap_verts += glyph.cap_vertices.len();
+        total_cap_indices += glyph.cap_indices.len();
+        total_contour_pts += glyph.contours.iter().map(Vec::len).sum::<usize>();
+    }
+    if !min_x.is_finite() {
+        return MeshData::empty();
+    }
+
+    let (z_back, z_front, rings) = build_loft_rings(params, options);
+    let height_scale = {
+        let span_y = max_y - min_y;
+        if span_y > 1e-6 { span_y } else { 1.0 }
+    };
+    let inv_height_scale = 1.0 / height_scale;
+    let wall_ring_pairs = rings.len().saturating_sub(1);
+    let mut vertices =
+        Vec::with_capacity(total_cap_verts * 2 + total_contour_pts * wall_ring_pairs * 4);
+    let mut indices =
+        Vec::with_capacity(total_cap_indices * 2 + total_contour_pts * wall_ring_pairs * 6);
+
+    let cap_uv = |x: f32, y: f32| -> [f32; 2] {
+        match params.uv_mode {
+            UvMode::Current => [
+                (x - min_x) * inv_height_scale,
+                (y - min_y) * inv_height_scale,
+            ],
+            UvMode::Legacy => [x, y],
+        }
+    };
+
+    for (glyph, off) in runs {
+        if glyph.cap_vertices.is_empty() || glyph.cap_indices.is_empty() {
+            continue;
+        }
+        let front_base = vertices.len() as u32;
+        for &[ux, uy] in &glyph.cap_vertices {
+            let x = ux * scale + off.x;
+            let y = uy * scale + off.y;
+            vertices.push(Vertex3D::new(
+                [x, y, z_front],
+                [0.0, 0.0, 1.0],
+                cap_uv(x, y),
+                0,
+            ));
+        }
+        let back_base = vertices.len() as u32;
+        for &[ux, uy] in &glyph.cap_vertices {
+            let x = ux * scale + off.x;
+            let y = uy * scale + off.y;
+            vertices.push(Vertex3D::new(
+                [x, y, z_back],
+                [0.0, 0.0, -1.0],
+                cap_uv(x, y),
+                0,
+            ));
+        }
+        for tri in glyph.cap_indices.as_chunks::<3>().0 {
+            indices.extend_from_slice(&[
+                front_base + tri[0],
+                front_base + tri[1],
+                front_base + tri[2],
+                back_base + tri[0],
+                back_base + tri[2],
+                back_base + tri[1],
+            ]);
+        }
+    }
+
+    if rings.len() >= 2 {
+        let mut scratch_contour: Vec<Vec2> = Vec::with_capacity(64);
+        for (glyph, off) in runs {
+            for contour in &glyph.contours {
+                scratch_contour.clear();
+                scratch_contour.extend(contour.iter().map(|&p| p * scale + *off));
+                emit_contour_walls(
+                    &scratch_contour,
+                    &rings,
+                    z_back,
+                    height_scale,
+                    params.uv_mode,
+                    &mut vertices,
+                    &mut indices,
+                );
+            }
+        }
+    }
+
+    let mut mesh = MeshData::new(vertices, indices);
+    if apply_alignment {
+        let offset = params
+            .align
+            .alignment_offset(mesh.bounds.min, mesh.bounds.max);
+        mesh.translate(offset);
+    }
+    mesh
+}
+
+fn extrude_oriented_contours_with_options(
+    cleaned: &[Vec<Vec2>],
+    params: &Text3DParams,
+    options: &Text3DExtendedOptions,
+    apply_alignment: bool,
+    tessellator: &mut FillTessellator,
+) -> Result<MeshData, Text3DError> {
+    if cleaned.is_empty() {
+        return Ok(MeshData::empty());
+    }
+
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for contour in cleaned {
+        for &p in contour {
+            min_x = min_x.min(p.x);
+            max_x = max_x.max(p.x);
+            min_y = min_y.min(p.y);
+            max_y = max_y.max(p.y);
+        }
+    }
+
+    let (z_back, z_front, rings) = build_loft_rings(params, options);
+    let height_scale = {
+        let span_y = max_y - min_y;
+        if span_y > 1e-6 { span_y } else { 1.0 }
+    };
+    let inv_height_scale = 1.0 / height_scale;
+
+    // Always tessellate caps from the clean, un-shifted glyph contours so narrow strokes
+    // and inner holes (`A`, `B`, `G`, `&`, `8`, `R`, `O`) never self-intersect or drop cap holes.
+    let (cap_verts, cap_indices) = tessellate_contours_ccw(cleaned, 0.01, tessellator)?;
+
+    let wall_ring_pairs = rings.len().saturating_sub(1);
+    let total_contour_pts: usize = cleaned.iter().map(Vec::len).sum();
+    let mut vertices =
+        Vec::with_capacity(cap_verts.len() * 2 + total_contour_pts * wall_ring_pairs * 4);
+    let mut indices =
+        Vec::with_capacity(cap_indices.len() * 2 + total_contour_pts * wall_ring_pairs * 6);
+
+    let cap_uv = |x: f32, y: f32| -> [f32; 2] {
+        match params.uv_mode {
+            UvMode::Current => [
+                (x - min_x) * inv_height_scale,
+                (y - min_y) * inv_height_scale,
+            ],
+            UvMode::Legacy => [x, y],
+        }
+    };
+
+    let front_base = vertices.len() as u32;
+    for &[x, y] in &cap_verts {
+        vertices.push(Vertex3D::new(
+            [x, y, z_front],
+            [0.0, 0.0, 1.0],
+            cap_uv(x, y),
+            0,
+        ));
+    }
+    let back_base = vertices.len() as u32;
+    for &[x, y] in &cap_verts {
+        vertices.push(Vertex3D::new(
+            [x, y, z_back],
+            [0.0, 0.0, -1.0],
+            cap_uv(x, y),
+            0,
+        ));
+    }
+    for tri in cap_indices.as_chunks::<3>().0 {
+        indices.extend_from_slice(&[
+            front_base + tri[0],
+            front_base + tri[1],
+            front_base + tri[2],
+            back_base + tri[0],
+            back_base + tri[2],
+            back_base + tri[1],
+        ]);
     }
 
     // Side walls & bevel strips (material_slot = 1)
@@ -1210,6 +1686,11 @@ fn emit_contour_walls(
         }
     }
 
+    let inv_height_scale = 1.0 / height_scale;
+    let ring_pairs = rings.len().saturating_sub(1);
+    vertices.reserve(ring_pairs * n * 4);
+    indices.reserve(ring_pairs * n * 6);
+
     for ring_pair in rings.windows(2) {
         let (raw_off0, z0) = ring_pair[0];
         let (raw_off1, z1) = ring_pair[1];
@@ -1223,6 +1704,8 @@ fn emit_contour_walls(
         }
         let prof_out = dz / prof_len;
         let prof_z = -doff / prof_len;
+        let cur_v0 = (z0 - z_min) * inv_height_scale;
+        let cur_v1 = (z1 - z_min) * inv_height_scale;
 
         for i in 0..n {
             let i_next = (i + 1) % n;
@@ -1262,11 +1745,9 @@ fn emit_contour_walls(
 
             let (uv00, uv10, uv11, uv01) = match uv_mode {
                 UvMode::Current => {
-                    let u0 = arc_lengths[i] / height_scale;
-                    let u1 = arc_lengths[i + 1] / height_scale;
-                    let v0 = (z0 - z_min) / height_scale;
-                    let v1 = (z1 - z_min) / height_scale;
-                    ([u0, v0], [u1, v0], [u1, v1], [u0, v1])
+                    let u0 = arc_lengths[i] * inv_height_scale;
+                    let u1 = arc_lengths[i + 1] * inv_height_scale;
+                    ([u0, cur_v0], [u1, cur_v0], [u1, cur_v1], [u0, cur_v1])
                 }
                 UvMode::Legacy => {
                     let vertical = (p00.x - p10.x).abs() < (p00.y - p10.y).abs();
@@ -1288,20 +1769,20 @@ fn emit_contour_walls(
     }
 }
 
-fn clean_contour_points(raw: &[Vec2]) -> Option<Vec<Vec2>> {
+fn clean_contour_points_tol(raw: &[Vec2], dist_sq_eps: f32, area_eps: f32) -> Option<Vec<Vec2>> {
     let mut pts: Vec<Vec2> = Vec::with_capacity(raw.len());
     for &p in raw {
         if let Some(&last) = pts.last()
-            && p.distance_squared(last) <= 1e-10
+            && p.distance_squared(last) <= dist_sq_eps
         {
             continue;
         }
         pts.push(p);
     }
-    while pts.len() >= 2 && pts[0].distance_squared(*pts.last().unwrap_or(&pts[0])) <= 1e-10 {
+    while pts.len() >= 2 && pts[0].distance_squared(*pts.last().unwrap_or(&pts[0])) <= dist_sq_eps {
         pts.pop();
     }
-    if pts.len() >= 3 && signed_area_2d(&pts).abs() > 1e-8 {
+    if pts.len() >= 3 && signed_area_2d(&pts).abs() > area_eps {
         Some(pts)
     } else {
         None
@@ -1310,9 +1791,17 @@ fn clean_contour_points(raw: &[Vec2]) -> Option<Vec<Vec2>> {
 
 /// Removes degenerate vertices/loops and normalizes winding: outer contours CCW, holes CW.
 fn clean_and_orient_contours(raw_contours: &[Vec<Vec2>]) -> Vec<Vec<Vec2>> {
+    clean_and_orient_contours_tol(raw_contours, 1e-10, 1e-8)
+}
+
+fn clean_and_orient_contours_tol(
+    raw_contours: &[Vec<Vec2>],
+    dist_sq_eps: f32,
+    area_eps: f32,
+) -> Vec<Vec<Vec2>> {
     let mut cleaned: Vec<Vec<Vec2>> = raw_contours
         .iter()
-        .filter_map(|raw| clean_contour_points(raw))
+        .filter_map(|raw| clean_contour_points_tol(raw, dist_sq_eps, area_eps))
         .collect();
 
     let count = cleaned.len();
@@ -2672,17 +3161,6 @@ struct GlyphOutline2DCollector {
 }
 
 impl GlyphOutline2DCollector {
-    fn new(scale: f64, font_size: f64) -> Self {
-        let tol = (font_size * 0.002).clamp(1e-3, 0.25);
-        Self {
-            contours: Vec::new(),
-            current: Vec::new(),
-            cursor: [0.0, 0.0],
-            scale,
-            tol_sq: tol * tol,
-        }
-    }
-
     #[inline]
     fn map(&self, x: f32, y: f32) -> [f64; 2] {
         [f64::from(x) * self.scale, f64::from(y) * self.scale]
@@ -2846,21 +3324,61 @@ pub fn extract_glyph_outline_2d(
     if !font_size.is_finite() || font_size <= 0.0 {
         return None;
     }
-    let face = Face::parse(font_bytes, 0).ok()?;
-    let gid = face.glyph_index(ch).filter(|g| g.0 != 0)?;
-    let upem = f64::from(face.units_per_em().max(1));
-    let scale = font_size / upem;
-    let advance = face
-        .glyph_hor_advance(gid)
-        .map_or(font_size * 0.5, |a| f64::from(a) * scale);
+    let tol_unit = (font_size * 0.002).clamp(1e-3, 0.25) / font_size;
+    let tol_bucket = (tol_unit * 1e6).round().clamp(1.0, u32::MAX as f64) as u32;
+    let (fp, len) = font_fingerprint(font_bytes);
+    let key = (fp, len, ch, tol_bucket);
 
-    let mut collector = GlyphOutline2DCollector::new(scale, font_size);
-    face.outline_glyph(gid, &mut collector);
-    collector.finish_current();
+    let unit_outline = if let Some(cached) = outline_2d_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        cached?
+    } else {
+        let computed = (|| {
+            let face = Face::parse(font_bytes, 0).ok()?;
+            let gid = face.glyph_index(ch).filter(|g| g.0 != 0)?;
+            let upem = f64::from(face.units_per_em().max(1));
+            let unit_scale = 1.0 / upem;
+            let advance = face
+                .glyph_hor_advance(gid)
+                .map_or(0.5, |a| f64::from(a) * unit_scale);
 
+            let mut collector = GlyphOutline2DCollector {
+                contours: Vec::new(),
+                current: Vec::new(),
+                cursor: [0.0, 0.0],
+                scale: unit_scale,
+                tol_sq: tol_unit * tol_unit,
+            };
+            face.outline_glyph(gid, &mut collector);
+            collector.finish_current();
+
+            Some(Arc::new(GlyphOutline2D {
+                contours: collector.contours,
+                advance,
+            }))
+        })();
+        outline_2d_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, computed.clone());
+        computed?
+    };
+
+    let contours = unit_outline
+        .contours
+        .iter()
+        .map(|c| {
+            c.iter()
+                .map(|&[x, y]| [x * font_size, y * font_size])
+                .collect()
+        })
+        .collect();
     Some(GlyphOutline2D {
-        contours: collector.contours,
-        advance,
+        contours,
+        advance: unit_outline.advance * font_size,
     })
 }
 
@@ -2896,21 +3414,62 @@ pub fn extract_glyph_bezier_outline_2d(
     if !font_size.is_finite() || font_size <= 0.0 {
         return None;
     }
-    let face = Face::parse(font_bytes, 0).ok()?;
-    let gid = face.glyph_index(ch).filter(|g| g.0 != 0)?;
-    let upem = f64::from(face.units_per_em().max(1));
-    let scale = font_size / upem;
-    let advance = face
-        .glyph_hor_advance(gid)
-        .map_or(font_size * 0.5, |a| f64::from(a) * scale);
+    let (fp, len) = font_fingerprint(font_bytes);
+    let key = (fp, len, ch);
 
-    let mut collector = GlyphBezier2DCollector::new(scale);
-    face.outline_glyph(gid, &mut collector);
-    collector.finish_current();
+    let unit_outline = if let Some(cached) = bezier_2d_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        cached?
+    } else {
+        let computed = (|| {
+            let face = Face::parse(font_bytes, 0).ok()?;
+            let gid = face.glyph_index(ch).filter(|g| g.0 != 0)?;
+            let upem = f64::from(face.units_per_em().max(1));
+            let unit_scale = 1.0 / upem;
+            let advance = face
+                .glyph_hor_advance(gid)
+                .map_or(0.5, |a| f64::from(a) * unit_scale);
 
+            let mut collector = GlyphBezier2DCollector::new(unit_scale);
+            face.outline_glyph(gid, &mut collector);
+            collector.finish_current();
+
+            Some(Arc::new(GlyphBezierOutline2D {
+                contours: collector.contours,
+                advance,
+            }))
+        })();
+        bezier_2d_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, computed.clone());
+        computed?
+    };
+
+    let contours = unit_outline
+        .contours
+        .iter()
+        .map(|c| {
+            c.iter()
+                .map(|&[x, y, ix, iy, ox, oy]| {
+                    [
+                        x * font_size,
+                        y * font_size,
+                        ix * font_size,
+                        iy * font_size,
+                        ox * font_size,
+                        oy * font_size,
+                    ]
+                })
+                .collect()
+        })
+        .collect();
     Some(GlyphBezierOutline2D {
-        contours: collector.contours,
-        advance,
+        contours,
+        advance: unit_outline.advance * font_size,
     })
 }
 
@@ -2933,6 +3492,47 @@ pub fn extract_glyph_bezier_outline_2d_with_fallback(
     None
 }
 
+fn font_kerning_unit(font_bytes: &[u8], prev: char, curr: char) -> (f64, bool) {
+    let (fp, len) = font_fingerprint(font_bytes);
+    let key = (fp, len, prev, curr);
+    if let Some(hit) = kern_2d_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        return hit;
+    }
+    let entry = (|| {
+        let Ok(face) = Face::parse(font_bytes, 0) else {
+            return (0.0, false);
+        };
+        let (Some(g0), Some(g1)) = (
+            face.glyph_index(prev).filter(|g| g.0 != 0),
+            face.glyph_index(curr).filter(|g| g.0 != 0),
+        ) else {
+            return (0.0, false);
+        };
+        let Some(kern) = face.tables().kern else {
+            return (0.0, true);
+        };
+        let inv_upem = 1.0 / f64::from(face.units_per_em().max(1));
+        for subtable in kern.subtables {
+            if subtable.horizontal
+                && !subtable.variable
+                && let Some(k) = subtable.glyphs_kerning(g0, g1)
+            {
+                return (f64::from(k) * inv_upem, true);
+            }
+        }
+        (0.0, true)
+    })();
+    kern_2d_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, entry);
+    entry
+}
+
 /// Returns horizontal kerning adjustment in `font_size` units between `prev` and `curr`
 /// from the font's `kern` table, or `0.0` if unavailable.
 #[must_use]
@@ -2940,28 +3540,7 @@ pub fn font_kerning_2d(font_bytes: &[u8], prev: char, curr: char, font_size: f64
     if !font_size.is_finite() || font_size <= 0.0 {
         return 0.0;
     }
-    let Ok(face) = Face::parse(font_bytes, 0) else {
-        return 0.0;
-    };
-    let (Some(g0), Some(g1)) = (
-        face.glyph_index(prev).filter(|g| g.0 != 0),
-        face.glyph_index(curr).filter(|g| g.0 != 0),
-    ) else {
-        return 0.0;
-    };
-    let Some(kern) = face.tables().kern else {
-        return 0.0;
-    };
-    let scale = font_size / f64::from(face.units_per_em().max(1));
-    for subtable in kern.subtables {
-        if subtable.horizontal
-            && !subtable.variable
-            && let Some(k) = subtable.glyphs_kerning(g0, g1)
-        {
-            return f64::from(k) * scale;
-        }
-    }
-    0.0
+    font_kerning_unit(font_bytes, prev, curr).0 * font_size
 }
 
 /// Returns horizontal kerning between `prev` and `curr` using whichever font (primary, else
@@ -2974,21 +3553,17 @@ pub fn font_kerning_2d_with_fallback(
     curr: char,
     font_size: f64,
 ) -> f64 {
+    if !font_size.is_finite() || font_size <= 0.0 {
+        return 0.0;
+    }
     if let Some(bytes) = primary {
-        let k = font_kerning_2d(bytes, prev, curr, font_size);
-        if k != 0.0 {
-            return k;
-        }
-        // Only fall through to fallback kerning when primary misses either glyph.
-        if let Ok(face) = Face::parse(bytes, 0)
-            && face.glyph_index(prev).is_some_and(|g| g.0 != 0)
-            && face.glyph_index(curr).is_some_and(|g| g.0 != 0)
-        {
-            return 0.0;
+        let (k_unit, both_present) = font_kerning_unit(bytes, prev, curr);
+        if k_unit != 0.0 || both_present {
+            return k_unit * font_size;
         }
     }
     if let Some(bytes) = fallback {
-        return font_kerning_2d(bytes, prev, curr, font_size);
+        return font_kerning_unit(bytes, prev, curr).0 * font_size;
     }
     0.0
 }
