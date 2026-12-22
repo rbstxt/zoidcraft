@@ -266,20 +266,73 @@ pub fn paste_graph_keys_at_playhead(
         return;
     }
     let playhead = session.playback.current_frame.round();
+    let first = &state.copied_keys[0];
+    let active = if state
+        .copied_keys
+        .iter()
+        .all(|key| key.target_id == first.target_id && key.property == first.property)
+    {
+        resolve_active_curve_target_with_channel(state, tracks).filter(
+            |(target, property, _, _)| target != &first.target_id || property != &first.property,
+        )
+    } else {
+        None
+    };
     if session.begin_transaction("Paste Graph Keyframes").is_ok() {
         let mut changed = false;
         let mut new_sel = Vec::new();
         for ck in &state.copied_keys {
-            let offset = tracks
-                .iter()
-                .find(|t| t.target_id == ck.target_id && t.property == ck.property)
-                .map_or(0.0, |t| t.frame_offset);
-            let local_f = (playhead + ck.rel_frame - offset).max(0.0);
-            let value = write_channel_value(&ck.full_value, ck.channel_index, ck.value);
+            let (target, property, offset, channel) =
+                if let Some((target, property, offset, channel)) = &active {
+                    (target, property, *offset, channel.or(ck.channel_index))
+                } else {
+                    let Some(track) = tracks.iter().find(|track| {
+                        track.target_id == ck.target_id && track.property == ck.property
+                    }) else {
+                        continue;
+                    };
+                    (
+                        &ck.target_id,
+                        &ck.property,
+                        track.frame_offset,
+                        ck.channel_index,
+                    )
+                };
+            let local_f = playhead + ck.rel_frame - offset;
+            if local_f < 0.0 {
+                continue;
+            }
+            let value = if active.is_some() {
+                let Some(destination) = find_session_property(session.document(), target, property)
+                else {
+                    continue;
+                };
+                let template = &destination.default_value;
+                let source = &ck.full_value;
+                if ck.channel_index.is_some() && channel.is_some() {
+                    let base = destination
+                        .keyframes
+                        .iter()
+                        .find(|key| (key.frame - local_f).abs() < 1e-6)
+                        .map_or(template, |key| &key.value);
+                    write_channel_value(base, channel, ck.value)
+                } else if source.is_array() != template.is_array()
+                    || source
+                        .as_array()
+                        .zip(template.as_array())
+                        .is_some_and(|(a, b)| a.len() != b.len())
+                {
+                    continue;
+                } else {
+                    source.clone()
+                }
+            } else {
+                write_channel_value(&ck.full_value, channel, ck.value)
+            };
             if session
                 .execute(Command::SetKeyframe {
-                    target_id: ck.target_id.clone(),
-                    property: ck.property.clone(),
+                    target_id: target.clone(),
+                    property: property.clone(),
                     frame: local_f,
                     value,
                     tween: Some(ck.tween),
@@ -287,20 +340,15 @@ pub fn paste_graph_keys_at_playhead(
                 .is_ok()
             {
                 let _ = session.set_keyframe_bezier_handles(
-                    &ck.target_id,
-                    &ck.property,
+                    target,
+                    property,
                     local_f,
                     ck.control_points,
                     ck.continuous_tangent,
                     Some(ck.tween),
                 );
                 changed = true;
-                new_sel.push(GraphKeyId::new(
-                    &ck.target_id,
-                    &ck.property,
-                    ck.channel_index,
-                    local_f,
-                ));
+                new_sel.push(GraphKeyId::new(target, property, channel, local_f));
             }
         }
         let _ = session.commit_transaction(changed);

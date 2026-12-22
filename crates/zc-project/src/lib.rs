@@ -25,7 +25,7 @@ pub use effects::{
     zoidium_effect_plugin_id,
 };
 pub use model::{
-    AssetKind, AssetRecord, AssetSource, AudioClip, AudioClipData, AudioTrack,
+    AssetKind, AssetRecord, AssetSource, AudioClip, AudioClipData, AudioTrack, CLIP_CUT_KEY,
     CM3_BLEND_MODE_TOKENS, CameraData, CameraDofParams, CameraKind, CameraMotionBlurParams,
     CameraShakeParams, CameraVibrateParams, CompatMode, CustomPbrMaterial, CustomProperty, DrawOp,
     EffectInstance, EffectKind, EulerOrder, FollowConstraint, GradientStop, ImagePlusMaterial,
@@ -34,7 +34,7 @@ pub use model::{
     ObjectConstraints, ParticlesData, PbrPlusMaterial, PresetShapeKind, Project, PropertyKeyframe,
     PropertyTrack, PropertyValue, SceneBackdrop, Sequence, SequenceControl, SequenceControlKind,
     Shape2DKind, Shape2DNode, Shape3DKind, StaticBehavior, Text3DAlign, Text3DData,
-    TextureMaterial, TrackToConstraint, VideoClip, VideoMaterial, VideoTrack,
+    TextureMaterial, TrackToConstraint, VideoClip, VideoMaterial, VideoTrack, clip_cut,
     cm3_blend_mode_from_index, normalize_blend_mode_token,
 };
 pub use pz_clipboard::{

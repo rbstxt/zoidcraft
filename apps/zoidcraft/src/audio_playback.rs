@@ -460,6 +460,9 @@ pub(crate) fn compute_audio_mix_hash(
 
     fnv_mix_f64(&mut hash, fps);
     fnv_mix_f64(&mut hash, seq_len);
+    for boundary in session.work_area() {
+        fnv_mix_f64(&mut hash, boundary);
+    }
     fnv_mix(&mut hash, &session.revision().to_le_bytes());
     if let Some(active_comp_id) = session.document().active_composition_id {
         fnv_mix(&mut hash, &[1]);
@@ -900,7 +903,7 @@ impl ZoidCraftApp {
         win_start: u32,
         win_end: u32,
         fps: f64,
-        total_u32: u32,
+        work_area: [u32; 2],
         loop_enabled: bool,
     ) {
         let (clips, buffers, raw_assets) = collect_audio_mix_inputs(
@@ -909,12 +912,15 @@ impl ZoidCraftApp {
             f64::from(win_start),
             f64::from(win_end),
         );
-        let loop_head_inputs = if win_start > 0 && win_end >= total_u32 && loop_enabled {
-            let loop_head_end = ((2.0 * fps).round().max(1.0) as u32).min(total_u32);
+        let [work_start, work_end] = work_area;
+        let loop_head_inputs = if win_start > work_start && win_end >= work_end && loop_enabled {
+            let loop_head_end = work_start
+                .saturating_add((2.0 * fps).round().max(1.0) as u32)
+                .min(work_end);
             let (lh_clips, lh_buffers, lh_raw) = collect_audio_mix_inputs(
                 &self.session,
                 &self.decoded_audio,
-                0.0,
+                f64::from(work_start),
                 f64::from(loop_head_end),
             );
             Some((lh_clips, lh_buffers, lh_raw, loop_head_end))
@@ -930,7 +936,7 @@ impl ZoidCraftApp {
             let window =
                 execute_audio_mix_work(clips, buffers, raw_assets, win_start, win_end, fps);
             let loop_head = loop_head_inputs.and_then(|(lc, lb, lr, lend)| {
-                execute_audio_mix_work(lc, lb, lr, 0, lend, fps)
+                execute_audio_mix_work(lc, lb, lr, work_start, lend, fps)
                     .ok()
                     .flatten()
                     .map(|w| w.samples)
@@ -1054,11 +1060,18 @@ impl ZoidCraftApp {
         let fps = self.session.document().fps.max(1.0);
         let seq_len = self.session.document().sequence_length.max(1.0);
         let loop_enabled = self.session.playback.looping;
+        let work_area @ [work_start, work_end] = self.session.work_area();
+        let work_area_changed = self.audio_clock.snapshot().work_area != work_area;
 
-        if (fps - self.last_audio_fps).abs() > 1e-6
+        if work_area_changed && let Some(output) = &self.audio_output {
+            output.set_loop_head(None);
+        }
+        if work_area_changed
+            || (fps - self.last_audio_fps).abs() > 1e-6
             || (seq_len - self.last_audio_seq_len).abs() > 1e-6
         {
-            self.audio_clock.set_timeline_config(fps, seq_len);
+            self.audio_clock
+                .set_timeline_work_area(fps, seq_len, work_area);
             self.last_audio_fps = fps;
             self.last_audio_seq_len = seq_len;
         }
@@ -1069,6 +1082,14 @@ impl ZoidCraftApp {
 
         let is_playing = self.session.playback.is_playing();
         let speed = self.session.playback.speed;
+        if is_playing && !(work_start..work_end).contains(&self.session.playback.current_frame) {
+            self.session.playback.current_frame = if speed < 0.0 {
+                work_end - 1.0
+            } else {
+                work_start
+            };
+            self.session.playback.bump_epoch();
+        }
         let epoch = self.session.playback.epoch_id;
 
         if !is_playing && self.last_audio_playing {
@@ -1130,7 +1151,7 @@ impl ZoidCraftApp {
                             win_start,
                             win_end,
                             fps,
-                            total_u32,
+                            work_area.map(|frame| frame.ceil() as u32),
                             loop_enabled,
                         );
                     }
@@ -1139,7 +1160,8 @@ impl ZoidCraftApp {
         }
 
         // Propagate transport changes (play, pause, speed, user seek) into the master audio clock.
-        let transport_changed = epoch != self.last_audio_epoch
+        let transport_changed = work_area_changed
+            || epoch != self.last_audio_epoch
             || is_playing != self.last_audio_playing
             || (speed - self.last_audio_speed).abs() > 1e-6;
         if transport_changed {
@@ -1183,14 +1205,15 @@ impl ZoidCraftApp {
                 let clock_stopped = !self.audio_clock.is_playing();
                 let (next_frame, was_clamped) =
                     if should_cache_step && let Some(renderer) = self.renderer.as_ref() {
-                        clamp_playback_frame_for_cache(
-                            prev_frame,
-                            exact,
+                        let (relative, clamped) = clamp_playback_frame_for_cache(
+                            prev_frame - work_start,
+                            exact - work_start,
                             speed,
-                            seq_len,
+                            work_end - work_start,
                             loop_enabled,
-                            |f| renderer.is_frame_cached(f),
-                        )
+                            |f| renderer.is_frame_cached(f + work_start),
+                        );
+                        (relative + work_start, clamped)
                     } else {
                         (exact, false)
                     };
@@ -1202,8 +1225,9 @@ impl ZoidCraftApp {
                         self.audio_clock.set_speed(speed);
                     }
                 } else if clock_stopped {
-                    let max_frame = (seq_len - 1.0).max(0.0);
-                    self.session.playback.current_frame = exact.round().clamp(0.0, max_frame);
+                    let max_frame = work_end - 1.0;
+                    self.session.playback.current_frame =
+                        exact.round().clamp(work_start, max_frame);
                     self.session.playback.speed = 0.0;
                     self.last_audio_playing = false;
                     self.last_audio_speed = 0.0;
@@ -1212,19 +1236,22 @@ impl ZoidCraftApp {
                 }
             } else {
                 let prev_epoch = self.session.playback.epoch_id;
-                self.session.playback.advance(dt, fps, seq_len);
+                self.session
+                    .playback
+                    .advance_in_work_area(dt, fps, work_area);
                 let target_frame = self.session.playback.current_frame;
                 let stopped = !self.session.playback.is_playing();
                 let (next_frame, was_clamped) =
                     if should_cache_step && let Some(renderer) = self.renderer.as_ref() {
-                        clamp_playback_frame_for_cache(
-                            prev_frame,
-                            target_frame,
+                        let (relative, clamped) = clamp_playback_frame_for_cache(
+                            prev_frame - work_start,
+                            target_frame - work_start,
                             speed,
-                            seq_len,
+                            work_end - work_start,
                             loop_enabled,
-                            |f| renderer.is_frame_cached(f),
-                        )
+                            |f| renderer.is_frame_cached(f + work_start),
+                        );
+                        (relative + work_start, clamped)
                     } else {
                         (target_frame, false)
                     };
@@ -1242,13 +1269,13 @@ impl ZoidCraftApp {
                         self.audio_clock.set_speed(speed);
                     }
                 } else if stopped {
-                    let max_frame = (seq_len - 1.0).max(0.0);
+                    let max_frame = work_end - 1.0;
                     self.session.playback.current_frame = self
                         .session
                         .playback
                         .current_frame
                         .round()
-                        .clamp(0.0, max_frame);
+                        .clamp(work_start, max_frame);
                 }
             }
             let (rms_l, rms_r) = self

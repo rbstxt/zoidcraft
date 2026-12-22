@@ -55,6 +55,8 @@ pub enum Command {
     SetSpeed { speed: f64 },
     #[serde(rename = "playback.toggle_loop")]
     ToggleLoop,
+    #[serde(rename = "timeline.set_work_area_boundary")]
+    SetWorkAreaBoundary { start: bool },
     #[serde(rename = "timeline.add_video_track")]
     AddVideoTrack {
         #[serde(default)]
@@ -381,6 +383,7 @@ impl Command {
             Self::TogglePlay => "playback.toggle_play",
             Self::SetSpeed { .. } => "playback.set_speed",
             Self::ToggleLoop => "playback.toggle_loop",
+            Self::SetWorkAreaBoundary { .. } => "timeline.set_work_area_boundary",
             Self::AddVideoTrack { .. } => "timeline.add_video_track",
             Self::AddAudioTrack { .. } => "timeline.add_audio_track",
             Self::RemoveTrack { .. } => "timeline.remove_track",
@@ -457,6 +460,7 @@ impl Command {
                 | Self::SetResolution { .. }
                 | Self::SetFps { .. }
                 | Self::SetSequenceLength { .. }
+                | Self::SetWorkAreaBoundary { .. }
                 | Self::AddVideoTrack { .. }
                 | Self::AddAudioTrack { .. }
                 | Self::RemoveTrack { .. }
@@ -496,6 +500,7 @@ impl Command {
                 | Self::DuplicateComposition { .. }
                 | Self::DeleteComposition { .. }
                 | Self::PrecomposeClips { .. }
+                | Self::SetActiveComposition { .. }
                 | Self::SetPrecompClipTarget { .. }
                 | Self::UpdateLayerPreserved { .. }
                 | Self::SetPresetShapeKind { .. }
@@ -577,6 +582,9 @@ fn resolve_canonical_command_id(name: &str) -> Option<&'static str> {
         "playback.toggle_play" | "TogglePlay" => Some("playback.toggle_play"),
         "playback.set_speed" | "SetSpeed" => Some("playback.set_speed"),
         "playback.toggle_loop" | "ToggleLoop" => Some("playback.toggle_loop"),
+        "timeline.set_work_area_boundary" | "SetWorkAreaBoundary" => {
+            Some("timeline.set_work_area_boundary")
+        }
         "timeline.add_video_track" | "AddVideoTrack" => Some("timeline.add_video_track"),
         "timeline.add_audio_track" | "AddAudioTrack" => Some("timeline.add_audio_track"),
         "timeline.remove_track" | "RemoveTrack" => Some("timeline.remove_track"),
@@ -886,6 +894,14 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             Some("Ctrl+L"),
             false,
             empty_schema(),
+        ),
+        CommandMeta::new(
+            "timeline.set_work_area_boundary",
+            "Timeline/Set Work Area Boundary",
+            "Set the work area start or end at the playhead",
+            None,
+            true,
+            object_schema(json!({ "start": { "type": "boolean" } }), &["start"]),
         ),
         CommandMeta::new(
             "timeline.add_video_track",
@@ -1467,7 +1483,7 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             "Composition/Switch Active Composition",
             "Switch active timeline editing between root sequence (null) and a nested composition",
             None,
-            false,
+            true,
             object_schema(json!({ "comp_id": { "type": ["string", "null"] } }), &[]),
         ),
         CommandMeta::new(
@@ -1736,7 +1752,7 @@ mod tests {
     #[test]
     fn registry_contains_all_builtin_commands() {
         let reg = CommandRegistry::new_default();
-        assert_eq!(reg.len(), 76);
+        assert_eq!(reg.len(), 77);
         assert!(reg.get("project.new").is_some());
         assert!(reg.get("NewProject").is_some());
         assert!(reg.get("property.remove").is_some());

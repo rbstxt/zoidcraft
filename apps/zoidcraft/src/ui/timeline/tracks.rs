@@ -262,6 +262,7 @@ pub(crate) struct TrackPaintRow {
     pub(crate) enabled: bool,
     pub(crate) solo: bool,
     pub(crate) locked: bool,
+    pub(crate) shy: bool,
     pub(crate) is_3d: bool,
     pub(crate) clips: Vec<ClipPaintInfo>,
 }
@@ -284,6 +285,7 @@ pub(crate) fn snapshot_track_paint_rows(
             enabled: track.enabled,
             solo: track.solo,
             locked: track.locked,
+            shy: session.track_shy(&track.id),
             is_3d: track.is_3d,
             clips: track
                 .clips
@@ -345,7 +347,7 @@ pub(crate) fn process_cross_domain_clip_drag(
     let pointer_pos = ui.input(|i| i.pointer.latest_pos());
     let primary_down = ui.input(|i| i.pointer.primary_down());
     let modifiers = ui.input(|i| i.modifiers);
-    let snap_active = state.snap_enabled ^ modifiers.alt;
+    let snap_active = state.snap_enabled && !modifiers.alt;
     state.snap_guide_x = None;
 
     let TimelineDragState::DraggingClips(mut drag) = std::mem::take(&mut state.drag_state) else {
@@ -688,13 +690,20 @@ pub(crate) fn paint_and_interact_tracks(
 
     // Extract lightweight read-only track/clip paint metadata without cloning properties,
     // 3D object graphs, effects, or keyframes.
-    let tracks: Vec<TrackPaintRow> = match kind {
+    let all_tracks: Vec<TrackPaintRow> = match kind {
         TrackKind::Video => {
             snapshot_track_paint_rows(&session.document().video_tracks, session, kind)
         }
         TrackKind::Audio => {
             snapshot_track_paint_rows(&session.document().audio_tracks, session, kind)
         }
+    };
+    let total_track_count = all_tracks.len();
+    let has_shy_tracks = all_tracks.iter().any(|t| t.shy);
+    let tracks: Vec<TrackPaintRow> = if state.hide_shy_tracks {
+        all_tracks.into_iter().filter(|t| !t.shy).collect()
+    } else {
+        all_tracks
     };
 
     let (strip_rects, track_header_rect, track_lanes_rect) =
@@ -788,6 +797,28 @@ pub(crate) fn paint_and_interact_tracks(
         );
         let add_rect = pinned_add_track_button_rect(kind, header_rect, camera_plus_enabled)
             .intersect(strip_header);
+        let shy_filter_rect = Rect::from_center_size(
+            pos2(
+                (add_rect.left() - 12.0).max(strip_header.left() + 48.0),
+                strip_header.center().y,
+            ),
+            vec2(18.0, 16.0),
+        )
+        .intersect(strip_header);
+        if shy_filter_rect.width() >= 10.0
+            && shy_filter_rect.height() >= 10.0
+            && paint_track_icon_button(
+                ui,
+                shy_filter_rect,
+                strip_header,
+                ("trk_shy_filter", kind_tag(kind)),
+                TrackIcon::Shy(state.hide_shy_tracks),
+                state.hide_shy_tracks,
+                has_shy_tracks || state.hide_shy_tracks,
+            )
+        {
+            state.hide_shy_tracks = !state.hide_shy_tracks;
+        }
         if add_rect.width() >= 2.0
             && add_rect.height() >= 2.0
             && paint_track_icon_button(
@@ -802,6 +833,16 @@ pub(crate) fn paint_and_interact_tracks(
         {
             add_track_of_kind(session, state, kind, tracks_height);
         }
+    }
+
+    if tracks.is_empty() && state.hide_shy_tracks && has_shy_tracks {
+        ui.painter().with_clip_rect(track_lanes_rect).text(
+            track_lanes_rect.center(),
+            Align2::CENTER_CENTER,
+            "All tracks hidden (shy)",
+            FontId::monospace(11.0),
+            COLOR_TRACK_HEADER_TEXT,
+        );
     }
 
     let lane_painter = ui.painter().with_clip_rect(track_lanes_rect);
@@ -856,7 +897,7 @@ pub(crate) fn paint_and_interact_tracks(
 
         // Paint track header cell + flat borderless Zoidium vector icon toggles.
         // Visibly dim/disable `×` on the sole remaining track; `+` lives cleanly in the dedicated strip.
-        let can_delete = tracks.len() > 1;
+        let can_delete = total_track_count > 1;
         paint_track_header(
             ui,
             session,
@@ -1184,6 +1225,7 @@ pub(crate) fn paint_and_interact_tracks(
                     time_animated: clip.time_animated,
                     preview_delta_frames: 0.0,
                     rate_stretch: modifiers.shift,
+                    other_clips: collect_other_selected_trim_clips(session, &clip.id),
                 });
                 continue;
             }
@@ -1207,6 +1249,7 @@ pub(crate) fn paint_and_interact_tracks(
                     time_animated: clip.time_animated,
                     preview_delta_frames: 0.0,
                     rate_stretch: modifiers.shift,
+                    other_clips: collect_other_selected_trim_clips(session, &clip.id),
                 });
                 continue;
             }
@@ -1509,9 +1552,56 @@ pub(crate) fn paint_track_header(
         });
     }
 
+    let apply_swipe_toggle = |ui: &egui::Ui,
+                              session: &mut Session,
+                              state: &mut TimelineViewState,
+                              kind: TrackToggleKind,
+                              track_id: &str,
+                              current: bool,
+                              rect: Rect| {
+        let hit = rect.intersect(clip_rect);
+        if hit.width() < 2.0 || hit.height() < 2.0 {
+            return;
+        }
+        let (pressed, down, pos) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.latest_pos(),
+            )
+        });
+        let over = pos.is_some_and(|p| rect_contains_unoccluded_pointer(ui, hit, p));
+        if pressed && over && matches!(state.drag_state, TimelineDragState::None) {
+            let value = !current;
+            let _ = session.begin_transaction("Toggle Tracks");
+            let ok = apply_track_toggle_value(session, kind, track_id, value);
+            let mut visited = BTreeSet::new();
+            visited.insert(track_id.to_owned());
+            state.drag_state = TimelineDragState::SwipingTrackToggle {
+                kind,
+                value,
+                visited,
+                changed: ok,
+            };
+        } else if down
+            && over
+            && let TimelineDragState::SwipingTrackToggle {
+                kind: active_kind,
+                value,
+                visited,
+                changed,
+            } = &mut state.drag_state
+            && *active_kind == kind
+            && visited.insert(track_id.to_owned())
+            && apply_track_toggle_value(session, kind, track_id, *value)
+        {
+            *changed = true;
+        }
+    };
+
     // 2. Lock icon (center at inner_right - 35.0 -> x=551.0).
     let lock_rect = Rect::from_center_size(pos2(inner_right - 35.0, icon_cy), icon_size);
-    if paint_track_icon_button(
+    let _ = paint_track_icon_button(
         ui,
         lock_rect,
         clip_rect,
@@ -1519,16 +1609,20 @@ pub(crate) fn paint_track_header(
         TrackIcon::Lock(track.locked),
         track.locked,
         true,
-    ) {
-        let _ = session.execute(Command::SetTrackLocked {
-            track_id: track.id.clone(),
-            locked: !track.locked,
-        });
-    }
+    );
+    apply_swipe_toggle(
+        ui,
+        session,
+        state,
+        TrackToggleKind::Locked,
+        &track.id,
+        track.locked,
+        lock_rect,
+    );
 
     // 3. Solo circle icon (center at inner_right - 55.0 -> x=531.0).
     let solo_rect = Rect::from_center_size(pos2(inner_right - 55.0, icon_cy), icon_size);
-    if paint_track_icon_button(
+    let _ = paint_track_icon_button(
         ui,
         solo_rect,
         clip_rect,
@@ -1536,12 +1630,16 @@ pub(crate) fn paint_track_header(
         TrackIcon::Solo(track.solo),
         track.solo,
         true,
-    ) {
-        let _ = session.execute(Command::SetTrackSolo {
-            track_id: track.id.clone(),
-            solo: !track.solo,
-        });
-    }
+    );
+    apply_swipe_toggle(
+        ui,
+        session,
+        state,
+        TrackToggleKind::Solo,
+        &track.id,
+        track.solo,
+        solo_rect,
+    );
 
     // 4. Eye (Video) or Speaker (Audio) enable toggle (center at inner_right - 75.0 -> x=511.0).
     let en_rect = Rect::from_center_size(pos2(inner_right - 75.0, icon_cy), icon_size);
@@ -1549,7 +1647,7 @@ pub(crate) fn paint_track_header(
         TrackKind::Video => TrackIcon::Eye(track.enabled),
         TrackKind::Audio => TrackIcon::Speaker(track.enabled),
     };
-    if paint_track_icon_button(
+    let _ = paint_track_icon_button(
         ui,
         en_rect,
         clip_rect,
@@ -1557,13 +1655,38 @@ pub(crate) fn paint_track_header(
         en_icon,
         !track.enabled,
         true,
-    ) {
-        let _ = session.execute(Command::SetTrackEnabled {
-            track_id: track.id.clone(),
-            enabled: !track.enabled,
-        });
-    }
-    let mut cursor_x = en_rect.left() - 3.0;
+    );
+    apply_swipe_toggle(
+        ui,
+        session,
+        state,
+        TrackToggleKind::Enabled,
+        &track.id,
+        track.enabled,
+        en_rect,
+    );
+
+    // 5. Shy toggle icon (center at inner_right - 95.0).
+    let shy_rect = Rect::from_center_size(pos2(inner_right - 95.0, icon_cy), icon_size);
+    let _ = paint_track_icon_button(
+        ui,
+        shy_rect,
+        clip_rect,
+        ("trk_shy", &track.id),
+        TrackIcon::Shy(track.shy),
+        track.shy,
+        true,
+    );
+    apply_swipe_toggle(
+        ui,
+        session,
+        state,
+        TrackToggleKind::Shy,
+        &track.id,
+        track.shy,
+        shy_rect,
+    );
+    let mut cursor_x = shy_rect.left() - 3.0;
 
     // 5. Optional Camera+ '3D' badge (Video tracks only when camera-plus plugin is enabled).
     if kind == TrackKind::Video && session.plugins.is_enabled("camera-plus") {
@@ -1620,6 +1743,7 @@ pub(crate) enum TrackIcon {
     Speaker(bool),
     Solo(bool),
     Lock(bool),
+    Shy(bool),
     Delete,
     Add,
 }
@@ -1656,6 +1780,23 @@ pub(crate) fn paint_track_icon_button(
         };
         resp.on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(tip)
+    } else if enabled && matches!(icon, TrackIcon::Shy(_)) {
+        let tip = if id_salt.0 == "trk_shy_filter" {
+            "Toggle hiding shy tracks"
+        } else {
+            "Mark track shy (hidden when Shy Filter is enabled)"
+        };
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(tip)
+    } else if enabled && matches!(icon, TrackIcon::Lock(_)) {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Lock track (drag vertically to toggle multiple)")
+    } else if enabled && matches!(icon, TrackIcon::Solo(_)) {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Solo track (drag vertically to toggle multiple)")
+    } else if enabled && matches!(icon, TrackIcon::Eye(_) | TrackIcon::Speaker(_)) {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Enable / mute track (drag vertically to toggle multiple)")
     } else if enabled {
         resp.on_hover_cursor(CursorIcon::PointingHand)
     } else {
@@ -1680,7 +1821,8 @@ pub(crate) fn paint_track_icon_button(
         TrackIcon::Eye(false)
         | TrackIcon::Speaker(false)
         | TrackIcon::Solo(_)
-        | TrackIcon::Lock(_) => TEXT_MUTED,
+        | TrackIcon::Lock(_)
+        | TrackIcon::Shy(_) => TEXT_MUTED,
     };
     let fg = if active_red {
         Color32::from_rgb(0xd4, 0x48, 0x48)
@@ -1770,6 +1912,18 @@ pub(crate) fn paint_track_icon_button(
                 painter.add(Shape::line(shackle, Stroke::new(1.3, fg)));
             }
         }
+        TrackIcon::Shy(on) => {
+            // Minimalist "peeking behind a wall" shy glyph.
+            painter.line_segment(
+                [pos2(c.x - 5.5, c.y + 3.5), pos2(c.x + 5.5, c.y + 3.5)],
+                Stroke::new(1.4, fg),
+            );
+            let y_head = if on { c.y + 1.0 } else { c.y - 1.0 };
+            painter.circle_stroke(pos2(c.x, y_head), 3.4, Stroke::new(1.3, fg));
+            if on {
+                painter.circle_filled(pos2(c.x, y_head), 1.4, fg);
+            }
+        }
         TrackIcon::Delete => {
             // 14 x 14 px crisp '×' diagonals (1.4 px stroke).
             let s = Stroke::new(1.4, fg);
@@ -1783,6 +1937,63 @@ pub(crate) fn paint_track_icon_button(
     }
 
     enabled && resp.clicked_by(PointerButton::Primary)
+}
+
+fn collect_other_selected_trim_clips(session: &Session, primary_id: &str) -> Vec<TrimOtherClip> {
+    if !session.selection.clip_ids.iter().any(|id| id == primary_id)
+        || session.selection.clip_ids.len() < 2
+    {
+        return Vec::new();
+    }
+    let doc = session.document();
+    doc.video_tracks
+        .iter()
+        .chain(&doc.audio_tracks)
+        .filter(|track| !track.locked)
+        .flat_map(|track| {
+            track.clips.iter().filter_map(move |clip| {
+                (clip.id != primary_id && session.selection.clip_ids.contains(&clip.id)).then_some(
+                    TrimOtherClip {
+                        clip_id: clip.id.clone(),
+                        track_id: track.id.clone(),
+                        orig_start: clip.start,
+                        orig_length: clip.length,
+                        orig_time_start: clip.time_start,
+                        time_animated: clip.time_animated,
+                    },
+                )
+            })
+        })
+        .collect()
+}
+
+fn apply_track_toggle_value(
+    session: &mut Session,
+    kind: TrackToggleKind,
+    track_id: &str,
+    value: bool,
+) -> bool {
+    match kind {
+        TrackToggleKind::Enabled => session
+            .execute(Command::SetTrackEnabled {
+                track_id: track_id.to_owned(),
+                enabled: value,
+            })
+            .is_ok(),
+        TrackToggleKind::Solo => session
+            .execute(Command::SetTrackSolo {
+                track_id: track_id.to_owned(),
+                solo: value,
+            })
+            .is_ok(),
+        TrackToggleKind::Locked => session
+            .execute(Command::SetTrackLocked {
+                track_id: track_id.to_owned(),
+                locked: value,
+            })
+            .is_ok(),
+        TrackToggleKind::Shy => session.set_track_shy(track_id, value).is_ok(),
+    }
 }
 
 pub(crate) fn paint_header_toggle(

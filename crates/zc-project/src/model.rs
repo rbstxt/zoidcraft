@@ -1088,6 +1088,41 @@ pub struct VideoClip {
     pub preserved: BTreeMap<String, serde_json::Value>,
 }
 
+/// `preserved` key of a clip holding `[head, tail]`: the frames cut from its start and end by
+/// splits and trims. `head` offsets the clip's clocks (expression `frame`, wiggle, shake) so
+/// they keep counting from the old start; a negative `head` means the start was extended.
+pub const CLIP_CUT_KEY: &str = "zoidcraftCut";
+
+/// Reads [`CLIP_CUT_KEY`] from a clip's `preserved` map (`[0, 0]` when never cut).
+#[must_use]
+pub fn clip_cut(preserved: &BTreeMap<String, serde_json::Value>) -> [f64; 2] {
+    let at = |i: usize| {
+        preserved
+            .get(CLIP_CUT_KEY)
+            .and_then(|v| v.get(i))
+            .and_then(serde_json::Value::as_f64)
+            .filter(|f| f.is_finite())
+            .unwrap_or(0.0)
+    };
+    [at(0), at(1)]
+}
+
+impl VideoClip {
+    /// Frames cut from the start and end of this clip (see [`CLIP_CUT_KEY`]).
+    #[must_use]
+    pub fn cut(&self) -> [f64; 2] {
+        clip_cut(&self.preserved)
+    }
+}
+
+impl AudioClip {
+    /// Frames cut from the start and end of this clip (see [`CLIP_CUT_KEY`]).
+    #[must_use]
+    pub fn cut(&self) -> [f64; 2] {
+        clip_cut(&self.preserved)
+    }
+}
+
 /// Timeline clip hosting stereo audio gain/pan parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioClip {

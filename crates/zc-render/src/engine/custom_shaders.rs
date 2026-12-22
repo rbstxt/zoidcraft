@@ -261,12 +261,18 @@ impl ProjectRenderEngine {
         uniform_values.insert("uvScale".to_owned(), UniformValue::Vec2([1.0, 1.0]));
         uniform_values.insert("time".to_owned(), UniformValue::Float(env.time as f32));
         uniform_values.insert("ne_time".to_owned(), UniformValue::Float(env.time as f32));
-        uniform_values.insert("frame".to_owned(), UniformValue::Float(env.frame as f32));
+        uniform_values.insert(
+            "frame".to_owned(),
+            UniformValue::Float((env.frame + env.cut[0]) as f32),
+        );
         uniform_values.insert("fps".to_owned(), UniformValue::Float(env.fps as f32));
 
         if env.plugins.is_enabled("expressions-plus") {
             uniform_values.insert("zTime".to_owned(), UniformValue::Float(env.time as f32));
-            uniform_values.insert("zFrame".to_owned(), UniformValue::Float(env.frame as f32));
+            uniform_values.insert(
+                "zFrame".to_owned(),
+                UniformValue::Float((env.frame + env.cut[0]) as f32),
+            );
             uniform_values.insert("zFps".to_owned(), UniformValue::Float(env.fps as f32));
 
             let controls_map = env.controls.borrow();

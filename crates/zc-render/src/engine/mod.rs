@@ -431,6 +431,9 @@ struct EvalEnv<'a> {
     active_effect_id: Option<Uuid>,
     active_property_id: Option<String>,
     expr_stack: &'a RefCell<HashSet<String>>,
+    /// Frames cut from the start and end of the active clip. Clocks add `cut[0]` to `frame` so a
+    /// split or trim does not restart them.
+    cut: [f64; 2],
 }
 
 impl<'a> EvalEnv<'a> {
@@ -497,6 +500,7 @@ impl<'a> EvalEnv<'a> {
             active_effect_id: self.active_effect_id,
             active_property_id: self.active_property_id.clone(),
             expr_stack: self.expr_stack,
+            cut: self.cut,
         }
     }
 }

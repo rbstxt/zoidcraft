@@ -18,9 +18,7 @@ use freeze_expr::{
     FreezeExprState, FreezeTimeExprContext, offset_property_track_expressions_time_origin,
     reverse_session_keyframes,
 };
-pub(crate) use helpers::{
-    clone_layer_masks_shifted, scale_property_track_keyframes, shift_property_track_keyframes,
-};
+pub(crate) use helpers::shift_property_track_keyframes;
 use helpers::{
     collect_sequence_asset_refs, find_video_clip_layer_id_checked, find_video_clip_mut_checked,
     proportional_char_advance_ratio, refresh_sequence_controls_in_document,
@@ -827,6 +825,11 @@ impl Session {
         self.document.recompute_sequence_length_if_extended();
         self.active_sequence_mut().length_frames = self.document.sequence_length;
         self.selection.clear_all();
+        let _ = self.selection.select_clip(
+            precomp_clip_id.to_string(),
+            Some("zoidium:precomp-plus/precomp"),
+            false,
+        );
         self.playback.bump_epoch();
         self.doc_already_synced_with_project = true;
 

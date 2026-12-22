@@ -369,10 +369,18 @@ pub fn show_graph_editor_panel(
     let canvas_rect =
         Rect::from_min_max(pos2(right_rect.left(), ruler_rect.bottom()), right_rect.max);
 
+    if state.needs_initial_fit && tracks.iter().any(|t| !t.keyframes.is_empty()) {
+        let doc = session.document().clone();
+        state.fit_curves_for_mode(&tracks, &doc, fps, canvas_rect.size());
+        state.needs_initial_fit = false;
+    }
+
     // Graph Editor keyboard shortcuts & Cmd/Ctrl+C/V clipboard when focused/hovered and no text input has focus.
     let graph_hovered = unoccluded_hover_pos(ui, full_rect).is_some();
     let canvas_hovered = unoccluded_hover_pos(ui, main_rect).is_some();
-    if !ui.ctx().egui_wants_keyboard_input() && (state.window_focused || graph_hovered) {
+    if !crate::ui::shortcuts::shortcut_input_blocked(ui.ctx())
+        && (state.window_focused || graph_hovered)
+    {
         let (has_copy, has_cut, has_select_all, has_paste_key, pasted_text) = ui.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
             let mut ev_copy = false;
@@ -448,7 +456,9 @@ pub fn show_graph_editor_panel(
         }
     }
 
-    if !ui.ctx().egui_wants_keyboard_input() && (state.window_focused || canvas_hovered) {
+    if !crate::ui::shortcuts::shortcut_input_blocked(ui.ctx())
+        && (state.window_focused || canvas_hovered)
+    {
         let (
             k_f,
             k_bslash,
@@ -1251,7 +1261,10 @@ pub fn process_graph_drag(
                 } else {
                     let mut target_abs = (anchor_orig_abs_frame + raw_df).round();
                     if state.snap_enabled && !modifiers.alt {
-                        let mut snap_targets = vec![session.playback.current_frame.round()];
+                        let mut snap_targets = crate::ui::timeline::collect_clip_snap_targets(
+                            session,
+                            &BTreeSet::new(),
+                        );
                         for t in tracks {
                             if !state.is_track_visible(&t.track_key) {
                                 continue;
