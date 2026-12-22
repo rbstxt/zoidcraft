@@ -3032,7 +3032,12 @@ pub(super) fn show_assets_tab(
                             }
                         }
                         if ui
-                            .small_button("Select Unused")
+                            .selectable_label(
+                                false,
+                                egui::RichText::new("Select Unused")
+                                    .font(theme.font(FONT_COMPACT))
+                                    .color(TEXT_MUTED),
+                            )
                             .on_hover_text("Highlight all assets not referenced anywhere in the project")
                             .clicked()
                         {
@@ -3219,7 +3224,12 @@ pub(super) fn show_assets_tab(
                             }
                         }
                         if ui
-                            .small_button("Consolidate")
+                            .selectable_label(
+                                false,
+                                egui::RichText::new("Consolidate")
+                                    .font(theme.font(FONT_COMPACT))
+                                    .color(TEXT_MUTED),
+                            )
                             .on_hover_text(
                                 "Merge duplicate assets with identical file content and rewrite all project references (undoable)",
                             )
@@ -3241,7 +3251,12 @@ pub(super) fn show_assets_tab(
                         }
                         #[cfg(not(target_arch = "wasm32"))]
                         if ui
-                            .small_button("Collect Files")
+                            .selectable_label(
+                                false,
+                                egui::RichText::new("Collect Files")
+                                    .font(theme.font(FONT_COMPACT))
+                                    .color(TEXT_MUTED),
+                            )
                             .on_hover_text(
                                 "Collect project (.zcraft), all assets into assets/, and collect_report.txt into a folder",
                             )

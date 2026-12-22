@@ -224,7 +224,7 @@ pub fn show_side_panel_content(
         SideTab::Export => {
             show_export_tab(ui, viewport_rect, session, theme, state, actions);
         }
-        SideTab::Restore => show_restore_tab(ui, session, theme, state, actions),
+        SideTab::Restore => show_restore_tab(ui, viewport_rect, session, theme, state, actions),
         SideTab::Plugins => show_plugins_tab(ui, session, theme, state, actions),
         SideTab::Assets => show_assets_tab(ui, session, theme, state, actions),
         SideTab::About => show_about_tab(ui, session, theme),

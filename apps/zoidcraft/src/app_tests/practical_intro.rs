@@ -377,7 +377,7 @@ pub(crate) fn build_practical_intro_session() -> PracticalIntroScene {
             payload: json!({
                 "schemaVersion": 1,
                 "renderVersion": 1,
-                "nextId": 4,
+                "nextId": 5,
                 "contents": [
                     {
                         "id": "s1",
@@ -401,6 +401,16 @@ pub(crate) fn build_practical_intro_session() -> PracticalIntroScene {
                                     "size": [580.0, 310.0],
                                     "position": [0.0, 0.0],
                                     "roundness": 12.0
+                                }
+                            },
+                            {
+                                "id": "s4",
+                                "kind": "fill",
+                                "properties": {
+                                    "name": "Dark Fill",
+                                    "enabled": 0,
+                                    "color": [0.01, 0.05, 0.08],
+                                    "opacity": 0.35
                                 }
                             },
                             {

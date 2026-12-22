@@ -350,7 +350,7 @@ pub(crate) fn handle_and_paint_pen_tool(
         } else {
             mask_palette_color(existing.len())
         };
-        for (_, pts) in sample_contour_screen_segments(&draft.vertices, false, &mapper, 20) {
+        for (_, pts) in flatten_contour_screen_segments(&draft.vertices, false, &mapper, 0.25) {
             if pts.len() >= 2 {
                 painter.add(Shape::line(pts, Stroke::new(1.8, col)));
             }

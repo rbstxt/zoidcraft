@@ -88,6 +88,7 @@ pub(super) fn humanize_history_label(raw: &str) -> String {
 
 pub(super) fn show_restore_tab(
     ui: &mut Ui,
+    viewport_rect: Rect,
     session: &mut Session,
     theme: &Cm3Theme,
     state: &mut PanelsState,
@@ -285,66 +286,26 @@ pub(super) fn show_restore_tab(
                     }
 
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("Automatic backup interval")
-                                .font(theme.font(FONT_SMALL))
-                                .color(TEXT_PRIMARY),
-                        )
-                        .on_hover_text("How often unsaved work is copied to a restore point");
-                        let current = state.app_settings.automatic_backup_interval_minutes;
-                        let selected = if current == 0 {
-                            "Off".to_owned()
-                        } else {
-                            format!("{current} min")
-                        };
-                        egui::ComboBox::from_id_salt("restore_backup_interval")
-                            .selected_text(selected)
-                            .show_ui(ui, |ui| {
-                                for minutes in [0, 1, 5, 10, 15, 30, 60] {
-                                    let label = if minutes == 0 {
-                                        "Off".to_owned()
-                                    } else {
-                                        format!("{minutes} min")
-                                    };
-                                    ui.selectable_value(
-                                        &mut state.app_settings.automatic_backup_interval_minutes,
-                                        minutes,
-                                        label,
-                                    );
-                                }
-                            });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("Save reminder")
-                                .font(theme.font(FONT_SMALL))
-                                .color(TEXT_PRIMARY),
-                        )
-                        .on_hover_text("When the Save dot turns accent while work remains unsaved");
-                        let current = state.app_settings.save_reminder_minutes;
-                        let selected = if current == 0 {
-                            "Off".to_owned()
-                        } else {
-                            format!("{current} min")
-                        };
-                        egui::ComboBox::from_id_salt("restore_save_reminder")
-                            .selected_text(selected)
-                            .show_ui(ui, |ui| {
-                                for minutes in [0, 5, 10, 20, 30] {
-                                    let label = if minutes == 0 {
-                                        "Off".to_owned()
-                                    } else {
-                                        format!("{minutes} min")
-                                    };
-                                    ui.selectable_value(
-                                        &mut state.app_settings.save_reminder_minutes,
-                                        minutes,
-                                        label,
-                                    );
-                                }
-                            });
-                    });
+                    restore_dropdown_row(
+                        ui,
+                        "Automatic backup interval",
+                        Id::unique("restore_backup_interval"),
+                        &[0, 1, 5, 10, 15, 30, 60],
+                        &mut state.app_settings.automatic_backup_interval_minutes,
+                        72.0,
+                        viewport_rect,
+                        theme,
+                    );
+                    restore_dropdown_row(
+                        ui,
+                        "Save reminder",
+                        Id::unique("restore_save_reminder"),
+                        &[0, 5, 10, 20, 30],
+                        &mut state.app_settings.save_reminder_minutes,
+                        72.0,
+                        viewport_rect,
+                        theme,
+                    );
 
                     #[cfg(not(target_arch = "wasm32"))]
                     {
@@ -433,6 +394,82 @@ pub(super) fn show_restore_tab(
                     }
                 });
         });
+}
+
+/// A Restore row using the Settings tab's fixed label column and dropdown chrome.
+#[allow(clippy::too_many_arguments)]
+fn restore_dropdown_row(
+    ui: &mut Ui,
+    label: &str,
+    id: Id,
+    values: &[u32],
+    value: &mut u32,
+    max_dropdown_w: f32,
+    viewport_rect: Rect,
+    theme: &Cm3Theme,
+) {
+    let mut minute_values = values.to_vec();
+    if !minute_values.contains(value) {
+        minute_values.push(*value);
+        minute_values.sort_unstable();
+    }
+    let option_strings: Vec<String> = minute_values
+        .iter()
+        .map(|minutes| {
+            if *minutes == 0 {
+                "Off".to_owned()
+            } else {
+                format!("{minutes} min")
+            }
+        })
+        .collect();
+    let options: Vec<&str> = option_strings.iter().map(String::as_str).collect();
+    let mut selected_idx = minute_values
+        .iter()
+        .position(|minutes| *minutes == *value)
+        .unwrap_or(0);
+
+    let total_w = ui.available_width();
+    let dd_w = max_dropdown_w.min((total_w * 0.52).max(80.0));
+    let label_w = (total_w - dd_w - 8.0).max(48.0);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.allocate_ui_with_layout(
+            Vec2::new(label_w, 26.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(label)
+                            .font(theme.font(FONT_SMALL))
+                            .color(TEXT_PRIMARY),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(match label {
+                    "Automatic backup interval" => {
+                        "How often unsaved work is copied to a restore point"
+                    }
+                    _ => "When the Save dot turns accent while work remains unsaved",
+                });
+            },
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            changed = settings_fixed_dropdown(
+                ui,
+                id,
+                &mut selected_idx,
+                &options,
+                dd_w,
+                viewport_rect,
+                theme,
+            );
+        });
+    });
+    if changed {
+        *value = minute_values[selected_idx];
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1211,9 +1248,9 @@ pub(super) fn show_plugins_tab(
                                 &text_painter,
                                 Pos2::new(badge_x, badge_y),
                                 "Extended",
-                                Color32::from_rgb(0x38, 0x28, 0x28),
-                                WARNING_BAR,
-                                DANGER_TEXT,
+                                Color32::from_rgb(0x2d, 0x30, 0x37),
+                                theme.value(),
+                                Color32::from_rgb(0xb2, 0xbc, 0xd5),
                                 theme,
                             )
                         };
