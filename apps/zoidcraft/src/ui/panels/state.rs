@@ -559,6 +559,8 @@ pub struct PanelsState {
     pub new_seq_control_name: String,
     pub new_shader_prop_name: String,
     pub new_shader_prop_kind: usize,
+    /// Reveal Shader+ rows hidden by their own or their group's Visible when rule.
+    pub shader_show_hidden: bool,
     pub pending_project_actions: Vec<ProjectAction>,
     pub node_graph_editor: NodeGraphEditorState,
     pub looks_editor: LooksEditorState,
@@ -662,6 +664,7 @@ impl Default for PanelsState {
             new_seq_control_name: String::from("ctl_slider_1"),
             new_shader_prop_name: String::from("Amount"),
             new_shader_prop_kind: 0,
+            shader_show_hidden: false,
             pending_project_actions: Vec::new(),
             node_graph_editor: NodeGraphEditorState::default(),
             looks_editor: LooksEditorState::default(),
