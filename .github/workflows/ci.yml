@@ -81,6 +81,31 @@ jobs:
       - run: npm test
         working-directory: web
 
+  ui-tour:
+    name: UI screenshot tour
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_DEPS ffmpeg mesa-vulkan-drivers libgl1-mesa-dri
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Capture UI tour screenshots
+        env:
+          ZOIDCRAFT_REQUIRE_GPU: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: cargo test --locked -p zoidcraft ui_tour_captures_real_app_screenshots -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-tour
+          path: target/ui-tour/
+          retention-days: 3
+          if-no-files-found: error
+
   test-linux:
     name: Test Linux (${{ matrix.shard }})
     strategy:

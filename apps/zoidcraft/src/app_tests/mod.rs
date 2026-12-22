@@ -3,8 +3,10 @@
 use super::*;
 
 mod audio;
+mod practical_intro;
 mod preferences;
 mod project_export;
+mod ui_tour;
 mod viewport_ui;
 
 fn make_headless_app_for_test() -> ZoidCraftApp {
