@@ -810,11 +810,10 @@ fn fs_main(fin: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
             }
 
             let diffuse_ltc = ltc_evaluate(n, v_dir, fin.world_pos, ltc_identity(), r0, r1, r2, r3);
-            if (diffuse_ltc <= 0.0) {
-                continue;
+            if (diffuse_ltc > 0.0) {
+                direct_diff_acc = direct_diff_acc + l_color * diffuse_albedo * (diffuse_ltc * rect_vis);
+                direct_metal_irradiance_acc = direct_metal_irradiance_acc + l_color * (diffuse_ltc * rect_vis);
             }
-            direct_diff_acc = direct_diff_acc + l_color * diffuse_albedo * (diffuse_ltc * rect_vis);
-            direct_metal_irradiance_acc = direct_metal_irradiance_acc + l_color * (diffuse_ltc * rect_vis);
 
             if (shading_mode == 1u || shading_mode == 2u) {
                 let uv = ltc_uv(n, v_dir, roughness);
