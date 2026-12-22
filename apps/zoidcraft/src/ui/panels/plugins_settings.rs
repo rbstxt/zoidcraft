@@ -481,7 +481,7 @@ fn zoidium_plugin_summary<'a>(id: &str, fallback: &'a str) -> &'a str {
         "player-plus" => "Playback Quality Controls",
         "asset-manager" => "Project panel for every asset",
         "precomp-plus" => "Pre-compose and nested compositions",
-        "gif-support" => "Animated GIF image assets",
+        "gif-support" => "Animated GIF and PNG images",
         "graph-plus" => "Rebuilt keyframe graph editor",
         "motion-path" => "Editable motion paths in the preview",
         "mp4-export" => "H.264 MP4 video export",
