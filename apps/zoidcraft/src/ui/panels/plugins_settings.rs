@@ -2944,7 +2944,11 @@ pub(super) fn show_about_tab(ui: &mut Ui, session: &Session, theme: &Cm3Theme) {
                             "Alt+[ / Alt+]",
                             "Trim selected clip in / out edge to playhead",
                         ),
-                        ("B / N", "Set work area start / end"),
+                        ("B / N", "Set work area start / end (or drag ruler handles)"),
+                        (
+                            "Swipe Eye / Solo / Lock / Shy",
+                            "Drag vertically across track toggles to batch-toggle",
+                        ),
                         ("J / K", "Timeline: previous / next keyframe"),
                         (
                             "Page Up / Page Down",

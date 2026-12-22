@@ -737,3 +737,76 @@ fn graph_editor_scalar_curve_json_paste_onto_vec3_preserves_other_channels_and_r
     assert!((y1[1].as_f64().unwrap() - 55.0).abs() < 1e-6);
     assert!((y1[2].as_f64().unwrap() - 60.0).abs() < 1e-6);
 }
+
+#[test]
+fn graph_editor_fits_animated_values_and_time_on_first_open() {
+    let mut session = Session::new();
+    let clip_id = session.document().video_tracks[0].clips[0].id.clone();
+    session
+        .selection
+        .select_clip(clip_id.clone(), None, false)
+        .expect("select clip");
+    session
+        .execute(Command::SetKeyframe {
+            target_id: clip_id.clone(),
+            property: "opacity".to_owned(),
+            frame: 100.0,
+            value: serde_json::json!(0.2),
+            tween: Some(1),
+        })
+        .expect("kf1");
+    session
+        .execute(Command::SetKeyframe {
+            target_id: clip_id,
+            property: "opacity".to_owned(),
+            frame: 160.0,
+            value: serde_json::json!(0.8),
+            tween: Some(1),
+        })
+        .expect("kf2");
+
+    let mut state = GraphEditorState::new();
+    assert!(state.needs_initial_fit);
+    state.open = true;
+    let ctx = egui::Context::default();
+    let palette = zc_color::ThemePalette::default();
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 600.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            show_graph_editor_panel(ui, &mut session, &mut state, &palette);
+        },
+    );
+    assert!(!state.needs_initial_fit);
+    assert!(
+        (state.center_x - 130.0).abs() < 1.0,
+        "expected center_x near 130, got {}",
+        state.center_x
+    );
+    assert!(
+        (state.center_y - 0.5).abs() < 0.05,
+        "expected center_y near 0.5, got {}",
+        state.center_y
+    );
+
+    // Subsequent frames must not override manual pan/zoom.
+    state.center_x = 12.0;
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 600.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            show_graph_editor_panel(ui, &mut session, &mut state, &palette);
+        },
+    );
+    assert!((state.center_x - 12.0).abs() < 1e-6);
+}

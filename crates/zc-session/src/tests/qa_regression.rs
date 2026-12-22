@@ -540,6 +540,12 @@ fn precompose_and_create_composition_auto_enable_precomp_plus_and_undo_restores_
         })
         .expect("precompose clips");
     let comp_id_str = precomp_res["comp_id"].as_str().unwrap().to_owned();
+    let new_clip_id_str = precomp_res["clip_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        session.selection.clip_ids,
+        vec![new_clip_id_str],
+        "PrecomposeClips must select the newly created precomp clip"
+    );
     assert!(
         session.plugins.is_enabled("precomp-plus"),
         "PrecomposeClips must auto-enable precomp-plus"
@@ -571,8 +577,10 @@ fn precompose_and_create_composition_auto_enable_precomp_plus_and_undo_restores_
         Some(comp_id_str.as_str())
     );
 
-    // Pure navigation SetActiveComposition must NOT push an undo snapshot when `precomp-plus` is already enabled.
-    // A single Undo must undo PrecomposeClips directly -> precomp-plus must be disabled again!
+    // SetActiveComposition is recorded in undo history: first Undo returns to Main,
+    // second Undo undoes PrecomposeClips and restores disabled `precomp-plus`.
+    session.execute(Command::Undo).expect("undo enter comp");
+    assert_eq!(session.document.active_composition_id, None);
     session.execute(Command::Undo).expect("undo precompose");
     assert!(
         !session.plugins.is_enabled("precomp-plus"),
@@ -637,26 +645,30 @@ fn qa4_set_active_composition_pure_navigation_does_not_dirty_and_friendly_split_
     assert!(!session.is_dirty());
     let undo_before = session.history.undo_len();
 
-    // Pure navigation into child comp and back to main sequence must NOT dirty project or push undo
+    // Entering child comp and returning to main sequence are recorded in undo history.
     session
         .execute(Command::SetActiveComposition {
             comp_id: Some(comp_uuid),
         })
         .expect("enter child comp");
-    assert!(
-        !session.is_dirty(),
-        "entering composition with precomp-plus already enabled must not dirty project"
-    );
-    assert_eq!(session.history.undo_len(), undo_before);
+    assert_eq!(session.history.undo_len(), undo_before + 1);
+    assert_eq!(session.document.active_composition_id, Some(comp_uuid));
 
     session
         .execute(Command::SetActiveComposition { comp_id: None })
         .expect("return to main sequence");
-    assert!(
-        !session.is_dirty(),
-        "returning to main sequence must not dirty project"
-    );
-    assert_eq!(session.history.undo_len(), undo_before);
+    assert_eq!(session.history.undo_len(), undo_before + 2);
+    assert_eq!(session.document.active_composition_id, None);
+
+    // Undo steps back into child comp, then back to main; Redo steps forward again.
+    session.execute(Command::Undo).expect("undo back to main");
+    assert_eq!(session.document.active_composition_id, Some(comp_uuid));
+    session.execute(Command::Undo).expect("undo enter comp");
+    assert_eq!(session.document.active_composition_id, None);
+    session.execute(Command::Redo).expect("redo enter comp");
+    assert_eq!(session.document.active_composition_id, Some(comp_uuid));
+    session.execute(Command::Redo).expect("redo back to main");
+    assert_eq!(session.document.active_composition_id, None);
 }
 
 #[test]
@@ -856,10 +868,10 @@ fn qa6_session_invariants_plugin_auto_enable_set_active_paste_clips_and_validati
         );
     }
 
-    // 5. `comp.set_active` is non-undoable and unrelated Undo/Redo does NOT warp active_composition_id
+    // 5. `comp.set_active` is undoable and Undo/Redo steps through composition open/back
     let cmd = Command::SetActiveComposition { comp_id: None };
-    assert!(!cmd.is_undoable());
-    assert!(!session.registry.get("comp.set_active").unwrap().undoable);
+    assert!(cmd.is_undoable());
+    assert!(session.registry.get("comp.set_active").unwrap().undoable);
 
     let created = session
         .execute(Command::CreateComposition {
@@ -884,16 +896,18 @@ fn qa6_session_invariants_plugin_auto_enable_set_active_paste_clips_and_validati
         .execute(Command::SetActiveComposition { comp_id: None })
         .expect("return to Main");
     assert_eq!(session.document.active_composition_id, None);
+    session.execute(Command::Undo).expect("undo return to Main");
+    assert_eq!(session.document.active_composition_id, Some(comp_uuid));
     session.execute(Command::Undo).expect("undo rename");
     assert_eq!(
-        session.document.active_composition_id, None,
-        "Undo of unrelated edit must not warp active_composition_id back into SubA"
+        session.document.active_composition_id,
+        Some(comp_uuid),
+        "Undo of rename while viewing SubA keeps SubA active"
     );
     session.execute(Command::Redo).expect("redo rename");
-    assert_eq!(
-        session.document.active_composition_id, None,
-        "Redo of unrelated edit must keep active_composition_id in Main"
-    );
+    assert_eq!(session.document.active_composition_id, Some(comp_uuid));
+    session.execute(Command::Redo).expect("redo return to Main");
+    assert_eq!(session.document.active_composition_id, None);
 
     // 6. `timeline.paste_clips` attaches `layer_masks` & `precomp_offset` even when `video_clip` is None
     let dummy_clip = SessionClip {

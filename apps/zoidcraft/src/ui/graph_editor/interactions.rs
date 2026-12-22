@@ -383,10 +383,18 @@ pub fn show_graph_editor_panel(
     let canvas_rect =
         Rect::from_min_max(pos2(right_rect.left(), ruler_rect.bottom()), right_rect.max);
 
+    if state.needs_initial_fit && tracks.iter().any(|t| !t.keyframes.is_empty()) {
+        let doc = session.document().clone();
+        state.fit_curves_for_mode(&tracks, &doc, fps, canvas_rect.size());
+        state.needs_initial_fit = false;
+    }
+
     // Graph Editor keyboard shortcuts & Cmd/Ctrl+C/V clipboard when focused/hovered and no text input has focus.
     let graph_hovered = unoccluded_hover_pos(ui, full_rect).is_some();
     let canvas_hovered = unoccluded_hover_pos(ui, main_rect).is_some();
-    if !ui.ctx().egui_wants_keyboard_input() && (state.window_focused || graph_hovered) {
+    if !crate::ui::shortcuts::shortcut_input_blocked(ui.ctx())
+        && (state.window_focused || graph_hovered)
+    {
         let (has_copy, has_cut, has_select_all, has_paste_key, pasted_text) = ui.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
             let mut ev_copy = false;

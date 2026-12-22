@@ -295,7 +295,8 @@ impl Session {
                 let current = self.capture_history_snapshot();
                 match self.history.undo(current) {
                     Some((label, prev)) => {
-                        self.restore_snapshot(prev);
+                        let restore_comp = label == "comp.set_active";
+                        self.restore_snapshot(prev, restore_comp);
                         self.gc_asset_blobs();
                         Ok(json!({
                             "undone": true,
@@ -330,7 +331,8 @@ impl Session {
                 let current = self.capture_history_snapshot();
                 match self.history.redo(current) {
                     Some((label, next)) => {
-                        self.restore_snapshot(next);
+                        let restore_comp = label == "comp.set_active";
+                        self.restore_snapshot(next, restore_comp);
                         self.gc_asset_blobs();
                         Ok(json!({
                             "redone": true,

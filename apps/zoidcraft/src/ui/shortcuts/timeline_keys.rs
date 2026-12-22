@@ -2,8 +2,7 @@ use super::*;
 use crate::ui::timeline::{
     TimelineDragState, TimelineReveal, clip_display_name, collect_keyframe_rows_with_reveal,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use zc_session::{KeyframeRef, SessionProperty};
 
 pub(super) fn dispatch(
@@ -76,9 +75,6 @@ pub(super) fn dispatch(
     if key == Key::D {
         split_selected_clips_at_playhead(session, key, outcome);
     } else if matches!(key, Key::J | Key::K) {
-        if !timeline.focused {
-            return false;
-        }
         let current = session.playback.current_frame;
         let rows = timeline.keyframe_rows_cached(session);
         let frames = rows.iter().flat_map(|row| {
@@ -361,12 +357,6 @@ pub(super) fn ease_keys(
     let _ = session.commit_transaction(changed);
 }
 
-#[derive(Deserialize, Serialize)]
-struct TimelineKeyClipboard {
-    zoidcraft_keyframes: Vec<ClipboardKey>,
-}
-
-#[derive(Deserialize, Serialize)]
 struct ClipboardKey {
     target: String,
     property: String,
@@ -375,6 +365,44 @@ struct ClipboardKey {
     tween: u16,
     points: [[f64; 2]; 2],
     continuous: bool,
+}
+
+impl ClipboardKey {
+    fn to_json(&self) -> Value {
+        json!({
+            "target": self.target,
+            "property": self.property,
+            "offset": self.offset,
+            "value": self.value,
+            "tween": self.tween,
+            "points": self.points,
+            "continuous": self.continuous,
+        })
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        let pts = obj.get("points")?.as_array()?;
+        if pts.len() != 2 {
+            return None;
+        }
+        let parse_pt = |p: &Value| -> Option<[f64; 2]> {
+            let a = p.as_array()?;
+            if a.len() != 2 {
+                return None;
+            }
+            Some([a[0].as_f64()?, a[1].as_f64()?])
+        };
+        Some(Self {
+            target: obj.get("target")?.as_str()?.to_owned(),
+            property: obj.get("property")?.as_str()?.to_owned(),
+            offset: obj.get("offset")?.as_f64()?,
+            value: obj.get("value")?.clone(),
+            tween: u16::try_from(obj.get("tween")?.as_u64()?).ok()?,
+            points: [parse_pt(&pts[0])?, parse_pt(&pts[1])?],
+            continuous: obj.get("continuous")?.as_bool()?,
+        })
+    }
 }
 
 pub(super) fn copy_keyframes(
@@ -419,9 +447,10 @@ pub(super) fn copy_keyframes(
         key.offset -= origin;
     }
     let count = keys.len();
-    let Ok(text) = serde_json::to_string(&TimelineKeyClipboard {
-        zoidcraft_keyframes: keys,
-    }) else {
+    let payload = json!({
+        "zoidcraft_keyframes": keys.iter().map(ClipboardKey::to_json).collect::<Vec<_>>(),
+    });
+    let Ok(text) = serde_json::to_string(&payload) else {
         return false;
     };
     if !(clipboard.write)(ctx, &text) {
@@ -440,9 +469,16 @@ pub(super) fn paste_keyframes(
     text: &str,
     outcome: &mut ShortcutOutcome,
 ) -> bool {
-    let Ok(TimelineKeyClipboard {
-        zoidcraft_keyframes: keys,
-    }) = serde_json::from_str(text)
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let Some(raw_keys) = map.get("zoidcraft_keyframes").and_then(Value::as_array) else {
+        return false;
+    };
+    let Some(keys) = raw_keys
+        .iter()
+        .map(ClipboardKey::from_json)
+        .collect::<Option<Vec<_>>>()
     else {
         return false;
     };

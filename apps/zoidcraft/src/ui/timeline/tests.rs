@@ -2124,3 +2124,35 @@ pub(crate) fn timeline_shift_click_range_and_ctrl_toggle_multi_selection() {
         vec![c1.clone(), c2.clone(), c3.clone()]
     );
 }
+
+#[test]
+fn timecode_entry_parses_frames_and_timecodes() {
+    assert_eq!(parse_timecode_entry("45", 30.0), Some(45.0));
+    assert_eq!(parse_timecode_entry("00:00:02:15", 30.0), Some(75.0));
+    assert_eq!(parse_timecode_entry("00:01:00.5", 30.0), Some(1815.0));
+    assert_eq!(parse_timecode_entry("00:60:00:00", 30.0), None);
+    assert_eq!(parse_timecode_entry("00:00:01:30", 30.0), None);
+}
+
+#[test]
+fn work_area_and_shy_track_undo_round_trip() {
+    let mut session = Session::new();
+    let tid = session.document().video_tracks[0].id.clone();
+    let len = session.document().sequence_length;
+    assert_eq!(session.work_area(), [0.0, len]);
+
+    session.set_work_area(10.0, 50.0).expect("set work area");
+    assert_eq!(session.work_area(), [10.0, 50.0]);
+    session.execute(Command::Undo).expect("undo work area");
+    assert_eq!(session.work_area(), [0.0, len]);
+    session.execute(Command::Redo).expect("redo work area");
+    assert_eq!(session.work_area(), [10.0, 50.0]);
+
+    assert!(!session.track_shy(&tid));
+    session.set_track_shy(&tid, true).expect("set shy");
+    assert!(session.track_shy(&tid));
+    session.execute(Command::Undo).expect("undo shy");
+    assert!(!session.track_shy(&tid));
+    session.execute(Command::Redo).expect("redo shy");
+    assert!(session.track_shy(&tid));
+}

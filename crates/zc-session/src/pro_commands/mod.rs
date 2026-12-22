@@ -782,6 +782,11 @@ impl Session {
         self.document.recompute_sequence_length_if_extended();
         self.active_sequence_mut().length_frames = self.document.sequence_length;
         self.selection.clear_all();
+        let _ = self.selection.select_clip(
+            precomp_clip_id.to_string(),
+            Some("zoidium:precomp-plus/precomp"),
+            false,
+        );
         self.playback.bump_epoch();
         self.doc_already_synced_with_project = true;
 

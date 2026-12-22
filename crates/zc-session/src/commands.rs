@@ -500,6 +500,7 @@ impl Command {
                 | Self::DuplicateComposition { .. }
                 | Self::DeleteComposition { .. }
                 | Self::PrecomposeClips { .. }
+                | Self::SetActiveComposition { .. }
                 | Self::SetPrecompClipTarget { .. }
                 | Self::UpdateLayerPreserved { .. }
                 | Self::SetPresetShapeKind { .. }
@@ -1482,7 +1483,7 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             "Composition/Switch Active Composition",
             "Switch active timeline editing between root sequence (null) and a nested composition",
             None,
-            false,
+            true,
             object_schema(json!({ "comp_id": { "type": ["string", "null"] } }), &[]),
         ),
         CommandMeta::new(
@@ -1751,7 +1752,7 @@ mod tests {
     #[test]
     fn registry_contains_all_builtin_commands() {
         let reg = CommandRegistry::new_default();
-        assert_eq!(reg.len(), 76);
+        assert_eq!(reg.len(), 77);
         assert!(reg.get("project.new").is_some());
         assert!(reg.get("NewProject").is_some());
         assert!(reg.get("property.remove").is_some());

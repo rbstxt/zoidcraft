@@ -559,6 +559,14 @@ pub fn show_timeline(
         &mut action,
     );
 
+    if let TimelineDragState::SwipingTrackToggle { changed, .. } = &state.drag_state
+        && !ui.input(|i| i.pointer.primary_down())
+    {
+        let did_change = *changed;
+        let _ = session.commit_transaction(did_change);
+        state.drag_state = TimelineDragState::None;
+    }
+
     // 7. Complete active clip drag / trim / marker / marquee state machines across full panel.
     let handled_custom_drag =
         process_cross_domain_clip_drag(

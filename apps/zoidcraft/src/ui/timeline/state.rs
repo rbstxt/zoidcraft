@@ -293,6 +293,17 @@ pub struct ClipDragState {
     pub overlap_blocked: bool,
 }
 
+/// Secondary clip participating in a multi-clip edge trim.
+#[derive(Debug, Clone)]
+pub struct TrimOtherClip {
+    pub clip_id: String,
+    pub track_id: String,
+    pub orig_start: f64,
+    pub orig_length: f64,
+    pub orig_time_start: f64,
+    pub time_animated: bool,
+}
+
 /// Live clip left/right edge trim state.
 #[derive(Debug, Clone)]
 pub struct TrimDragState {
@@ -304,6 +315,16 @@ pub struct TrimDragState {
     pub time_animated: bool,
     pub preview_delta_frames: f64,
     pub rate_stretch: bool,
+    pub other_clips: Vec<TrimOtherClip>,
+}
+
+/// Track header toggle column supporting vertical swipe painting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackToggleKind {
+    Enabled,
+    Solo,
+    Locked,
+    Shy,
 }
 
 /// Snapshot of one keyframe participating in a horizontal keyframe drag.
@@ -384,6 +405,18 @@ pub enum TimelineDragState {
         buffer: String,
         original_name: String,
         just_opened: bool,
+    },
+    DraggingWorkArea {
+        is_start: bool,
+        orig_start: f64,
+        orig_end: f64,
+        preview_frame: f64,
+    },
+    SwipingTrackToggle {
+        kind: TrackToggleKind,
+        value: bool,
+        visited: BTreeSet<String>,
+        changed: bool,
     },
 }
 
@@ -488,6 +521,7 @@ pub struct TimelineViewState {
     pub video_audio_split_y: f32,
     pub video_audio_split_custom: bool,
     pub snap_enabled: bool,
+    pub hide_shy_tracks: bool,
     pub drag_state: TimelineDragState,
     pub hover: TimelineHover,
     pub snap_guide_x: Option<f32>,
@@ -555,6 +589,7 @@ impl TimelineViewState {
             video_audio_split_y: -1.0,
             video_audio_split_custom: false,
             snap_enabled: true,
+            hide_shy_tracks: false,
             drag_state: TimelineDragState::None,
             hover: TimelineHover::None,
             snap_guide_x: None,

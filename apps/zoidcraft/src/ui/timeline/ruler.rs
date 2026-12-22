@@ -560,6 +560,108 @@ pub(crate) fn paint_and_interact_ruler(
     max_scroll_x: f64,
     action: &mut TimelineAction,
 ) -> bool {
+    // Draggable Work Area start / end handles along the top band of the ruler.
+    let [wa_start, wa_end] = session.work_area();
+    let wa_handle_h = 15.0_f32.min(rect.height() * 0.5);
+    let wa_x_of =
+        |frame: f64| rect.left() + (frame_to_px(frame, fps, state.zoom) - state.scroll_x) as f32;
+    let wa_start_rect = {
+        let sx = wa_x_of(wa_start).clamp(rect.left(), (rect.right() - 8.0).max(rect.left()));
+        Rect::from_min_size(pos2(sx - 2.0, rect.top()), vec2(12.0, wa_handle_h + 2.0))
+    };
+    let wa_end_rect = {
+        let ex = wa_x_of(wa_end).clamp(rect.left() + 8.0, rect.right());
+        Rect::from_min_size(pos2(ex - 10.0, rect.top()), vec2(12.0, wa_handle_h + 2.0))
+    };
+
+    let mut work_area_handled = false;
+    if matches!(state.drag_state, TimelineDragState::DraggingWorkArea { .. }) {
+        work_area_handled = true;
+        if let TimelineDragState::DraggingWorkArea {
+            is_start,
+            orig_start,
+            orig_end,
+            mut preview_frame,
+        } = std::mem::take(&mut state.drag_state)
+        {
+            if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
+                let content_x = (f64::from(pos.x - rect.left()) + state.scroll_x).max(0.0);
+                let raw_frame = px_to_frame(content_x, fps, state.zoom);
+                let snap_on = state.snap_enabled && !ui.input(|i| i.modifiers.alt);
+                let mut targets = collect_clip_snap_targets(session, &BTreeSet::new());
+                targets.push(0.0);
+                targets.push(total_frames);
+                let (snapped, snap_hit) = snap_frame(raw_frame, &targets, fps, state.zoom, snap_on);
+                if let Some(sa) = snap_hit {
+                    state.snap_guide_x = Some(
+                        rect.left() + (frame_to_px(sa, fps, state.zoom) - state.scroll_x) as f32,
+                    );
+                }
+                preview_frame = if is_start {
+                    snapped.round().clamp(0.0, (orig_end - 1.0).max(0.0))
+                } else {
+                    snapped
+                        .round()
+                        .clamp((orig_start + 1.0).min(total_frames), total_frames)
+                };
+            }
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            if ui.input(|i| i.pointer.primary_down()) {
+                state.drag_state = TimelineDragState::DraggingWorkArea {
+                    is_start,
+                    orig_start,
+                    orig_end,
+                    preview_frame,
+                };
+            } else {
+                let (new_start, new_end) = if is_start {
+                    (preview_frame, orig_end)
+                } else {
+                    (orig_start, preview_frame)
+                };
+                if session.set_work_area(new_start, new_end).is_ok() {
+                    action.clips_modified = true;
+                }
+            }
+        }
+    } else if matches!(state.drag_state, TimelineDragState::None) {
+        let wa_start_resp = ui
+            .interact(
+                wa_start_rect,
+                ui.scope_id().with("timeline_work_area_start"),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(CursorIcon::ResizeHorizontal)
+            .on_hover_text("Work Area Start (B) — drag to adjust");
+        let wa_end_resp = ui
+            .interact(
+                wa_end_rect,
+                ui.scope_id().with("timeline_work_area_end"),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(CursorIcon::ResizeHorizontal)
+            .on_hover_text("Work Area End (N) — drag to adjust");
+        if wa_start_resp.drag_started_by(PointerButton::Primary) {
+            state.drag_state = TimelineDragState::DraggingWorkArea {
+                is_start: true,
+                orig_start: wa_start,
+                orig_end: wa_end,
+                preview_frame: wa_start,
+            };
+            state.focused = true;
+            work_area_handled = true;
+        } else if wa_end_resp.drag_started_by(PointerButton::Primary) {
+            state.drag_state = TimelineDragState::DraggingWorkArea {
+                is_start: false,
+                orig_start: wa_start,
+                orig_end: wa_end,
+                preview_frame: wa_end,
+            };
+            state.focused = true;
+            work_area_handled = true;
+        }
+    }
+
     let resp = ui.interact(
         rect,
         ui.scope_id().with("timeline_ruler"),
@@ -631,8 +733,9 @@ pub(crate) fn paint_and_interact_ruler(
     }
 
     // Marker double-click (inline rename), single-click (jump playhead), or drag-move.
-    let mut marker_handled = false;
-    if matches!(state.drag_state, TimelineDragState::None)
+    let mut marker_handled = work_area_handled;
+    if !marker_handled
+        && matches!(state.drag_state, TimelineDragState::None)
         && let Some(pos) = resp.interact_pointer_pos()
         && let Some(m_idx) = hit_test_marker(
             &session.active_sequence().markers,
@@ -718,14 +821,93 @@ pub(crate) fn paint_and_interact_ruler(
 
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, CornerRadius::ZERO, COLOR_RULER_BG);
-    let [start, end] = session.work_area();
-    if start > 0.0 || end < total_frames {
-        let x = |frame| rect.left() + (frame_to_px(frame, fps, state.zoom) - state.scroll_x) as f32;
-        let range = Rect::from_min_max(pos2(x(start), rect.top()), pos2(x(end), rect.top() + 3.0))
+    let (draw_wa_start, draw_wa_end) = match state.drag_state {
+        TimelineDragState::DraggingWorkArea {
+            is_start: true,
+            orig_end,
+            preview_frame,
+            ..
+        } => (preview_frame, orig_end),
+        TimelineDragState::DraggingWorkArea {
+            is_start: false,
+            orig_start,
+            preview_frame,
+            ..
+        } => (orig_start, preview_frame),
+        _ => (wa_start, wa_end),
+    };
+    let wa_trimmed = draw_wa_start > 0.0 || draw_wa_end < total_frames;
+    let wa_x0 = wa_x_of(draw_wa_start);
+    let wa_x1 = wa_x_of(draw_wa_end);
+    // Dim ruler outside the active work area when trimmed.
+    if draw_wa_start > 0.0 {
+        let dim_l = Rect::from_min_max(rect.min, pos2(wa_x0.min(rect.right()), rect.bottom()))
             .intersect(rect);
-        if range.is_positive() {
-            painter.rect_filled(range, CornerRadius::ZERO, rgb_to_color32(palette.focus));
+        if dim_l.is_positive() {
+            painter.rect_filled(
+                dim_l,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 90),
+            );
         }
+    }
+    if draw_wa_end < total_frames {
+        let dim_r =
+            Rect::from_min_max(pos2(wa_x1.max(rect.left()), rect.top()), rect.max).intersect(rect);
+        if dim_r.is_positive() {
+            painter.rect_filled(
+                dim_r,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 90),
+            );
+        }
+    }
+    // Always paint the work area bar along the top edge and its draggable start/end handles.
+    let bar_color = if wa_trimmed {
+        rgb_to_color32(palette.focus)
+    } else {
+        rgb_to_color32_alpha(palette.focus, 150)
+    };
+    let range =
+        Rect::from_min_max(pos2(wa_x0, rect.top()), pos2(wa_x1, rect.top() + 4.0)).intersect(rect);
+    if range.is_positive() {
+        painter.rect_filled(range, CornerRadius::ZERO, bar_color);
+    }
+    let handle_col = |is_start: bool| {
+        let dragging = matches!(
+            state.drag_state,
+            TimelineDragState::DraggingWorkArea { is_start: s, .. } if s == is_start
+        );
+        let hovered = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| if is_start { wa_start_rect } else { wa_end_rect }.contains(p));
+        if dragging || hovered {
+            Color32::from_rgb(0xe8, 0xf2, 0xff)
+        } else {
+            rgb_to_color32(palette.focus)
+        }
+    };
+    let sx_vis = wa_x0.clamp(rect.left(), (rect.right() - 8.0).max(rect.left()));
+    let ex_vis = wa_x1.clamp(rect.left() + 8.0, rect.right());
+    let start_col = handle_col(true);
+    let end_col = handle_col(false);
+    let tab_border = Color32::from_rgb(0x16, 0x16, 0x16);
+    for (stem, cap, col) in [
+        (
+            Rect::from_min_size(pos2(sx_vis, rect.top()), vec2(3.0, wa_handle_h)),
+            Rect::from_min_size(pos2(sx_vis, rect.top()), vec2(8.0, 6.0)),
+            start_col,
+        ),
+        (
+            Rect::from_min_size(pos2(ex_vis - 3.0, rect.top()), vec2(3.0, wa_handle_h)),
+            Rect::from_min_size(pos2(ex_vis - 8.0, rect.top()), vec2(8.0, 6.0)),
+            end_col,
+        ),
+    ] {
+        painter.rect_filled(stem, CornerRadius::ZERO, col);
+        painter.rect_filled(cap, CornerRadius::ZERO, col);
+        paint_crisp_border_1px(&painter, stem, tab_border);
+        paint_crisp_border_1px(&painter, cap, tab_border);
     }
 
     // Full-height integer-snapped minor ticks (#3a3a3a), major ticks (#555555),
