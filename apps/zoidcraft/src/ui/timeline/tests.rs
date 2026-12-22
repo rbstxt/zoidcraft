@@ -2173,6 +2173,74 @@ pub(crate) fn timeline_shift_click_range_and_ctrl_toggle_multi_selection() {
 }
 
 #[test]
+fn render_time_column_defaults_hidden_formats_compactly_and_toggles() {
+    assert!(!TimelineViewState::new().render_times_visible);
+    assert!(TimelineViewState::new().render_time_report.is_none());
+    assert_eq!(format_render_time_ms(8.125), "8.13 ms");
+    assert_eq!(format_render_time_ms(12.34), "12.3 ms");
+    assert_eq!(
+        render_time_measurement_label(zc_render::RenderTimeMeasurement::CpuEncode),
+        "CPU encode time"
+    );
+
+    let ctx = egui::Context::default();
+    let palette = ThemePalette::default();
+    let mut session = Session::new();
+    let mut state = TimelineViewState::new();
+    let screen_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 260.0));
+    let rt_pos = pos2(HEADER_WIDTH - 102.0, 17.0);
+    let mut step = |time, events: Vec<egui::Event>| {
+        let mut full = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                time: Some(time),
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        let _ = show_timeline(ui, &mut session, &mut state, &palette);
+                    });
+            },
+        );
+        full.textures_delta.clear();
+    };
+
+    step(0.0, vec![egui::Event::PointerMoved(rt_pos)]);
+    step(
+        0.016,
+        vec![
+            egui::Event::PointerMoved(rt_pos),
+            egui::Event::PointerButton {
+                pos: rt_pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        0.032,
+        vec![
+            egui::Event::PointerMoved(rt_pos),
+            egui::Event::PointerButton {
+                pos: rt_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        state.render_times_visible,
+        "RT button beside the time readout must show the render-time column"
+    );
+}
+
+#[test]
 fn timecode_entry_parses_frames_and_timecodes() {
     assert_eq!(parse_timecode_entry("45", 30.0), Some(45.0));
     assert_eq!(parse_timecode_entry("00:00:02:15", 30.0), Some(75.0));

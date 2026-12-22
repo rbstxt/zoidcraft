@@ -1,12 +1,16 @@
 //! Timeline constants, pure math, view state, snapping, and layout helpers.
 
 use super::*;
+use zc_render::{RenderTimeMeasurement, RenderTimeReport};
 
 /// Active Precomp+ composition breadcrumb bar height (`24 px`).
 pub const BREADCRUMB_BAR_HEIGHT: f32 = 24.0;
 
 /// Fixed left header column width (`200 px`).
 pub const HEADER_WIDTH: f32 = 200.0;
+
+/// Extra timeline header width used by the optional per-layer render-time readouts (`68 px`).
+pub(crate) const RENDER_TIME_COLUMN_WIDTH: f32 = 68.0;
 
 /// Time ruler & top-left timecode box height (`35 px`).
 pub const RULER_HEIGHT: f32 = 35.0;
@@ -325,6 +329,7 @@ pub enum TrackToggleKind {
     Solo,
     Locked,
     Shy,
+    ThreeD,
 }
 
 /// Snapshot of one keyframe participating in a horizontal keyframe drag.
@@ -478,6 +483,23 @@ pub(crate) enum TimelineContextMenu {
     },
 }
 
+/// Formats a render cost compactly for the timeline column.
+pub(crate) fn format_render_time_ms(millis: f32) -> String {
+    if millis < 10.0 {
+        format!("{millis:.2} ms")
+    } else {
+        format!("{millis:.1} ms")
+    }
+}
+
+/// Human-readable measurement source shown in render-time tooltips.
+pub(crate) fn render_time_measurement_label(measurement: RenderTimeMeasurement) -> &'static str {
+    match measurement {
+        RenderTimeMeasurement::CpuEncode => "CPU encode time",
+        RenderTimeMeasurement::GpuTimestamp => "GPU timestamp time",
+    }
+}
+
 /// Signals emitted by [`show_timeline`] for the host application shell.
 #[derive(Debug, Clone, Default)]
 pub struct TimelineAction {
@@ -524,6 +546,10 @@ pub struct TimelineViewState {
     pub video_audio_split_custom: bool,
     pub snap_enabled: bool,
     pub hide_shy_tracks: bool,
+    /// Whether the optional per-track and per-clip preview cost column is visible.
+    pub render_times_visible: bool,
+    /// Costs collected for the most recently rendered preview frame.
+    pub render_time_report: Option<std::sync::Arc<RenderTimeReport>>,
     pub drag_state: TimelineDragState,
     pub hover: TimelineHover,
     pub snap_guide_x: Option<f32>,
@@ -592,6 +618,8 @@ impl TimelineViewState {
             video_audio_split_custom: false,
             snap_enabled: true,
             hide_shy_tracks: false,
+            render_times_visible: false,
+            render_time_report: None,
             drag_state: TimelineDragState::None,
             hover: TimelineHover::None,
             snap_guide_x: None,
@@ -727,6 +755,9 @@ pub(crate) fn collect_clip_snap_targets(
         doc.sequence_length,
     ];
     for marker in &session.active_sequence().markers {
+        if marker.group.as_ref().is_some_and(|group| group.hidden) {
+            continue;
+        }
         if marker.frame.is_finite() {
             targets.push(marker.frame);
         }

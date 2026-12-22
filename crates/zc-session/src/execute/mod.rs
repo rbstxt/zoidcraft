@@ -1360,6 +1360,16 @@ impl Session {
                 color,
             } => self.exec_update_marker(index, frame, name, color),
             Command::DeleteMarker { index } => self.exec_delete_marker(index),
+            Command::AssignMarkerGroup { index, group } => {
+                self.exec_assign_marker_group(index, group)
+            }
+            Command::UpdateMarkerGroup {
+                name,
+                new_name,
+                color,
+                hidden,
+            } => self.exec_update_marker_group(name, new_name, color, hidden),
+            Command::RemoveMarkerGroup { name } => self.exec_remove_marker_group(name),
             Command::AddSequenceControl {
                 name,
                 kind,

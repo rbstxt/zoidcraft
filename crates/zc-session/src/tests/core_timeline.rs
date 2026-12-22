@@ -1886,6 +1886,7 @@ fn set_fps_rescales_sequence_and_composition_clocks_together() {
     project.sequence.markers.push(zc_project::Marker {
         frame: 15.0,
         label: "main marker".to_owned(),
+        group: None,
     });
 
     let layer_id = project.sequence.video_tracks[0].clips[0].layer.id;
@@ -1926,6 +1927,7 @@ fn set_fps_rescales_sequence_and_composition_clocks_together() {
     comp.markers.push(zc_project::Marker {
         frame: 9.0,
         label: "comp marker".to_owned(),
+        group: None,
     });
     let comp_layer =
         zc_project::Layer::new("Comp layer", zc_project::LayerKind::Generator, [1920, 1080]);
@@ -2083,4 +2085,89 @@ fn unrelated_syncs_preserve_composition_sequence_settings() {
     assert_eq!(comp.fps, 24);
     assert_eq!(comp.motion_blur.samples.value.as_f64(), Some(4.0));
     assert_eq!(comp.motion_blur.sensitivity.value.as_f64(), Some(80.0));
+}
+
+#[test]
+fn marker_group_commands_assign_update_and_remove_copied_records() {
+    let mut session = Session::new();
+    session
+        .execute(Command::AddMarker {
+            frame: 10.0,
+            name: "one".to_owned(),
+            color: None,
+        })
+        .expect("add first marker");
+    session
+        .execute(Command::AddMarker {
+            frame: 20.0,
+            name: "two".to_owned(),
+            color: None,
+        })
+        .expect("add second marker");
+
+    session
+        .execute(Command::AssignMarkerGroup {
+            index: 0,
+            group: Some(zc_project::MarkerGroup {
+                name: "  Beats  ".to_owned(),
+                color: "#5B8DEF".to_owned(),
+                hidden: false,
+            }),
+        })
+        .expect("assign group");
+    session
+        .execute(Command::AssignMarkerGroup {
+            index: 1,
+            group: Some(zc_project::MarkerGroup {
+                name: "Beats".to_owned(),
+                color: "#000000".to_owned(),
+                hidden: true,
+            }),
+        })
+        .expect("assign existing canonical group");
+
+    let markers = &session.active_sequence().markers;
+    assert_eq!(
+        markers[0].group,
+        Some(zc_project::MarkerGroup {
+            name: "Beats".to_owned(),
+            color: "#5b8def".to_owned(),
+            hidden: false,
+        })
+    );
+    assert_eq!(markers[1].group, markers[0].group);
+
+    session
+        .execute(Command::UpdateMarkerGroup {
+            name: "Beats".to_owned(),
+            new_name: Some("Hits".to_owned()),
+            color: Some("#e0724f".to_owned()),
+            hidden: Some(true),
+        })
+        .expect("update group");
+    assert!(
+        session
+            .active_sequence()
+            .markers
+            .iter()
+            .all(|marker| marker.group
+                == Some(zc_project::MarkerGroup {
+                    name: "Hits".to_owned(),
+                    color: "#e0724f".to_owned(),
+                    hidden: true,
+                }))
+    );
+
+    session
+        .execute(Command::RemoveMarkerGroup {
+            name: "Hits".to_owned(),
+        })
+        .expect("remove group");
+    assert!(
+        session
+            .active_sequence()
+            .markers
+            .iter()
+            .all(|marker| marker.group.is_none())
+    );
 }

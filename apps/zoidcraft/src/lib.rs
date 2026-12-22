@@ -985,7 +985,7 @@ pub fn run_desktop() -> eframe::Result {
         .expect("bundled icon is a valid PNG")
     };
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(icon)
             // Matches zoidcraft.desktop, which is where Wayland gets the icon from.
@@ -996,6 +996,16 @@ pub fn run_desktop() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    if let egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) = options.wgpu_options.wgpu_setup {
+        let base_descriptor = Arc::clone(&create_new.device_descriptor);
+        create_new.device_descriptor = Arc::new(move |adapter| {
+            let mut descriptor = base_descriptor(adapter);
+            descriptor.required_features |= adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+            descriptor
+        });
+    }
 
     eframe::run_native(
         "ZoidCraft",

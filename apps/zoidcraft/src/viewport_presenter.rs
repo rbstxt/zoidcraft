@@ -9,7 +9,7 @@ use crate::preview_cache::{Focus, PREFETCH_FRAMES, PreviewCache};
 use crate::preview_worker::{Job, LiveProject, Outcome, PreviewWorker, RenderJob, Rendered};
 use std::collections::VecDeque;
 use zc_render::cache::mix_key;
-use zc_render::{FrameFingerprint, GpuContext};
+use zc_render::{FrameFingerprint, GpuContext, RenderTimeReport};
 
 /// Background frames planned at once; the plan is renewed long before they are done.
 const PLANNED_FRAMES: usize = 6;
@@ -48,6 +48,8 @@ pub(crate) struct PreviewOptions {
     pub(crate) idle: bool,
     pub(crate) sharp_upscale: bool,
     pub(crate) cache_mib: u32,
+    /// Measure per-track and per-clip render costs for newly rendered frames.
+    pub(crate) profile_render_times: bool,
 }
 
 /// The property that asked for a color, and the color once it is read.
@@ -108,6 +110,9 @@ pub(crate) struct ViewportGpuPresenter {
     /// Requests before this one belong to another composition.
     oldest_serial: u64,
     pace: RenderPace,
+    latest_render_times: Option<(u64, Arc<RenderTimeReport>)>,
+    profile_remeasure_key: Option<u64>,
+    worker_profiling_enabled: bool,
 }
 
 impl ViewportGpuPresenter {
@@ -137,6 +142,9 @@ impl ViewportGpuPresenter {
             requested_key: 0,
             oldest_serial: 0,
             pace: RenderPace::default(),
+            latest_render_times: None,
+            profile_remeasure_key: None,
+            worker_profiling_enabled: false,
         }
     }
 
@@ -168,6 +176,20 @@ impl ViewportGpuPresenter {
 
     pub(crate) fn preview_cache_spans(&mut self) -> &[(f64, f64)] {
         self.cache.spans()
+    }
+
+    /// Report for the shown playhead frame. During playback the most recent paused measurement
+    /// intentionally stays visible because playback frames themselves are not profiled.
+    pub(crate) fn render_time_report_for(
+        &self,
+        target: &PreviewTarget,
+    ) -> Option<Arc<RenderTimeReport>> {
+        let (key, report) = self.latest_render_times.as_ref()?;
+        if target.focus.direction != 0 || *key == self.key(target.focus.frame, target.size) {
+            Some(Arc::clone(report))
+        } else {
+            None
+        }
     }
 
     /// Whether playback can show `frame` without rendering it, at either the paused or the
@@ -285,6 +307,8 @@ impl ViewportGpuPresenter {
             self.shown = None;
             self.oldest_serial = self.serial + 1;
             self.live = None;
+            self.latest_render_times = None;
+            self.profile_remeasure_key = None;
         }
         let identity = Some((target.revision, target.composition));
         if self.fingerprint_of != identity {
@@ -293,6 +317,8 @@ impl ViewportGpuPresenter {
             if fingerprint != self.fingerprint {
                 self.fingerprint = fingerprint;
                 self.live = None;
+                self.latest_render_times = None;
+                self.profile_remeasure_key = None;
                 changed = true;
             }
             self.fingerprint_of = identity;
@@ -367,12 +393,17 @@ impl ViewportGpuPresenter {
                     .as_ref()
                     .is_none_or(|shown| shown.serial < rendered.serial))
         {
+            let report_key = rendered.key;
+            let render_times = rendered.render_times.clone();
             self.show(Shown {
                 key: rendered.key,
                 frame: rendered.frame,
                 serial: rendered.serial,
                 target: rendered.target,
             });
+            if let Some(times) = render_times {
+                self.latest_render_times = Some((report_key, times));
+            }
         }
     }
 
@@ -474,10 +505,27 @@ impl ViewportGpuPresenter {
         let playing = focus.direction != 0 && !options.drawing_paused;
         let mut plan = Vec::new();
         let mut renders: Vec<(i64, [u32; 2], u64)> = Vec::new();
+        if !options.profile_render_times {
+            self.latest_render_times = None;
+            self.profile_remeasure_key = None;
+        }
 
         let wanted = self.key(focus.frame, target.size);
         let is_shown = self.shown.as_ref().is_some_and(|shown| shown.key == wanted);
-        if !playing && !is_shown && !self.failed.contains_key(&wanted) {
+        if options.profile_render_times
+            && !playing
+            && is_shown
+            && self
+                .latest_render_times
+                .as_ref()
+                .is_none_or(|(key, _)| *key != wanted)
+            && self.profile_remeasure_key != Some(wanted)
+        {
+            self.profile_remeasure_key = Some(wanted);
+            self.requested_key = wanted;
+            self.serial += 1;
+            renders.push((focus.frame, target.size, self.serial));
+        } else if !playing && !is_shown && !self.failed.contains_key(&wanted) {
             if let Some(job) = self.unpack_job(focus.frame, target) {
                 plan.push(job);
             } else {
@@ -550,6 +598,7 @@ impl ViewportGpuPresenter {
                 live: Arc::clone(live.as_ref()?),
                 overrides: render_overrides(session, viewport, target.view, frame, size),
                 serial,
+                profile_times: options.profile_render_times && serial != 0,
             })))
         });
         plan.extend(renders.next());
@@ -796,14 +845,31 @@ impl ZoidCraftApp {
             idle: !playing && quiet_for >= IDLE_SECONDS && self.active_export.is_none(),
             sharp_upscale: player_plus_enabled && self.workspace.player_plus.sharp_upscale,
             cache_mib: self.workspace.panels.app_settings.preview_cache_mib,
+            profile_render_times: self.timeline.render_times_visible,
         };
         let target = self.preview_target();
         let Some(renderer) = &mut self.renderer else {
             return;
         };
-        if let Some(result) = renderer.update(&self.session, &self.viewport, target, &options) {
+        if renderer.worker_profiling_enabled != options.profile_render_times {
+            renderer.worker_profiling_enabled = options.profile_render_times;
+            #[cfg(not(target_arch = "wasm32"))]
+            if !options.profile_render_times {
+                renderer
+                    .worker
+                    .run(|engine| engine.set_render_time_profiling(false));
+            }
+        }
+        let update_result = renderer.update(&self.session, &self.viewport, target, &options);
+        let render_time_report = if self.timeline.render_times_visible {
+            renderer.render_time_report_for(&target)
+        } else {
+            None
+        };
+        if let Some(result) = update_result {
             let _ = self.record_viewport_render_result(result.map(|()| true));
         }
+        self.timeline.render_time_report = render_time_report;
     }
 
     /// Whether the UI changed something the viewport has not taken into account yet.

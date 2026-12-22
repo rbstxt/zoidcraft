@@ -464,6 +464,13 @@ impl ProjectRenderEngine {
                     })
                 });
 
+                let cpu_clip_started = (comp_depth == 0 && self.active_render_times.is_some())
+                    .then(RenderInstant::now);
+                let gpu_clip_query = if comp_depth == 0 {
+                    self.start_gpu_render_span(clip.id.to_string(), track.id.to_string())
+                } else {
+                    None
+                };
                 let matte_bundle = if let Some((matte_mode, matte_idx)) =
                     resolve_track_matte_spec(sequence, track, clip, track_idx)
                 {
@@ -517,6 +524,16 @@ impl ProjectRenderEngine {
                     self.targets.release(matte_target);
                 }
                 canvas = comp_res?;
+                if let Some(started) = cpu_clip_started
+                    && let Some(report) = self.active_render_times.as_mut()
+                {
+                    let millis = started.elapsed().as_secs_f32() * 1000.0;
+                    *report.clips.entry(clip.id.to_string()).or_default() += millis;
+                    *report.tracks.entry(track.id.to_string()).or_default() += millis;
+                }
+                if let Some(start_query) = gpu_clip_query {
+                    self.end_gpu_render_span(start_query);
+                }
             }
         }
 

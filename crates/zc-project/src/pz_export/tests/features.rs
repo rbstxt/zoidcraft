@@ -831,10 +831,16 @@ fn pz_round_trip_preserves_sequence_background_color_and_marker_colors() {
         crate::model::Marker {
             frame: 12.0,
             label: "Intro Hit".to_owned(),
+            group: None,
         },
         crate::model::Marker {
             frame: 48.0,
             label: "Drop".to_owned(),
+            group: Some(crate::model::MarkerGroup {
+                name: "Beats".to_owned(),
+                color: "#5b8def".to_owned(),
+                hidden: true,
+            }),
         },
     ];
     proj.sequence
@@ -851,6 +857,7 @@ fn pz_round_trip_preserves_sequence_background_color_and_marker_colors() {
     sub.markers.push(crate::model::Marker {
         frame: 15.0,
         label: "Cue".to_owned(),
+        group: None,
     });
     sub.preserved
         .insert("markerColors".to_owned(), json!(["#ffaa00"]));
@@ -871,6 +878,14 @@ fn pz_round_trip_preserves_sequence_background_color_and_marker_colors() {
     assert_eq!(reimported.project.sequence.markers.len(), 2);
     assert_eq!(reimported.project.sequence.markers[0].label, "Intro Hit");
     assert_eq!(reimported.project.sequence.markers[1].label, "Drop");
+    assert_eq!(
+        reimported.project.sequence.markers[1].group,
+        Some(crate::model::MarkerGroup {
+            name: "Beats".to_owned(),
+            color: "#5b8def".to_owned(),
+            hidden: true,
+        })
+    );
     assert_eq!(
         reimported.project.sequence.preserved.get("markerColors"),
         Some(&json!(["#ff3366", "#22cc88"]))

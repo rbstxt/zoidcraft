@@ -1347,11 +1347,18 @@ pub(crate) fn show_timeline_context_menu(
     };
     let viewport = ui.ctx().input(|i| i.viewport_rect());
     let est_w = 216.0_f32;
+    let marker_group_count = if matches!(&menu, TimelineContextMenu::Marker { .. }) {
+        zc_project::marker_groups(&session.active_sequence().markers).len()
+    } else {
+        0
+    };
     let est_h = match &menu {
         TimelineContextMenu::Clip { .. } => 264.0,
         TimelineContextMenu::Lane { .. } => 126.0,
         TimelineContextMenu::Ruler { .. } => 64.0,
-        TimelineContextMenu::Marker { .. } => 124.0,
+        TimelineContextMenu::Marker { .. } => {
+            124.0 + 22.0 * (2.0 + marker_group_count as f32 * 2.0).min(18.0)
+        }
     };
     let clamped_x = anchor
         .x
@@ -1865,6 +1872,93 @@ pub(crate) fn show_timeline_context_menu(
                                     }
                                 }
                             });
+                            menu_sep(ui);
+                            let groups =
+                                zc_project::marker_groups(&session.active_sequence().markers);
+                            let current_group = session
+                                .active_sequence()
+                                .markers
+                                .get(*index)
+                                .and_then(|marker| marker.group.clone());
+                            let no_group_label = if current_group.is_none() {
+                                "✓ No Group"
+                            } else {
+                                "No Group"
+                            };
+                            if menu_item(ui, no_group_label, current_group.is_some(), false)
+                                && session
+                                    .execute(Command::AssignMarkerGroup {
+                                        index: *index,
+                                        group: None,
+                                    })
+                                    .is_ok()
+                            {
+                                action.clips_modified = true;
+                                close_menu = true;
+                            }
+                            for group in &groups {
+                                let checked = current_group
+                                    .as_ref()
+                                    .is_some_and(|current| current.name == group.name);
+                                let label = if checked {
+                                    format!("✓ {}", group.name)
+                                } else {
+                                    group.name.clone()
+                                };
+                                if menu_item(ui, &label, !checked, false)
+                                    && session
+                                        .execute(Command::AssignMarkerGroup {
+                                            index: *index,
+                                            group: Some(group.clone()),
+                                        })
+                                        .is_ok()
+                                {
+                                    action.clips_modified = true;
+                                    close_menu = true;
+                                }
+                            }
+                            if menu_item(ui, "New Group", true, false) {
+                                let markers = &session.active_sequence().markers;
+                                let name = zc_project::next_marker_group_name(markers);
+                                let color = zc_project::next_marker_group_color(markers);
+                                if session
+                                    .execute(Command::AssignMarkerGroup {
+                                        index: *index,
+                                        group: Some(zc_project::MarkerGroup {
+                                            name,
+                                            color,
+                                            hidden: false,
+                                        }),
+                                    })
+                                    .is_ok()
+                                {
+                                    action.clips_modified = true;
+                                }
+                                close_menu = true;
+                            }
+                            if !groups.is_empty() {
+                                menu_sep(ui);
+                                for group in &groups {
+                                    let label = format!(
+                                        "{} {}",
+                                        if group.hidden { "Show" } else { "Hide" },
+                                        group.name
+                                    );
+                                    if menu_item(ui, &label, true, false)
+                                        && session
+                                            .execute(Command::UpdateMarkerGroup {
+                                                name: group.name.clone(),
+                                                new_name: None,
+                                                color: None,
+                                                hidden: Some(!group.hidden),
+                                            })
+                                            .is_ok()
+                                    {
+                                        action.clips_modified = true;
+                                        close_menu = true;
+                                    }
+                                }
+                            }
                             menu_sep(ui);
                             if menu_item(ui, "Delete Marker", true, true) {
                                 if session

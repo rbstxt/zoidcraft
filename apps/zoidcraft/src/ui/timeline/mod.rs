@@ -119,7 +119,13 @@ pub fn show_timeline(
     );
 
     // Compute exact CM3 vertical layout rects inside `body_rect`.
-    let content_left = body_rect.left() + HEADER_WIDTH;
+    let header_width = HEADER_WIDTH
+        + if state.render_times_visible {
+            RENDER_TIME_COLUMN_WIDTH
+        } else {
+            0.0
+        };
+    let content_left = body_rect.left() + header_width;
     let content_width = (body_rect.right() - content_left).max(1.0);
     state.last_viewport_width = content_width;
     state.zoom_pointer_x = pointer_pos
@@ -205,7 +211,7 @@ pub fn show_timeline(
         }
     }
 
-    let timecode_rect = Rect::from_min_size(body_rect.min, vec2(HEADER_WIDTH, RULER_HEIGHT));
+    let timecode_rect = Rect::from_min_size(body_rect.min, vec2(header_width, RULER_HEIGHT));
     let ruler_rect = Rect::from_min_size(
         pos2(content_left, body_rect.top()),
         vec2(content_width, RULER_HEIGHT),
@@ -232,7 +238,7 @@ pub fn show_timeline(
     };
     let kf_header_rect = Rect::from_min_size(
         pos2(body_rect.left(), kf_top),
-        vec2(HEADER_WIDTH, kf_height),
+        vec2(header_width, kf_height),
     );
     let kf_lanes_rect =
         Rect::from_min_size(pos2(content_left, kf_top), vec2(content_width, kf_height));

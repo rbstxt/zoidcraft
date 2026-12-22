@@ -35,6 +35,14 @@ pub(crate) fn marker_color_at(
         .and_then(|arr| arr.get(index))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    if let Some(group) = seq
+        .markers
+        .get(index)
+        .and_then(|marker| marker.group.as_ref())
+        && let Some(group_color) = parse_marker_hex_color(&group.color)
+    {
+        return (raw, group_color);
+    }
     let color = raw
         .as_deref()
         .and_then(parse_marker_hex_color)
@@ -95,6 +103,9 @@ pub fn hit_test_marker(
     let mut best_dist = 6.5_f32;
     let mut hit = None;
     for (idx, m) in markers.iter().enumerate() {
+        if m.group.as_ref().is_some_and(|group| group.hidden) {
+            continue;
+        }
         let mx = (ruler_rect.left() + (frame_to_px(m.frame, fps, zoom) - scroll_x) as f32).round();
         if mx < ruler_rect.left() - 12.0 || mx > ruler_rect.right() + 12.0 {
             continue;
@@ -111,6 +122,9 @@ pub fn hit_test_marker(
 
     // Pass 2: hit on a visible marker label tag in reverse paint order (topmost drawn wins).
     for (idx, m) in markers.iter().enumerate().rev() {
+        if m.group.as_ref().is_some_and(|group| group.hidden) {
+            continue;
+        }
         let mx = (ruler_rect.left() + (frame_to_px(m.frame, fps, zoom) - scroll_x) as f32).round();
         if mx < ruler_rect.left() - 12.0 || mx > ruler_rect.right() + 12.0 {
             continue;
@@ -304,7 +318,7 @@ pub(crate) fn paint_and_interact_timecode(
     rect: Rect,
     fps: f64,
 ) {
-    let toggle_w = 56.0;
+    let toggle_w = 48.0;
     let toggle_h = 22.0;
     let btn_top = rect.top() + 6.0;
     let toggle_rect = Rect::from_min_size(
@@ -325,8 +339,12 @@ pub(crate) fn paint_and_interact_timecode(
         pos2(zoom_in_rect.left() - 2.0 - zoom_w, btn_top),
         vec2(zoom_w, toggle_h),
     );
-    let timecode_hit_rect =
-        Rect::from_min_max(rect.min, pos2(zoom_out_rect.left() - 2.0, rect.bottom()));
+    let rt_w = 20.0;
+    let rt_rect = Rect::from_min_size(
+        pos2(zoom_out_rect.left() - 2.0 - rt_w, btn_top),
+        vec2(rt_w, toggle_h),
+    );
+    let timecode_hit_rect = Rect::from_min_max(rect.min, pos2(rt_rect.left() - 2.0, rect.bottom()));
 
     let resp = ui
         .interact(
@@ -341,6 +359,31 @@ pub(crate) fn paint_and_interact_timecode(
     let open_timecode = resp.clicked() && state.timecode_edit.is_none();
     if open_timecode {
         state.timecode_edit = Some(session.playback.format_timecode(fps));
+    }
+
+    let measurement = state
+        .render_time_report
+        .as_ref()
+        .map(|report| render_time_measurement_label(report.measurement))
+        .unwrap_or("CPU encode time");
+    let rt_tip = if state.render_times_visible {
+        format!("Hide render times ({measurement})")
+    } else {
+        format!("Show render times ({measurement})")
+    };
+    let rt_resp = ui
+        .interact(
+            rt_rect,
+            ui.scope_id().with("timeline_render_times_btn"),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(rt_tip);
+    if rt_resp.clicked_by(PointerButton::Primary) {
+        state.render_times_visible = !state.render_times_visible;
+        if !state.render_times_visible {
+            state.render_time_report = None;
+        }
     }
 
     let zoom_out_resp = ui
@@ -392,7 +435,7 @@ pub(crate) fn paint_and_interact_timecode(
             Sense::click(),
         )
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Toggle Frames / Render Time / Timecode");
+        .on_hover_text("Toggle Frames / Timecode");
     if toggle_resp.clicked_by(PointerButton::Primary) {
         session.playback.cycle_time_format();
     }
@@ -441,6 +484,40 @@ pub(crate) fn paint_and_interact_timecode(
             COLOR_TIMECODE_TEXT,
         );
     }
+
+    // Compact render-time column toggle.
+    let rt_bg = if state.render_times_visible {
+        if rt_resp.hovered() {
+            rgb_to_color32(palette.focus)
+        } else {
+            rgb_to_color32_alpha(palette.focus, 145)
+        }
+    } else if rt_resp.hovered() {
+        Color32::from_rgb(0x2c, 0x2c, 0x2c)
+    } else {
+        Color32::from_rgb(0x20, 0x20, 0x20)
+    };
+    painter.rect_filled(rt_rect, CornerRadius::ZERO, rt_bg);
+    paint_crisp_border_1px(
+        &painter,
+        rt_rect,
+        if state.render_times_visible {
+            rgb_to_color32(palette.focus)
+        } else {
+            Color32::from_rgb(0x1b, 0x1b, 0x1b)
+        },
+    );
+    painter.text(
+        rt_rect.center(),
+        Align2::CENTER_CENTER,
+        "RT",
+        FontId::monospace(9.0),
+        if rt_resp.hovered() || state.render_times_visible {
+            Color32::from_rgb(0xea, 0xea, 0xea)
+        } else {
+            TEXT_MUTED
+        },
+    );
 
     // Compact `−` / `+` timeline zoom buttons.
     for (z_rect, z_resp, glyph) in [
@@ -993,6 +1070,15 @@ pub(crate) fn paint_and_interact_ruler(
     };
 
     for (idx, (m_frame, m_label, _, m_color)) in markers_snapshot.iter().enumerate() {
+        if session
+            .active_sequence()
+            .markers
+            .get(idx)
+            .and_then(|marker| marker.group.as_ref())
+            .is_some_and(|group| group.hidden)
+        {
+            continue;
+        }
         let display_frame = match dragging_marker {
             Some((di, pf)) if di == idx => pf,
             _ => *m_frame,

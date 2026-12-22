@@ -310,6 +310,24 @@ pub enum Command {
     },
     #[serde(rename = "timeline.delete_marker")]
     DeleteMarker { index: usize },
+    #[serde(rename = "timeline.assign_marker_group")]
+    AssignMarkerGroup {
+        index: usize,
+        #[serde(default)]
+        group: Option<zc_project::MarkerGroup>,
+    },
+    #[serde(rename = "timeline.update_marker_group")]
+    UpdateMarkerGroup {
+        name: String,
+        #[serde(default)]
+        new_name: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        hidden: Option<bool>,
+    },
+    #[serde(rename = "timeline.remove_marker_group")]
+    RemoveMarkerGroup { name: String },
     #[serde(rename = "sequence.add_control")]
     AddSequenceControl {
         name: String,
@@ -463,6 +481,9 @@ impl Command {
             Self::AddMarker { .. } => "timeline.add_marker",
             Self::UpdateMarker { .. } => "timeline.update_marker",
             Self::DeleteMarker { .. } => "timeline.delete_marker",
+            Self::AssignMarkerGroup { .. } => "timeline.assign_marker_group",
+            Self::UpdateMarkerGroup { .. } => "timeline.update_marker_group",
+            Self::RemoveMarkerGroup { .. } => "timeline.remove_marker_group",
             Self::AddSequenceControl { .. } => "sequence.add_control",
             Self::UpdateSequenceControl { .. } => "sequence.update_control",
             Self::DeleteSequenceControl { .. } => "sequence.delete_control",
@@ -537,6 +558,9 @@ impl Command {
                 | Self::AddMarker { .. }
                 | Self::UpdateMarker { .. }
                 | Self::DeleteMarker { .. }
+                | Self::AssignMarkerGroup { .. }
+                | Self::UpdateMarkerGroup { .. }
+                | Self::RemoveMarkerGroup { .. }
                 | Self::AddSequenceControl { .. }
                 | Self::UpdateSequenceControl { .. }
                 | Self::DeleteSequenceControl { .. }

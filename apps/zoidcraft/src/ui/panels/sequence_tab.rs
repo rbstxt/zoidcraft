@@ -11,6 +11,7 @@ use super::state::{
     touch_inspector_tx_owner,
 };
 use super::*;
+use crate::ui::timeline::parse_marker_hex_color;
 
 // ---------------------------------------------------------------------------
 // Tab 2: Sequence (sequence)
@@ -478,6 +479,160 @@ pub(super) fn show_sequence_tab(
                     }
                     if toggle_marker {
                         toggle_active_sequence_marker(session, frame);
+                    }
+
+                    // Marker groups copied onto individual markers (Zoidium `zoidiumMarkerGroup`).
+                    let marker_groups =
+                        zc_project::marker_groups(&session.active_sequence().markers);
+                    let has_marker_groups = !marker_groups.is_empty();
+                    for group in marker_groups {
+                        let mut rename_to: Option<String> = None;
+                        let mut toggle_hidden = false;
+                        let mut remove_group = false;
+                        let mut color_tracker = WidgetTxTracker::default();
+                        let mut edited_color: Option<String> = None;
+                        let name_w = (total_w - 92.0).max(48.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let mut rgb = parse_marker_hex_color(&group.color).map_or(
+                                [1.0, 1.0, 1.0],
+                                |color| {
+                                    [
+                                        f32::from(color.r()) / 255.0,
+                                        f32::from(color.g()) / 255.0,
+                                        f32::from(color.b()) / 255.0,
+                                    ]
+                                },
+                            );
+                            let color_resp = ui
+                                .color_edit_button_rgb(&mut rgb)
+                                .on_hover_text("Group color");
+                            if color_tracker.observe(&color_resp) {
+                                edited_color = Some(format!(
+                                    "#{:02x}{:02x}{:02x}",
+                                    (rgb[0] * 255.0).round() as u8,
+                                    (rgb[1] * 255.0).round() as u8,
+                                    (rgb[2] * 255.0).round() as u8,
+                                ));
+                            }
+
+                            let edit_response = {
+                                let buf = state
+                                    .marker_group_name_edits
+                                    .entry(group.name.clone())
+                                    .or_insert_with(|| group.name.clone());
+                                ui.add(
+                                    TextEdit::singleline(buf)
+                                        .font(theme.font(FONT_SMALL))
+                                        .desired_width(name_w),
+                                )
+                            };
+                            if edit_response.lost_focus() {
+                                let next = state
+                                    .marker_group_name_edits
+                                    .get(&group.name)
+                                    .map(|buf| buf.trim().to_owned())
+                                    .unwrap_or_default();
+                                if !next.is_empty() && next != group.name {
+                                    rename_to = Some(next);
+                                } else {
+                                    state
+                                        .marker_group_name_edits
+                                        .insert(group.name.clone(), group.name.clone());
+                                }
+                            }
+
+                            let eye_color = if group.hidden {
+                                TEXT_MUTED
+                            } else {
+                                TEXT_PRIMARY
+                            };
+                            if cm3_icon_button(
+                                ui,
+                                Cm3Icon::Eye,
+                                16.0,
+                                eye_color,
+                                if group.hidden {
+                                    "Show group"
+                                } else {
+                                    "Hide group"
+                                },
+                                theme,
+                            ) {
+                                toggle_hidden = true;
+                            }
+                            if cm3_icon_button(
+                                ui,
+                                Cm3Icon::Remove,
+                                16.0,
+                                TEXT_PRIMARY,
+                                "Delete group (keeps its markers)",
+                                theme,
+                            ) {
+                                remove_group = true;
+                            }
+                        });
+
+                        if let Some(next_name) = rename_to {
+                            if session
+                                .execute(Command::UpdateMarkerGroup {
+                                    name: group.name.clone(),
+                                    new_name: Some(next_name.clone()),
+                                    color: None,
+                                    hidden: None,
+                                })
+                                .is_ok()
+                            {
+                                state.marker_group_name_edits.remove(&group.name);
+                            } else {
+                                state
+                                    .marker_group_name_edits
+                                    .insert(group.name.clone(), group.name.clone());
+                            }
+                        }
+                        if toggle_hidden {
+                            let _ = session.execute(Command::UpdateMarkerGroup {
+                                name: group.name.clone(),
+                                new_name: None,
+                                color: None,
+                                hidden: Some(!group.hidden),
+                            });
+                        }
+                        if remove_group {
+                            let _ = session.execute(Command::RemoveMarkerGroup {
+                                name: group.name.clone(),
+                            });
+                            state.marker_group_name_edits.remove(&group.name);
+                        }
+                        if edited_color.is_some() {
+                            let owner_key = format!("marker_group_color_{}", group.name);
+                            apply_widget_tx_command(
+                                ui,
+                                session,
+                                state,
+                                "sequence",
+                                &owner_key,
+                                "edit marker group color",
+                                color_tracker,
+                                |session| {
+                                    let _ = session.execute(Command::UpdateMarkerGroup {
+                                        name: group.name.clone(),
+                                        new_name: None,
+                                        color: edited_color,
+                                        hidden: None,
+                                    });
+                                },
+                            );
+                        }
+                    }
+                    if !has_marker_groups && !session.active_sequence().markers.is_empty() {
+                        ui.add_space(2.0);
+                        ui.colored_label(
+                            TEXT_MUTED,
+                            egui::RichText::new("Right-click a marker to group it")
+                                .font(theme.font(FONT_COMPACT)),
+                        );
+                        ui.add_space(2.0);
                     }
 
                     // 1px #242424 divider directly between Markers and Multisample motion blur
@@ -1354,6 +1509,9 @@ pub(super) fn find_active_sequence_marker_neighbors(
     let mut next_marker_frame: Option<f64> = None;
     let mut exact_marker_idx: Option<usize> = None;
     for (idx, m) in session.active_sequence().markers.iter().enumerate() {
+        if m.group.as_ref().is_some_and(|group| group.hidden) {
+            continue;
+        }
         if (m.frame - frame).abs() < 0.5 {
             exact_marker_idx = Some(idx);
         } else if m.frame < frame - 0.5 {
@@ -1375,6 +1533,13 @@ pub(super) fn find_active_sequence_marker_neighbors(
 /// inside an undoable transaction.
 pub(super) fn toggle_active_sequence_marker(session: &mut Session, frame: f64) {
     let (_, exact_marker_idx, _) = find_active_sequence_marker_neighbors(session, frame);
+    let hidden_marker_at_frame = session.active_sequence().markers.iter().any(|marker| {
+        (marker.frame - frame).abs() < 0.5
+            && marker.group.as_ref().is_some_and(|group| group.hidden)
+    });
+    if hidden_marker_at_frame {
+        return;
+    }
     let label = if exact_marker_idx.is_some() {
         "Remove marker"
     } else {
@@ -1392,6 +1557,7 @@ pub(super) fn toggle_active_sequence_marker(session: &mut Session, frame: f64) {
         session.active_sequence_mut().markers.push(Marker {
             frame: f,
             label: format!("Marker {}", f as u64),
+            group: None,
         });
         session
             .active_sequence_mut()
