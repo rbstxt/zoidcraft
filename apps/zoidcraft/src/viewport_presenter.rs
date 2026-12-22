@@ -192,6 +192,12 @@ impl ViewportGpuPresenter {
         }
     }
 
+    /// Counts user-visible render requests, so tests can prove a cached frame is measured once.
+    #[cfg(test)]
+    pub(crate) fn render_request_serial(&self) -> u64 {
+        self.serial
+    }
+
     /// Whether playback can show `frame` without rendering it, at either the paused or the
     /// adaptive playback resolution of the current view.
     pub(crate) fn is_frame_cached(&self, frame: f64) -> bool {

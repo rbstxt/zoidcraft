@@ -187,6 +187,81 @@ fn scrubbing_ends_on_the_newest_frame_and_input_holds_back_the_fill() {
 }
 
 #[test]
+fn render_time_report_tracks_the_playhead_frame() {
+    let Some(mut preview) = Preview::new() else {
+        return;
+    };
+    preview.app.timeline.render_times_visible = true;
+    preview.execute(Command::SetFrame { frame: 0.0 });
+    preview.run(false, "measure first frame", |preview| {
+        preview.shown_frame() == Some(0) && preview.app.timeline.render_time_report.is_some()
+    });
+    assert!(
+        preview
+            .app
+            .timeline
+            .render_time_report
+            .as_ref()
+            .is_some_and(|report| !report.clips.is_empty())
+    );
+
+    preview.execute(Command::SetFrame { frame: 1.0 });
+    preview.pass(false);
+    assert!(
+        preview.app.timeline.render_time_report.is_none(),
+        "the previous frame's cost must not be shown under a moved playhead"
+    );
+    preview.run(false, "measure second frame", |preview| {
+        preview.shown_frame() == Some(1) && preview.app.timeline.render_time_report.is_some()
+    });
+}
+
+#[test]
+fn cached_frames_are_measured_once_when_render_times_open() {
+    let Some(mut preview) = Preview::new() else {
+        return;
+    };
+    preview.execute(Command::SetFrame { frame: 0.0 });
+    preview.run(true, "fill cache", |preview| preview.spans() == whole());
+    assert!(preview.app.timeline.render_time_report.is_none());
+
+    preview.app.timeline.render_times_visible = true;
+    preview.run(false, "measure cached frame", |preview| {
+        preview.app.timeline.render_time_report.is_some()
+    });
+    let serial = preview
+        .app
+        .renderer
+        .as_ref()
+        .expect("renderer")
+        .render_request_serial();
+    for _ in 0..12 {
+        preview.pass(false);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        preview
+            .app
+            .renderer
+            .as_ref()
+            .expect("renderer")
+            .render_request_serial(),
+        serial,
+        "a cached frame must be profiled once, not on every UI pass"
+    );
+
+    preview.execute(Command::SetFrame { frame: 5.0 });
+    preview.pass(false);
+    assert!(
+        preview.app.timeline.render_time_report.is_none(),
+        "another cached frame must show a dash until it is measured"
+    );
+    preview.run(false, "measure second cached frame", |preview| {
+        preview.shown_frame() == Some(5) && preview.app.timeline.render_time_report.is_some()
+    });
+}
+
+#[test]
 fn playback_never_shows_a_frame_before_its_time_and_leaves_no_holes() {
     let Some(mut preview) = Preview::new() else {
         return;
