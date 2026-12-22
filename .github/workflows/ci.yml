@@ -140,7 +140,7 @@ jobs:
       - name: Run workspace tests
         env:
           ZOIDCRAFT_REQUIRE_GPU: "1"
-        run: cargo test --locked --workspace
+        run: cargo test --locked --no-fail-fast --workspace
       - name: Build binaries
         run: cargo build --locked --bin zoidcraft --bin zoidcraft-cli
 
