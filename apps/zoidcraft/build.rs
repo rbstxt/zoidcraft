@@ -28,7 +28,7 @@ fn icon_resources(icon: &[u8]) -> Vec<u8> {
     let mut res = Vec::new();
     add_resource(&mut res, 0, 0, 0, &[]);
     let mut group = icon[..6].to_vec();
-    for (id, entry) in (1..).zip(icon[6..].chunks_exact(16).take(count)) {
+    for (id, entry) in (1..).zip(icon[6..].as_chunks::<16>().0.iter().take(count)) {
         let field = |at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().expect("4 bytes"));
         let (size, offset) = (field(8) as usize, field(12) as usize);
         add_resource(&mut res, RT_ICON, id, ENGLISH, &icon[offset..offset + size]);
