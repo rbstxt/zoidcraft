@@ -25,7 +25,11 @@ use serde::{Deserialize, Deserializer, Serialize, ser};
 
 use crate::ProjectError;
 use crate::atomic::write_atomic_with;
-use crate::model::{Layer, LayerKind, PROJECT_SCHEMA_VERSION, Project, Sequence};
+use crate::model::{
+    AudioClip, AudioClipData, AudioTrack, EffectInstance, EffectKind, Layer, LayerKind,
+    MaterialSpec, Object3D, Object3DKind, PROJECT_SCHEMA_VERSION, Project, PropertyTrack, Sequence,
+    VideoClip, VideoTrack,
+};
 use crate::sanitize::sanitize_loaded_project;
 use crate::sha256::sha256_hex;
 
@@ -1268,6 +1272,203 @@ fn preserve_unknown_keys(
     }
 }
 
+fn parse_uuid_value(value: Option<&serde_json::Value>) -> Option<uuid::Uuid> {
+    value.and_then(|v| serde_json::from_value::<uuid::Uuid>(v.clone()).ok())
+}
+
+fn unavailable_item_name(original: &serde_json::Value, fallback: &str) -> String {
+    let base = original
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(fallback);
+    if base.starts_with("Unavailable:") {
+        base.to_owned()
+    } else {
+        format!("Unavailable: {base}")
+    }
+}
+
+fn preserved_original_map(original: &serde_json::Value) -> BTreeMap<String, serde_json::Value> {
+    let mut preserved = BTreeMap::new();
+    preserved.insert("damaged_payload".to_owned(), original.clone());
+    preserved
+}
+
+fn serialized<T: Serialize>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
+}
+
+fn damaged_layer_value(original: &serde_json::Value) -> serde_json::Value {
+    let plugin_type = original
+        .get("kind")
+        .and_then(|kind| kind.get("type"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|kind| !kind.is_empty())
+        .unwrap_or("damaged")
+        .to_owned();
+    let mut layer = Layer::new(
+        unavailable_item_name(original, "layer"),
+        LayerKind::Plugin {
+            plugin_type,
+            payload: original.clone(),
+        },
+        [1920, 1080],
+    );
+    if let Some(id) = parse_uuid_value(original.get("id")) {
+        layer.id = id;
+    }
+    layer.preserved = preserved_original_map(original);
+    serialized(&layer)
+}
+
+fn damaged_effect_value(original: &serde_json::Value) -> serde_json::Value {
+    let effect_id = original
+        .get("kind")
+        .and_then(|kind| kind.get("type"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|kind| !kind.is_empty())
+        .unwrap_or("damaged")
+        .to_owned();
+    let effect = EffectInstance {
+        id: parse_uuid_value(original.get("id")).unwrap_or_else(uuid::Uuid::new_v4),
+        name: unavailable_item_name(original, "effect"),
+        kind: EffectKind::Plugin {
+            plugin_id: "unavailable".to_owned(),
+            effect_id,
+        },
+        enabled: PropertyTrack::option(0),
+        params: BTreeMap::new(),
+        preserved: preserved_original_map(original),
+    };
+    serialized(&effect)
+}
+
+fn damaged_object_value(original: &serde_json::Value) -> serde_json::Value {
+    let original_type = original
+        .get("kind")
+        .and_then(|kind| kind.get("type"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|kind| !kind.is_empty())
+        .map(str::to_owned);
+    let mut object = Object3D::new(
+        unavailable_item_name(original, "3D object"),
+        Object3DKind::Dummy {
+            original_type,
+            payload: original
+                .get("kind")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        },
+    );
+    if let Some(id) = parse_uuid_value(original.get("id")) {
+        object.id = id;
+    }
+    object.enabled = PropertyTrack::option(0);
+    object.preserved = preserved_original_map(original);
+    serialized(&object)
+}
+
+fn damaged_material_value(original: &serde_json::Value) -> serde_json::Value {
+    let material_type = original
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .filter(|kind| !kind.is_empty())
+        .unwrap_or("damaged");
+    serde_json::json!({
+        "kind": "unknown",
+        "material_type": material_type,
+        "payload": original,
+    })
+}
+
+fn damaged_video_clip_value(original: &serde_json::Value) -> serde_json::Value {
+    let length = original
+        .get("length")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(1.0);
+    let layer_original = original
+        .get("layer")
+        .cloned()
+        .unwrap_or_else(|| original.clone());
+    serde_json::json!({
+        "id": parse_uuid_value(original.get("id")).unwrap_or_else(uuid::Uuid::new_v4),
+        "name": unavailable_item_name(original, "clip"),
+        "start": original.get("start").and_then(serde_json::Value::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0),
+        "length": length,
+        "link": original.get("link").cloned().unwrap_or(serde_json::Value::Null),
+        "media": original.get("media").cloned().unwrap_or(serde_json::Value::Null),
+        "time_curve": serialized(&PropertyTrack::linear_time_curve(length, 30)),
+        "layer": damaged_layer_value(&layer_original),
+        "preserved": preserved_original_map(original),
+    })
+}
+
+fn damaged_audio_clip_value(original: &serde_json::Value) -> serde_json::Value {
+    let length = original
+        .get("length")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(1.0);
+    let mut audio = AudioClipData::default();
+    audio.name = unavailable_item_name(original, "audio");
+    audio.preserved = preserved_original_map(original);
+    serde_json::json!({
+        "id": parse_uuid_value(original.get("id")).unwrap_or_else(uuid::Uuid::new_v4),
+        "name": unavailable_item_name(original, "audio clip"),
+        "start": original.get("start").and_then(serde_json::Value::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0),
+        "length": length,
+        "link": original.get("link").cloned().unwrap_or(serde_json::Value::Null),
+        "media": original.get("media").cloned().unwrap_or(serde_json::Value::Null),
+        "time_curve": serialized(&PropertyTrack::linear_time_curve(length, 30)),
+        "audio": serialized(&audio),
+        "preserved": preserved_original_map(original),
+    })
+}
+
+fn damaged_track_value(original: &serde_json::Value, video: bool) -> serde_json::Value {
+    if video {
+        let track = VideoTrack {
+            id: parse_uuid_value(original.get("id")).unwrap_or_else(uuid::Uuid::new_v4),
+            name: unavailable_item_name(original, "video track"),
+            enabled: false,
+            solo: false,
+            locked: false,
+            is_3d: false,
+            clips: Vec::new(),
+            preserved: preserved_original_map(original),
+        };
+        serialized(&track)
+    } else {
+        let track = AudioTrack {
+            id: parse_uuid_value(original.get("id")).unwrap_or_else(uuid::Uuid::new_v4),
+            name: unavailable_item_name(original, "audio track"),
+            enabled: false,
+            muted: true,
+            solo: false,
+            locked: false,
+            clips: Vec::new(),
+            preserved: preserved_original_map(original),
+        };
+        serialized(&track)
+    }
+}
+
+fn json_array_mut_or_replaced(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<&mut Vec<serde_json::Value>> {
+    let wrong_type = obj.get(key).is_some_and(|value| !value.is_array());
+    if wrong_type {
+        let damaged = obj.remove(key).unwrap_or(serde_json::Value::Null);
+        preserved_map_mut(obj).insert(format!("damaged_{key}"), damaged);
+        obj.insert(key.to_owned(), serde_json::Value::Array(Vec::new()));
+    }
+    obj.get_mut(key).and_then(serde_json::Value::as_array_mut)
+}
+
 fn preprocess_sequence_value(sequence: &mut serde_json::Value) {
     let Some(obj) = sequence.as_object_mut() else {
         return;
@@ -1298,20 +1499,20 @@ fn preprocess_sequence_value(sequence: &mut serde_json::Value) {
             "preserved",
         ],
     );
-    if let Some(tracks) = obj
-        .get_mut("video_tracks")
-        .and_then(serde_json::Value::as_array_mut)
-    {
+    if let Some(tracks) = json_array_mut_or_replaced(obj, "video_tracks") {
         for track in tracks {
             preprocess_track_value(track, true);
+            if serde_json::from_value::<VideoTrack>(track.clone()).is_err() {
+                *track = damaged_track_value(track, true);
+            }
         }
     }
-    if let Some(tracks) = obj
-        .get_mut("audio_tracks")
-        .and_then(serde_json::Value::as_array_mut)
-    {
+    if let Some(tracks) = json_array_mut_or_replaced(obj, "audio_tracks") {
         for track in tracks {
             preprocess_track_value(track, false);
+            if serde_json::from_value::<AudioTrack>(track.clone()).is_err() {
+                *track = damaged_track_value(track, false);
+            }
         }
     }
     if let Some(objects) = obj
@@ -1321,7 +1522,7 @@ fn preprocess_sequence_value(sequence: &mut serde_json::Value) {
         for object_list in objects.values_mut() {
             if let Some(items) = object_list.as_array_mut() {
                 for object in items {
-                    preprocess_object_value(object);
+                    preprocess_object_or_placeholder(object);
                 }
             }
         }
@@ -1361,12 +1562,21 @@ fn preprocess_track_value(track: &mut serde_json::Value, video: bool) {
             ],
         );
     }
-    if let Some(clips) = obj
-        .get_mut("clips")
-        .and_then(serde_json::Value::as_array_mut)
-    {
+    if let Some(clips) = json_array_mut_or_replaced(obj, "clips") {
         for clip in clips {
             preprocess_clip_value(clip, video);
+            let valid = if video {
+                serde_json::from_value::<VideoClip>(clip.clone()).is_ok()
+            } else {
+                serde_json::from_value::<AudioClip>(clip.clone()).is_ok()
+            };
+            if !valid {
+                *clip = if video {
+                    damaged_video_clip_value(clip)
+                } else {
+                    damaged_audio_clip_value(clip)
+                };
+            }
         }
     }
 }
@@ -1389,8 +1599,18 @@ fn preprocess_clip_value(clip: &mut serde_json::Value, video: bool) {
             "preserved",
         ],
     );
-    if video && let Some(layer) = obj.get_mut("layer") {
-        preprocess_layer_value(layer);
+    if video {
+        if let Some(layer) = obj.get_mut("layer") {
+            preprocess_layer_or_placeholder(layer);
+        }
+    } else if let Some(audio) = obj.get_mut("audio")
+        && serde_json::from_value::<AudioClipData>(audio.clone()).is_err()
+    {
+        let original = audio.clone();
+        let mut repaired = AudioClipData::default();
+        repaired.name = unavailable_item_name(&original, "audio");
+        repaired.preserved = preserved_original_map(&original);
+        *audio = serialized(&repaired);
     }
 }
 
@@ -1415,12 +1635,9 @@ fn preprocess_layer_value(layer: &mut serde_json::Value) {
             "preserved",
         ],
     );
-    if let Some(effects) = obj
-        .get_mut("effects")
-        .and_then(serde_json::Value::as_array_mut)
-    {
+    if let Some(effects) = json_array_mut_or_replaced(obj, "effects") {
         for effect in effects {
-            preprocess_effect_value(effect);
+            preprocess_effect_or_placeholder(effect);
         }
     }
 
@@ -1479,7 +1696,7 @@ fn preprocess_layer_value(layer: &mut serde_json::Value) {
                     .and_then(serde_json::Value::as_array_mut)
                 {
                     for child in children {
-                        preprocess_layer_value(child);
+                        preprocess_layer_or_placeholder(child);
                     }
                 }
             }
@@ -1489,7 +1706,7 @@ fn preprocess_layer_value(layer: &mut serde_json::Value) {
                     .and_then(serde_json::Value::as_array_mut)
                 {
                     for object in objects {
-                        preprocess_object_value(object);
+                        preprocess_object_or_placeholder(object);
                     }
                 }
             }
@@ -1543,7 +1760,7 @@ fn preprocess_effect_value(effect: &mut serde_json::Value) {
         .and_then(serde_json::Value::as_array_mut)
     {
         for child in children {
-            preprocess_effect_value(child);
+            preprocess_effect_or_placeholder(child);
         }
     }
 }
@@ -1628,48 +1845,77 @@ fn preprocess_object_value(object: &mut serde_json::Value) {
             .and_then(serde_json::Value::as_array_mut)
     {
         for child in children {
-            preprocess_object_value(child);
+            preprocess_object_or_placeholder(child);
         }
     }
 }
 
 fn preprocess_material_value(material: &mut serde_json::Value) {
-    let Some(obj) = material.as_object_mut() else {
-        return;
-    };
-    let material_kind = obj
-        .get("kind")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    if material_kind.is_empty()
-        || matches!(
-            material_kind.as_str(),
-            "single_color"
-                | "texture"
-                | "video"
-                | "custom_pbr"
-                | "custom_shader"
-                | "pbr_plus"
-                | "matcap"
-                | "image_plus"
-                | "node_material"
-                | "unknown"
-        )
-    {
+    if !material.is_object() {
+        *material = damaged_material_value(material);
         return;
     }
-    let original = serde_json::Value::Object(obj.clone());
-    obj.clear();
-    obj.insert(
-        "kind".to_owned(),
-        serde_json::Value::String("unknown".to_owned()),
-    );
-    obj.insert(
-        "material_type".to_owned(),
-        serde_json::Value::String(material_kind),
-    );
-    obj.insert("payload".to_owned(), original);
+    {
+        let obj = material
+            .as_object_mut()
+            .expect("object checked before material preprocessing");
+        let material_kind = obj
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if !material_kind.is_empty()
+            && !matches!(
+                material_kind.as_str(),
+                "single_color"
+                    | "texture"
+                    | "video"
+                    | "custom_pbr"
+                    | "custom_shader"
+                    | "pbr_plus"
+                    | "matcap"
+                    | "image_plus"
+                    | "node_material"
+                    | "unknown"
+            )
+        {
+            let original = serde_json::Value::Object(obj.clone());
+            obj.clear();
+            obj.insert(
+                "kind".to_owned(),
+                serde_json::Value::String("unknown".to_owned()),
+            );
+            obj.insert(
+                "material_type".to_owned(),
+                serde_json::Value::String(material_kind),
+            );
+            obj.insert("payload".to_owned(), original);
+        }
+    }
+    if serde_json::from_value::<MaterialSpec>(material.clone()).is_err() {
+        *material = damaged_material_value(material);
+    }
+}
+
+fn preprocess_layer_or_placeholder(layer: &mut serde_json::Value) {
+    preprocess_layer_value(layer);
+    if serde_json::from_value::<Layer>(layer.clone()).is_err() {
+        *layer = damaged_layer_value(layer);
+    }
+}
+
+fn preprocess_effect_or_placeholder(effect: &mut serde_json::Value) {
+    preprocess_effect_value(effect);
+    if serde_json::from_value::<EffectInstance>(effect.clone()).is_err() {
+        *effect = damaged_effect_value(effect);
+    }
+}
+
+fn preprocess_object_or_placeholder(object: &mut serde_json::Value) {
+    preprocess_object_value(object);
+    if serde_json::from_value::<Object3D>(object.clone()).is_err() {
+        *object = damaged_object_value(object);
+    }
 }
 
 fn preprocess_nested_value_objects(value: &mut serde_json::Value) {
@@ -1939,6 +2185,103 @@ mod tests {
         assert!(
             msg.contains("bytes could not be read"),
             "error must explain why saving stopped: {msg}"
+        );
+    }
+
+    #[test]
+    fn damaged_parts_become_placeholders_and_survive_load_save_load() {
+        let project = Project::new_cm3_default();
+        let mut document = serde_json::to_value(&project).expect("serialize valid project");
+
+        let mut malformed_layer = serde_json::json!({
+            "id": null,
+            "name": "Broken text",
+            "kind": { "type": "text2_d", "text": 42 },
+        });
+
+        let mut effect_host = serde_json::to_value(Layer::new(
+            "Effect host",
+            LayerKind::Generator,
+            [1920, 1080],
+        ))
+        .expect("serialize effect host");
+        effect_host["effects"] = serde_json::json!([
+            {
+                "id": null,
+                "name": "Broken effect",
+                "kind": { "type": "standard", "id": 7 },
+                "custom_future_field": { "nested": true },
+            }
+        ]);
+
+        let mut object = Object3D::new(
+            "Material host",
+            Object3DKind::Dummy {
+                original_type: None,
+                payload: serde_json::json!({"kept": true}),
+            },
+        );
+        object.id = uuid::Uuid::new_v4();
+        let mut object_json = serde_json::to_value(&object).expect("serialize object");
+        object_json["material"] = serde_json::json!({
+            "kind": "single_color",
+            "color": "not-a-property-track",
+        });
+        let mut scene_host = serde_json::to_value(Layer::new_scene_3d([1920, 1080], Vec::new()))
+            .expect("serialize scene host");
+        scene_host["kind"]["objects"] = serde_json::Value::Array(vec![object_json]);
+
+        malformed_layer["resolution"] = serde_json::json!([1920, 1080]);
+        document["sequence"]["video_tracks"][0]["clips"][0]["layer"]["kind"] = serde_json::json!({
+            "type": "composite",
+            "layers": [malformed_layer, effect_host, scene_host],
+        });
+
+        let project_json = serde_json::to_vec(&document).expect("encode damaged document");
+        let archive = build_raw_tgz(&[("project.json", tar::EntryType::Regular, &project_json)]);
+        let loaded = load_zcraft_from_bytes(&archive).expect("damaged parts must not fail open");
+
+        let layer = &loaded.sequence.video_tracks[0].clips[0].layer;
+        let LayerKind::Composite { layers } = &layer.kind else {
+            panic!("composite host must remain readable");
+        };
+        assert_eq!(layers.len(), 3);
+
+        assert!(
+            layers[0].name.starts_with("Unavailable:"),
+            "damaged layer must become an unavailable placeholder"
+        );
+        let LayerKind::Plugin { payload, .. } = &layers[0].kind else {
+            panic!("damaged layer must use a preserved plugin placeholder");
+        };
+        assert!(
+            payload.get("kind").is_some(),
+            "original layer data is retained"
+        );
+
+        let effect = &layers[1].effects[0];
+        assert!(effect.name.starts_with("Unavailable:"));
+        assert_eq!(effect.enabled.value, crate::model::PropertyValue::Option(0));
+        assert!(
+            effect.preserved.contains_key("damaged_payload"),
+            "damaged effect payload must be retained for resave"
+        );
+
+        let LayerKind::Scene3D { objects, .. } = &layers[2].kind else {
+            panic!("scene host must remain readable");
+        };
+        let material = objects[0].material.as_ref().expect("material retained");
+        assert!(
+            matches!(material, crate::model::MaterialSpec::Unknown { .. }),
+            "damaged material must become a preserved Unknown material"
+        );
+
+        let resaved = save_zcraft_to_bytes(&loaded).expect("resave repaired project");
+        let reloaded = load_zcraft_from_bytes(&resaved).expect("reload resaved project");
+        assert_eq!(
+            serde_json::to_value(&loaded).expect("serialize first load"),
+            serde_json::to_value(&reloaded).expect("serialize second load"),
+            "load-save-load must be stable once placeholders are materialized"
         );
     }
 
