@@ -579,7 +579,30 @@ pub fn show_viewport(
         false
     };
 
-    // 4c. Clean single-click 3D Raycast Object Picking OR 2D Layer Click-to-Select.
+    // 4c. Double-clicking a 2D text clip in the viewport opens its inspector & focuses Text.
+    let double_clicked_text_clip = if state.active_draw_tool.is_none()
+        && !editing_camera_active
+        && !overlay_consumed_pointer
+        && !badge_consumed_pointer
+        && matches!(state.drag_state, ViewportDragState::None)
+        && panel_resp.double_clicked_by(PointerButton::Primary)
+        && let Some(click_pos) = panel_resp.interact_pointer_pos()
+        && pointer_hits_viewport(ui, click_pos, panel_rect)
+        && visible_canvas.contains(click_pos)
+        && let Some((clip_id, clip_kind)) =
+            pick_2d_layer_at_point(session, click_pos, canvas_rect, seq_w as f32, seq_h as f32)
+        && matches!(clip_kind.as_str(), "text" | "text_2d")
+    {
+        let _ = session
+            .selection
+            .select_clip(&clip_id, Some(&clip_kind), false);
+        action.edit_text_clip_id = Some(clip_id);
+        true
+    } else {
+        false
+    };
+
+    // 4d. Clean single-click 3D Raycast Object Picking OR 2D Layer Click-to-Select.
     if state.active_draw_tool.is_none()
         && !overlay_consumed_pointer
         && !badge_consumed_pointer
@@ -632,6 +655,7 @@ pub fn show_viewport(
         && !overlay_consumed_pointer
         && !badge_consumed_pointer
         && !view_reset_this_frame
+        && !double_clicked_text_clip
         && state.active_draw_tool.is_none()
     {
         handle_2d_viewport_controls(ui, state, panel_rect, fit_rect, &panel_resp);

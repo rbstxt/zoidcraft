@@ -5,7 +5,9 @@ use super::effects_inspector::{
 use super::media_tab::layout_single_line_ellipsized;
 use super::objects_2d::paint_visibility_eye_button;
 use super::objects_tab::show_panel_fuzzy_picker;
-use super::property_rows::{eval_prop_u32, find_clip_cached, panel_property_row};
+use super::property_rows::{
+    eval_prop_u32, find_clip_cached, panel_property_row, with_docked_keyframe_bar,
+};
 use super::shared_widgets::{
     empty_panel_message, find_project_video_clip, humanize_prop_label, paint_crisp_panel_border,
     property_header_with_actions,
@@ -869,15 +871,25 @@ pub(super) fn show_effects_tab(
         bot_inner,
         |ui, bot_rect| {
             // Pane 1 (60%): Dynamic Effect Parameter Inspector
-            show_effect_inspector(
+            with_docked_keyframe_bar(
                 ui,
-                bot_rect,
-                viewport_rect,
-                &clip_for_inspector,
                 session,
-                theme,
+                viewport_rect,
                 state,
+                theme,
                 actions,
+                |ui, session, state, actions| {
+                    show_effect_inspector(
+                        ui,
+                        bot_rect,
+                        viewport_rect,
+                        &clip_for_inspector,
+                        session,
+                        theme,
+                        state,
+                        actions,
+                    );
+                },
             );
         },
     );

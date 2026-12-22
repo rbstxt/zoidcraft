@@ -481,6 +481,10 @@ pub enum PanelAction {
         clip_id: String,
         source: crate::ui::viewport::PathContourSource,
     },
+    OpenTextInspector {
+        clip_id: String,
+        focus_text: bool,
+    },
     StatusMessage(String),
     /// Theme Editor "Import…": pick a Zoidium theme JSON file.
     ImportThemeFile,
@@ -500,6 +504,17 @@ pub(super) enum TreeDropMode {
     Before,
     After,
     Inside,
+}
+
+/// Currently focused animated property shown in the docked bottom keyframe bar so
+/// toggling a stopwatch never grows a row or shifts rows below under the pointer.
+#[derive(Debug, Clone)]
+pub(super) struct ActiveKeyframeProp {
+    pub(super) target_id: String,
+    pub(super) property: String,
+    pub(super) label: String,
+    pub(super) clip_start: f64,
+    pub(super) interpolated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -632,6 +647,8 @@ pub struct PanelsState {
     pub(super) inspector_tx_label: Option<String>,
     pub(super) inspector_tx_has_edits: bool,
     pub(super) inspector_tx_owner_seen: bool,
+    pub(super) active_kf_prop: Option<ActiveKeyframeProp>,
+    pub(super) pending_focus_text_clip_id: Option<String>,
     pub(super) picker_open_seq: u64,
     pub(super) font_picker_search: String,
     pub(super) shader_editor_just_opened: bool,
@@ -659,7 +676,7 @@ impl Default for PanelsState {
             media_search: String::new(),
             objects_split: SplitPanelState::new(0.40, SplitOrientation::Auto, 80.0, 100.0),
             effects_split: SplitPanelState::new(0.40, SplitOrientation::Auto, 80.0, 100.0),
-            prop_columns: PropertyColumnState { label_ratio: 0.44 },
+            prop_columns: PropertyColumnState::default(),
             add_object_open: false,
             add_object_picker: FuzzyPickerState::default(),
             add_effect_open: false,
@@ -734,6 +751,8 @@ impl Default for PanelsState {
             inspector_tx_label: None,
             inspector_tx_has_edits: false,
             inspector_tx_owner_seen: false,
+            active_kf_prop: None,
+            pending_focus_text_clip_id: None,
             picker_open_seq: 0,
             font_picker_search: String::new(),
             shader_editor_just_opened: false,

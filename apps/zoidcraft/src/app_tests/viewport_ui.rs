@@ -1372,3 +1372,93 @@ fn cached_scene_hash_matches_fresh_and_invalidates_on_edit_and_editing_camera_se
     assert_eq!(cached2, fresh2);
     assert_ne!(cached2, cached1);
 }
+
+#[test]
+fn imported_still_and_video_of_equal_size_share_same_fit_resolution() {
+    let mut app = make_headless_app_for_test();
+    let seq_res = app.session.document().resolution;
+    let _ = app.import_media_bytes(
+        "still.png".to_owned(),
+        "png".to_owned(),
+        AssetKind::Image,
+        vec![137, 80, 78, 71, 13, 10, 26, 10],
+        None,
+    );
+    let img_clip_id = app.session.selection.clip_ids[0].clone();
+
+    let payload = VideoImportPayload {
+        filename: "movie.mp4".to_owned(),
+        asset_record: AssetRecord {
+            id: "vid-equal-fit-test".to_owned(),
+            kind: AssetKind::Av,
+            source: AssetSource::File,
+            filename: "movie.mp4".to_owned(),
+            url: None,
+            external: false,
+            bytes: Some(vec![0, 0, 0, 1]),
+            missing: false,
+            sha256: "vid-equal-fit-test".to_owned(),
+            size: 4,
+            preserved: BTreeMap::new(),
+        },
+        probed: ProbedVideoInfo {
+            width: Some(640),
+            height: Some(360),
+            fps: Some(30.0),
+            duration_secs: Some(2.0),
+            #[cfg(not(target_arch = "wasm32"))]
+            has_audio: false,
+        },
+        decoded_audio: None,
+        desired_start: 0.0,
+    };
+    app.finalize_video_import_payload(payload)
+        .expect("import video payload");
+    let vid_clip_id = app.session.selection.clip_ids[0].clone();
+
+    let img_clip = app
+        .session
+        .document()
+        .video_tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| c.id == img_clip_id)
+        .expect("image clip");
+    let vid_clip = app
+        .session
+        .document()
+        .video_tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| c.id == vid_clip_id)
+        .expect("video clip");
+
+    let img_res = img_clip.properties.get("resolution");
+    let vid_res = vid_clip.properties.get("resolution");
+    assert_eq!(
+        img_res.map(|p| &p.default_value),
+        vid_res.map(|p| &p.default_value),
+        "equal-sized still and video must arrive with identical resolution fit (seq={seq_res:?})"
+    );
+    assert!(
+        vid_res.is_none(),
+        "imported video must inherit sequence resolution rather than overriding with source pixels"
+    );
+}
+
+#[test]
+fn missing_plugins_banner_clears_viewport_hud_toolbar() {
+    for (vp_w, vp_h) in [(527.0_f32, 310.0_f32), (896.0_f32, 480.0_f32)] {
+        let vp = Rect::from_min_size(Pos2::new(273.0, 28.0), Vec2::new(vp_w, vp_h));
+        let (banner_w, bounds) =
+            compute_viewport_banner_bounds_with_top_inset(vp, 560.0, VIEWPORT_HUD_TOP_CLEARANCE_PX)
+                .expect("banner bounds");
+        let hud_bottom = vp.top() + 8.0 + 24.0;
+        assert!(
+            bounds.top() >= hud_bottom,
+            "plugin banner top ({}) must clear floating HUD toolbar bottom ({hud_bottom})",
+            bounds.top()
+        );
+        assert!(banner_w <= vp.width() - 16.0 + 0.5);
+    }
+}

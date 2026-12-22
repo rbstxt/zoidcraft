@@ -440,6 +440,8 @@ pub struct TimelineAction {
     pub clips_modified: bool,
     pub clicked_timeline: bool,
     pub open_graph_editor_for: Option<(String, String)>,
+    pub selected_text_clip_id: Option<String>,
+    pub edit_text_clip_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -2054,7 +2054,15 @@ pub(super) fn show_media_tab(
                                             TEXT_PRIMARY,
                                         );
                                         if resp.clicked() {
-                                            add_preset_clip(session, preset.kind, preset.title);
+                                            if let Some(cid) =
+                                                add_preset_clip(session, preset.kind, preset.title)
+                                                && matches!(preset.kind, "text" | "text_2d")
+                                            {
+                                                actions.push(PanelAction::OpenTextInspector {
+                                                    clip_id: cid,
+                                                    focus_text: true,
+                                                });
+                                            }
                                         }
                                     }
                                     MediaGridItem::Imported(entry) => {
@@ -2156,11 +2164,16 @@ pub(super) fn show_media_tab(
         });
 }
 
-pub(super) fn add_preset_clip(session: &mut Session, kind: &str, title: &str) {
-    add_clip_with_asset(session, kind, title, None);
+pub(super) fn add_preset_clip(session: &mut Session, kind: &str, title: &str) -> Option<String> {
+    add_clip_with_asset(session, kind, title, None)
 }
 
-fn add_clip_with_asset(session: &mut Session, kind: &str, title: &str, asset_id: Option<&str>) {
+fn add_clip_with_asset(
+    session: &mut Session,
+    kind: &str,
+    title: &str,
+    asset_id: Option<&str>,
+) -> Option<String> {
     let is_audio = kind == "audio";
     let desired_start = session.playback.current_frame.max(0.0).round();
     let length = session.active_sequence().length_frames.clamp(1.0, 150.0);
@@ -2206,10 +2219,11 @@ fn add_clip_with_asset(session: &mut Session, kind: &str, title: &str, asset_id:
             if started_tx && session.history.is_in_transaction() {
                 let _ = session.cancel_transaction();
             }
-            return;
+            return None;
         }
     };
 
+    let mut created_clip_id: Option<String> = None;
     if let Ok(res) = session.execute(Command::AddClip {
         track_id,
         kind: kind.to_owned(),
@@ -2257,11 +2271,13 @@ fn add_clip_with_asset(session: &mut Session, kind: &str, title: &str, asset_id:
         }
 
         let _ = session.selection.select_clip(cid, Some(kind), false);
+        created_clip_id = Some(cid.to_owned());
     }
 
     if started_tx && session.history.is_in_transaction() {
         let _ = session.commit_transaction(true);
     }
+    created_clip_id
 }
 
 // ---------------------------------------------------------------------------
@@ -3807,7 +3823,14 @@ pub(super) fn show_assets_tab(
                     TEXT_OPTION_DESC,
                 );
                 if resp.clicked() {
-                    add_preset_clip(session, preset.kind, preset.title);
+                    if let Some(cid) = add_preset_clip(session, preset.kind, preset.title)
+                        && matches!(preset.kind, "text" | "text_2d")
+                    {
+                        actions.push(PanelAction::OpenTextInspector {
+                            clip_id: cid,
+                            focus_text: true,
+                        });
+                    }
                 }
             }
         });

@@ -939,7 +939,6 @@ pub(super) fn show_session_number_prop(
 
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let scrub_ev = panel_property_row(
@@ -953,16 +952,6 @@ pub(super) fn show_session_number_prop(
                 stopwatch_button_with_right_click(ui, prop_key, animated, has_expr, theme);
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state =
-                    build_kf_bar_state(prop, local_frame, true, easing_plus, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let ev = cm3_scrub_number(
                 ui,
                 Id::unique((target_id, prop_key)),
@@ -998,6 +987,17 @@ pub(super) fn show_session_number_prop(
         state,
         viewport_rect,
     );
+    sync_active_kf_prop(
+        state,
+        target_id,
+        prop_key,
+        label,
+        clip_start,
+        true,
+        animated,
+        sw_ev.toggled,
+        scrub_ev.started || scrub_ev.changed || sw_ctx_pos.is_some(),
+    );
     if open_expr {
         open_expression_window(
             target_id,
@@ -1007,16 +1007,7 @@ pub(super) fn show_session_number_prop(
             viewport_rect,
         );
     }
-    apply_kf_bar_event_live(
-        session,
-        target_id,
-        prop_key,
-        local_frame,
-        clip_start,
-        json!(val),
-        kf_ev,
-        actions,
-    );
+    let _ = (easing_plus, actions);
     apply_scrub_to_session(
         session,
         target_id,
@@ -1064,7 +1055,6 @@ pub(super) fn show_session_vec2_prop(
 
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let scrub_ev = panel_property_row(
@@ -1074,9 +1064,9 @@ pub(super) fn show_session_vec2_prop(
         state,
         theme,
         |ui| {
-            // Paint interactive 7x7 tree box 14px left of stopwatch (zero shift to stopwatch!)
-            let box_center = Pos2::new(ui.cursor().left() - 10.5, ui.max_rect().center().y + 2.0);
-            let box_rect = Rect::from_center_size(box_center, Vec2::splat(13.0));
+            // Paint interactive 7x7 tree box left of stopwatch (zero shift to stopwatch!)
+            let box_center = Pos2::new(ui.cursor().left() - 8.5, ui.max_rect().center().y + 2.0);
+            let box_rect = Rect::from_center_size(box_center, Vec2::splat(11.0));
             let box_resp = ui
                 .interact(
                     box_rect,
@@ -1101,16 +1091,6 @@ pub(super) fn show_session_vec2_prop(
                 stopwatch_button_with_right_click(ui, prop_key, animated, has_expr, theme);
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state =
-                    build_kf_bar_state(prop, local_frame, true, easing_plus, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let ev = cm3_vector2(
                 ui,
                 Id::unique((target_id, prop_key)),
@@ -1153,6 +1133,17 @@ pub(super) fn show_session_vec2_prop(
         state,
         viewport_rect,
     );
+    sync_active_kf_prop(
+        state,
+        target_id,
+        prop_key,
+        label,
+        clip_start,
+        true,
+        animated,
+        sw_ev.toggled,
+        scrub_ev.started || scrub_ev.changed || sw_ctx_pos.is_some(),
+    );
     if open_expr {
         open_expression_window(
             target_id,
@@ -1162,16 +1153,7 @@ pub(super) fn show_session_vec2_prop(
             viewport_rect,
         );
     }
-    apply_kf_bar_event_live(
-        session,
-        target_id,
-        prop_key,
-        local_frame,
-        clip_start,
-        json!(val),
-        kf_ev,
-        actions,
-    );
+    let _ = (easing_plus, actions);
     apply_scrub_to_session(
         session,
         target_id,
@@ -1257,7 +1239,6 @@ pub(super) fn show_session_vec3_prop(
 
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let scrub_ev = panel_property_row(
@@ -1267,9 +1248,9 @@ pub(super) fn show_session_vec3_prop(
         state,
         theme,
         |ui| {
-            // Paint interactive 7x7 tree box 14px left of stopwatch (zero shift to stopwatch!)
-            let box_center = Pos2::new(ui.cursor().left() - 10.5, ui.max_rect().center().y + 2.0);
-            let box_rect = Rect::from_center_size(box_center, Vec2::splat(13.0));
+            // Paint interactive 7x7 tree box left of stopwatch (zero shift to stopwatch!)
+            let box_center = Pos2::new(ui.cursor().left() - 8.5, ui.max_rect().center().y + 2.0);
+            let box_rect = Rect::from_center_size(box_center, Vec2::splat(11.0));
             let box_resp = ui
                 .interact(
                     box_rect,
@@ -1294,16 +1275,6 @@ pub(super) fn show_session_vec3_prop(
                 stopwatch_button_with_right_click(ui, prop_key, animated, has_expr, theme);
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state =
-                    build_kf_bar_state(prop, local_frame, true, easing_plus, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let ev = cm3_vector3(
                 ui,
                 Id::unique((target_id, prop_key)),
@@ -1346,6 +1317,17 @@ pub(super) fn show_session_vec3_prop(
         state,
         viewport_rect,
     );
+    sync_active_kf_prop(
+        state,
+        target_id,
+        prop_key,
+        label,
+        clip_start,
+        true,
+        animated,
+        sw_ev.toggled,
+        scrub_ev.started || scrub_ev.changed || sw_ctx_pos.is_some(),
+    );
     if open_expr {
         open_expression_window(
             target_id,
@@ -1355,16 +1337,7 @@ pub(super) fn show_session_vec3_prop(
             viewport_rect,
         );
     }
-    apply_kf_bar_event_live(
-        session,
-        target_id,
-        prop_key,
-        local_frame,
-        clip_start,
-        json!(val),
-        kf_ev,
-        actions,
-    );
+    let _ = (easing_plus, actions);
     apply_scrub_to_session(
         session,
         target_id,
@@ -1482,7 +1455,6 @@ pub(super) fn show_session_vec4_prop_ex(
 
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let scrub_ev = panel_property_row(
@@ -1498,16 +1470,6 @@ pub(super) fn show_session_vec4_prop_ex(
             }
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state =
-                    build_kf_bar_state(prop, local_frame, true, easing_plus, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let cfg = config.with_read_only(config.read_only || has_expr);
             let total = super::super::controls::cm3_vector4(
                 ui,
@@ -1544,6 +1506,17 @@ pub(super) fn show_session_vec4_prop_ex(
             state,
             viewport_rect,
         );
+        sync_active_kf_prop(
+            state,
+            target_id,
+            prop_key,
+            label,
+            clip_start,
+            true,
+            animated,
+            sw_ev.toggled,
+            scrub_ev.started || scrub_ev.changed || sw_ctx_pos.is_some(),
+        );
         if open_expr {
             open_expression_window(
                 target_id,
@@ -1553,17 +1526,8 @@ pub(super) fn show_session_vec4_prop_ex(
                 viewport_rect,
             );
         }
-        apply_kf_bar_event_live(
-            session,
-            target_id,
-            prop_key,
-            local_frame,
-            clip_start,
-            json!(val),
-            kf_ev,
-            actions,
-        );
     }
+    let _ = (easing_plus, actions);
     apply_scrub_to_session(
         session,
         target_id,
@@ -1608,7 +1572,6 @@ pub(super) fn show_session_color_prop(
 
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let cev = panel_property_row(
@@ -1622,16 +1585,6 @@ pub(super) fn show_session_color_prop(
                 stopwatch_button_with_right_click(ui, prop_key, animated, has_expr, theme);
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state =
-                    build_kf_bar_state(prop, local_frame, true, easing_plus, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let ev = cm3_hsva_color_picker(
                 ui,
                 Id::unique((target_id, prop_key)),
@@ -1693,16 +1646,18 @@ pub(super) fn show_session_color_prop(
             viewport_rect,
         );
     }
-    apply_kf_bar_event_live(
-        session,
+    sync_active_kf_prop(
+        state,
         target_id,
         prop_key,
-        local_frame,
+        label,
         clip_start,
-        out_val,
-        kf_ev,
-        actions,
+        true,
+        animated,
+        sw_ev.toggled,
+        cev.started || cev.changed || sw_ctx_pos.is_some(),
     );
+    let _ = (easing_plus, out_val);
     if cev.eyedropper_clicked {
         actions.push(PanelAction::EyedropperActivate {
             target_id: target_id.to_owned(),
@@ -1748,7 +1703,6 @@ pub(super) fn show_session_color_rgba_prop(
 
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let cev = panel_property_row(
@@ -1762,16 +1716,6 @@ pub(super) fn show_session_color_rgba_prop(
                 stopwatch_button_with_right_click(ui, prop_key, animated, has_expr, theme);
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state =
-                    build_kf_bar_state(prop, local_frame, true, easing_plus, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let ev = cm3_hsva_color_picker(
                 ui,
                 Id::unique((target_id, prop_key)),
@@ -1834,16 +1778,18 @@ pub(super) fn show_session_color_rgba_prop(
             viewport_rect,
         );
     }
-    apply_kf_bar_event_live(
-        session,
+    sync_active_kf_prop(
+        state,
         target_id,
         prop_key,
-        local_frame,
+        label,
         clip_start,
-        out_val,
-        kf_ev,
-        actions,
+        true,
+        animated,
+        sw_ev.toggled,
+        cev.started || cev.changed || sw_ctx_pos.is_some(),
     );
+    let _ = (easing_plus, out_val);
     if cev.eyedropper_clicked {
         actions.push(PanelAction::EyedropperActivate {
             target_id: target_id.to_owned(),
@@ -1925,7 +1871,6 @@ pub(super) fn show_session_option_prop_ex(
     };
     let mut sw_ev = Default::default();
     let mut sw_ctx_pos = None;
-    let mut kf_ev = KeyframeBarEvent::default();
     let mut open_expr = false;
 
     let changed = panel_property_row(
@@ -1941,15 +1886,6 @@ pub(super) fn show_session_option_prop_ex(
             }
         },
         |ui| {
-            if animated && !has_expr {
-                let bar_state = build_kf_bar_state(prop, local_frame, false, false, viewport_rect);
-                kf_ev = cm3_keyframe_bar(
-                    ui,
-                    Id::unique((target_id, prop_key, "kf")),
-                    bar_state,
-                    theme,
-                );
-            }
             let ch = cm3_dropdown(
                 ui,
                 Id::unique((target_id, prop_key)),
@@ -1987,6 +1923,17 @@ pub(super) fn show_session_option_prop_ex(
             state,
             viewport_rect,
         );
+        sync_active_kf_prop(
+            state,
+            target_id,
+            prop_key,
+            label,
+            clip_start,
+            false,
+            animated,
+            sw_ev.toggled,
+            changed || sw_ctx_pos.is_some(),
+        );
         if open_expr {
             open_expression_window(
                 target_id,
@@ -1996,17 +1943,8 @@ pub(super) fn show_session_option_prop_ex(
                 viewport_rect,
             );
         }
-        apply_kf_bar_event_live(
-            session,
-            target_id,
-            prop_key,
-            local_frame,
-            clip_start,
-            json!(idx),
-            kf_ev,
-            actions,
-        );
     }
+    let _ = actions;
     if changed {
         let cmd = if animated {
             let frame = resolve_kf_write_frame(
@@ -2520,6 +2458,23 @@ pub(super) fn show_session_text_prop_ex(
                 })
                 .inner;
 
+            if prop_key == "text" && state.pending_focus_text_clip_id.as_deref() == Some(target_id)
+            {
+                resp.request_focus();
+                let mut te_state =
+                    egui::text_edit::TextEditState::load(ui.ctx(), edit_id).unwrap_or_default();
+                let end = egui::text::CCursor::new(edit_st.buf.chars().count());
+                te_state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        end,
+                    )));
+                te_state.store(ui.ctx(), edit_id);
+                edit_st.editing = true;
+                edit_st.initial = current.clone();
+                state.pending_focus_text_clip_id = None;
+            }
             if resp.gained_focus() {
                 gained_focus = true;
                 edit_st.editing = true;
@@ -2607,6 +2562,175 @@ pub(super) fn show_session_text_prop_ex(
     }
 
     ui.data_mut(|d| d.insert_temp(state_id, edit_st));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_active_kf_prop(
+    state: &mut PanelsState,
+    target_id: &str,
+    prop_key: &str,
+    label: &str,
+    clip_start: f64,
+    interpolated: bool,
+    was_animated: bool,
+    toggled: bool,
+    interacted: bool,
+) {
+    if toggled {
+        if !was_animated {
+            state.active_kf_prop = Some(super::state::ActiveKeyframeProp {
+                target_id: target_id.to_owned(),
+                property: prop_key.to_owned(),
+                label: label.to_owned(),
+                clip_start,
+                interpolated,
+            });
+        } else if state
+            .active_kf_prop
+            .as_ref()
+            .is_some_and(|a| a.target_id == target_id && a.property == prop_key)
+        {
+            state.active_kf_prop = None;
+        }
+    } else if was_animated && interacted {
+        state.active_kf_prop = Some(super::state::ActiveKeyframeProp {
+            target_id: target_id.to_owned(),
+            property: prop_key.to_owned(),
+            label: label.to_owned(),
+            clip_start,
+            interpolated,
+        });
+    }
+}
+
+/// Lays out an inspector body above a pinned bottom keyframe bar when an animated property
+/// is focused so toggling a stopwatch never shifts rows below under the pointer.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn with_docked_keyframe_bar(
+    ui: &mut Ui,
+    session: &mut Session,
+    viewport_rect: Rect,
+    state: &mut PanelsState,
+    theme: &Cm3Theme,
+    actions: &mut Vec<PanelAction>,
+    body: impl FnOnce(&mut Ui, &mut Session, &mut PanelsState, &mut Vec<PanelAction>),
+) {
+    let has_bar = state.active_kf_prop.as_ref().is_some_and(|a| {
+        lookup_session_prop_ref(session, &a.target_id, &a.property)
+            .is_some_and(|p| p.animated && p.expression.is_none())
+    });
+    let avail = ui.available_rect_before_wrap();
+    let bar_reserve = if has_bar {
+        if avail.width() < 260.0 { 62.0 } else { 36.0 }
+    } else {
+        0.0
+    };
+    let body_h = (avail.height() - bar_reserve).max(40.0);
+    let body_rect = Rect::from_min_max(
+        avail.min,
+        Pos2::new(avail.max.x, (avail.min.y + body_h).min(avail.max.y)),
+    );
+    ui.allocate_ui_with_layout(
+        body_rect.size(),
+        egui::Layout::top_down(egui::Align::LEFT),
+        |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
+            body(ui, session, state, actions);
+        },
+    );
+    if has_bar {
+        show_docked_keyframe_bar(ui, session, viewport_rect, state, theme, actions);
+    }
+}
+
+/// Renders the focused animated property's keyframe navigation & easing bar in a fixed
+/// docked strip outside scrolling property rows so toggling a stopwatch never shifts rows.
+pub(super) fn show_docked_keyframe_bar(
+    ui: &mut Ui,
+    session: &mut Session,
+    viewport_rect: Rect,
+    state: &mut PanelsState,
+    theme: &Cm3Theme,
+    actions: &mut Vec<PanelAction>,
+) {
+    let Some(active) = state.active_kf_prop.clone() else {
+        return;
+    };
+    let local_frame = session.playback.current_frame - active.clip_start;
+    let prop_opt = lookup_session_prop_ref(session, &active.target_id, &active.property);
+    let Some(prop) = prop_opt else {
+        state.active_kf_prop = None;
+        return;
+    };
+    if !prop.animated || prop.expression.is_some() {
+        state.active_kf_prop = None;
+        return;
+    }
+    let current_val = eval_prop_value(Some(prop), local_frame).unwrap_or_else(|| json!(0.0));
+    let easing_plus = session.plugins.is_enabled("easing-plus");
+    let bar_state = build_kf_bar_state(
+        Some(prop),
+        local_frame,
+        active.interpolated,
+        easing_plus,
+        viewport_rect,
+    );
+
+    let mut kf_ev = KeyframeBarEvent::default();
+    let mut dismiss = false;
+    Frame::NONE
+        .fill(BG_TITLE)
+        .inner_margin(egui::Margin::symmetric(6, 3))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 2.0);
+                let _ = super::super::controls::cm3_ellipsized_label(
+                    ui,
+                    &active.label,
+                    theme.font(FONT_SMALL),
+                    TEXT_PRIMARY,
+                    (ui.available_width() - 32.0).max(40.0),
+                );
+                kf_ev = cm3_keyframe_bar(
+                    ui,
+                    Id::unique(("docked_kf_bar", &active.target_id, &active.property)),
+                    bar_state,
+                    theme,
+                );
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Hide keyframe bar")
+                    .clicked()
+                {
+                    dismiss = true;
+                }
+            });
+        });
+    let top_y = ui.min_rect().top().round();
+    ui.painter().rect_filled(
+        Rect::from_min_max(
+            Pos2::new(ui.min_rect().left(), top_y),
+            Pos2::new(ui.min_rect().right(), top_y + 1.0),
+        ),
+        CornerRadius::ZERO,
+        BORDER_PANEL,
+    );
+
+    if dismiss {
+        state.active_kf_prop = None;
+        return;
+    }
+    apply_kf_bar_event_live(
+        session,
+        &active.target_id,
+        &active.property,
+        local_frame,
+        active.clip_start,
+        current_val,
+        kf_ev,
+        actions,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
