@@ -382,6 +382,14 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
         }
     }
 
+    fn namespace_miss(&mut self, prop: &str) -> Result<RuntimeValue, ExprError> {
+        // Unknown namespace members are `undefined` like JavaScript, but charge the key
+        // bytes that legacy dynamic function-name allocation used to charge. This keeps
+        // attacker-controlled repeated lookups bounded without creating callable ghosts.
+        self.charge_alloc_bytes(prop.len())?;
+        Ok(RuntimeValue::Undefined)
+    }
+
     pub(super) fn get_property(
         &mut self,
         obj: &RuntimeValue,
@@ -409,7 +417,7 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
                 if let Some(s) = static_math_builtin_name(prop) {
                     return Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static(s)));
                 }
-                self.alloc_builtin_fn(format!("Math.{prop}"))
+                self.namespace_miss(prop)
             }
             RuntimeValue::Namespace(NamespaceKind::Methods) => {
                 if is_methods_member(prop, self.config.mode)
@@ -450,13 +458,13 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
                 "parseFloat" => Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static(
                     "Number.parseFloat",
                 ))),
-                _ => self.alloc_builtin_fn(format!("Number.{prop}")),
+                _ => self.namespace_miss(prop),
             },
             RuntimeValue::Namespace(NamespaceKind::Array) => match prop {
                 "isArray" => Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static("Array.isArray"))),
                 "from" => Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static("Array.from"))),
                 "of" => Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static("Array.of"))),
-                _ => self.alloc_builtin_fn(format!("Array.{prop}")),
+                _ => self.namespace_miss(prop),
             },
             RuntimeValue::Namespace(NamespaceKind::String) => match prop {
                 "fromCharCode" => Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static(
@@ -465,7 +473,7 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
                 "fromCodePoint" => Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static(
                     "String.fromCodePoint",
                 ))),
-                _ => self.alloc_builtin_fn(format!("String.{prop}")),
+                _ => self.namespace_miss(prop),
             },
             RuntimeValue::Namespace(NamespaceKind::Object) => match prop {
                 "keys" => Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static("Object.keys"))),
@@ -481,14 +489,14 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
                 "is" => Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static("Object.is"))),
                 "freeze" => Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static("Object.freeze"))),
                 "create" => Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static("Object.create"))),
-                _ => self.alloc_builtin_fn(format!("Object.{prop}")),
+                _ => self.namespace_miss(prop),
             },
             RuntimeValue::Namespace(NamespaceKind::Json) => match prop {
                 "parse" => Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static("JSON.parse"))),
                 "stringify" => Ok(RuntimeValue::BuiltinFn(BuiltinRef::Static(
                     "JSON.stringify",
                 ))),
-                _ => self.alloc_builtin_fn(format!("JSON.{prop}")),
+                _ => self.namespace_miss(prop),
             },
             RuntimeValue::Namespace(NamespaceKind::Boolean) => Ok(RuntimeValue::Undefined),
             RuntimeValue::Handle(handle) => self.get_handle_property(handle, prop),
@@ -665,7 +673,16 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
                 "frameDuration" => Ok(RuntimeValue::Number(self.ctx.frame_duration())),
                 _ => Ok(RuntimeValue::Undefined),
             },
+            HandleRef::Marker => match prop {
+                "numKeys" => {
+                    let markers = self.sorted_sequence_markers()?;
+                    Ok(RuntimeValue::Number(markers.len() as f64))
+                }
+                "name" => Ok(RuntimeValue::String(JsStr::from("marker"))),
+                _ => Ok(RuntimeValue::Undefined),
+            },
             HandleRef::Sequence => match prop {
+                "marker" => Ok(RuntimeValue::Handle(HandleRef::Marker)),
                 "frameDuration" => Ok(RuntimeValue::Number(self.ctx.frame_duration())),
                 "fps" => Ok(RuntimeValue::Number(self.ctx.fps())),
                 "name" => Ok(self
@@ -927,13 +944,17 @@ impl<'a, 'ast> Evaluator<'a, 'ast> {
                 },
                 HandleRef::Sequence => match prop {
                     "param" | "property" | "parent" | "effect" | "object" | "content" | "layer"
-                    | "frameDuration" | "fps" | "toWorld" | "fromWorld" | "worldPosition"
-                    | "worldRotation" | "toScreen" | "fromScreen" => Ok(false),
+                    | "frameDuration" | "fps" | "marker" | "toWorld" | "fromWorld"
+                    | "worldPosition" | "worldRotation" | "toScreen" | "fromScreen" => Ok(false),
                     "name" => Ok(self
                         .ctx
                         .this_sequence_id()
                         .and_then(|id| self.ctx.handle_name(&id))
                         .is_none()),
+                    _ => Ok(true),
+                },
+                HandleRef::Marker => match prop {
+                    "key" | "nearestKey" | "numKeys" | "name" => Ok(false),
                     _ => Ok(true),
                 },
                 HandleRef::Controls => Ok(true),
