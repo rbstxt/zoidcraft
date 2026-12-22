@@ -632,6 +632,67 @@ impl Session {
                     "removed_property": property,
                 }))
             }
+            Command::ResetProperty {
+                target_id,
+                property,
+            } => {
+                if property == "time" && self.document.find_clip_location(&target_id).is_some() {
+                    let (track, clip_idx) = self
+                        .document
+                        .find_clip_mut(&target_id)
+                        .ok_or_else(|| SessionError::NotFound(format!("target '{target_id}'")))?;
+                    if track.locked {
+                        return Err(track_locked_error(&track.name, &track.id));
+                    }
+                    let clip = &mut track.clips[clip_idx];
+                    clip.time_animated = false;
+                    clip.time_start = 0.0;
+                    clip.time_end = clip.length;
+                    if let Some(time_prop) = clip.properties.get_mut("time") {
+                        time_prop.expression = None;
+                    }
+                    clip.sync_time_property();
+                    self.selection
+                        .keyframes
+                        .retain(|kf| !(kf.target_id == target_id && kf.property == property));
+                    return Ok(json!({
+                        "target_id": target_id,
+                        "property": property,
+                        "reset": true,
+                    }));
+                }
+
+                let metadata_default = self
+                    .document
+                    .property_metadata(&target_id, &property)
+                    .and_then(|meta| {
+                        let ty = meta.get("type")?;
+                        ty.get("zoidiumShader")
+                            .and_then(|shader| shader.get("default"))
+                            .filter(|v| !v.is_null())
+                            .or_else(|| ty.get("value").filter(|v| !v.is_null()))
+                            .cloned()
+                    });
+                let reset_value = {
+                    let props = self.document.find_property_map_mut(&target_id)?;
+                    let prop = props.get_mut(&property).ok_or_else(|| {
+                        SessionError::NotFound(format!(
+                            "property '{property}' on target '{target_id}'"
+                        ))
+                    })?;
+                    let value = metadata_default.unwrap_or_else(|| prop.default_value.clone());
+                    prop.reset_to_value(value.clone());
+                    value
+                };
+                self.selection
+                    .keyframes
+                    .retain(|kf| !(kf.target_id == target_id && kf.property == property));
+                Ok(json!({
+                    "target_id": target_id,
+                    "property": property,
+                    "value": reset_value,
+                }))
+            }
             Command::ResetPropertyList { target_id } => {
                 let is_clip = self.document.find_clip_location(&target_id).is_some();
                 let props = self.document.find_property_map_mut(&target_id)?;

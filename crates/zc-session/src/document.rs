@@ -127,6 +127,19 @@ pub enum SessionValueKind {
 }
 
 impl SessionValueKind {
+    pub(crate) fn from_json_value(v: &Value) -> Self {
+        match v {
+            Value::Bool(_) => Self::Bool,
+            Value::Number(_) => Self::Number,
+            Value::String(_) => Self::Text,
+            Value::Array(items) if items.len() == 2 => Self::Vec2,
+            Value::Array(items) if items.len() == 3 => Self::Vec3,
+            Value::Array(items) if items.len() == 4 => Self::Vec4,
+            Value::Array(_) | Value::Object(_) => Self::Json,
+            Value::Null => Self::Json,
+        }
+    }
+
     pub(crate) fn from_prop_value(v: &zc_project::PropertyValue) -> Self {
         match v {
             zc_project::PropertyValue::Number(_) => Self::Number,
@@ -218,9 +231,21 @@ impl SessionProperty {
     }
 
     pub(crate) fn reset(&mut self) {
+        self.reset_to_value(self.default_value.clone());
+    }
+
+    pub(crate) fn reset_to_value(&mut self, value: Value) {
+        let kind = self
+            .keyframes
+            .first()
+            .and_then(|kf| kf.value_kind)
+            .or_else(|| Some(SessionValueKind::from_json_value(&value)));
+        let mut keyframe = SessionKeyframe::new(0.0, value.clone(), 1);
+        keyframe.value_kind = kind;
         self.animated = false;
         self.expression = None;
-        self.keyframes = vec![SessionKeyframe::new(0.0, self.default_value.clone(), 1)];
+        self.default_value = value;
+        self.keyframes = vec![keyframe];
     }
 }
 

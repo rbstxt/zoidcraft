@@ -3853,14 +3853,15 @@ fn resolve_shape_plus_item_font_bytes<'a>(
 }
 
 /// Paints a crisp vector visibility eye icon (never relying on missing emoji glyphs).
-pub(super) fn paint_visibility_eye_button(
+pub(super) fn paint_visibility_eye_button_response(
     ui: &mut Ui,
     id: Id,
     visible: bool,
     theme: &Cm3Theme,
-) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::click());
-    let resp = resp
+) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
+    let resp = ui
+        .interact(rect, id, Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(if visible { "Hide item" } else { "Show item" });
     if resp.hovered() {
@@ -3903,8 +3904,17 @@ pub(super) fn paint_visibility_eye_button(
             Stroke::new(1.4, col),
         );
     }
-    let _ = id;
-    resp.clicked()
+    resp
+}
+
+/// Paints a crisp vector visibility eye icon and returns whether it was clicked.
+pub(super) fn paint_visibility_eye_button(
+    ui: &mut Ui,
+    id: Id,
+    visible: bool,
+    theme: &Cm3Theme,
+) -> bool {
+    paint_visibility_eye_button_response(ui, id, visible, theme).clicked()
 }
 
 pub(super) fn shape_plus_prop_sort_key(key: &str) -> u8 {

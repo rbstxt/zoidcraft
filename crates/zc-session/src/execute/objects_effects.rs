@@ -6,8 +6,8 @@ use zc_plugin::catalog::ShaderPackParamKind;
 use crate::Session;
 use crate::commands::Command;
 use crate::document::{
-    SessionEffect, SessionError, SessionObject3D, SessionProperty, SessionValueKind, TrackKind,
-    is_valid_namespaced_plugin_effect_id, track_locked_error,
+    SessionDocument, SessionEffect, SessionError, SessionObject3D, SessionProperty,
+    SessionValueKind, TrackKind, is_valid_namespaced_plugin_effect_id, track_locked_error,
 };
 use crate::plugin_defaults::{
     canonicalize_object_3d_kind, default_particles_data, insert_default_expresstext_properties,
@@ -975,9 +975,102 @@ impl Session {
                     "index": insert_at,
                 }))
             }
+            Command::SetEffectsBypassed {
+                clip_id,
+                effect_ids,
+                bypassed,
+            } => {
+                if effect_ids.is_empty() {
+                    return Err(SessionError::InvalidArgument(
+                        "effect_ids cannot be empty".to_owned(),
+                    ));
+                }
+                let mut clip_found = false;
+                let mut clip_locked: Option<(String, String)> = None;
+                for track in &self.document.video_tracks {
+                    if track.clips.iter().any(|clip| clip.id == clip_id) {
+                        clip_found = true;
+                        if track.locked {
+                            clip_locked = Some((track.name.clone(), track.id.clone()));
+                        }
+                        break;
+                    }
+                }
+                if !clip_found {
+                    return Err(SessionError::NotFound(format!("clip '{clip_id}'")));
+                }
+                if let Some((track_name, track_id)) = clip_locked {
+                    return Err(track_locked_error(&track_name, &track_id));
+                }
+                for effect_id in &effect_ids {
+                    if !document_clip_contains_effect(&self.document, &clip_id, effect_id) {
+                        return Err(SessionError::NotFound(format!(
+                            "effect '{effect_id}' in clip '{clip_id}'"
+                        )));
+                    }
+                }
+                let mut uuids = Vec::with_capacity(effect_ids.len());
+                for raw in &effect_ids {
+                    uuids.push(zc_project::Uuid::parse_str(raw.trim()).map_err(|_| {
+                        SessionError::InvalidArgument(format!(
+                            "effect_id '{raw}' is not a valid UUID"
+                        ))
+                    })?);
+                }
+                let seq = self.active_sequence_mut();
+                let mut changed = 0usize;
+                for uuid in uuids {
+                    if bypassed {
+                        changed += usize::from(seq.bypassed_effects.insert(uuid));
+                    } else {
+                        changed += usize::from(seq.bypassed_effects.remove(&uuid));
+                    }
+                }
+                self.playback.bump_epoch();
+                Ok(json!({
+                    "clip_id": clip_id,
+                    "effect_ids": effect_ids,
+                    "bypassed": bypassed,
+                    "changed": changed,
+                }))
+            }
             _ => unreachable!("dispatched by execute_inner"),
         }
     }
+}
+
+fn session_effect_tree_contains(
+    document: &SessionDocument,
+    root_effect_id: &str,
+    target_effect_id: &str,
+    depth: usize,
+) -> bool {
+    if depth >= 16 {
+        return false;
+    }
+    document
+        .effect_children(root_effect_id)
+        .iter()
+        .any(|child| {
+            child.id == target_effect_id
+                || session_effect_tree_contains(document, &child.id, target_effect_id, depth + 1)
+        })
+}
+
+fn document_clip_contains_effect(
+    document: &SessionDocument,
+    clip_id: &str,
+    effect_id: &str,
+) -> bool {
+    document.video_tracks.iter().any(|track| {
+        track.clips.iter().any(|clip| {
+            clip.id == clip_id
+                && clip.effects.iter().any(|fx| {
+                    fx.id == effect_id
+                        || session_effect_tree_contains(document, &fx.id, effect_id, 0)
+                })
+        })
+    })
 }
 
 #[cfg(test)]

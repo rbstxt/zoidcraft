@@ -149,6 +149,12 @@ pub enum Command {
         effect_id: String,
         index: usize,
     },
+    #[serde(rename = "effects.set_bypassed")]
+    SetEffectsBypassed {
+        clip_id: String,
+        effect_ids: Vec<String>,
+        bypassed: bool,
+    },
     #[serde(rename = "property.set_value")]
     SetPropertyValue {
         target_id: String,
@@ -187,6 +193,8 @@ pub enum Command {
     RemoveProperty { target_id: String, property: String },
     #[serde(rename = "property.reset_list")]
     ResetPropertyList { target_id: String },
+    #[serde(rename = "property.reset")]
+    ResetProperty { target_id: String, property: String },
 
     // --- Plugins ---
     #[serde(rename = "plugins.enable")]
@@ -402,6 +410,7 @@ impl Command {
             Self::DeleteEffect { .. } => "effects.delete_effect",
             Self::DuplicateEffect { .. } => "effects.duplicate_effect",
             Self::ReorderEffect { .. } => "effects.reorder_effect",
+            Self::SetEffectsBypassed { .. } => "effects.set_bypassed",
             Self::SetPropertyValue { .. } => "property.set_value",
             Self::TogglePropertyAnimated { .. } => "property.toggle_animated",
             Self::SetKeyframe { .. } => "property.set_keyframe",
@@ -409,6 +418,7 @@ impl Command {
             Self::SetExpression { .. } => "property.set_expression",
             Self::RemoveProperty { .. } => "property.remove",
             Self::ResetPropertyList { .. } => "property.reset_list",
+            Self::ResetProperty { .. } => "property.reset",
             Self::EnablePlugin { .. } => "plugins.enable",
             Self::DisablePlugin { .. } => "plugins.disable",
             Self::DisableAllOptionalPlugins => "plugins.disable_all_optional",
@@ -478,6 +488,7 @@ impl Command {
                 | Self::DeleteEffect { .. }
                 | Self::DuplicateEffect { .. }
                 | Self::ReorderEffect { .. }
+                | Self::SetEffectsBypassed { .. }
                 | Self::SetPropertyValue { .. }
                 | Self::TogglePropertyAnimated { .. }
                 | Self::SetKeyframe { .. }
@@ -485,6 +496,7 @@ impl Command {
                 | Self::SetExpression { .. }
                 | Self::RemoveProperty { .. }
                 | Self::ResetPropertyList { .. }
+                | Self::ResetProperty { .. }
                 | Self::UpdateShapePlusPayload { .. }
                 | Self::AddLayerMask { .. }
                 | Self::UpdateLayerMask { .. }
@@ -598,6 +610,7 @@ fn resolve_canonical_command_id(name: &str) -> Option<&'static str> {
         "effects.delete_effect" | "DeleteEffect" => Some("effects.delete_effect"),
         "effects.duplicate_effect" | "DuplicateEffect" => Some("effects.duplicate_effect"),
         "effects.reorder_effect" | "ReorderEffect" => Some("effects.reorder_effect"),
+        "effects.set_bypassed" | "SetEffectsBypassed" => Some("effects.set_bypassed"),
         "property.set_value" | "SetPropertyValue" => Some("property.set_value"),
         "property.toggle_animated" | "TogglePropertyAnimated" => Some("property.toggle_animated"),
         "property.set_keyframe" | "SetKeyframe" => Some("property.set_keyframe"),
@@ -605,6 +618,7 @@ fn resolve_canonical_command_id(name: &str) -> Option<&'static str> {
         "property.set_expression" | "SetExpression" => Some("property.set_expression"),
         "property.remove" | "RemoveProperty" => Some("property.remove"),
         "property.reset_list" | "ResetPropertyList" => Some("property.reset_list"),
+        "property.reset" | "ResetProperty" => Some("property.reset"),
         "plugins.enable" | "EnablePlugin" => Some("plugins.enable"),
         "plugins.disable" | "DisablePlugin" => Some("plugins.disable"),
         "plugins.disable_all_optional" | "DisableAllOptionalPlugins" => {
@@ -1165,6 +1179,25 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             ),
         ),
         CommandMeta::new(
+            "effects.set_bypassed",
+            "Effects/Bypass Effects",
+            "Bypass or restore one or more effects without deleting them",
+            None,
+            true,
+            object_schema(
+                json!({
+                    "clip_id": { "type": "string" },
+                    "effect_ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1
+                    },
+                    "bypassed": { "type": "boolean" }
+                }),
+                &["clip_id", "effect_ids", "bypassed"],
+            ),
+        ),
+        CommandMeta::new(
             "property.set_value",
             "Properties/Set Value",
             "Set a property's static value (or keyframe at frame 0 when static)",
@@ -1262,6 +1295,20 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             None,
             true,
             object_schema(json!({ "target_id": { "type": "string" } }), &["target_id"]),
+        ),
+        CommandMeta::new(
+            "property.reset",
+            "Properties/Reset Property",
+            "Reset one property to its default value, removing keyframes and expressions",
+            None,
+            true,
+            object_schema(
+                json!({
+                    "target_id": { "type": "string" },
+                    "property": { "type": "string" }
+                }),
+                &["target_id", "property"],
+            ),
         ),
         // --- Plugins ---
         CommandMeta::new(
