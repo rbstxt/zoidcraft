@@ -1029,11 +1029,6 @@ fn extract_material_layer_stage<'a>(
         .unwrap_or("effects-masks")
 }
 
-/// Reports whether a byte slice starts with a GIF87a/89a magic header.
-fn bytes_are_gif(bytes: &[u8]) -> bool {
-    bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a")
-}
-
 /// Decodes the animated GIF frame for `time_secs`, mirroring the browser/Zoidium delay rules
 /// (`< 20 ms` delays become 100 ms) and NETSCAPE2.0 loop counts used by the GPU GIF cache.
 fn decode_gif_frame_at_time(bytes: &[u8], time_secs: f64) -> Option<image::RgbaImage> {
