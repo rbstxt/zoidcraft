@@ -854,12 +854,19 @@ impl ViewportState {
             }
             return true;
         }
-        if self.pen_draft.is_some() && matches!(self.drag_state, ViewportDragState::None) {
-            self.pen_draft = None;
-            return true;
-        }
         if matches!(self.drag_state, ViewportDragState::None) {
-            return had_menu;
+            if had_menu {
+                return true;
+            }
+            // A Pen draft is finished (not discarded) by the Pen tool's own Escape handler.
+            if self.pen_draft.is_some() {
+                return false;
+            }
+            if self.selected_path_vertex.is_some() || self.selected_path_vertices.is_some() {
+                self.clear_path_vertex_selection();
+                return true;
+            }
+            return false;
         }
         if was_tx && session.history.is_in_transaction() {
             let _ = session.cancel_transaction();

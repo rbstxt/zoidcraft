@@ -2776,6 +2776,33 @@ pub(crate) fn handle_and_paint_bezier_paths(
     false
 }
 
+fn finish_pen_draft(
+    session: &mut Session,
+    state: &mut ViewportState,
+    draft: PenDraftState,
+    action: &mut ViewportAction,
+) -> bool {
+    let close_mask = !draft.is_shape_plus && draft.vertices.len() >= 3;
+    if draft.vertices.len() < 2 {
+        return false;
+    }
+    let vertex_count = draft.vertices.len();
+    if let Some(src) = commit_new_contour(
+        session,
+        &draft.clip_id,
+        draft.is_shape_plus,
+        &draft.vertices,
+        &draft.vertex_modes,
+        close_mask,
+    ) {
+        state.select_single_path_vertex(draft.clip_id, src, vertex_count.saturating_sub(1));
+        action.transform_modified = true;
+        true
+    } else {
+        false
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_and_paint_pen_tool(
     ui: &mut Ui,
@@ -2788,6 +2815,51 @@ pub(crate) fn handle_and_paint_pen_tool(
     pointer_in_hud: bool,
     action: &mut ViewportAction,
 ) -> bool {
+    let wants_kb = ui.ctx().egui_wants_keyboard_input();
+    let (pointer_pos, primary_pressed, primary_down, modifiers, enter_pressed, esc_pressed) = ui
+        .input(|i| {
+            (
+                i.pointer.latest_pos(),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.modifiers,
+                !wants_kb && i.key_pressed(egui::Key::Enter),
+                !wants_kb && i.key_pressed(egui::Key::Escape),
+            )
+        });
+    let visible_canvas = canvas_rect.intersect(panel_rect);
+    let on_canvas = !pointer_in_hud
+        && pointer_pos.is_some_and(|p| {
+            pointer_hits_viewport(ui, p, panel_rect) && visible_canvas.contains(p)
+        });
+
+    // Holding Ctrl/Cmd temporarily turns the Pen into Selection without discarding the draft.
+    if modifiers.command || modifiers.ctrl {
+        return handle_and_paint_bezier_paths(
+            ui,
+            session,
+            state,
+            panel_rect,
+            canvas_rect,
+            seq_w,
+            seq_h,
+            true,
+            pointer_in_hud,
+            action,
+        );
+    }
+
+    // With no suitable layer selected, the first click creates an empty Shape+ layer at the
+    // playhead and selects it; the same click is then handled against that layer.
+    if active_single_video_clip_transform(session).is_none()
+        && on_canvas
+        && primary_pressed
+        && matches!(state.drag_state, ViewportDragState::None)
+        && session.add_empty_shape_layer().is_ok()
+    {
+        action.transform_modified = true;
+        ui.ctx().request_repaint();
+    }
     let Some(clip_tf) = active_single_video_clip_transform(session) else {
         return false;
     };
@@ -2825,57 +2897,29 @@ pub(crate) fn handle_and_paint_pen_tool(
         );
     }
 
-    let wants_kb = ui.ctx().egui_wants_keyboard_input();
-    let (pointer_pos, primary_pressed, primary_down, modifiers, enter_pressed, esc_pressed) = ui
-        .input(|i| {
-            (
-                i.pointer.latest_pos(),
-                i.pointer.primary_pressed(),
-                i.pointer.primary_down(),
-                i.modifiers,
-                !wants_kb && i.key_pressed(egui::Key::Enter),
-                !wants_kb && i.key_pressed(egui::Key::Escape),
-            )
-        });
-
-    let on_canvas = !pointer_in_hud
-        && pointer_pos.is_some_and(|p| {
-            pointer_hits_viewport(ui, p, panel_rect) && visible_canvas.contains(p)
-        });
     if on_canvas {
         ui.ctx().set_cursor_icon(CursorIcon::Cell);
     }
 
-    // Escape cancels and discards an uncommitted Pen draft cleanly without committing.
+    // Escape finishes an uncommitted Pen draft just like Enter; the next Escape clears the
+    // resulting path selection in the global cancel pass. A one-point draft cannot make a path.
     if esc_pressed && state.pen_draft.is_some() {
-        state.pen_draft = None;
+        if let Some(draft) = state.pen_draft.take() {
+            let _ = finish_pen_draft(session, state, draft, action);
+        }
         ui.ctx().input_mut(|i| {
             let _ = i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
         });
         return true;
     }
 
-    // Enter finishes and commits a contour (automatically closing non-Shape+ layer masks with >= 3
-    // points so they form a valid filled mask region rather than a zero-area open stroke).
+    // Enter is an optional alias to finish a contour (automatically closing non-Shape+ layer
+    // masks with >= 3 points so they form a valid filled mask region).
     if enter_pressed && let Some(draft) = state.pen_draft.take() {
-        let close_mask = !draft.is_shape_plus && draft.vertices.len() >= 3;
-        if draft.vertices.len() >= 2
-            && let Some(src) = commit_new_contour(
-                session,
-                &draft.clip_id,
-                draft.is_shape_plus,
-                &draft.vertices,
-                &draft.vertex_modes,
-                close_mask,
-            )
-        {
-            state.select_single_path_vertex(
-                draft.clip_id,
-                src,
-                draft.vertices.len().saturating_sub(1),
-            );
-            action.transform_modified = true;
-        }
+        let _ = finish_pen_draft(session, state, draft, action);
+        ui.ctx().input_mut(|i| {
+            let _ = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+        });
         return true;
     }
 
