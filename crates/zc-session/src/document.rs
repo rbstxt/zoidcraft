@@ -1065,7 +1065,7 @@ fn estimate_project_bytes(project: &zc_project::Project) -> usize {
             .saturating_add(record.filename.len())
             .saturating_add(record.url.as_ref().map_or(0, String::len))
             .saturating_add(record.sha256.len())
-            .saturating_add(record.bytes.as_ref().map_or(0, Vec::len))
+            .saturating_add(record.bytes.as_ref().map_or(0, |bytes| bytes.len()))
             .saturating_add(estimate_preserved_bytes(&record.preserved))
             .saturating_add(48);
     }

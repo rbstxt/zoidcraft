@@ -50,7 +50,7 @@ impl AudioOutputFailureLatch {
 pub(crate) type AudioMixHashCacheKey = (u64, usize, u64, u64, bool, Option<Uuid>);
 
 pub(crate) struct AudioMixRawAsset {
-    pub(crate) bytes: Option<Vec<u8>>,
+    pub(crate) bytes: Option<Arc<[u8]>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) disk_path: Option<PathBuf>,
     pub(crate) ext: Option<String>,
@@ -301,11 +301,11 @@ pub(crate) fn collect_audio_mix_inputs(
                     .extension()
                     .and_then(|e| e.to_str())
                     .map(str::to_owned);
-                if let Some(bytes) = rec.bytes.as_deref() {
+                if let Some(bytes) = &rec.bytes {
                     raw_assets.insert(
                         clip.asset_id.clone(),
                         AudioMixRawAsset {
-                            bytes: Some(bytes.to_vec()),
+                            bytes: Some(Arc::clone(bytes)),
                             #[cfg(not(target_arch = "wasm32"))]
                             disk_path: None,
                             ext,
@@ -362,7 +362,7 @@ pub(crate) fn execute_audio_mix_work(
                         continue;
                     };
                     match fs::read(&path) {
-                        Ok(bytes) if !bytes.is_empty() => bytes,
+                        Ok(bytes) if !bytes.is_empty() => bytes.into(),
                         Ok(_) => {
                             silent_assets.insert(asset_id);
                             continue;
@@ -1563,7 +1563,7 @@ mod cache_step_tests {
                 filename: "tone.wav".to_owned(),
                 url: None,
                 external: false,
-                bytes: Some(wav_bytes),
+                bytes: Some(wav_bytes.into()),
                 missing: false,
                 sha256: String::new(),
                 size: 0,

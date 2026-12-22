@@ -14,7 +14,7 @@ pub mod video;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub use cache::{CachedFrame, FrameCache, FrameCacheKey};
+pub use cache::FrameFingerprint;
 pub use compositor::{BlendMode, Compositor2D, LayerTransform2D, encode_png};
 pub use context::{
     DEFAULT_TARGET_POOL_MAX_BYTES, GpuContext, RenderError, RenderTarget, TargetPool,
@@ -211,11 +211,10 @@ pub struct EffectInvocation<'a> {
 }
 
 /// Top-level GPU rendering facade coordinating device context, pooled targets,
-/// bounded frame caching, 3D scene rendering, 2D compositing, and effects.
+/// 3D scene rendering, 2D compositing, and effects.
 pub struct RenderEngine {
     pub ctx: GpuContext,
     pub targets: TargetPool,
-    pub cache: FrameCache,
     pub scene3d: Scene3DRenderer,
     pub compositor: Compositor2D,
 }
@@ -228,7 +227,6 @@ impl RenderEngine {
         Ok(Self {
             ctx,
             targets: TargetPool::default(),
-            cache: FrameCache::default(),
             scene3d,
             compositor,
         })
@@ -426,58 +424,6 @@ pub(crate) fn require_gpu_in_tests() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn frame_cache_evicts_lru_and_enforces_byte_and_entry_caps() {
-        // 1. Byte cap stress test: 10,000 inserts never exceed 64 KiB cap.
-        let cap = 64 * 1024;
-        let mut cache = FrameCache::new(cap);
-        for i in 0..10_000_i64 {
-            let key = FrameCacheKey::new(i, 16, 16, 1);
-            let pixels = vec![(i & 0xFF) as u8; 16 * 16 * 4]; // 1024 bytes each
-            assert!(cache.insert(key, 16, 16, pixels));
-            assert!(cache.current_bytes() <= cache.max_bytes());
-            assert!(cache.len() <= FrameCache::MAX_ENTRIES);
-        }
-        assert_eq!(cache.current_bytes(), cap);
-        assert_eq!(cache.len(), 64);
-
-        // 2. LRU ordering test: touching oldest key keeps it alive across eviction.
-        let mut lru = FrameCache::new(300);
-        let k1 = FrameCacheKey::new(1, 5, 5, 1);
-        let k2 = FrameCacheKey::new(2, 5, 5, 1);
-        let k3 = FrameCacheKey::new(3, 5, 5, 1);
-        let k4 = FrameCacheKey::new(4, 5, 5, 1);
-        assert!(lru.insert(k1, 5, 5, vec![1; 100]));
-        assert!(lru.insert(k2, 5, 5, vec![2; 100]));
-        assert!(lru.insert(k3, 5, 5, vec![3; 100]));
-        // Promote k1 to MRU; k2 is now LRU.
-        assert!(lru.get(&k1).is_some());
-        assert!(lru.insert(k4, 5, 5, vec![4; 100]));
-        assert!(lru.peek(&k1).is_some(), "MRU key k1 must survive eviction");
-        assert!(lru.peek(&k2).is_none(), "LRU key k2 must be evicted");
-        assert!(lru.peek(&k3).is_some());
-        assert!(lru.peek(&k4).is_some());
-
-        // 3. Hard entry cap (8192) test with tiny payloads.
-        let mut many = FrameCache::new(FrameCache::DEFAULT_MAX_BYTES);
-        for i in 0..10_000_i64 {
-            let key = FrameCacheKey::new(i, 1, 1, 1);
-            assert!(many.insert(key, 1, 1, vec![255, 0, 0, 255]));
-            assert!(many.len() <= FrameCache::MAX_ENTRIES);
-        }
-        assert_eq!(many.len(), FrameCache::MAX_ENTRIES);
-
-        // 4. VRAM pressure shrink to 90% and invalidate_all.
-        let before = cache.max_bytes();
-        cache.shrink_for_pressure();
-        assert_eq!(cache.max_bytes(), (before / 10) * 9);
-        assert!(cache.current_bytes() <= cache.max_bytes());
-
-        cache.invalidate_all();
-        assert!(cache.is_empty());
-        assert_eq!(cache.current_bytes(), 0);
-    }
 
     #[test]
     fn blend_mode_all_43_tokens_round_trip() {

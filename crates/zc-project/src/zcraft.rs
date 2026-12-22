@@ -1265,7 +1265,7 @@ fn load_zcraft_from_reader_with_limits<R: Read>(
             if record.sha256.is_empty() {
                 record.sha256 = actual_sha;
             }
-            record.bytes = Some(data);
+            record.bytes = Some(data.into());
             record.missing = false;
         } else if !record.external {
             record.bytes = None;
@@ -2709,7 +2709,7 @@ mod tests {
                 filename: "long.bin".to_owned(),
                 url: None,
                 external: false,
-                bytes: Some(vec![7u8; 512]),
+                bytes: Some(vec![7u8; 512].into()),
                 missing: false,
                 sha256: sha256_hex(&[7u8; 512]),
                 size: 512,

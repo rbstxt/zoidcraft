@@ -1786,7 +1786,7 @@ impl Session {
         rec.size = size;
         rec.missing = false;
         rec.external = false;
-        rec.bytes = Some(bytes);
+        rec.bytes = Some(bytes.into());
         self.playback.bump_epoch();
         self.doc_already_synced_with_project = true;
         Ok(json!({

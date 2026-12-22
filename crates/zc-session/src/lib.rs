@@ -199,7 +199,7 @@ pub struct Session {
     pub(crate) document: SessionDocument,
     /// Shared immutable asset binary blobs deduplicated outside undo snapshots so
     /// undo history never duplicates multi-megabyte embedded media in memory.
-    pub(crate) asset_blobs: BTreeMap<String, Arc<Vec<u8>>>,
+    pub(crate) asset_blobs: BTreeMap<String, Arc<[u8]>>,
     /// Set of UUIDs already present in the project or allocated by this session so
     /// reopening a saved project can never collide with existing IDs.
     pub(crate) used_ids: BTreeSet<String>,
@@ -394,12 +394,12 @@ impl Session {
     }
 
     /// Captures a lightweight undo snapshot for history storage without copying or re-hashing
-    /// embedded media buffers on each edit: temporarily moves raw asset `Vec<u8>` buffers out of
+    /// embedded media buffers on each edit: temporarily moves the shared asset buffers out of
     /// `self.project.assets`, interns them by content SHA-256 in `self.asset_blobs` (reusing
     /// `rec.sha256` in O(1) whenever it is a valid 64-hex digest matching `rec.size`), clones
     /// the byte-free metadata `Project`, and moves the live buffers back into `self.project.assets`.
     fn capture_history_snapshot(&mut self) -> SessionSnapshot {
-        let mut taken: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut taken: Vec<(String, Arc<[u8]>)> = Vec::new();
         let mut asset_blob_refs: BTreeMap<String, String> = BTreeMap::new();
 
         for (key, rec) in &mut self.project.assets {
@@ -425,8 +425,7 @@ impl Session {
                     computed
                 };
                 if !self.asset_blobs.contains_key(&digest) {
-                    self.asset_blobs
-                        .insert(digest.clone(), Arc::new(bytes.clone()));
+                    self.asset_blobs.insert(digest.clone(), Arc::clone(&bytes));
                 }
                 asset_blob_refs.insert(key.clone(), digest);
                 taken.push((key.clone(), bytes));
@@ -888,27 +887,14 @@ impl Session {
         let prev_active_comp = self.document.active_composition_id;
         // Rehydrate ONLY assets explicitly recorded in `asset_blob_refs` (preserving
         // exact content-addressed versions and leaving originally-`None` assets as `None`).
-        // When the live project already holds the exact same content-addressed buffer, move it
-        // in O(1) instead of cloning multi-megabyte media payloads on every Undo/Redo.
         for (asset_key, blob_digest) in &snapshot.asset_blob_refs {
             if let Some(rec) = snapshot.project.assets.get_mut(asset_key)
                 && rec.bytes.is_none()
                 && let Some(blob) = self.asset_blobs.get(blob_digest)
             {
-                let blob_len = blob.len() as u64;
-                let reused = self
-                    .project
-                    .assets
-                    .get_mut(asset_key)
-                    .filter(|cur| {
-                        cur.sha256 == *blob_digest
-                            && cur.size == blob_len
-                            && cur.bytes.as_deref().is_some_and(|b| bytes_edge_eq(b, blob))
-                    })
-                    .and_then(|cur| cur.bytes.take());
-                rec.bytes = Some(reused.unwrap_or_else(|| (**blob).clone()));
+                rec.size = blob.len() as u64;
+                rec.bytes = Some(Arc::clone(blob));
                 rec.sha256 = blob_digest.clone();
-                rec.size = blob_len;
             }
         }
         self.project = snapshot.project;

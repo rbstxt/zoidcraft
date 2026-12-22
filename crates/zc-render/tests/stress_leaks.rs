@@ -2,9 +2,7 @@
 
 use zc_plugin::PluginRegistry;
 use zc_project::Project;
-use zc_render::{
-    FrameCache, MAX_CACHED_MESHES, MAX_CACHED_TEXTURES, ProjectRenderEngine, RenderError,
-};
+use zc_render::{MAX_CACHED_MESHES, MAX_CACHED_TEXTURES, ProjectRenderEngine, RenderError};
 
 fn require_gpu() -> bool {
     std::env::var("ZOIDCRAFT_REQUIRE_GPU")
@@ -24,9 +22,7 @@ fn gpu_render_300_frames_across_resizes_stays_within_budgets() {
     };
 
     let target_budget = 16 * 1024 * 1024; // 16 MiB
-    let frame_cache_budget = 4 * 1024 * 1024; // 4 MiB
     engine.targets.set_max_bytes(target_budget);
-    engine.cache.set_max_bytes(frame_cache_budget);
 
     let project = Project::new_cm3_default();
     let plugins = PluginRegistry::new();
@@ -37,10 +33,10 @@ fn gpu_render_300_frames_across_resizes_stays_within_budgets() {
         let frame = f64::from(i % 120) * 0.5;
 
         if i % 10 == 0 {
-            let cached = engine
-                .render_frame_rgba8_cached(&project, &plugins, frame, w, h, u64::from(i / 30))
-                .expect("cached frame render should succeed");
-            assert_eq!(cached.len(), (w as usize) * (h as usize) * 4);
+            let pixels = engine
+                .render_frame_rgba8(&project, &plugins, frame, w, h)
+                .expect("frame readback should succeed");
+            assert_eq!(pixels.len(), (w as usize) * (h as usize) * 4);
         } else {
             let _view = engine
                 .render_frame_to_texture(&project, &plugins, frame, w, h)
@@ -51,15 +47,6 @@ fn gpu_render_300_frames_across_resizes_stays_within_budgets() {
             engine.targets.pooled_bytes() <= target_budget,
             "TargetPool exceeded budget at frame {i}: {} > {target_budget}",
             engine.targets.pooled_bytes()
-        );
-        assert!(
-            engine.cache.current_bytes() <= frame_cache_budget,
-            "FrameCache exceeded byte budget at frame {i}: {} > {frame_cache_budget}",
-            engine.cache.current_bytes()
-        );
-        assert!(
-            engine.cache.len() <= FrameCache::MAX_ENTRIES,
-            "FrameCache exceeded entry limit at frame {i}"
         );
         assert!(
             engine.cached_mesh_count() <= MAX_CACHED_MESHES,
@@ -86,7 +73,6 @@ fn gpu_render_300_frames_across_resizes_stays_within_budgets() {
     );
 
     engine.invalidate_caches();
-    assert!(engine.cache.is_empty());
     assert_eq!(engine.cached_mesh_count(), 0);
     assert_eq!(engine.cached_texture_count(), 0);
 }

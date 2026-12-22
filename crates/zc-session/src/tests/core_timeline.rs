@@ -673,7 +673,7 @@ fn round2_typed_properties_cloned_clip_payloads_asset_versions_and_clip_links() 
             name: "BeforeBlobReplace".to_string(),
         })
         .expect("edit 1");
-    session.project.assets.get_mut(&k_present).unwrap().bytes = Some(vec![9u8, 9, 9]);
+    session.project.assets.get_mut(&k_present).unwrap().bytes = Some(vec![9u8, 9, 9].into());
     session
         .execute(Command::SetProjectName {
             name: "AfterBlobReplace".to_string(),
@@ -1354,7 +1354,7 @@ fn asset_blob_gc_evicts_unreferenced_digests() {
     session.history.set_limits(2, DEFAULT_MAX_BYTES);
 
     for i in 0..5_u8 {
-        session.project.assets.get_mut(&k).unwrap().bytes = Some(vec![i; 4096]);
+        session.project.assets.get_mut(&k).unwrap().bytes = Some(vec![i; 4096].into());
         session
             .execute(Command::SetProjectName {
                 name: format!("Edit {i}"),

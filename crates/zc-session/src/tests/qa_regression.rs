@@ -1000,7 +1000,7 @@ fn large_video_asset_edits_skip_sha256_rehash_and_restore_on_undo_redo() {
             filename: "thumb.png".to_owned(),
             url: None,
             external: false,
-            bytes: Some(unhashed_bytes.clone()),
+            bytes: Some(unhashed_bytes.clone().into()),
             missing: false,
             sha256: String::new(),
             size: 0,

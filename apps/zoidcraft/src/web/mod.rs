@@ -187,7 +187,7 @@ fn embedded_asset(filename: &str, bytes: Vec<u8>, kind: AssetKind, digest: Strin
         url: None,
         external: false,
         size: bytes.len() as u64,
-        bytes: Some(bytes),
+        bytes: Some(bytes.into()),
         missing: false,
         sha256: digest,
         preserved: BTreeMap::new(),

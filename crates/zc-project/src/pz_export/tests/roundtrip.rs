@@ -1211,7 +1211,7 @@ fn roundtrips_custom_shader_material_model_torus_knot_light_shadow_and_animated_
             filename: "tri.obj".to_owned(),
             url: None,
             external: false,
-            bytes: Some(mesh_bytes.to_vec()),
+            bytes: Some(mesh_bytes.to_vec().into()),
             missing: false,
             sha256: mesh_sha.clone(),
             size: mesh_bytes.len() as u64,

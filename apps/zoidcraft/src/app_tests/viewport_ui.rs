@@ -87,7 +87,7 @@ fn scene_hash_and_camera_bits_invalidate_on_track_3d_near_far_preserved_and_empt
             filename: "tex.png".to_owned(),
             url: None,
             external: false,
-            bytes: Some(vec![10, 20, 30, 40]),
+            bytes: Some(vec![10, 20, 30, 40].into()),
             missing: false,
             sha256: String::new(),
             size: 4,
@@ -95,7 +95,7 @@ fn scene_hash_and_camera_bits_invalidate_on_track_3d_near_far_preserved_and_empt
         },
     );
     let h_asset1 = compute_scene_hash(&session);
-    session.project.assets.get_mut("tex").unwrap().bytes = Some(vec![10, 20, 30, 99]);
+    session.project.assets.get_mut("tex").unwrap().bytes = Some(vec![10, 20, 30, 99].into());
     let h_asset2 = compute_scene_hash(&session);
     assert_ne!(
         h_asset2, h_asset1,

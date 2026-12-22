@@ -1001,7 +1001,7 @@ fn peek_gif_magic(record: &zc_project::AssetRecord) -> bool {
     false
 }
 
-pub(super) fn hash_asset_record(rec: &zc_project::AssetRecord) -> u64 {
+pub(crate) fn hash_asset_record(rec: &zc_project::AssetRecord) -> u64 {
     if !rec.sha256.is_empty() {
         fnv1a_hash64(rec.sha256.as_bytes())
     } else if let Some(bytes) = rec.bytes.as_deref() {
