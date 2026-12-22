@@ -797,11 +797,25 @@ fn show_shape_plus_objects_tab(
                                     } else {
                                         TEXT_MUTED
                                     };
-                                    ui.painter().with_clip_rect(hint_rect).text(
-                                        Pos2::new(hint_rect.left(), hint_rect.center().y),
-                                        Align2::LEFT_CENTER,
-                                        hint,
-                                        theme.font(FONT_COMPACT),
+                                    let mut hint_job = egui::text::LayoutJob::single_section(
+                                        hint.to_owned(),
+                                        egui::TextFormat {
+                                            font_id: theme.font(FONT_COMPACT),
+                                            color: hint_col,
+                                            ..Default::default()
+                                        },
+                                    );
+                                    hint_job.wrap = egui::text::TextWrapping {
+                                        max_width: hint_rect.width().max(0.0),
+                                        max_rows: 1,
+                                        break_anywhere: true,
+                                        overflow_character: Some('…'),
+                                    };
+                                    let hint_galley = ui.painter().layout_job(hint_job);
+                                    let hint_y = hint_rect.center().y - hint_galley.size().y * 0.5;
+                                    ui.painter().with_clip_rect(hint_rect).galley(
+                                        Pos2::new(hint_rect.left(), hint_y),
+                                        hint_galley,
                                         hint_col,
                                     );
                                 }

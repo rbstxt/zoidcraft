@@ -2684,8 +2684,10 @@ fn shape_plus_inspector_wraps_header_and_fits_panel_at_800_and_1280() {
         })
         .expect("set shape+ rectangle payload");
 
-    let mut state = PanelsState::default();
-    state.shape_plus_selected = Some("rect-1".to_owned());
+    let mut state = PanelsState {
+        shape_plus_selected: Some("rect-1".to_owned()),
+        ..Default::default()
+    };
 
     for (panel_w, label) in [
         (240.0_f32, "Shape+Rect@800"),
@@ -2759,8 +2761,25 @@ fn object_picker_marks_particles_plugin_and_fits_panel() {
     let _ = session
         .plugins
         .disable("particles-plus", &std::collections::BTreeSet::new());
-    let mut state = PanelsState::default();
-    state.add_object_open = true;
+
+    // Without a selected clip, the empty message must stay inside the 800 px sidebar.
+    let mut empty_state = PanelsState::default();
+    let (empty_out, empty_rect) = render_panel_tab_headless(
+        SideTab::Objects,
+        240.0,
+        540.0,
+        &mut session,
+        &mut empty_state,
+    );
+    assert_no_text_leaves_panel_horizontally(&empty_out, empty_rect, "ObjectsEmpty@800");
+
+    // Select the default 3D Scene clip so the Add Object picker opens.
+    let scene_clip_id = session.document().video_tracks[0].clips[0].id.clone();
+    session.selection.clip_ids = vec![scene_clip_id];
+    let mut state = PanelsState {
+        add_object_open: true,
+        ..Default::default()
+    };
 
     for (panel_w, label) in [
         (240.0_f32, "ObjectPicker@800"),

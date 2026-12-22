@@ -822,8 +822,8 @@ fn show_edit_layer_masks_section(
             let mut add = false;
             let mut copy = false;
             let mut paste = false;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                 add = cm3_prop_button(ui, "+ Add mask", ButtonVariant::Normal, false, theme)
                     .clicked();
                 copy = cm3_prop_button(ui, "Copy", ButtonVariant::Normal, false, theme)

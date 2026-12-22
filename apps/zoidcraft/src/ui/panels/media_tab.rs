@@ -2053,16 +2053,15 @@ pub(super) fn show_media_tab(
                                             galley,
                                             TEXT_PRIMARY,
                                         );
-                                        if resp.clicked() {
-                                            if let Some(cid) =
+                                        if resp.clicked()
+                                            && let Some(cid) =
                                                 add_preset_clip(session, preset.kind, preset.title)
-                                                && matches!(preset.kind, "text" | "text_2d")
-                                            {
-                                                actions.push(PanelAction::OpenTextInspector {
-                                                    clip_id: cid,
-                                                    focus_text: true,
-                                                });
-                                            }
+                                            && matches!(preset.kind, "text" | "text_2d")
+                                        {
+                                            actions.push(PanelAction::OpenTextInspector {
+                                                clip_id: cid,
+                                                focus_text: true,
+                                            });
                                         }
                                     }
                                     MediaGridItem::Imported(entry) => {
@@ -3822,15 +3821,14 @@ pub(super) fn show_assets_tab(
                     sub_galley,
                     TEXT_OPTION_DESC,
                 );
-                if resp.clicked() {
-                    if let Some(cid) = add_preset_clip(session, preset.kind, preset.title)
-                        && matches!(preset.kind, "text" | "text_2d")
-                    {
-                        actions.push(PanelAction::OpenTextInspector {
-                            clip_id: cid,
-                            focus_text: true,
-                        });
-                    }
+                if resp.clicked()
+                    && let Some(cid) = add_preset_clip(session, preset.kind, preset.title)
+                    && matches!(preset.kind, "text" | "text_2d")
+                {
+                    actions.push(PanelAction::OpenTextInspector {
+                        clip_id: cid,
+                        focus_text: true,
+                    });
                 }
             }
         });
