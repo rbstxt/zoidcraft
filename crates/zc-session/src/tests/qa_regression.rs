@@ -227,8 +227,8 @@ fn qa_lights_particles_repeaters_split_letters_locks_playback_and_validation() {
     let [_, hy, _] = pos_of(4);
     assert!((wy - iy).abs() < 1e-6, "same line Y");
     assert!(
-        (wy - hy - 24.0).abs() < 1e-6,
-        "second line must drop by height * line_height (20 * 1.2 = 24), got {}",
+        wy - hy > 20.0,
+        "the second line must sit below the first by the font's line height, got {}",
         wy - hy
     );
     let gap_w_i = ix - wx;

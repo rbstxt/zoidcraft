@@ -2039,6 +2039,37 @@ pub(super) fn build_text3d_mesh_cpu(
         .unwrap_or_else(|| build_fallback_text_mesh_with_options(&params, &options))
 }
 
+/// For each letter of a 3D Text, whitespace left out: where a text of that one letter with the
+/// same settings has to sit, in the text's space, to draw the letter where the whole text does.
+#[must_use]
+pub fn text3d_letter_positions(project: &Project, obj: &Object3D) -> Vec<(char, [f64; 3])> {
+    let Object3DKind::Text3D(data) = &obj.kind else {
+        return Vec::new();
+    };
+    let (mut params, options) = build_text3d_params_and_options(data, obj);
+    let build = |params: &Text3DParams| {
+        let font = data.font.as_deref();
+        build_text3d_character_meshes_with_fallback(project, font, params, &options, Vec3::ONE)
+    };
+    let letters = build(&params);
+    let mut alone: HashMap<char, Vec3> = HashMap::new();
+    letters
+        .iter()
+        .filter(|l| !l.character.is_whitespace())
+        .map(|l| {
+            let single = *alone.entry(l.character).or_insert_with(|| {
+                params.text = l.character.to_string();
+                build(&params).first().map_or(Vec3::ZERO, |m| m.anchor_pos)
+            });
+            let at = l.anchor_pos - single;
+            (
+                l.character,
+                [f64::from(at.x), f64::from(at.y), f64::from(at.z)],
+            )
+        })
+        .collect()
+}
+
 pub(super) fn build_text3d_character_meshes_with_fallback(
     project: &Project,
     font: Option<&str>,

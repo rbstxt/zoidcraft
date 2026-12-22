@@ -445,6 +445,61 @@ fn gpu_expresstext_effector_child_of_container_animates() {
 }
 
 #[test]
+fn gpu_split_letters_draw_where_the_whole_text_did() {
+    let mut engine = match ProjectRenderEngine::new_headless() {
+        Ok(engine) => engine,
+        Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => return,
+        Err(err) => panic!("failed to initialize ProjectRenderEngine: {err}"),
+    };
+    let plugins = PluginRegistry::new();
+    let mut cam = Object3D::new_perspective_camera();
+    cam.position = PropertyTrack::vec3([0.0, 0.0, 70.0]);
+
+    let mut text = Object3D::new_text_3d("Ag\nlo");
+    if let Object3DKind::Text3D(ref mut data) = text.kind {
+        data.size = [14.0, 2.0];
+    }
+    text.material = Some(MaterialSpec::SingleColor {
+        color: PropertyTrack::color([1.0, 1.0, 1.0]),
+        side: 2,
+    });
+    let letters: Vec<Object3D> = text3d_letter_positions(&Project::new_cm3_default(), &text)
+        .into_iter()
+        .map(|(character, at)| {
+            let mut letter = text.clone();
+            letter.id = Uuid::new_v4();
+            letter.position = PropertyTrack::vec3(at);
+            if let Object3DKind::Text3D(ref mut data) = letter.kind {
+                data.text = character.to_string();
+            }
+            letter
+        })
+        .collect();
+    assert_eq!(letters.len(), 4);
+
+    let mut render = |objects: Vec<Object3D>| {
+        let project = make_test_scene_project(objects, [128, 96]);
+        engine
+            .render_frame_rgba8(&project, &plugins, 0.0, 128, 96)
+            .expect("render text")
+    };
+    let whole = render(vec![cam.clone(), text]);
+    let split = render(std::iter::once(cam).chain(letters).collect());
+    let lit = |px: &[u8]| px.chunks_exact(4).filter(|p| p[0] > 40).count();
+    let moved = whole
+        .chunks_exact(4)
+        .zip(split.chunks_exact(4))
+        .filter(|(a, b)| (a[0] > 40) != (b[0] > 40))
+        .count();
+    assert!(lit(&whole) > 100, "expected visible text pixels");
+    assert!(
+        moved * 20 < lit(&whole),
+        "split letters must cover the same pixels ({moved} differ of {})",
+        lit(&whole)
+    );
+}
+
+#[test]
 fn gpu_wave_b_effector_plus_and_repeater_end_to_end() {
     let mut engine = match ProjectRenderEngine::new_headless() {
         Ok(engine) => engine,

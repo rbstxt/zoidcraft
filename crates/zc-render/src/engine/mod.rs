@@ -118,6 +118,7 @@ use custom_shaders::*;
 use effectors::*;
 use eval::*;
 use expresstext::*;
+pub use mesh_builders::text3d_letter_positions;
 use mesh_builders::*;
 use raster_2d::*;
 use scene3d_graph::*;
