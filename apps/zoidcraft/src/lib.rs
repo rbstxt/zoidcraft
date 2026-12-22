@@ -402,7 +402,7 @@ impl eframe::App for ZoidCraftApp {
         if !eyedropper_cancelled && self.pending_unsaved_dialog.is_none() {
             if let Some(focused_win_id) = self.workspace.panels.floating_windows.focused_id.clone()
             {
-                if !ctx.egui_wants_keyboard_input() {
+                if !ui::shortcuts::shortcut_input_blocked(&ctx) {
                     let in_shader_editor = focused_win_id == "shader_editor";
                     // The Theme Editor has its own undo history for theme edits.
                     let in_theme_editor = focused_win_id == ui::panels::THEME_EDITOR_WINDOW_ID;
@@ -550,6 +550,8 @@ impl eframe::App for ZoidCraftApp {
         // 5. Render pixel-exact Workspace shell inside CentralPanel (eframe 0.37 API).
         let mut ui_actions = Vec::new();
         let mut open_graph_target: Option<(String, String)> = None;
+        let mut vp_edit_text_clip: Option<String> = None;
+        let mut tl_edit_text_clip: Option<(String, bool)> = None;
         let mut canvas_rect_this_frame: Option<Rect> = None;
         let mut viewport_rect_this_frame: Option<Rect> = None;
         let mut viewport_force_refresh = false;
@@ -585,12 +587,20 @@ impl eframe::App for ZoidCraftApp {
                         if vp_action.force_refresh {
                             viewport_force_refresh = true;
                         }
+                        if let Some(cid) = vp_action.edit_text_clip_id {
+                            vp_edit_text_clip = Some(cid);
+                        }
                     },
                     |tl_ui, _tl_rect, focused, session| {
                         timeline_state.focused = focused && !graph_focused_for_timeline;
                         let tl_action = show_timeline(tl_ui, session, timeline_state, &palette);
                         if tl_action.open_graph_editor_for.is_some() {
                             open_graph_target = tl_action.open_graph_editor_for;
+                        }
+                        if let Some(cid) = tl_action.edit_text_clip_id {
+                            tl_edit_text_clip = Some((cid, true));
+                        } else if let Some(cid) = tl_action.selected_text_clip_id {
+                            tl_edit_text_clip = Some((cid, false));
                         }
                     },
                 );
@@ -638,6 +648,18 @@ impl eframe::App for ZoidCraftApp {
             self.graph_editor.open = true;
             self.graph_editor.window_focused = true;
             self.workspace.panels.floating_windows.clear_focus();
+        }
+
+        let edit_text_clip = vp_edit_text_clip
+            .map(|cid| (cid, true))
+            .or(tl_edit_text_clip);
+        if let Some((cid, focus_text)) = edit_text_clip {
+            if focus_text || self.workspace.is_tab_shown(SideTab::Media) {
+                self.workspace.open_tab(SideTab::Edit);
+            }
+            if focus_text {
+                self.workspace.panels.pending_focus_text_clip_id = Some(cid);
+            }
         }
 
         for action in ui_actions {
@@ -689,6 +711,15 @@ impl eframe::App for ZoidCraftApp {
                     self.workspace.viewport_draw_tool = Some(1);
                     self.viewport.select_single_path_vertex(clip_id, source, 0);
                 }
+                UiAction::OpenTextInspector {
+                    clip_id,
+                    focus_text,
+                } => {
+                    self.workspace.open_tab(SideTab::Edit);
+                    if focus_text {
+                        self.workspace.panels.pending_focus_text_clip_id = Some(clip_id);
+                    }
+                }
                 UiAction::StartExport(cfg) => self.handle_start_export(cfg),
                 UiAction::AddToExportQueue(cfg) => self.handle_add_to_export_queue(cfg),
                 UiAction::RunExportQueue => self.handle_run_export_queue(),
@@ -727,6 +758,19 @@ impl eframe::App for ZoidCraftApp {
                 }
                 UiAction::SingleFrameRender => {
                     self.force_single_render = true;
+                }
+                UiAction::CreateFullLayerShapeOrMask => {
+                    let mut action = ui::viewport::ViewportAction::default();
+                    let kind = self.viewport.quick_shape_kind;
+                    if ui::viewport::create_full_layer_shape_or_mask(
+                        &mut self.session,
+                        &mut self.viewport,
+                        kind,
+                        &mut action,
+                    ) {
+                        self.workspace.viewport_draw_tool = self.viewport.active_draw_tool;
+                        self.force_single_render = true;
+                    }
                 }
                 UiAction::StatusMessage(msg) => self.show_toast(msg),
                 UiAction::ImportThemeFile => self.handle_import_theme_file(),

@@ -44,9 +44,9 @@ use super::controls::{
     ScrubEvent, cm3_collapsible_section, cm3_collapsible_section_with_action,
     cm3_column_adjust_splitter, cm3_dropdown, cm3_floating_window, cm3_gradient_bar,
     cm3_hsva_color_picker, cm3_icon_button, cm3_icon_button_enabled, cm3_keyframe_bar,
-    cm3_prop_button, cm3_property_row, cm3_property_row_aligned, cm3_scrub_number,
-    cm3_stopwatch_button, cm3_vector2, cm3_vector2_with_sep, cm3_vector3, fuzzy_score,
-    paint_cm3_tree_box,
+    cm3_prop_button, cm3_property_row, cm3_property_row_aligned, cm3_property_row_inner,
+    cm3_scrub_number, cm3_stopwatch_button, cm3_vector2, cm3_vector2_with_sep, cm3_vector3,
+    fuzzy_score, paint_cm3_tree_box,
 };
 use super::layout::{SplitOrientation, SplitPanelState, begin_split_panel, show_split_pane};
 use super::theme::{
@@ -63,6 +63,7 @@ mod edit_tab;
 mod effects_inspector;
 mod effects_tab;
 mod export_tab;
+mod expresstext_inspector;
 mod media_tab;
 mod objects_2d;
 mod objects_extended;

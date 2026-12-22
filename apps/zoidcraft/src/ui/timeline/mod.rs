@@ -84,7 +84,7 @@ pub fn show_timeline(
         state.drag_state,
         TimelineDragState::InlineRenamingClip { .. }
             | TimelineDragState::InlineRenamingMarker { .. }
-    );
+    ) || state.timecode_edit.is_some();
     if primary_pressed
         && let Some(pos) = press_pos
         && pointer_on_layer(ui, pos)
@@ -122,11 +122,15 @@ pub fn show_timeline(
     let content_left = body_rect.left() + HEADER_WIDTH;
     let content_width = (body_rect.right() - content_left).max(1.0);
     state.last_viewport_width = content_width;
+    state.zoom_pointer_x = pointer_pos
+        .filter(|&pos| {
+            panel_rect.contains(pos) && pos.x >= content_left && pointer_on_layer(ui, pos)
+        })
+        .map(|pos| f64::from(pos.x - content_left));
 
     // Keyboard timeline zoom (`Cmd/Ctrl + -` and `Cmd/Ctrl + =/+`), forward shuttle (`L`),
     // and Timeline-focused Cut/Razor split (`C`).
-    if !ui.ctx().egui_wants_keyboard_input()
-        && !ui.ctx().text_edit_focused()
+    if !super::shortcuts::shortcut_input_blocked(ui.ctx())
         && (state.focused || panel_resp.hovered())
     {
         let timeline_focused = state.focused;
@@ -190,7 +194,7 @@ pub fn show_timeline(
             let playhead_px = frame_to_px(session.playback.current_frame, fps, state.zoom);
             let anchor_x = (playhead_px - state.scroll_x).clamp(0.0, f64::from(content_width));
             let factor = if zoom_in_key { 1.25 } else { 1.0 / 1.25 };
-            state.zoom_by(factor, anchor_x);
+            state.zoom_by(factor, state.zoom_pointer_x.unwrap_or(anchor_x));
         }
         if shuttle_forward_l {
             let next = super::shortcuts::next_shuttle_forward_speed(session.playback.speed);
@@ -347,6 +351,24 @@ pub fn show_timeline(
     // or when clip selection changes (without fighting manual wheel / scrollbar scrolling).
     let selected_clip_id = session.selection.clip_ids.first().cloned();
     let selected_clip_changed = selected_clip_id != state.last_selected_clip_id;
+    if selected_clip_changed {
+        state.keyframe_paste_target = None;
+    }
+    let reveal_rename = std::mem::take(&mut state.reveal_rename);
+    if reveal_rename
+        && let Some(clip) = session
+            .document()
+            .video_tracks
+            .iter()
+            .chain(&session.document().audio_tracks)
+            .flat_map(|track| &track.clips)
+            .find(|clip| selected_clip_id.as_ref() == Some(&clip.id))
+    {
+        let x = frame_to_px(clip.start, fps, state.zoom);
+        if x < state.scroll_x || x >= state.scroll_x + f64::from(content_width) {
+            state.scroll_x = x;
+        }
+    }
     let video_lanes_h = video_tracks_lanes_rect.height();
     let audio_lanes_h = audio_tracks_lanes_rect.height();
     let video_lanes_shrank = state
@@ -360,7 +382,7 @@ pub fn show_timeline(
         && let Some(ref clip_id) = selected_clip_id
     {
         if !video_track_added
-            && (selected_clip_changed || video_lanes_shrank)
+            && (selected_clip_changed || reveal_rename || video_lanes_shrank)
             && let Some(v_idx) = session
                 .document()
                 .video_tracks
@@ -376,7 +398,7 @@ pub fn show_timeline(
                 true,
             );
         } else if !audio_track_added
-            && (selected_clip_changed || audio_lanes_shrank)
+            && (selected_clip_changed || reveal_rename || audio_lanes_shrank)
             && let Some(a_idx) = session
                 .document()
                 .audio_tracks
@@ -536,6 +558,14 @@ pub fn show_timeline(
         fps,
         &mut action,
     );
+
+    if let TimelineDragState::SwipingTrackToggle { changed, .. } = &state.drag_state
+        && !ui.input(|i| i.pointer.primary_down())
+    {
+        let did_change = *changed;
+        let _ = session.commit_transaction(did_change);
+        state.drag_state = TimelineDragState::None;
+    }
 
     // 7. Complete active clip drag / trim / marker / marquee state machines across full panel.
     let handled_custom_drag =
@@ -815,7 +845,11 @@ pub(crate) fn handle_wheel_and_middle_pan(
     }
 
     if dy.abs() > 0.01 {
-        if ruler_rect.contains(pos) {
+        let wheel_over_time = g.device == ScrollDevice::MouseWheel
+            && [video_lanes_rect, audio_lanes_rect, kf_lanes_rect]
+                .iter()
+                .any(|rect| rect.contains(pos));
+        if ruler_rect.contains(pos) || wheel_over_time {
             if g.device == ScrollDevice::MouseWheel || dx.abs() < 0.01 {
                 let factor = (f64::from(dy) * 0.0022).clamp(-0.30, 0.30).exp();
                 state.zoom_by(factor, anchor_x);

@@ -7,8 +7,9 @@ use zc_shader::shader_plus::{
 
 use super::effects_tab::{
     DEFAULT_CUSTOM_SHADER_GLSL, collect_effect_group_child_rows, delete_effect_and_select_adjacent,
-    find_effect_group_child, find_effect_group_custom_properties,
-    render_effect_group_custom_properties, show_nested_effect_group_child_inspector,
+    find_effect_group_child, find_effect_group_custom_properties, is_effect_group_kind,
+    open_add_effect_picker, render_effect_group_custom_properties,
+    show_nested_effect_group_child_inspector,
 };
 use super::media_tab::clip_kind_for_asset;
 use super::property_rows::{
@@ -147,7 +148,7 @@ pub(super) fn show_effect_inspector(
             );
 
             // Effect Group dedicated inspector
-            if fx.kind == "group" {
+            if is_effect_group_kind(&fx.kind) {
                 let child_count =
                     collect_effect_group_child_rows(session, &clip.id, &fx.id, &BTreeSet::new())
                         .len();
@@ -169,6 +170,30 @@ pub(super) fn show_effect_inspector(
                         );
                     },
                 );
+                let add_child_clicked = panel_property_row(
+                    ui,
+                    "Children",
+                    true,
+                    state,
+                    theme,
+                    |_| {},
+                    |ui| {
+                        cm3_prop_button(
+                            ui,
+                            "Add effect to group",
+                            ButtonVariant::Normal,
+                            false,
+                            theme,
+                        )
+                        .on_hover_text(
+                            "Open the effect picker and add the chosen effect inside this group",
+                        )
+                        .clicked()
+                    },
+                );
+                if add_child_clicked {
+                    open_add_effect_picker(state, Some(fx.id.clone()));
+                }
                 let group_custom_props =
                     find_effect_group_custom_properties(session, &clip.id, &fx.id);
                 let rendered_cp_names: BTreeSet<String> =
@@ -312,6 +337,8 @@ pub(super) fn show_effect_inspector(
                                 "Path",
                                 "TimeSample",
                                 "LayerSource",
+                                "Feedback",
+                                "Image",
                             ]
                         } else {
                             &["Slider", "Vector2", "Vector3", "Color (RGB)"]
@@ -401,7 +428,7 @@ pub(super) fn show_effect_inspector(
                             });
 
                         let (num_values, str_values) = collect_effect_eval_values(&fx, local_frame);
-                        let custom_keys: Vec<(String, Value)> = fx
+                        let custom_keys: Vec<(String, Value, bool)> = fx
                             .properties
                             .iter()
                             .filter(|(k, _)| {
@@ -418,27 +445,22 @@ pub(super) fn show_effect_inspector(
                                 if val.is_null() {
                                     None
                                 } else {
-                                    Some((k.clone(), val))
+                                    Some((k.clone(), val, p.animated))
                                 }
                             })
                             .collect();
 
-                        for (key, val) in custom_keys {
-                            let parsed_meta = session
-                                .document()
-                                .property_metadata(&fx.id, &key)
-                                .map(parse_shader_plus_metadata)
-                                .unwrap_or_default();
+                        let mut rows: Vec<ShaderCustomRow> = Vec::with_capacity(custom_keys.len());
+                        let mut raw_metas: Vec<Option<BTreeMap<String, Value>>> = Vec::new();
+                        for (key, val, animated) in custom_keys {
+                            let raw_meta = session.document().property_metadata(&fx.id, &key);
+                            let parsed_meta =
+                                raw_meta.map(parse_shader_plus_metadata).unwrap_or_default();
                             if let Some(meta_kind) = parsed_meta.kind_idx {
                                 state
                                     .shader_prop_kinds
                                     .entry((fx.id.clone(), key.clone()))
                                     .or_insert(meta_kind);
-                            }
-                            if let Some(ref vis_cond) = parsed_meta.visible_when
-                                && !evaluate_shader_visibility(vis_cond, &num_values, &str_values)
-                            {
-                                continue;
                             }
                             let base_label = parsed_meta
                                 .label
@@ -449,28 +471,190 @@ pub(super) fn show_effect_inspector(
                                 &parsed_meta.rename_when,
                                 &num_values,
                                 &str_values,
-                            );
+                            )
+                            .to_owned();
                             let kind_hint = parsed_meta.kind_idx.or_else(|| {
                                 state
                                     .shader_prop_kinds
                                     .get(&(fx.id.clone(), key.clone()))
                                     .copied()
                             });
-                            render_custom_shader_uniform(
-                                ui,
-                                session,
-                                &fx.id,
-                                &key,
-                                resolved_label,
-                                &val,
+                            let own_visible =
+                                parsed_meta.visible_when.as_ref().is_none_or(|cond| {
+                                    evaluate_shader_visibility(cond, &num_values, &str_values)
+                                });
+                            let group_visible =
+                                parsed_meta.group_visible_when.as_ref().is_none_or(|cond| {
+                                    evaluate_shader_visibility(cond, &num_values, &str_values)
+                                });
+                            raw_metas.push(raw_meta.cloned());
+                            rows.push(ShaderCustomRow {
+                                key,
+                                val,
+                                animated,
+                                meta: parsed_meta,
                                 kind_hint,
-                                &parsed_meta,
-                                local_frame,
-                                clip_start,
-                                viewport_rect,
-                                state,
+                                label: resolved_label,
+                                own_visible,
+                                group_visible,
+                            });
+                        }
+
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.checkbox(&mut state.shader_show_hidden, "Show hidden");
+                            if cm3_prop_button(
+                                ui,
+                                "Reset custom properties",
+                                ButtonVariant::Normal,
+                                false,
                                 theme,
-                                actions,
+                            )
+                            .clicked()
+                            {
+                                let started_tx = !session.history.is_in_transaction()
+                                    && session
+                                        .begin_transaction("reset custom shader properties")
+                                        .is_ok();
+                                for (row, raw_meta) in rows.iter().zip(&raw_metas) {
+                                    let Some(reset_value) =
+                                        shader_plus_reset_value(&row.meta, raw_meta.as_ref())
+                                    else {
+                                        continue;
+                                    };
+                                    if row.animated {
+                                        let _ = session.execute(Command::TogglePropertyAnimated {
+                                            target_id: fx.id.clone(),
+                                            property: row.key.clone(),
+                                            frame: local_frame,
+                                        });
+                                    }
+                                    let _ = session.execute(Command::SetExpression {
+                                        target_id: fx.id.clone(),
+                                        property: row.key.clone(),
+                                        expression: None,
+                                    });
+                                    let _ = session.execute(Command::SetPropertyValue {
+                                        target_id: fx.id.clone(),
+                                        property: row.key.clone(),
+                                        value: reset_value,
+                                    });
+                                }
+                                if started_tx && session.history.is_in_transaction() {
+                                    let _ = session.commit_transaction(true);
+                                }
+                            }
+                        });
+
+                        let mut rendered_groups: BTreeSet<String> = BTreeSet::new();
+                        for row in &rows {
+                            let Some(group_name) = row.meta.group_name.clone() else {
+                                let row_visible = row.own_visible && row.group_visible;
+                                if row_visible || state.shader_show_hidden {
+                                    let display_label = if row_visible {
+                                        row.label.clone()
+                                    } else {
+                                        format!("{} (hidden)", row.label)
+                                    };
+                                    render_custom_shader_uniform(
+                                        ui,
+                                        session,
+                                        &fx.id,
+                                        &row.key,
+                                        &display_label,
+                                        &row.val,
+                                        row.kind_hint,
+                                        &row.meta,
+                                        local_frame,
+                                        clip_start,
+                                        viewport_rect,
+                                        state,
+                                        theme,
+                                        actions,
+                                    );
+                                }
+                                continue;
+                            };
+                            if !rendered_groups.insert(group_name.clone()) {
+                                continue;
+                            }
+                            let members: Vec<&ShaderCustomRow> = rows
+                                .iter()
+                                .filter(|candidate| {
+                                    candidate.meta.group_name.as_deref()
+                                        == Some(group_name.as_str())
+                                })
+                                .collect();
+                            let group_visible = members.iter().any(|member| member.group_visible);
+                            if !group_visible && !state.shader_show_hidden {
+                                continue;
+                            }
+                            let group_locked =
+                                members.iter().any(|member| member.meta.group_locked);
+                            let group_title = if group_visible {
+                                group_name.clone()
+                            } else {
+                                format!("{group_name} (hidden)")
+                            };
+                            let default_open =
+                                !members.iter().any(|member| member.meta.group_collapsed);
+                            cm3_collapsible_section(
+                                ui,
+                                Id::unique(("shader_prop_group", &fx.id, &group_name)),
+                                &group_title,
+                                default_open,
+                                theme,
+                                |ui| {
+                                    for member in members {
+                                        let row_visible =
+                                            member.own_visible && member.group_visible;
+                                        if !row_visible && !state.shader_show_hidden {
+                                            continue;
+                                        }
+                                        let display_label = if row_visible {
+                                            member.label.clone()
+                                        } else {
+                                            format!("{} (hidden)", member.label)
+                                        };
+                                        if group_locked {
+                                            ui.add_enabled_ui(false, |ui| {
+                                                render_custom_shader_uniform(
+                                                    ui,
+                                                    session,
+                                                    &fx.id,
+                                                    &member.key,
+                                                    &display_label,
+                                                    &member.val,
+                                                    member.kind_hint,
+                                                    &member.meta,
+                                                    local_frame,
+                                                    clip_start,
+                                                    viewport_rect,
+                                                    state,
+                                                    theme,
+                                                    actions,
+                                                );
+                                            });
+                                        } else {
+                                            render_custom_shader_uniform(
+                                                ui,
+                                                session,
+                                                &fx.id,
+                                                &member.key,
+                                                &display_label,
+                                                &member.val,
+                                                member.kind_hint,
+                                                &member.meta,
+                                                local_frame,
+                                                clip_start,
+                                                viewport_rect,
+                                                state,
+                                                theme,
+                                                actions,
+                                            );
+                                        }
+                                    }
+                                },
                             );
                         }
                     },
@@ -1535,69 +1719,218 @@ pub(super) struct ShaderPlusPropMeta {
     pub(super) max: Option<f64>,
     pub(super) step: Option<f64>,
     pub(super) decimals: Option<u8>,
+    pub(super) snap: Option<f64>,
     pub(super) visible_when: Option<VisibilityCondition>,
     pub(super) rename_when: Vec<RenameRule>,
     pub(super) is_layer_source: bool,
+    pub(super) toggle_checkbox: bool,
+    pub(super) time_units_seconds: bool,
+    pub(super) default_value: Option<Value>,
+    pub(super) help: Option<String>,
+    pub(super) group_name: Option<String>,
+    pub(super) group_order: Option<f64>,
+    pub(super) group_locked: bool,
+    pub(super) group_collapsed: bool,
+    pub(super) group_visible_when: Option<VisibilityCondition>,
 }
 
-/// Returns the default JSON value for one of the 17 Shader+ custom property kinds.
+/// Returns the default JSON value for one of the Shader+ custom property kinds.
+///
+/// Indexes match the inspector creation menu:
+/// 0 Slider, 1 Vector2, 2 Vector3, 3 Color RGB, 4 Color + Alpha, 5 Toggle,
+/// 6 Angle, 7 Seed, 8 Dropdown, 9 StaticDropdown, 10 Gradient, 11 Curve,
+/// 12 Palette, 13 Text, 14 Path, 15 TimeSample, 16 LayerSource, 17 Feedback,
+/// 18 Image.
+struct ShaderCustomRow {
+    key: String,
+    val: Value,
+    animated: bool,
+    meta: ShaderPlusPropMeta,
+    kind_hint: Option<usize>,
+    label: String,
+    own_visible: bool,
+    group_visible: bool,
+}
+
+/// Returns the value restored by Shader+ "Reset custom properties to defaults".
+///
+/// `zoidiumShader.default` wins, then the native definition/initial value. Composite vector
+/// definitions store component defaults in `type.objects`.
+fn shader_plus_reset_value(
+    meta: &ShaderPlusPropMeta,
+    raw_meta: Option<&BTreeMap<String, Value>>,
+) -> Option<Value> {
+    if let Some(value) = meta.default_value.clone() {
+        return Some(value);
+    }
+    let type_obj = raw_meta?.get("type")?.as_object()?;
+    if let Some(objects) = type_obj.get("objects").and_then(Value::as_array) {
+        let values: Vec<Value> = objects
+            .iter()
+            .filter_map(|obj| obj.get("value").cloned())
+            .collect();
+        if !values.is_empty() {
+            return Some(Value::Array(values));
+        }
+    }
+    meta.kind_idx.map(shader_plus_default_value)
+}
+
 pub(super) fn shader_plus_default_value(kind_idx: usize) -> Value {
     match kind_idx {
-        1 => json!([0.0, 0.0]),
+        1 => json!([0.5, 0.5]),
         2 => json!([0.0, 0.0, 0.0]),
         3 => json!([1.0, 1.0, 1.0]),
         4 => json!([1.0, 1.0, 1.0, 1.0]),
-        5 => json!(true),
+        5 => json!(0),
         6 => json!(0.0),
         7 => json!(1),
         8 | 9 => json!(0),
-        10 => json!([
-            {"pos": 0.0, "color": [0.0, 0.0, 0.0], "opacity": 1.0},
-            {"pos": 1.0, "color": [1.0, 1.0, 1.0], "opacity": 1.0}
-        ]),
-        11 => json!({
-            "master": [[0.0, 0.0], [1.0, 1.0]],
-            "rgb": [[0.0, 0.0], [1.0, 1.0]],
-            "common": [[0.0, 0.0], [1.0, 1.0]]
-        }),
-        12 => json!([
-            [1.0, 0.3, 0.3, 1.0],
-            [0.3, 0.9, 0.5, 1.0],
-            [0.2, 0.5, 1.0, 1.0]
-        ]),
-        13 => json!("Shader Text"),
-        14 => json!({
-            "vertices": [
-                {"point": [0.15, 0.5], "in": [0.0, 0.0], "out": [0.0, 0.0]},
-                {"point": [0.85, 0.5], "in": [0.0, 0.0], "out": [0.0, 0.0]}
-            ],
-            "closed": false
-        }),
+        10 => json!(
+            r#"{"stops":[{"position":0,"color":[0,0,0,1]},{"position":1,"color":[1,1,1,1]}],"interpolation":"linear","space":"srgb","cyclic":false}"#
+        ),
+        11 => json!(
+            r#"{"points":[[0,0],[1,1]],"range":[0,1],"channels":"single","composite":[[0,0],[1,1]],"red":[[0,0],[1,1]],"green":[[0,0],[1,1]],"blue":[[0,0],[1,1]],"alpha":[[0,0],[1,1]]}"#
+        ),
+        12 => json!(
+            r#"{"colors":[[0.07,0.07,0.1,1],[0.32,0.18,0.5,1],[0.86,0.26,0.36,1],[1,0.62,0.25,1],[1,0.94,0.75,1]]}"#
+        ),
+        13 => json!(
+            r#"{"text":"Text","font":null,"size":128,"align":"center","lineHeight":1.2,"letterSpacing":0,"mode":"layout","sdf":false}"#
+        ),
+        14 => json!("null"),
         15 => json!(0.0),
-        16 => json!(""),
+        16 | 18 => json!(""),
+        17 => json!(0),
         _ => json!(0.5),
     }
 }
 
-/// Builds the persisted `__meta.<propName>` JSON object for one of the 17 Shader+ custom property
-/// kinds so property kinds survive reload and are visible to `zc-render`.
+fn shader_plus_channel_object(name: &str, value: f64) -> Value {
+    json!({
+        "dynamic": true,
+        "name": name,
+        "type": 0,
+        "value": value,
+        "min": 0,
+        "max": 1,
+        "step": 0.01,
+        "decimals": 2
+    })
+}
+
+/// Builds the persisted `__meta.<propName>` JSON object for a Shader+ custom property kind.
+/// Numeric `type` values and omitted `dynamic` fields follow Zoidium's native Shader Object
+/// JSON definitions; structured texture values stay JSON strings in TEXT properties.
 pub(super) fn shader_plus_default_metadata(kind_idx: usize) -> Value {
     match kind_idx {
-        1 => json!({ "type": { "dynamic": true, "zoidiumShader": { "kind": "vec2" } } }),
-        2 => json!({ "type": { "dynamic": true, "zoidiumShader": { "kind": "vec3" } } }),
-        3 => json!({ "type": { "dynamic": true, "zoidiumShader": { "kind": "color" } } }),
-        4 => json!({ "type": { "dynamic": true, "zoidiumShader": { "kind": "colorAlpha" } } }),
-        5 => json!({ "type": { "dynamic": true, "zoidiumShader": { "kind": "toggle" } } }),
-        6 => json!({ "type": { "dynamic": true, "zoidiumShader": { "kind": "angle" } } }),
+        1 => json!({
+            "type": {
+                "custom": true,
+                "dynamic": true,
+                "group": true,
+                "type": 1,
+                "objects": [
+                    { "dynamic": true, "name": "X", "type": 0, "value": 0.5, "step": 0.01, "decimals": 2 },
+                    { "dynamic": true, "name": "Y", "type": 0, "value": 0.5, "step": 0.01, "decimals": 2 }
+                ],
+                "zoidiumShader": { "kind": "point", "space": "uv" }
+            }
+        }),
+        2 => json!({
+            "type": {
+                "custom": true,
+                "dynamic": true,
+                "group": true,
+                "type": 2,
+                "objects": [
+                    { "dynamic": true, "name": "X", "type": 0, "value": 0.0 },
+                    { "dynamic": true, "name": "Y", "type": 0, "value": 0.0 },
+                    { "dynamic": true, "name": "Z", "type": 0, "value": 0.0 }
+                ],
+                "zoidiumShader": { "kind": "vector3" }
+            }
+        }),
+        3 => json!({
+            "type": {
+                "custom": true,
+                "dynamic": true,
+                "group": true,
+                "type": 4,
+                "objects": [
+                    { "dynamic": true, "name": "R", "type": 0, "value": 1.0, "min": 0, "max": 1 },
+                    { "dynamic": true, "name": "G", "type": 0, "value": 1.0, "min": 0, "max": 1 },
+                    { "dynamic": true, "name": "B", "type": 0, "value": 1.0, "min": 0, "max": 1 }
+                ],
+                "zoidiumShader": { "kind": "color" }
+            }
+        }),
+        4 => json!({
+            "type": {
+                "custom": true,
+                "dynamic": true,
+                "group": true,
+                "type": 3,
+                "objects": [
+                    shader_plus_channel_object("R", 1.0),
+                    shader_plus_channel_object("G", 1.0),
+                    shader_plus_channel_object("B", 1.0),
+                    shader_plus_channel_object("A", 1.0)
+                ],
+                "zoidiumControl": "shader-plus/color4",
+                "zoidiumShader": { "kind": "color4" }
+            }
+        }),
+        5 => json!({
+            "type": {
+                "custom": true,
+                "dynamic": true,
+                "type": 0,
+                "value": 0,
+                "min": 0,
+                "max": 1,
+                "step": 1,
+                "decimals": 0,
+                "zoidiumControl": "shader-plus/checkbox",
+                "zoidiumShader": { "kind": "checkbox", "display": "menu" }
+            }
+        }),
+        6 => json!({
+            "type": {
+                "custom": true,
+                "dynamic": true,
+                "type": 0,
+                "value": 0,
+                "step": 1,
+                "decimals": 1,
+                "scaleFactor": std::f64::consts::PI / 180.0,
+                "zoidiumControl": "shader-plus/angle",
+                "zoidiumShader": { "kind": "angle" }
+            }
+        }),
         7 => json!({
             "type": {
+                "custom": true,
                 "dynamic": true,
-                "zoidiumShader": { "kind": "seed", "min": 0.0, "max": 100_000.0 }
+                "type": 0,
+                "value": 1,
+                "min": 0,
+                "step": 1,
+                "decimals": 0,
+                "zoidiumControl": "shader-plus/seed",
+                "zoidiumShader": { "kind": "seed" }
             }
         }),
         8 => json!({
             "type": {
+                "custom": true,
                 "dynamic": true,
+                "type": 0,
+                "value": 0,
+                "min": 0,
+                "step": 1,
+                "decimals": 0,
+                "zoidiumControl": "shader-plus/dropdown",
                 "zoidiumShader": {
                     "kind": "dropdown",
                     "items": ["Option 1", "Option 2", "Option 3"]
@@ -1606,53 +1939,123 @@ pub(super) fn shader_plus_default_metadata(kind_idx: usize) -> Value {
         }),
         9 => json!({
             "type": {
-                "dynamic": false,
-                "zoidiumShader": {
-                    "kind": "staticDropdown",
-                    "items": ["Mode 1", "Mode 2", "Mode 3"]
-                }
+                "custom": true,
+                "type": 6,
+                "value": 0,
+                "items": "Option 1;Option 2;Option 3",
+                "zoidiumShader": { "kind": "staticDropdown" }
             }
         }),
         10 => json!({
             "type": {
-                "dynamic": true,
-                "zoidiumShader": {
-                    "kind": "gradient",
-                    "cyclic": false,
-                    "repetitions": 1.0
-                }
+                "custom": true,
+                "type": 7,
+                "value": r#"{"stops":[{"position":0,"color":[0,0,0,1]},{"position":1,"color":[1,1,1,1]}],"interpolation":"linear","space":"srgb","cyclic":false}"#,
+                "zoidiumControl": "shader-plus/gradient",
+                "zoidiumShader": { "kind": "gradient" }
             }
         }),
-        11 => json!({ "type": { "dynamic": true, "zoidiumShader": { "kind": "curve" } } }),
-        12 => json!({ "type": { "dynamic": true, "zoidiumShader": { "kind": "palette" } } }),
-        13 => json!({ "type": { "dynamic": true, "zoidiumShader": { "kind": "text" } } }),
-        14 => json!({ "type": { "dynamic": true, "zoidiumShader": { "kind": "path" } } }),
+        11 => json!({
+            "type": {
+                "custom": true,
+                "type": 7,
+                "value": r#"{"points":[[0,0],[1,1]],"range":[0,1],"channels":"single","composite":[[0,0],[1,1]],"red":[[0,0],[1,1]],"green":[[0,0],[1,1]],"blue":[[0,0],[1,1]],"alpha":[[0,0],[1,1]]}"#,
+                "zoidiumControl": "shader-plus/curve",
+                "zoidiumShader": { "kind": "curve", "range": [0, 1], "channels": "single" }
+            }
+        }),
+        12 => json!({
+            "type": {
+                "custom": true,
+                "type": 7,
+                "value": r#"{"colors":[[0.07,0.07,0.1,1],[0.32,0.18,0.5,1],[0.86,0.26,0.36,1],[1,0.62,0.25,1],[1,0.94,0.75,1]]}"#,
+                "zoidiumControl": "shader-plus/palette",
+                "zoidiumShader": { "kind": "palette" }
+            }
+        }),
+        13 => json!({
+            "type": {
+                "custom": true,
+                "type": 7,
+                "value": r#"{"text":"Text","font":null,"size":128,"align":"center","lineHeight":1.2,"letterSpacing":0,"mode":"layout","sdf":false}"#,
+                "zoidiumControl": "shader-plus/text",
+                "zoidiumShader": { "kind": "text" }
+            }
+        }),
+        14 => json!({
+            "type": {
+                "custom": true,
+                "type": 7,
+                "value": "null",
+                "zoidiumControl": "shader-plus/path",
+                "zoidiumShader": { "kind": "path" }
+            }
+        }),
         15 => json!({
             "type": {
+                "custom": true,
                 "dynamic": true,
-                "zoidiumShader": { "kind": "timeSample", "unit": "frames" }
+                "type": 0,
+                "value": 0,
+                "step": 1,
+                "decimals": 3,
+                "zoidiumShader": { "kind": "timeSample", "units": "frames" }
             }
         }),
         16 => json!({
             "type": {
-                "dynamic": true,
+                "custom": true,
+                "type": 7,
+                "value": "",
                 "_zoidiumShaderLayerSource": true,
                 "zoidiumShader": { "kind": "layerSource" }
             }
         }),
-        _ => json!({ "type": { "dynamic": true, "zoidiumShader": { "kind": "slider" } } }),
+        17 => json!({
+            "type": {
+                "custom": true,
+                "type": 6,
+                "value": 0,
+                "items": "Start transparent;Start with input",
+                "zoidiumShader": { "kind": "feedback" }
+            }
+        }),
+        18 => json!({
+            "type": {
+                "custom": true,
+                "type": 8,
+                "value": null,
+                "assetType": 0,
+                "accept": "image/*",
+                "zoidiumShader": { "kind": "image" }
+            }
+        }),
+        _ => json!({
+            "type": {
+                "custom": true,
+                "dynamic": true,
+                "type": 0,
+                "value": 0.5,
+                "min": 0,
+                "max": 1,
+                "step": 0.01,
+                "decimals": 2,
+                "zoidiumControl": "shader-plus/slider",
+                "zoidiumShader": { "kind": "slider" }
+            }
+        }),
     }
 }
 
-/// Maps a persisted `zoidiumShader.kind` string into the 17-entry Shader+ kind index.
+/// Maps a persisted `zoidiumShader.kind` string into the Shader+ kind index.
 pub(super) fn shader_plus_kind_from_str(kind: &str) -> Option<usize> {
     match kind.trim().to_ascii_lowercase().as_str() {
         "slider" | "float" | "number" | "int" | "integer" => Some(0),
-        "vec2" | "vector2" => Some(1),
+        "vec2" | "vector2" | "point" => Some(1),
         "vec3" | "vector3" => Some(2),
         "color" | "rgb" | "colorrgb" => Some(3),
-        "coloralpha" | "color_alpha" | "rgba" | "vec4" | "vector4" => Some(4),
-        "toggle" | "bool" | "boolean" => Some(5),
+        "coloralpha" | "color_alpha" | "color4" | "rgba" | "vec4" | "vector4" => Some(4),
+        "toggle" | "checkbox" | "bool" | "boolean" => Some(5),
         "angle" => Some(6),
         "seed" => Some(7),
         "dropdown" | "select" | "enum" | "option" => Some(8),
@@ -1664,6 +2067,8 @@ pub(super) fn shader_plus_kind_from_str(kind: &str) -> Option<usize> {
         "path" => Some(14),
         "timesample" | "time_sample" => Some(15),
         "layersource" | "layer_source" | "layerinput" | "layer_input" => Some(16),
+        "feedback" => Some(17),
+        "image" | "texture" | "sampler2d" | "asset" => Some(18),
         _ => None,
     }
 }
@@ -1870,7 +2275,68 @@ pub(super) fn parse_shader_plus_metadata(meta: &BTreeMap<String, Value>) -> Shad
         .or_else(|| type_obj.and_then(|t| t.get("decimals")))
         .or_else(|| meta.get("decimals"))
         .and_then(Value::as_u64)
-        .map(|d| d.min(6) as u8);
+        .map(|d| d.min(100) as u8);
+    out.snap = lookup_f64("snap").filter(|v| *v > 0.0);
+
+    out.toggle_checkbox = z_shader
+        .and_then(|s| s.get("display"))
+        .and_then(Value::as_str)
+        .is_some_and(|v| v.eq_ignore_ascii_case("checkbox"))
+        || z_shader
+            .and_then(|s| s.get("display"))
+            .and_then(Value::as_bool)
+            == Some(true);
+    out.time_units_seconds = z_shader
+        .and_then(|s| s.get("units").or_else(|| s.get("unit")))
+        .and_then(Value::as_str)
+        .is_some_and(|v| v.eq_ignore_ascii_case("seconds"));
+    out.default_value = z_shader
+        .and_then(|s| s.get("default"))
+        .or_else(|| type_obj.and_then(|t| t.get("value")))
+        .or_else(|| meta.get("default"))
+        .filter(|v| !v.is_null())
+        .cloned();
+    out.help = z_shader
+        .and_then(|s| s.get("help"))
+        .or_else(|| type_obj.and_then(|t| t.get("help")))
+        .or_else(|| meta.get("help"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let group_obj = type_obj
+        .and_then(|t| t.get("zoidiumPropertyGroup"))
+        .and_then(Value::as_object)
+        .or_else(|| meta.get("zoidiumPropertyGroup").and_then(Value::as_object));
+    out.group_name = group_obj
+        .and_then(|g| g.get("name"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            z_shader
+                .and_then(|s| s.get("group"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    out.group_order = group_obj
+        .and_then(|g| g.get("order"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite());
+    out.group_locked = group_obj
+        .and_then(|g| g.get("locked"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    out.group_collapsed = group_obj
+        .and_then(|g| g.get("collapsed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if let Some(vis_val) =
+        group_obj.and_then(|g| g.get("visibleWhen").or_else(|| g.get("visibility")))
+    {
+        out.group_visible_when = parse_visibility_condition_value(vis_val);
+    }
 
     if let Some(vis_val) = z_shader
         .and_then(|s| s.get("visibleWhen").or_else(|| s.get("visibility")))
@@ -3863,7 +4329,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shader_plus_metadata_persists_and_hydrates_all_17_kinds() {
+    fn shader_plus_metadata_persists_and_hydrates_all_property_kinds() {
         let mut session = Session::new();
         let clip_id = session.document().video_tracks[0].clips[0].id.clone();
         let added = session
@@ -3875,7 +4341,7 @@ mod tests {
             .expect("add customshader");
         let fx_id = added["effect_id"].as_str().expect("effect id").to_owned();
 
-        for kind_idx in 0..17 {
+        for kind_idx in 0..19 {
             let prop_name = format!("u_prop_{kind_idx}");
             session
                 .execute(Command::SetPropertyValue {
@@ -3896,7 +4362,7 @@ mod tests {
         // Round-trip through Project -> Session reload and verify hydration.
         let reloaded =
             Session::from_project(session.project.clone(), zc_plugin::PluginRegistry::new());
-        for kind_idx in 0..17 {
+        for kind_idx in 0..19 {
             let prop_name = format!("u_prop_{kind_idx}");
             let raw_meta = reloaded
                 .document()
@@ -3908,10 +4374,8 @@ mod tests {
                 Some(kind_idx),
                 "kind_idx {kind_idx} must hydrate accurately"
             );
-            if kind_idx == 8 {
+            if kind_idx == 8 || kind_idx == 9 {
                 assert_eq!(parsed.items, vec!["Option 1", "Option 2", "Option 3"]);
-            } else if kind_idx == 9 {
-                assert_eq!(parsed.items, vec!["Mode 1", "Mode 2", "Mode 3"]);
             } else if kind_idx == 16 {
                 assert!(parsed.is_layer_source);
             }

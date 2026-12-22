@@ -178,7 +178,7 @@ fn json_lines_dispatch_round_trip() {
     assert!((session.playback.current_frame - 42.0).abs() < 1e-9);
     assert_eq!(
         lines[3].result.as_ref().and_then(|v| v.get("count")),
-        Some(&json!(76))
+        Some(&json!(80))
     );
 
     // Malformed JSON and unknown commands return structured errors without panicking.
@@ -1720,48 +1720,161 @@ fn add_clip_defaults_and_property_sync_and_toggle_tween_semantics() {
     assert!((r - 10.0).abs() < 1e-6, "expected held 10.0, got {r}");
 }
 
-#[test]
-fn the_work_area_limits_playback_is_one_undo_step_and_survives_saving() {
+fn session_with_clip(kind: &str, start: f64, length: f64) -> (Session, String, String) {
     let mut session = Session::new();
-    let length = session.document().sequence_length;
-    assert_eq!(session.work_area(), [0.0, length]);
+    let track_id = session
+        .execute(Command::AddVideoTrack { name: None })
+        .expect("track")["track_id"]
+        .as_str()
+        .expect("track id")
+        .to_owned();
+    let clip_id = session
+        .execute(Command::AddClip {
+            track_id: track_id.clone(),
+            kind: kind.to_owned(),
+            name: None,
+            start,
+            length,
+        })
+        .expect("clip")["clip_id"]
+        .as_str()
+        .expect("clip id")
+        .to_owned();
+    (session, track_id, clip_id)
+}
 
-    let set = |session: &mut Session, range| session.execute(Command::SetWorkArea { range });
-    set(&mut session, Some([10.2, 19.8])).expect("set");
-    assert_eq!(session.work_area(), [10.0, 20.0]);
-    session.execute(Command::Undo).expect("undo");
-    assert_eq!(session.work_area(), [0.0, length]);
-    session.execute(Command::Redo).expect("redo");
-    assert_eq!(session.work_area(), [10.0, 20.0]);
-    for empty in [[20.0, 20.0], [30.0, 10.0], [f64::NAN, f64::NAN], [1e9, 2e9]] {
-        assert!(set(&mut session, Some(empty)).is_err(), "{empty:?}");
-    }
+fn project_cuts(session: &Session) -> Vec<[f64; 2]> {
+    session
+        .active_sequence()
+        .video_tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .map(zc_project::VideoClip::cut)
+        .filter(|cut| *cut != [0.0, 0.0])
+        .collect()
+}
 
-    let saved = serde_json::to_string(&session.project).expect("save");
-    let loaded: zc_project::Project = serde_json::from_str(&saved).expect("load");
-    assert_eq!(loaded.sequence.work_area, Some([10.0, 20.0]));
+#[test]
+fn split_and_trim_remember_the_cut_frames_so_clocks_continue() {
+    let (mut session, _, clip_id) = session_with_clip("scene", 10.0, 100.0);
+    session
+        .execute(Command::SplitClip {
+            clip_id: clip_id.clone(),
+            at_frame: 50.0,
+        })
+        .expect("split");
+    assert_eq!(project_cuts(&session), vec![[0.0, 60.0], [40.0, 0.0]]);
 
-    // Playback runs up to the area from outside and loops inside it from then on.
-    session.playback.looping = true;
-    assert_eq!(session.play_range(), [0.0, length]);
-    session.playback.set_frame(19.0, length);
-    assert_eq!(session.play_range(), [10.0, 20.0]);
-    session.playback.set_speed(1.0);
-    let range = session.play_range();
-    session.playback.advance(3.5 / 30.0, 30.0, range);
-    assert!((session.playback.current_frame - 12.5).abs() < 1e-9);
-    session.playback.set_speed(-1.0);
-    session.playback.advance(3.5 / 30.0, 30.0, range);
-    assert!((session.playback.current_frame - 19.0).abs() < 1e-9);
-    session.playback.looping = false;
-    session.playback.set_speed(1.0);
-    session.playback.advance(1.0, 30.0, range);
-    assert_eq!(session.playback.current_frame, 19.0);
-    assert!(!session.playback.is_playing());
+    let right = session
+        .document()
+        .video_tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| c.cut[0] > 0.0)
+        .expect("right split half")
+        .id
+        .clone();
+    session
+        .execute(Command::TrimClipLeft {
+            clip_id: right,
+            delta_frames: 5.0,
+            rate_stretch: false,
+        })
+        .expect("trim");
+    assert_eq!(project_cuts(&session), vec![[0.0, 60.0], [45.0, 0.0]]);
 
-    // An area past the end of a shortened composition no longer applies.
-    session.project.sequence.work_area = Some([length + 5.0, length + 9.0]);
-    assert_eq!(session.work_area(), [0.0, length]);
-    set(&mut session, None).expect("reset");
-    assert_eq!(session.project.sequence.work_area, None);
+    // The cut survives a save and load.
+    let bytes = zc_project::save_zcraft_to_bytes(&session.project).expect("save");
+    let project = zc_project::load_zcraft_from_bytes(&bytes).expect("load");
+    let loaded = Session::from_project(project, zc_plugin::PluginRegistry::new());
+    assert_eq!(project_cuts(&loaded), vec![[0.0, 60.0], [45.0, 0.0]]);
+}
+
+#[test]
+fn a_clip_trimmed_by_its_neighbour_moves_its_mask_keys_with_it() {
+    let (mut session, track_id, clip_id) = session_with_clip("scene", 0.0, 100.0);
+    let clip_uuid = zc_project::Uuid::parse_str(&clip_id).expect("uuid");
+    let layer_id = session
+        .active_sequence()
+        .video_tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| c.id == clip_uuid)
+        .expect("project clip")
+        .layer
+        .id;
+    let mut mask = zc_project::LayerMask {
+        id: "m".to_owned(),
+        name: "Mask".to_owned(),
+        enabled: true,
+        mode: zc_project::MaskMode::default(),
+        invert: false,
+        feather: 0.0,
+        expansion: 0.0,
+        opacity: 1.0,
+        closed: true,
+        locked: false,
+        outline_color: String::new(),
+        vertex_ids: Vec::new(),
+        vertex_modes: Default::default(),
+        path: zc_project::PropertyTrack::default(),
+        preserved: Default::default(),
+    };
+    mask.path.keyframes = vec![zc_project::PropertyKeyframe::linear(
+        60.0,
+        zc_project::PropertyValue::Number(1.0),
+    )];
+    session
+        .execute(Command::AddLayerMask {
+            clip_id: clip_uuid,
+            mask,
+        })
+        .expect("mask");
+
+    // Drop a second clip over the first 30 frames.
+    session
+        .execute(Command::AddClip {
+            track_id,
+            kind: "scene".to_owned(),
+            name: None,
+            start: 0.0,
+            length: 30.0,
+        })
+        .expect("overwrite");
+
+    let masks = &session.active_sequence().layer_masks[&layer_id];
+    assert_eq!(masks[0].path.keyframes[0].frame, 30.0);
+}
+
+#[test]
+fn set_fps_preserves_clip_and_keyframe_times_in_seconds() {
+    let (mut session, _, clip_id) = session_with_clip("scene", 10.0, 60.0);
+    let old_fps = session.document().fps;
+    session
+        .execute(Command::SetKeyframe {
+            target_id: clip_id.clone(),
+            property: "opacity".to_owned(),
+            frame: 15.0,
+            value: json!(0.5),
+            tween: None,
+        })
+        .expect("set opacity key");
+    session
+        .execute(Command::SetFps { fps: old_fps * 2.0 })
+        .expect("double frame rate");
+    let clip = session
+        .document()
+        .video_tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .find(|clip| clip.id == clip_id)
+        .expect("clip after frame-rate change");
+
+    assert_eq!((clip.start, clip.length), (20.0, 120.0));
+    assert!(
+        clip.properties["opacity"]
+            .keyframes
+            .iter()
+            .any(|key| key.frame == 30.0)
+    );
 }

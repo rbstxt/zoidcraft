@@ -9,6 +9,45 @@ use super::tracks::{
     serialize_property_value,
 };
 
+pub(crate) const SHADER_PLUS_TIME_SAMPLES_GUARD: &str = "#ifndef ZOIDIUM_TIME_SAMPLES\n#error Shader+ Time sample requires Shader+ v24 or newer\n#endif\n";
+pub(crate) const SHADER_PLUS_FEEDBACK_GUARD: &str = "#ifndef ZOIDIUM_SHADER_FEEDBACK\n#error Shader+ Feedback requires Shader+ v38 or newer\n#endif\n";
+
+fn custom_shader_kind(cp: &CustomProperty) -> Option<&str> {
+    cp.metadata
+        .get("type")
+        .and_then(|t| t.get("zoidiumShader"))
+        .and_then(|s| s.get("kind"))
+        .and_then(Value::as_str)
+        .or_else(|| cp.metadata.get("kind").and_then(Value::as_str))
+}
+
+fn has_shader_plus_kind(custom_properties: &[CustomProperty], wanted: &str) -> bool {
+    custom_properties
+        .iter()
+        .any(|cp| custom_shader_kind(cp).is_some_and(|kind| kind.eq_ignore_ascii_case(wanted)))
+}
+
+/// Adds the same forward-compatibility preprocessor guards Zoidium writes when
+/// temporal Shader+ properties are present. The authored in-memory shader never
+/// contains these guards; they exist only in serialized Shader Object JSON.
+fn serialize_shader_plus_frag_shader(
+    frag_shader: &str,
+    custom_properties: &[CustomProperty],
+) -> String {
+    let mut out = frag_shader.to_owned();
+    if has_shader_plus_kind(custom_properties, "feedback")
+        && !out.contains(SHADER_PLUS_FEEDBACK_GUARD)
+    {
+        out = format!("{SHADER_PLUS_FEEDBACK_GUARD}{out}");
+    }
+    if has_shader_plus_kind(custom_properties, "timeSample")
+        && !out.starts_with(SHADER_PLUS_TIME_SAMPLES_GUARD)
+    {
+        out = format!("{SHADER_PLUS_TIME_SAMPLES_GUARD}{out}");
+    }
+    out
+}
+
 pub(crate) fn serialize_effect(
     fx: &EffectInstance,
     seq: &Sequence,
@@ -68,7 +107,13 @@ pub(crate) fn serialize_effect(
             custom_properties,
         } => {
             obj.insert("type".to_owned(), json!(1));
-            props.insert("fragShader".to_owned(), Value::String(frag_shader.clone()));
+            props.insert(
+                "fragShader".to_owned(),
+                Value::String(serialize_shader_plus_frag_shader(
+                    frag_shader,
+                    custom_properties,
+                )),
+            );
             if !custom_properties.is_empty() {
                 obj.insert(
                     "customProperties".to_owned(),
@@ -430,11 +475,87 @@ pub(super) fn serialize_custom_property(
             }
         }
     } else {
-        obj.insert(
-            "value".to_owned(),
-            serialize_property_value(&cp.track.value, remap),
-        );
+        let mut static_value = serialize_property_value(&cp.track.value, remap);
+        // Zoidium's native OPTION-backed Static dropdown and Feedback records use
+        // the stringified zero quirk (`"0"`) when first written by the picker.
+        if matches!(cp.track.value, crate::model::PropertyValue::Option(0))
+            && custom_shader_kind(cp).is_some_and(|kind| {
+                kind.eq_ignore_ascii_case("staticDropdown") || kind.eq_ignore_ascii_case("feedback")
+            })
+        {
+            static_value = Value::String("0".to_owned());
+        }
+        obj.insert("value".to_owned(), static_value);
     }
 
     Value::Object(obj)
+}
+
+#[cfg(test)]
+mod shader_plus_tests {
+    use super::*;
+    use crate::model::PropertyTrack;
+
+    fn shader_kind_metadata(kind: &str) -> BTreeMap<String, Value> {
+        BTreeMap::from([(
+            "type".to_owned(),
+            json!({
+                "custom": true,
+                "type": 6,
+                "zoidiumShader": { "kind": kind }
+            }),
+        )])
+    }
+
+    #[test]
+    fn temporal_shader_properties_add_zoidium_compatibility_guards_in_order() {
+        let cps = vec![
+            CustomProperty {
+                name: "Previous".to_owned(),
+                prop_type: Some(6),
+                track: PropertyTrack::constant(PropertyValue::Option(0)),
+                metadata: shader_kind_metadata("feedback"),
+            },
+            CustomProperty {
+                name: "Earlier".to_owned(),
+                prop_type: Some(0),
+                track: PropertyTrack::number(0.0),
+                metadata: shader_kind_metadata("timeSample"),
+            },
+        ];
+        let body = "precision highp float;\nvoid main(){}";
+        let serialized = serialize_shader_plus_frag_shader(body, &cps);
+        assert!(serialized.starts_with(SHADER_PLUS_TIME_SAMPLES_GUARD));
+        assert!(
+            serialized[SHADER_PLUS_TIME_SAMPLES_GUARD.len()..]
+                .starts_with(SHADER_PLUS_FEEDBACK_GUARD)
+        );
+        assert!(serialized.ends_with(body));
+
+        let plain = serialize_shader_plus_frag_shader(body, &[]);
+        assert_eq!(plain, body);
+    }
+
+    #[test]
+    fn static_dropdown_and_feedback_zero_values_use_zoidium_string_quirk() {
+        for kind in ["staticDropdown", "feedback"] {
+            let cp = CustomProperty {
+                name: "Mode".to_owned(),
+                prop_type: Some(6),
+                track: PropertyTrack::constant(PropertyValue::Option(0)),
+                metadata: shader_kind_metadata(kind),
+            };
+            let json = serialize_custom_property(&cp, &BTreeMap::new());
+            assert_eq!(json["value"], json!("0"), "{kind}");
+        }
+
+        let cp = CustomProperty {
+            name: "Mode".to_owned(),
+            prop_type: Some(6),
+            track: PropertyTrack::constant(PropertyValue::Option(1)),
+            metadata: shader_kind_metadata("staticDropdown"),
+        };
+        let json = serialize_custom_property(&cp, &BTreeMap::new());
+        assert_eq!(json["value"], json!(1));
+    }
 }

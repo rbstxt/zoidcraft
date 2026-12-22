@@ -1498,6 +1498,7 @@ fn settings_defaults_debug_report_and_sequence_control_dedup() {
             min: Some(0.0),
             max: Some(100.0),
             step: Some(0.1),
+            items: None,
         })
         .expect("add sequence control");
     let mirrored = collect_mirrored_sequence_control_keys(&session);
@@ -1525,7 +1526,7 @@ fn text_plus_2d_canonical_keys_evaluate_in_renderer_with_legacy_fallback() {
     tp2d_write_vec2(slot1, "charPosition", [0.0, 50.0]);
 
     let evaluated =
-        zc_render::text_plus_2d::evaluate_text_plus_2d_chars(&root, 3, 10.0, 30.0, None);
+        zc_render::text_plus_2d::evaluate_text_plus_2d_chars(&root, 3, 10.0, 0.0, 30.0, None);
     assert_eq!(evaluated.len(), 3);
     assert!(
         !evaluated[0].is_neutral(),
@@ -1551,7 +1552,7 @@ fn text_plus_2d_canonical_keys_evaluate_in_renderer_with_legacy_fallback() {
     tp2d_write_f64(s0, "shakePeriod", 24.0);
     tp2d_write_f64(s0, "shakePhase", 6.0);
     let shake_out =
-        zc_render::text_plus_2d::evaluate_text_plus_2d_chars(&shake_root, 3, 0.0, 30.0, None);
+        zc_render::text_plus_2d::evaluate_text_plus_2d_chars(&shake_root, 3, 0.0, 0.0, 30.0, None);
     assert!((shake_out[0].rotation_rad - 0.5).abs() < 1e-4);
     assert!(shake_out[1].is_neutral());
     assert!((shake_out[2].rotation_rad - 0.5).abs() < 1e-4);
@@ -2482,4 +2483,327 @@ fn widget_tx_command_groups_continuous_drag_into_single_undo_entry() {
         initial_undo_len + 1,
         "continuous slider drag must coalesce into a single undo entry"
     );
+}
+
+fn collect_text_shapes(output: &egui::FullOutput) -> Vec<(String, Rect, Rect)> {
+    let mut out = Vec::new();
+    for cs in &output.shapes {
+        if let egui::epaint::Shape::Text(ts) = &cs.shape {
+            let txt = ts.galley.text().to_owned();
+            if txt.trim().is_empty() {
+                continue;
+            }
+            let raw_rect = ts.galley.rect.translate(ts.pos.to_vec2());
+            let vis_rect = raw_rect.intersect(cs.clip_rect);
+            out.push((txt, raw_rect, vis_rect));
+        }
+    }
+    out
+}
+
+fn assert_no_text_leaves_panel_horizontally(
+    output: &egui::FullOutput,
+    panel_rect: Rect,
+    ctx_label: &str,
+) {
+    let left_lim = panel_rect.left() - 1.0;
+    let right_lim = panel_rect.right() + 1.0;
+    for (txt, raw_rect, vis_rect) in collect_text_shapes(output) {
+        if vis_rect.width() <= 0.5 || vis_rect.height() <= 0.5 {
+            continue;
+        }
+        assert!(
+            vis_rect.left() >= left_lim && vis_rect.right() <= right_lim,
+            "{ctx_label}: visible text `{txt}` rect {vis_rect:?} leaves panel x=[{}, {}]",
+            panel_rect.left(),
+            panel_rect.right()
+        );
+        // Allow long editable single-line values inside TextEdit frames that scroll horizontally.
+        if txt.len() < 20 {
+            assert!(
+                raw_rect.right() <= right_lim + 2.0,
+                "{ctx_label}: unclipped text `{txt}` raw_rect {raw_rect:?} overflows panel right {}",
+                panel_rect.right()
+            );
+        }
+    }
+}
+
+fn render_panel_tab_headless(
+    tab: SideTab,
+    panel_w: f32,
+    window_h: f32,
+    session: &mut Session,
+    state: &mut PanelsState,
+) -> (egui::FullOutput, Rect) {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install_cm3_fonts(&ctx);
+    let mut theme = Cm3Theme::default();
+    let panel_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(panel_w, window_h));
+    let viewport_rect = Rect::from_min_size(Pos2::new(panel_w, 0.0), Vec2::new(960.0, window_h));
+    let mut actions = Vec::new();
+    let raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(panel_w + 960.0, window_h),
+        )),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(raw, |ui| {
+        ui.allocate_ui_with_layout(
+            panel_rect.size(),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                show_side_panel(
+                    ui,
+                    tab,
+                    panel_rect,
+                    viewport_rect,
+                    session,
+                    &mut theme,
+                    state,
+                    &mut actions,
+                );
+            },
+        );
+    });
+    out.textures_delta.clear();
+    (out, panel_rect)
+}
+
+#[test]
+fn edit_tab_stopwatch_activation_does_not_shift_rows_below() {
+    let mut session = Session::new();
+    let clip_id = add_preset_clip(&mut session, "text_2d", "Text").expect("add text clip");
+    let mut state = PanelsState::default();
+
+    let (before_out, _) =
+        render_panel_tab_headless(SideTab::Edit, 321.0, 720.0, &mut session, &mut state);
+    let find_y = |out: &egui::FullOutput, label: &str| -> f32 {
+        collect_text_shapes(out)
+            .into_iter()
+            .find(|(t, _, _)| t == label)
+            .unwrap_or_else(|| panic!("missing label `{label}`"))
+            .1
+            .top()
+    };
+    let before_ys: Vec<(&str, f32)> = [
+        "Position", "Anchor", "Scale", "Rotation", "Opacity", "Blending",
+    ]
+    .into_iter()
+    .map(|lbl| (lbl, find_y(&before_out, lbl)))
+    .collect();
+
+    session
+        .execute(Command::TogglePropertyAnimated {
+            target_id: clip_id.clone(),
+            property: "position".to_owned(),
+            frame: 0.0,
+        })
+        .expect("animate position");
+    state.active_kf_prop = Some(super::state::ActiveKeyframeProp {
+        target_id: clip_id,
+        property: "position".to_owned(),
+        label: "Position".to_owned(),
+        clip_start: 0.0,
+        interpolated: true,
+    });
+
+    let (after_out, _) =
+        render_panel_tab_headless(SideTab::Edit, 321.0, 720.0, &mut session, &mut state);
+    for (lbl, y_before) in before_ys {
+        let y_after = find_y(&after_out, lbl);
+        assert!(
+            (y_after - y_before).abs() < 0.5,
+            "enabling Position stopwatch shifted `{lbl}` row from y={y_before} to y={y_after}"
+        );
+    }
+}
+
+#[test]
+fn edit_tab_labels_readable_at_1280_and_stay_within_panel_at_800() {
+    let mut session = Session::new();
+    let _ = add_preset_clip(&mut session, "text_2d", "Text").expect("add text clip");
+    let mut state = PanelsState::default();
+
+    // Default launch sidebar width (~321 px inside 1280x748 window).
+    let (out_1280, rect_1280) =
+        render_panel_tab_headless(SideTab::Edit, 321.0, 720.0, &mut session, &mut state);
+    assert_no_text_leaves_panel_horizontally(&out_1280, rect_1280, "Edit@1280");
+    let texts_1280: Vec<String> = collect_text_shapes(&out_1280)
+        .into_iter()
+        .map(|(t, _, _)| t)
+        .collect();
+    for expected in [
+        "Text",
+        "Font",
+        "Font size",
+        "Color",
+        "Position",
+        "Anchor",
+        "Scale",
+        "Rotation",
+        "Opacity",
+        "Blending",
+    ] {
+        assert!(
+            texts_1280.iter().any(|t| t == expected),
+            "expected full untruncated label `{expected}` at 1280px launch width, got {texts_1280:?}"
+        );
+    }
+
+    // Narrow 800 px window sidebar width (~240 px).
+    let (out_800, rect_800) =
+        render_panel_tab_headless(SideTab::Edit, 240.0, 540.0, &mut session, &mut state);
+    assert_no_text_leaves_panel_horizontally(&out_800, rect_800, "Edit@800");
+}
+
+#[test]
+fn shape_plus_inspector_wraps_header_and_fits_panel_at_800_and_1280() {
+    let mut session = Session::new();
+    let _ = session.plugins.enable("shape-plus");
+    let clip_id = add_preset_clip(&mut session, "zoidium:shape-plus/shape-layer", "Shape+")
+        .expect("add shape+");
+    let clip_uuid = zc_project::Uuid::parse_str(&clip_id).expect("clip uuid");
+    let rect_payload = json!({
+        "version": 1,
+        "contents": [{
+            "id": "rect-1",
+            "kind": "rectangle",
+            "properties": {
+                "name": "Rectangle",
+                "position": [0.0, 0.0],
+                "size": [200.0, 200.0],
+                "roundness": 0.0
+            }
+        }]
+    });
+    session
+        .execute(Command::UpdateShapePlusPayload {
+            clip_id: clip_uuid,
+            payload: rect_payload,
+        })
+        .expect("set shape+ rectangle payload");
+
+    let mut state = PanelsState {
+        shape_plus_selected: Some("rect-1".to_owned()),
+        ..Default::default()
+    };
+
+    for (panel_w, label) in [
+        (240.0_f32, "Shape+Rect@800"),
+        (321.0_f32, "Shape+Rect@1280"),
+    ] {
+        let (out, panel_rect) =
+            render_panel_tab_headless(SideTab::Objects, panel_w, 600.0, &mut session, &mut state);
+        assert_no_text_leaves_panel_horizontally(&out, panel_rect, label);
+        let texts = collect_text_shapes(&out);
+        let title_r = texts
+            .iter()
+            .find(|(t, _, _)| t.starts_with("Rectangle"))
+            .map(|(_, _, vr)| *vr);
+        let btn_r = texts
+            .iter()
+            .find(|(t, _, _)| t == "Convert to Path")
+            .map(|(_, _, vr)| *vr);
+        if let (Some(tr), Some(br)) = (title_r, btn_r) {
+            assert!(
+                !tr.intersects(br),
+                "{label}: heading {tr:?} must not overlap Convert to Path button {br:?}"
+            );
+        } else {
+            panic!("{label}: expected Rectangle heading and Convert to Path button");
+        }
+    }
+
+    // Converted Path with 26-letter name: Path, Closed, and fx must all stay inside panel at 800 & 1280.
+    let path_payload = json!({
+        "version": 1,
+        "contents": [{
+            "id": "path-1",
+            "kind": "path",
+            "properties": {
+                "name": "abcdefghijklmnopqrstuvwxyz",
+                "path": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 100.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 0.0],
+                "closed": true
+            }
+        }]
+    });
+    session
+        .execute(Command::UpdateShapePlusPayload {
+            clip_id: clip_uuid,
+            payload: path_payload,
+        })
+        .expect("set shape+ path payload");
+    state.shape_plus_selected = Some("path-1".to_owned());
+
+    for (panel_w, label) in [
+        (240.0_f32, "Shape+Path@800"),
+        (321.0_f32, "Shape+Path@1280"),
+    ] {
+        let (out, panel_rect) =
+            render_panel_tab_headless(SideTab::Objects, panel_w, 600.0, &mut session, &mut state);
+        assert_no_text_leaves_panel_horizontally(&out, panel_rect, label);
+        let texts = collect_text_shapes(&out);
+        for required in ["Closed", "fx"] {
+            assert!(
+                texts
+                    .iter()
+                    .any(|(t, _, vr)| t == required && panel_rect.right() + 1.0 >= vr.right()),
+                "{label}: `{required}` must be visible inside panel_rect {panel_rect:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn object_picker_marks_particles_plugin_and_fits_panel() {
+    let mut session = Session::new();
+    let _ = session
+        .plugins
+        .disable("particles-plus", &std::collections::BTreeSet::new());
+
+    // Without a selected clip, the empty message must stay inside the 800 px sidebar.
+    let mut empty_state = PanelsState::default();
+    let (empty_out, empty_rect) = render_panel_tab_headless(
+        SideTab::Objects,
+        240.0,
+        540.0,
+        &mut session,
+        &mut empty_state,
+    );
+    assert_no_text_leaves_panel_horizontally(&empty_out, empty_rect, "ObjectsEmpty@800");
+
+    // Select the default 3D Scene clip so the Add Object picker opens.
+    let scene_clip_id = session.document().video_tracks[0].clips[0].id.clone();
+    session.selection.clip_ids = vec![scene_clip_id];
+    let mut state = PanelsState {
+        add_object_open: true,
+        ..Default::default()
+    };
+
+    for (panel_w, label) in [
+        (240.0_f32, "ObjectPicker@800"),
+        (321.0_f32, "ObjectPicker@1280"),
+    ] {
+        let (out, panel_rect) =
+            render_panel_tab_headless(SideTab::Objects, panel_w, 720.0, &mut session, &mut state);
+        assert_no_text_leaves_panel_horizontally(&out, panel_rect, label);
+        let texts = collect_text_shapes(&out);
+        assert!(
+            texts.iter().any(|(t, _, _)| t.contains("Particles+")),
+            "{label}: Particles row must show required plugin badge"
+        );
+        assert!(
+            texts.iter().any(|(t, _, _)| t == "Enable"),
+            "{label}: Particles row must show one-click Enable button"
+        );
+    }
+}
+
+#[test]
+fn add_text_preset_returns_and_selects_new_clip() {
+    let mut session = Session::new();
+    let cid = add_preset_clip(&mut session, "text_2d", "Text").expect("text clip id");
+    assert_eq!(session.selection.clip_ids, vec![cid]);
 }

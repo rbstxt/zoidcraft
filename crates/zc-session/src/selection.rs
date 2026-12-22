@@ -503,9 +503,13 @@ impl PlaybackState {
         self.transform_controls_2d = !self.transform_controls_2d;
     }
 
-    /// Advances playback by `dt_seconds` within `[start, end)` using exact CM3 boundary and loop
-    /// semantics (Spec 02 §5.1).
-    pub fn advance(&mut self, dt_seconds: f64, fps: f64, [start, end]: [f64; 2]) {
+    /// Advances playback by `dt_seconds` using exact CM3 boundary and loop semantics (Spec 02 §5.1).
+    pub fn advance(&mut self, dt_seconds: f64, fps: f64, total_frames: f64) {
+        self.advance_in_work_area(dt_seconds, fps, [0.0, total_frames]);
+    }
+
+    /// Advances playback inside the work area, whose end is exclusive.
+    pub fn advance_in_work_area(&mut self, dt_seconds: f64, fps: f64, [start, end]: [f64; 2]) {
         let length = end - start;
         if !self.is_playing()
             || !dt_seconds.is_finite()
@@ -524,11 +528,11 @@ impl PlaybackState {
         }
         if next >= end || next < start {
             if self.looping && length > 0.0 {
-                let wrapped = (next - start).rem_euclid(length);
-                self.current_frame = if wrapped >= length || !wrapped.is_finite() {
+                let wrapped = start + (next - start).rem_euclid(length);
+                self.current_frame = if wrapped >= end || !wrapped.is_finite() {
                     start
                 } else {
-                    start + wrapped
+                    wrapped
                 };
             } else {
                 self.current_frame = next.clamp(start, (end - 1.0).max(start));

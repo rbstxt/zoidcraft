@@ -161,6 +161,19 @@ impl ViewportGpuPresenter {
         self.cache.spans()
     }
 
+    /// Whether playback can show `frame` without rendering it, at either the paused or the
+    /// adaptive playback resolution of the current view.
+    pub(crate) fn is_frame_cached(&self, frame: f64) -> bool {
+        let Some(target) = self.target else {
+            return false;
+        };
+        let frame = frame.round() as i64;
+        [target.size, target.playback_size].into_iter().any(|size| {
+            let key = self.key(frame, size);
+            self.cache.contains(key) || self.recent.iter().any(|(recent, _)| *recent == key)
+        })
+    }
+
     pub(crate) fn target(&self) -> Option<PreviewTarget> {
         self.target
     }
@@ -679,12 +692,7 @@ impl ZoidCraftApp {
         };
         let playback = &self.session.playback;
         let length = document.sequence_length.max(1.0).ceil() as i64;
-        // While paused the fill keeps to the work area; playback may start outside it.
-        let range = if playback.is_playing() {
-            self.session.play_range()
-        } else {
-            self.session.work_area()
-        };
+        let range = self.session.work_area();
         let [start, end] = range.map(|frame| frame.ceil() as i64);
         let direction = if !playback.is_playing() {
             0

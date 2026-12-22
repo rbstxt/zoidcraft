@@ -10,11 +10,11 @@
 mod assets;
 mod effects;
 mod materials;
-mod objects3d;
+pub(crate) mod objects3d;
 mod sequence;
 #[cfg(test)]
 mod tests;
-mod tracks;
+pub(crate) mod tracks;
 
 pub(crate) use effects::parse_effect;
 pub(crate) use materials::parse_material;

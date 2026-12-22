@@ -1877,13 +1877,17 @@ pub(super) fn warning_banner(ui: &mut Ui, message: &str, theme: &Cm3Theme) {
 
 pub(super) fn empty_panel_message(ui: &mut Ui, message: &str, theme: &Cm3Theme) {
     let avail = ui.available_rect_before_wrap();
-    ui.painter().text(
-        Pos2::new(avail.center().x.round(), (avail.center().y + 1.0).round()),
-        Align2::CENTER_CENTER,
-        message,
-        theme.font(FONT_BODY),
-        TEXT_EMPTY,
+    let max_w = (avail.width() - 24.0).max(40.0);
+    let galley = ui
+        .painter()
+        .layout(message.to_owned(), theme.font(FONT_BODY), TEXT_EMPTY, max_w);
+    let pos = Pos2::new(
+        (avail.center().x - galley.size().x * 0.5).round(),
+        (avail.center().y - galley.size().y * 0.5 + 1.0).round(),
     );
+    ui.painter()
+        .with_clip_rect(avail)
+        .galley(pos, galley, TEXT_EMPTY);
 }
 
 #[allow(dead_code)]

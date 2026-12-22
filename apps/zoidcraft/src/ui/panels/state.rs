@@ -481,6 +481,10 @@ pub enum PanelAction {
         clip_id: String,
         source: crate::ui::viewport::PathContourSource,
     },
+    OpenTextInspector {
+        clip_id: String,
+        focus_text: bool,
+    },
     StatusMessage(String),
     /// Theme Editor "Import…": pick a Zoidium theme JSON file.
     ImportThemeFile,
@@ -500,6 +504,17 @@ pub(super) enum TreeDropMode {
     Before,
     After,
     Inside,
+}
+
+/// Currently focused animated property shown in the docked bottom keyframe bar so
+/// toggling a stopwatch never grows a row or shifts rows below under the pointer.
+#[derive(Debug, Clone)]
+pub(super) struct ActiveKeyframeProp {
+    pub(super) target_id: String,
+    pub(super) property: String,
+    pub(super) label: String,
+    pub(super) clip_start: f64,
+    pub(super) interpolated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -544,6 +559,15 @@ pub(super) struct StopwatchContextMenuState {
     pub(super) pos: Pos2,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct EffectBypassDragState {
+    pub(super) clip_id: String,
+    pub(super) bypassed: bool,
+    pub(super) touched: BTreeSet<String>,
+    pub(super) changed: bool,
+    pub(super) owns_transaction: bool,
+}
+
 /// Stateful UI context for all left-rail panels and inspector sub-windows.
 pub struct PanelsState {
     pub media_search: String,
@@ -554,6 +578,8 @@ pub struct PanelsState {
     pub add_object_picker: FuzzyPickerState,
     pub add_effect_open: bool,
     pub add_effect_picker: FuzzyPickerState,
+    pub(super) add_effect_target_group: Option<String>,
+    pub(crate) recent_effect_ids: Vec<String>,
     pub collapsed_objects: BTreeSet<String>,
     pub export_settings: ExportSettings,
     pub export_status: ExportStatus,
@@ -577,6 +603,8 @@ pub struct PanelsState {
     pub new_seq_control_name: String,
     pub new_shader_prop_name: String,
     pub new_shader_prop_kind: usize,
+    /// Reveal Shader+ rows hidden by their own or their group's Visible when rule.
+    pub shader_show_hidden: bool,
     pub pending_project_actions: Vec<ProjectAction>,
     pub node_graph_editor: NodeGraphEditorState,
     pub looks_editor: LooksEditorState,
@@ -585,6 +613,7 @@ pub struct PanelsState {
     pub particle_designer: ParticleDesignerState,
     pub(super) object_drag: Option<TreeDragState>,
     pub(super) effect_drag: Option<TreeDragState>,
+    pub(super) effect_bypass_drag: Option<EffectBypassDragState>,
     pub(super) rename_state: Option<InlineRenameState>,
     pub(super) shader_editor: Option<ShaderEditorTarget>,
     pub(super) expr_editor: Option<ExprEditorTarget>,
@@ -608,6 +637,8 @@ pub struct PanelsState {
     pub(super) new_seq_control_min: String,
     pub(super) new_seq_control_max: String,
     pub(super) new_seq_control_step: String,
+    pub(super) new_seq_control_items: String,
+    pub(super) seq_control_items_edits: BTreeMap<String, String>,
     pub(super) particles_tab: usize,
     pub(super) particles_sprite_filter: String,
     pub(super) shape_plus_selected: Option<String>,
@@ -632,6 +663,8 @@ pub struct PanelsState {
     pub(super) inspector_tx_label: Option<String>,
     pub(super) inspector_tx_has_edits: bool,
     pub(super) inspector_tx_owner_seen: bool,
+    pub(super) active_kf_prop: Option<ActiveKeyframeProp>,
+    pub pending_focus_text_clip_id: Option<String>,
     pub(super) picker_open_seq: u64,
     pub(super) font_picker_search: String,
     pub(super) shader_editor_just_opened: bool,
@@ -659,11 +692,13 @@ impl Default for PanelsState {
             media_search: String::new(),
             objects_split: SplitPanelState::new(0.40, SplitOrientation::Auto, 80.0, 100.0),
             effects_split: SplitPanelState::new(0.40, SplitOrientation::Auto, 80.0, 100.0),
-            prop_columns: PropertyColumnState { label_ratio: 0.44 },
+            prop_columns: PropertyColumnState::default(),
             add_object_open: false,
             add_object_picker: FuzzyPickerState::default(),
             add_effect_open: false,
             add_effect_picker: FuzzyPickerState::default(),
+            add_effect_target_group: None,
+            recent_effect_ids: Vec::new(),
             collapsed_objects: BTreeSet::new(),
             export_settings: ExportSettings::default(),
             export_status: ExportStatus::default(),
@@ -683,6 +718,7 @@ impl Default for PanelsState {
             new_seq_control_name: String::from("ctl_slider_1"),
             new_shader_prop_name: String::from("Amount"),
             new_shader_prop_kind: 0,
+            shader_show_hidden: false,
             pending_project_actions: Vec::new(),
             node_graph_editor: NodeGraphEditorState::default(),
             looks_editor: LooksEditorState::default(),
@@ -691,6 +727,7 @@ impl Default for PanelsState {
             particle_designer: ParticleDesignerState::default(),
             object_drag: None,
             effect_drag: None,
+            effect_bypass_drag: None,
             rename_state: None,
             shader_editor: None,
             expr_editor: None,
@@ -712,6 +749,8 @@ impl Default for PanelsState {
             new_seq_control_min: String::from("0"),
             new_seq_control_max: String::from("100"),
             new_seq_control_step: String::from("0.1"),
+            new_seq_control_items: String::from("Option 1; Option 2; Option 3"),
+            seq_control_items_edits: BTreeMap::new(),
             particles_tab: 0,
             particles_sprite_filter: String::new(),
             shape_plus_selected: None,
@@ -734,6 +773,8 @@ impl Default for PanelsState {
             inspector_tx_label: None,
             inspector_tx_has_edits: false,
             inspector_tx_owner_seen: false,
+            active_kf_prop: None,
+            pending_focus_text_clip_id: None,
             picker_open_seq: 0,
             font_picker_search: String::new(),
             shader_editor_just_opened: false,

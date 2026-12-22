@@ -1415,7 +1415,7 @@ fn markers_controls_text_split_paste_time_and_assets_are_undoable() {
     session.execute(Command::Undo).unwrap();
     assert_eq!(session.to_project().sequence.markers.len(), 1);
 
-    // 2. Sequence Controls CRUD + Reorder across ALL 6 SequenceControlKind variants
+    // 2. Sequence Controls CRUD + Reorder across ALL 7 SequenceControlKind variants
     let all_kinds = [
         ("s", SequenceControlKind::Slider, PropertyValue::Number(0.5)),
         ("a", SequenceControlKind::Angle, PropertyValue::Number(45.0)),
@@ -1424,6 +1424,7 @@ fn markers_controls_text_split_paste_time_and_assets_are_undoable() {
             SequenceControlKind::Checkbox,
             PropertyValue::Number(1.0),
         ),
+        ("d", SequenceControlKind::Dropdown, PropertyValue::Option(1)),
         (
             "c",
             SequenceControlKind::Color,
@@ -1442,6 +1443,8 @@ fn markers_controls_text_split_paste_time_and_assets_are_undoable() {
     ];
     let mut ctl_ids = Vec::new();
     for (name, kind, val) in all_kinds {
+        let items = (kind == SequenceControlKind::Dropdown)
+            .then(|| vec!["Off".to_owned(), "On".to_owned(), "Hold".to_owned()]);
         let res = session
             .execute(Command::AddSequenceControl {
                 name: name.to_owned(),
@@ -1450,6 +1453,7 @@ fn markers_controls_text_split_paste_time_and_assets_are_undoable() {
                 min: Some(0.0),
                 max: Some(100.0),
                 step: Some(0.5),
+                items,
             })
             .unwrap();
         ctl_ids.push(res["control_id"].as_str().unwrap().to_owned());
@@ -1462,30 +1466,54 @@ fn markers_controls_text_split_paste_time_and_assets_are_undoable() {
             min: Some(-10.0),
             max: Some(200.0),
             step: Some(1.0),
+            items: None,
+        })
+        .unwrap();
+    session
+        .execute(Command::UpdateSequenceControl {
+            control_id: ctl_ids[3].clone(),
+            name: "modeMenu".to_owned(),
+            value: PropertyValue::Option(2),
+            min: None,
+            max: None,
+            step: None,
+            items: Some(vec!["Cut".to_owned(), "Fade".to_owned()]),
         })
         .unwrap();
     session
         .execute(Command::ReorderSequenceControl {
             control_id: ctl_ids[0].clone(),
-            to_index: 5,
+            to_index: 6,
         })
         .unwrap();
     let proj_c = session.to_project();
-    assert_eq!(proj_c.sequence.controls.len(), 6);
-    assert_eq!(proj_c.sequence.controls[5].id, ctl_ids[0]);
-    assert_eq!(proj_c.sequence.controls[5].name, "masterSlider");
+    assert_eq!(proj_c.sequence.controls.len(), 7);
+    assert_eq!(proj_c.sequence.controls[6].id, ctl_ids[0]);
+    assert_eq!(proj_c.sequence.controls[6].name, "masterSlider");
     assert_eq!(
-        proj_c.sequence.controls[5].preserved.get("max"),
+        proj_c.sequence.controls[6].preserved.get("max"),
         Some(&json!(200.0))
+    );
+    assert_eq!(
+        proj_c.sequence.controls[3].kind,
+        SequenceControlKind::Dropdown
+    );
+    assert_eq!(
+        proj_c.sequence.controls[3].track.value,
+        PropertyValue::Option(2)
+    );
+    assert_eq!(
+        proj_c.sequence.controls[3].preserved.get("items"),
+        Some(&json!("Cut;Fade"))
     );
     session
         .execute(Command::DeleteSequenceControl {
             control_id: ctl_ids[1].clone(),
         })
         .unwrap();
-    assert_eq!(session.to_project().sequence.controls.len(), 5);
-    session.execute(Command::Undo).unwrap();
     assert_eq!(session.to_project().sequence.controls.len(), 6);
+    session.execute(Command::Undo).unwrap();
+    assert_eq!(session.to_project().sequence.controls.len(), 7);
 
     // 3. SplitText3DIntoLetters
     let txt_id_str = session
@@ -2058,6 +2086,7 @@ fn freeze_clip_frame_evaluates_time_expression_and_sequence_controls() {
             min: None,
             max: None,
             step: None,
+            items: None,
         })
         .unwrap();
 

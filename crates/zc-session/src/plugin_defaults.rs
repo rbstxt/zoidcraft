@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
+use zc_expr::expresstext::{EffectorKind, EtInput, LETTERS_MODE_KEY, ROTATION_ORDER_KEY};
 
 use crate::{SessionKeyframe, SessionProperty, SessionValueKind, property_track_to_session};
 
@@ -934,9 +935,14 @@ pub(crate) fn insert_default_text_plus_properties(
             );
         }
         "zoidium:text-plus/character-material" => {
+            // Empty means every character.
             props.insert(
                 "characterNumbers".to_owned(),
-                SessionProperty::static_value_with_kind(json!("1"), SessionValueKind::Text),
+                SessionProperty::static_value_with_kind(json!(""), SessionValueKind::Text),
+            );
+            props.insert(
+                "bevelMaterial".to_owned(),
+                SessionProperty::static_value_with_kind(json!(0), SessionValueKind::Option),
             );
         }
         _ => {}
@@ -1108,255 +1114,91 @@ pub(crate) fn insert_default_trapcode_properties(
     }
 }
 
-/// Inserts default properties for ExpressText+ container/effector classes.
+/// Inserts default properties for ExpressText+ container/effector classes: the container gets
+/// its settings, an effector gets every row of its parameter table.
 pub(crate) fn insert_default_expresstext_properties(
     canonical_kind: &str,
     props: &mut BTreeMap<String, SessionProperty>,
 ) {
-    props.insert(
-        "lettersMode".to_owned(),
-        SessionProperty::static_value_with_kind(json!("per_letter"), SessionValueKind::Text),
-    );
-    let sub = canonical_kind
+    let mut insert = |key: &str, value: Value, kind: SessionValueKind| {
+        props.insert(
+            key.to_owned(),
+            SessionProperty::static_value_with_kind(value, kind),
+        );
+    };
+    let Some(kind) = canonical_kind
         .strip_prefix("zoidium:expresstext-plus/")
-        .unwrap_or("");
-    if sub != "expresstext" && !sub.is_empty() {
-        props.insert(
-            format!("{sub}Enable"),
-            SessionProperty::static_value_with_kind(json!(1), SessionValueKind::Option),
-        );
-        props.insert(
-            format!("{sub}Strength"),
-            SessionProperty::static_value(json!(100.0)),
-        );
-        match sub {
-            "shake" => {
-                props.insert(
-                    "shakePosition".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([2.0, 4.0, 0.0]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "shakeRotation".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([0.0, 0.0, 0.15]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "shakeFrequency".to_owned(),
-                    SessionProperty::static_value(json!(2.0)),
-                );
+        .and_then(EffectorKind::from_name)
+    else {
+        insert(LETTERS_MODE_KEY, json!(0), SessionValueKind::Option);
+        insert(ROTATION_ORDER_KEY, json!("XYZ"), SessionValueKind::Text);
+        return;
+    };
+
+    for param in kind.params() {
+        let [x, ..] = param.default;
+        let (value, value_kind) = match param.input {
+            EtInput::Toggle | EtInput::Choice(_) => (json!(x as i64), SessionValueKind::Option),
+            EtInput::Number(..) | EtInput::Degrees => (json!(x), SessionValueKind::Number),
+            EtInput::Vector | EtInput::Rotation | EtInput::Scale => {
+                (json!(param.default), SessionValueKind::Vec3)
             }
-            "plain" => {
-                props.insert(
-                    "plainPosition".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([0.0, 6.0, 0.0]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "plainRotation".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([0.0, 0.25, 0.0]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "plainScale".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([1.15, 1.15, 1.15]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-            }
-            "random" => {
-                props.insert(
-                    "randomMode".to_owned(),
-                    SessionProperty::static_value_with_kind(json!(2), SessionValueKind::Option),
-                );
-                props.insert(
-                    "randomPosition".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([6.0, 6.0, 3.0]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "randomPositionMin".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([-6.0, -6.0, -3.0]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "randomPositionMax".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([6.0, 6.0, 3.0]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "randomRotation".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([0.25, 0.25, 0.25]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "randomRotationMin".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([-0.25, -0.25, -0.25]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "randomRotationMax".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([0.25, 0.25, 0.25]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "randomAnimationSpeed".to_owned(),
-                    SessionProperty::static_value(json!(100.0)),
-                );
-            }
-            "formula" => {
-                props.insert(
-                    "formulaPosition".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([0.0, 10.0, 0.0]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "formulaExpression".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!("sin(u*360*f+t*90)"),
-                        SessionValueKind::Text,
-                    ),
-                );
-                props.insert(
-                    "formulaFrequency".to_owned(),
-                    SessionProperty::static_value(json!(1.0)),
-                );
-            }
-            "delay" => {
-                props.insert(
-                    "delayMode".to_owned(),
-                    SessionProperty::static_value_with_kind(json!(2), SessionValueKind::Option),
-                );
-                props.insert(
-                    "delayFrames".to_owned(),
-                    SessionProperty::static_value(json!(6.0)),
-                );
-            }
-            "spline" => {
-                props.insert(
-                    "splinePath".to_owned(),
-                    SessionProperty::static_value_with_kind(json!(1), SessionValueKind::Option),
-                );
-                props.insert(
-                    "splineRadius".to_owned(),
-                    SessionProperty::static_value(json!(50.0)),
-                );
-                props.insert(
-                    "splineAmplitude".to_owned(),
-                    SessionProperty::static_value(json!(25.0)),
-                );
-                props.insert(
-                    "splineStart".to_owned(),
-                    SessionProperty::static_value(json!(0.0)),
-                );
-                props.insert(
-                    "splineEnd".to_owned(),
-                    SessionProperty::static_value(json!(100.0)),
-                );
-            }
-            "orbit" => {
-                props.insert(
-                    "orbitAngle".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([0.0, std::f64::consts::FRAC_PI_4, 0.0]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "orbitRadius".to_owned(),
-                    SessionProperty::static_value(json!(120.0)),
-                );
-            }
-            "repeater" => {
-                props.insert(
-                    "repeaterCopies".to_owned(),
-                    SessionProperty::static_value(json!(3)),
-                );
-                props.insert(
-                    "repeaterCount".to_owned(),
-                    SessionProperty::static_value(json!(3)),
-                );
-                props.insert(
-                    "repeaterOffset".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([10.0, 0.0, -5.0]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-                props.insert(
-                    "repeaterFade".to_owned(),
-                    SessionProperty::static_value(json!(50.0)),
-                );
-            }
-            "twist" => {
-                props.insert(
-                    "twistAngle".to_owned(),
-                    SessionProperty::static_value(json!(std::f64::consts::FRAC_PI_3)),
-                );
-                props.insert(
-                    "twistAxis".to_owned(),
-                    SessionProperty::static_value_with_kind(json!(2), SessionValueKind::Option),
-                );
-            }
-            "wrap" => {
-                props.insert(
-                    "wrapAmplitude".to_owned(),
-                    SessionProperty::static_value(json!(8.0)),
-                );
-                props.insert(
-                    "wrapFrequency".to_owned(),
-                    SessionProperty::static_value(json!(1.0)),
-                );
-                props.insert(
-                    "wrapDirection".to_owned(),
-                    SessionProperty::static_value_with_kind(json!(1), SessionValueKind::Option),
-                );
-            }
-            "voronoi" => {
-                props.insert(
-                    "voronoiChunks".to_owned(),
-                    SessionProperty::static_value(json!(8)),
-                );
-                props.insert(
-                    "voronoiDistance".to_owned(),
-                    SessionProperty::static_value(json!(6.0)),
-                );
-                props.insert(
-                    "voronoiScatter".to_owned(),
-                    SessionProperty::static_value(json!(2.5)),
-                );
-                props.insert(
-                    "voronoiSpin".to_owned(),
-                    SessionProperty::static_value_with_kind(
-                        json!([0.5, 0.5, 0.5]),
-                        SessionValueKind::Vec3,
-                    ),
-                );
-            }
-            _ => {}
+            EtInput::Text(text) => (json!(text), SessionValueKind::Text),
+        };
+        insert(param.key, value, value_kind);
+    }
+
+    // A new effector starts with a visible effect.
+    let vec = SessionValueKind::Vec3;
+    let number = SessionValueKind::Number;
+    let option = SessionValueKind::Option;
+    match kind {
+        EffectorKind::Shake => {
+            insert("shakePosition", json!([2.0, 4.0, 0.0]), vec);
+            insert("shakeRotation", json!([0.0, 0.0, 0.15]), vec);
+            insert("shakeFrequency", json!(2.0), number);
+        }
+        EffectorKind::Plain => {
+            insert("plainPosition", json!([0.0, 6.0, 0.0]), vec);
+            insert("plainRotation", json!([0.0, 0.25, 0.0]), vec);
+            insert("plainScale", json!([1.15, 1.15, 1.15]), vec);
+        }
+        EffectorKind::Random => {
+            insert("randomMode", json!(2), option);
+            insert("randomPositionMin", json!([-6.0, -6.0, -3.0]), vec);
+            insert("randomPositionMax", json!([6.0, 6.0, 3.0]), vec);
+            insert("randomRotationMin", json!([-0.25, -0.25, -0.25]), vec);
+            insert("randomRotationMax", json!([0.25, 0.25, 0.25]), vec);
+            insert("randomAnimationSpeed", json!(100.0), number);
+        }
+        EffectorKind::Formula => {
+            insert("formulaPosition", json!([0.0, 10.0, 0.0]), vec);
+            insert(
+                "formulaExpression",
+                json!("sin(u*360*f+t*90)"),
+                SessionValueKind::Text,
+            );
+        }
+        EffectorKind::Delay => insert("delayMode", json!(2), option),
+        EffectorKind::Spline => insert("splinePath", json!(1), option),
+        EffectorKind::Orbit => {
+            insert(
+                "orbitAngle",
+                json!([0.0, std::f64::consts::FRAC_PI_4, 0.0]),
+                vec,
+            );
+            insert("orbitRadius", json!(120.0), number);
+        }
+        EffectorKind::Repeater => insert("repeaterOffset", json!([10.0, 0.0, -5.0]), vec),
+        EffectorKind::Twist => {
+            insert("twistAngle", json!(std::f64::consts::FRAC_PI_3), number);
+            insert("twistAxis", json!(2), option);
+        }
+        EffectorKind::Wrap => insert("wrapAmplitude", json!(8.0), number),
+        EffectorKind::Voronoi => {
+            insert("voronoiExplode", json!(6.0), number);
+            insert("voronoiScatter", json!(2.5), number);
+            insert("voronoiSpin", json!([0.5, 0.5, 0.5]), vec);
         }
     }
 }

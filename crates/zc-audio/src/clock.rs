@@ -30,8 +30,10 @@ mod web;
 /// falls back to monotonic wall-clock advancement so playback never freezes on device sleep.
 const CALLBACK_STALL_TIMEOUT_NANOS: u64 = 500_000_000;
 
-/// Shared swappable slot for the start of a loop.
-type LoopHeadSlot = Arc<Mutex<Option<AudioMixWindow>>>;
+/// Shared pre-mixed stereo audio buffer (`[L, R]` at 48 kHz).
+type SharedStereoMix = Arc<Vec<[f32; 2]>>;
+/// Shared swappable slot for a loop-head stereo buffer.
+type LoopHeadSlot = Arc<Mutex<Option<SharedStereoMix>>>;
 
 /// Bounded pre-mixed 48 kHz stereo audio window anchored at timeline frame `origin_frame`.
 #[derive(Debug, Clone)]
@@ -55,10 +57,10 @@ pub struct PlaybackSnapshot {
     pub speed: f64,
     /// Sequence frame rate in frames per second.
     pub fps: f64,
-    /// First frame of the played range.
-    pub start_frame: f64,
-    /// Frame after the last one of the played range.
+    /// Sequence length in frames.
     pub total_frames: f64,
+    /// Playback bounds with an exclusive end.
+    pub work_area: [f64; 2],
     /// Whether looping is enabled when crossing sequence boundaries.
     pub loop_enabled: bool,
     /// Active audio clock sample rate in Hz.
@@ -102,8 +104,8 @@ struct ClockShared {
     last_callback_nanos: AtomicU64,
     speed_bits: AtomicU64,
     fps_bits: AtomicU64,
-    start_frame_bits: AtomicU64,
     total_frames_bits: AtomicU64,
+    work_area_bits: [AtomicU64; 2],
     loop_enabled: AtomicBool,
     sample_rate: AtomicU32,
     hardware_clock_active: AtomicBool,
@@ -139,8 +141,8 @@ impl ClockShared {
             last_callback_nanos: AtomicU64::new(0),
             speed_bits: AtomicU64::new(0.0_f64.to_bits()),
             fps_bits: AtomicU64::new(clean_fps.to_bits()),
-            start_frame_bits: AtomicU64::new(0.0_f64.to_bits()),
             total_frames_bits: AtomicU64::new(clean_total.to_bits()),
+            work_area_bits: [0.0_f64, clean_total].map(|frame| AtomicU64::new(frame.to_bits())),
             loop_enabled: AtomicBool::new(false),
             sample_rate: AtomicU32::new(clean_sr),
             hardware_clock_active: AtomicBool::new(false),
@@ -190,8 +192,11 @@ impl ClockShared {
             anchor_sample_count: self.anchor_sample_count.load(Ordering::Relaxed),
             speed: f64::from_bits(self.speed_bits.load(Ordering::Relaxed)),
             fps: f64::from_bits(self.fps_bits.load(Ordering::Relaxed)),
-            start_frame: f64::from_bits(self.start_frame_bits.load(Ordering::Relaxed)),
             total_frames: f64::from_bits(self.total_frames_bits.load(Ordering::Relaxed)),
+            work_area: self
+                .work_area_bits
+                .each_ref()
+                .map(|bits| f64::from_bits(bits.load(Ordering::Relaxed))),
             loop_enabled: self.loop_enabled.load(Ordering::Relaxed),
             sample_rate: self.sample_rate.load(Ordering::Relaxed).max(1),
             hardware_clock_active: self.hardware_clock_active.load(Ordering::Relaxed),
@@ -213,7 +218,7 @@ impl ClockShared {
         let elapsed_samples = hw_sample.saturating_sub(anchor_sample) as f64;
         let elapsed_sec = elapsed_samples / f64::from(snap.sample_rate);
         let raw_frame = snap.anchor_exact_frame + elapsed_sec * snap.fps * snap.speed;
-        snap.apply_bounds(raw_frame)
+        apply_bounds(raw_frame, snap.work_area, snap.loop_enabled)
     }
 
     /// Returns the estimated currently audible hardware sample count (submitted samples minus
@@ -271,7 +276,7 @@ impl ClockShared {
             snap.anchor_exact_frame + elapsed_sec * snap.fps * snap.speed
         };
 
-        snap.apply_bounds(raw_frame)
+        apply_bounds(raw_frame, snap.work_area, snap.loop_enabled)
     }
 
     /// Computes current exact frame (using hardware counter if active, else monotonic wall clock).
@@ -329,10 +334,11 @@ impl ClockShared {
         self.speed_bits
             .store(snap.speed.to_bits(), Ordering::Relaxed);
         self.fps_bits.store(snap.fps.to_bits(), Ordering::Relaxed);
-        self.start_frame_bits
-            .store(snap.start_frame.to_bits(), Ordering::Relaxed);
         self.total_frames_bits
             .store(snap.total_frames.to_bits(), Ordering::Relaxed);
+        for (bits, frame) in self.work_area_bits.iter().zip(snap.work_area) {
+            bits.store(frame.to_bits(), Ordering::Relaxed);
+        }
         self.loop_enabled
             .store(snap.loop_enabled, Ordering::Relaxed);
         self.sample_rate
@@ -413,33 +419,21 @@ impl ClockShared {
     }
 }
 
-impl PlaybackSnapshot {
-    /// Applies Spec 02 §5.1 boundary and loop wrap rules within the played range.
-    /// Returns `(bounded_frame, should_stop_playback)`.
-    #[inline]
-    fn apply_bounds(&self, raw_frame: f64) -> (f64, bool) {
-        let (start, end) = (self.start_frame, self.total_frames);
-        let length = end - start;
-        if !raw_frame.is_finite() || !length.is_finite() || length <= 0.0 {
-            return (start, !self.loop_enabled);
-        }
-        if raw_frame >= start && raw_frame < end {
-            return (raw_frame, false);
-        }
-        if self.loop_enabled {
-            let offset = raw_frame - start;
-            (start + ((offset % length) + length) % length, false)
-        } else {
-            (self.clamp_to_range(raw_frame), true)
-        }
+/// Applies Spec 02 §5.1 boundary and loop wrap rules.
+/// Returns `(bounded_frame, should_stop_playback)`.
+#[inline]
+fn apply_bounds(raw_frame: f64, [start, end]: [f64; 2], loop_enabled: bool) -> (f64, bool) {
+    let length = end - start;
+    if !raw_frame.is_finite() || length <= 0.0 {
+        return (start, !loop_enabled);
     }
-
-    fn clamp_to_range(&self, frame: f64) -> f64 {
-        if !frame.is_finite() {
-            return self.start_frame;
-        }
-        let last = (self.total_frames - 1.0).max(self.start_frame);
-        frame.clamp(self.start_frame, last)
+    if raw_frame >= start && raw_frame < end {
+        return (raw_frame, false);
+    }
+    if loop_enabled {
+        (start + (raw_frame - start).rem_euclid(length), false)
+    } else {
+        (raw_frame.clamp(start, (end - 1.0).max(start)), true)
     }
 }
 
@@ -592,11 +586,17 @@ impl MasterPlaybackClock {
     }
 
     /// Scrubs immediately to `frame`, pausing playback (`speed = 0.0`), clamping to
-    /// the played range, and incrementing `epoch_id` (Spec 02 §5.1).
+    /// `[0, max(total_frames - 1, 0)]`, and incrementing `epoch_id` (Spec 02 §5.1).
     pub fn set_frame(&self, frame: f64) -> u64 {
         self.shared
             .commit_update(true, |snap, wall_anchor_nanos, ctx| {
-                snap.anchor_exact_frame = snap.clamp_to_range(frame);
+                let max_frame = (snap.total_frames - 1.0).max(0.0);
+                let clamped = if frame.is_finite() {
+                    frame.clamp(0.0, max_frame)
+                } else {
+                    0.0
+                };
+                snap.anchor_exact_frame = clamped;
                 snap.anchor_sample_count = ctx.hw_now;
                 snap.speed = 0.0;
                 *wall_anchor_nanos = ctx.now_nanos;
@@ -609,7 +609,13 @@ impl MasterPlaybackClock {
     pub fn seek_preserving_playback(&self, frame: f64) -> u64 {
         self.shared
             .commit_update(true, |snap, wall_anchor_nanos, ctx| {
-                snap.anchor_exact_frame = snap.clamp_to_range(frame);
+                let max_frame = (snap.total_frames - 1.0).max(0.0);
+                let clamped = if frame.is_finite() {
+                    frame.clamp(0.0, max_frame)
+                } else {
+                    0.0
+                };
+                snap.anchor_exact_frame = clamped;
                 snap.anchor_sample_count = ctx.hw_now;
                 *wall_anchor_nanos = ctx.now_nanos;
             })
@@ -623,19 +629,38 @@ impl MasterPlaybackClock {
             });
     }
 
-    /// Updates sequence `fps` and the played range `[start, end)`, clamping the current playhead
-    /// and bumping epoch.
-    pub fn set_timeline_config(&self, fps: f64, [start, end]: [f64; 2]) -> u64 {
+    /// Updates sequence `fps` and `total_frames`, clamping the current playhead and bumping epoch.
+    pub fn set_timeline_config(&self, fps: f64, total_frames: f64) -> u64 {
+        self.set_timeline_work_area(fps, total_frames, [0.0, total_frames])
+    }
+
+    /// Sets playback bounds while leaving the entire sequence available for scrubbing.
+    pub fn set_timeline_work_area(
+        &self,
+        fps: f64,
+        total_frames: f64,
+        [start, end]: [f64; 2],
+    ) -> u64 {
         self.shared
             .commit_update(true, |snap, wall_anchor_nanos, ctx| {
                 if fps.is_finite() && fps > 0.0 {
                     snap.fps = fps;
                 }
-                if start.is_finite() && end.is_finite() && start >= 0.0 && end >= start {
-                    snap.start_frame = start;
-                    snap.total_frames = end;
+                if total_frames.is_finite() && total_frames >= 0.0 {
+                    snap.total_frames = total_frames;
                 }
-                snap.anchor_exact_frame = snap.clamp_to_range(ctx.current_frame);
+                let max_frame = (snap.total_frames - 1.0).max(0.0);
+                snap.work_area = if start.is_finite()
+                    && end.is_finite()
+                    && start >= 0.0
+                    && end >= start + 1.0
+                    && end <= snap.total_frames
+                {
+                    [start, end]
+                } else {
+                    [0.0, snap.total_frames]
+                };
+                snap.anchor_exact_frame = ctx.current_frame.clamp(0.0, max_frame);
                 snap.anchor_sample_count = ctx.hw_now;
                 *wall_anchor_nanos = ctx.now_nanos;
             })
@@ -796,7 +821,7 @@ impl MasterPlaybackClock {
                         &shared_cb,
                         mix,
                         origin,
-                        cb_state.active_loop_head.as_ref(),
+                        cb_state.active_loop_head.as_deref(),
                         mix_sr,
                         ch_usize,
                         output_delay_secs(info),
@@ -816,7 +841,7 @@ impl MasterPlaybackClock {
                         &shared_cb,
                         mix,
                         origin,
-                        cb_state.active_loop_head.as_ref(),
+                        cb_state.active_loop_head.as_deref(),
                         mix_sr,
                         ch_usize,
                         output_delay_secs(info),
@@ -836,7 +861,7 @@ impl MasterPlaybackClock {
                         &shared_cb,
                         mix,
                         origin,
-                        cb_state.active_loop_head.as_ref(),
+                        cb_state.active_loop_head.as_deref(),
                         mix_sr,
                         ch_usize,
                         output_delay_secs(info),
@@ -856,7 +881,7 @@ impl MasterPlaybackClock {
                         &shared_cb,
                         mix,
                         origin,
-                        cb_state.active_loop_head.as_ref(),
+                        cb_state.active_loop_head.as_deref(),
                         mix_sr,
                         ch_usize,
                         output_delay_secs(info),
@@ -876,7 +901,7 @@ impl MasterPlaybackClock {
                         &shared_cb,
                         mix,
                         origin,
-                        cb_state.active_loop_head.as_ref(),
+                        cb_state.active_loop_head.as_deref(),
                         mix_sr,
                         ch_usize,
                         output_delay_secs(info),
@@ -896,7 +921,7 @@ impl MasterPlaybackClock {
                         &shared_cb,
                         mix,
                         origin,
-                        cb_state.active_loop_head.as_ref(),
+                        cb_state.active_loop_head.as_deref(),
                         mix_sr,
                         ch_usize,
                         output_delay_secs(info),
@@ -916,7 +941,7 @@ impl MasterPlaybackClock {
                         &shared_cb,
                         mix,
                         origin,
-                        cb_state.active_loop_head.as_ref(),
+                        cb_state.active_loop_head.as_deref(),
                         mix_sr,
                         ch_usize,
                         output_delay_secs(info),
@@ -936,7 +961,7 @@ impl MasterPlaybackClock {
                         &shared_cb,
                         mix,
                         origin,
-                        cb_state.active_loop_head.as_ref(),
+                        cb_state.active_loop_head.as_deref(),
                         mix_sr,
                         ch_usize,
                         output_delay_secs(info),
@@ -1073,7 +1098,7 @@ struct CallbackMixState {
     seen_window_gen: u64,
     window_slot: Arc<Mutex<Option<AudioMixWindow>>>,
     window_gen: Arc<AtomicU64>,
-    active_loop_head: Option<AudioMixWindow>,
+    active_loop_head: Option<SharedStereoMix>,
     seen_loop_head_gen: u64,
     loop_head_slot: LoopHeadSlot,
     loop_head_gen: Arc<AtomicU64>,
@@ -1186,7 +1211,7 @@ fn render_callback_frames_windowed_with_loop_head<T, F>(
     shared: &ClockShared,
     mix: Option<&Vec<[f32; 2]>>,
     mix_origin_frame: f64,
-    loop_head: Option<&AudioMixWindow>,
+    loop_head: Option<&Vec<[f32; 2]>>,
     mix_sample_rate: f64,
     channels: usize,
     delay_secs: f64,
@@ -1247,8 +1272,8 @@ fn render_callback_frames_windowed_with_loop_head<T, F>(
                 } else {
                     mix.and_then(|m| sample_slice(m.as_slice(), mix_origin_frame, exact_frame))
                         .or_else(|| {
-                            loop_head.and_then(|head| {
-                                sample_slice(&head.samples, head.origin_frame, exact_frame)
+                            loop_head.and_then(|lh| {
+                                sample_slice(lh.as_slice(), snap.work_area[0], exact_frame)
                             })
                         })
                         .unwrap_or([0.0_f32, 0.0_f32])
@@ -1377,9 +1402,9 @@ impl AudioOutputHandle {
         self.window_gen.fetch_add(1, Ordering::Release);
     }
 
-    /// Supplies the pre-mixed start of the loop so that loops longer than one window never emit
-    /// silence at the wrap seam.
-    pub fn set_loop_head(&self, loop_head: Option<AudioMixWindow>) {
+    /// Supplies a pre-mixed loop-head audio buffer anchored at frame `0.0` so looping
+    /// timelines longer than one window never emit silence at the loop wrap seam.
+    pub fn set_loop_head(&self, loop_head: Option<Arc<Vec<[f32; 2]>>>) {
         let mut guard = self
             .loop_head_slot
             .lock()
@@ -1399,6 +1424,15 @@ impl Drop for AudioOutputHandle {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_area_wraps_in_both_directions_and_preserves_its_stop_frame() {
+        let range = [10.0, 30.0];
+        assert_eq!(apply_bounds(31.5, range, true), (11.5, false));
+        assert_eq!(apply_bounds(9.5, range, true), (29.5, false));
+        assert_eq!(apply_bounds(30.0, range, false), (29.0, true));
+        assert_eq!(apply_bounds(9.5, range, false), (10.0, true));
+    }
 
     #[test]
     fn master_clock_seek_reanchors_without_desync() {
@@ -1688,49 +1722,6 @@ mod tests {
     }
 
     #[test]
-    fn playback_loops_and_stops_at_the_edges_of_the_played_range() {
-        let clock = MasterPlaybackClock::new(30.0, 300.0);
-        clock.set_hardware_clock_mode(true, STANDARD_SAMPLE_RATE);
-        clock.set_loop(true);
-        clock.set_timeline_config(30.0, [100.0, 130.0]);
-        clock.seek_preserving_playback(120.0);
-        clock.play();
-        // Half a second is 15 frames: ten to the end of the range and five into the next round.
-        clock.advance_hardware_samples(24_000);
-        assert!((clock.exact_frame() - 105.0).abs() < 1e-6);
-        clock.set_speed(-1.0);
-        clock.advance_hardware_samples(24_000);
-        assert!((clock.exact_frame() - 120.0).abs() < 1e-6);
-
-        // The sound of the next round comes from the start of the range, not of the sequence.
-        clock.seek_preserving_playback(129.0);
-        clock.set_speed(1.0);
-        let head = AudioMixWindow {
-            origin_frame: 100.0,
-            samples: Arc::new(vec![[0.75_f32, 0.75]; 48_000]),
-        };
-        let mut out = vec![0.0_f32; 2_400 * 2];
-        render_callback_frames_windowed_with_loop_head(
-            &clock.shared,
-            Some(&vec![[0.25_f32, 0.25]; 48_000]),
-            125.0,
-            Some(&head),
-            f64::from(STANDARD_SAMPLE_RATE),
-            2,
-            0.0,
-            &mut out,
-            |s| s,
-        );
-        assert!((out[0] - 0.25).abs() < 1e-5);
-        assert!((out[2_000 * 2] - 0.75).abs() < 1e-5);
-
-        clock.set_loop(false);
-        clock.advance_hardware_samples(480_000);
-        assert!((clock.exact_frame() - 129.0).abs() < 1e-6);
-        assert!(!clock.is_playing());
-    }
-
-    #[test]
     fn loop_head_eliminates_loop_seam_silence_on_windowed_timeline() {
         let clock = MasterPlaybackClock::new(30.0, 300.0);
         clock.set_hardware_clock_mode(true, STANDARD_SAMPLE_RATE);
@@ -1740,10 +1731,7 @@ mod tests {
         clock.play();
 
         let tail_window = vec![[0.25_f32, 0.25]; 96_000];
-        let loop_head = AudioMixWindow {
-            origin_frame: 0.0,
-            samples: Arc::new(vec![[0.75_f32, 0.75]; 48_000]),
-        };
+        let loop_head = vec![[0.75_f32, 0.75]; 48_000];
 
         // 1 frame at 30 fps = 1600 samples at 48 kHz. Rendering 2400 samples spans 299.0..300.5 -> wraps to 0.0..0.5!
         let mut out = vec![0.0_f32; 2_400 * 2];

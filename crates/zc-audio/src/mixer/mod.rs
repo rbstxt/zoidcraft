@@ -289,6 +289,8 @@ pub struct FlattenedAudioClip {
     pub own_start_frame: f64,
     /// Clip's own length in its immediate owning sequence.
     pub own_length_frames: f64,
+    /// Frames cut from the start of the clip by splits and trims.
+    pub own_clock: f64,
     /// Immediate owning sequence frame rate.
     pub own_fps: f64,
     /// Additional media start offset in seconds (from `preserved["media_offset"]`, if present).
@@ -343,6 +345,7 @@ impl FlattenedAudioClip {
                 &parent.time_prop,
                 parent.time_expr.as_deref(),
                 p_local,
+                parent.clock,
                 seq_frame,
                 parent.parent_fps,
                 &parent.controls,
@@ -351,6 +354,7 @@ impl FlattenedAudioClip {
                 &parent.volume_prop,
                 parent.volume_expr.as_deref(),
                 p_local,
+                parent.clock,
                 child_time_sec,
                 seq_frame,
                 parent.parent_fps,
@@ -360,6 +364,7 @@ impl FlattenedAudioClip {
                 &parent.pan_prop,
                 parent.pan_expr.as_deref(),
                 p_local,
+                parent.clock,
                 child_time_sec,
                 seq_frame,
                 parent.parent_fps,
@@ -396,6 +401,7 @@ impl FlattenedAudioClip {
             &p.time,
             p.time_expr.as_deref(),
             own_local,
+            self.own_clock,
             seq_frame,
             self.own_fps,
             &p.controls,
@@ -405,6 +411,7 @@ impl FlattenedAudioClip {
             &p.volume,
             p.volume_expr.as_deref(),
             own_local,
+            self.own_clock,
             media_time_sec,
             seq_frame,
             self.own_fps,
@@ -414,6 +421,7 @@ impl FlattenedAudioClip {
             &p.pan,
             p.pan_expr.as_deref(),
             own_local,
+            self.own_clock,
             media_time_sec,
             seq_frame,
             self.own_fps,

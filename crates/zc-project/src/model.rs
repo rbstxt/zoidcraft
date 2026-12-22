@@ -934,6 +934,7 @@ pub enum SequenceControlKind {
     Slider,
     Angle,
     Checkbox,
+    Dropdown,
     Color,
     Point2D,
     Point3D,
@@ -949,6 +950,58 @@ pub struct SequenceControl {
     pub track: PropertyTrack,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preserved: BTreeMap<String, serde_json::Value>,
+}
+
+impl SequenceControl {
+    /// Dropdown item labels stored in CM3-compatible `items` metadata. Both the native
+    /// semicolon-separated string and JSON array forms are accepted for imported projects.
+    #[must_use]
+    pub fn dropdown_items(&self) -> Vec<String> {
+        let parse_array = |items: &[serde_json::Value]| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let mut items = match self.preserved.get("items") {
+            Some(serde_json::Value::String(text)) => text
+                .split(';')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(ToOwned::to_owned)
+                .collect(),
+            Some(serde_json::Value::Array(items)) => parse_array(items),
+            _ => Vec::new(),
+        };
+        if items.is_empty() {
+            items = default_dropdown_items();
+        }
+        items
+    }
+}
+
+/// Default labels for a newly created dropdown Sequence Control.
+#[must_use]
+pub fn default_dropdown_items() -> Vec<String> {
+    vec![
+        "Option 1".to_owned(),
+        "Option 2".to_owned(),
+        "Option 3".to_owned(),
+    ]
+}
+
+/// Serializes dropdown labels in CM3's native semicolon-separated `items` metadata format.
+#[must_use]
+pub fn dropdown_items_metadata(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| item.trim().replace(';', ","))
+        .filter(|item| !item.is_empty())
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 /// Composition timeline containing bottom-to-top video tracks and stereo audio tracks.
@@ -968,9 +1021,6 @@ pub struct Sequence {
     pub motion_blur: MotionBlurSettings,
     #[serde(default)]
     pub markers: Vec<Marker>,
-    /// Frames `[start, end)` that the preview plays and caches; the whole sequence when unset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub work_area: Option<[f64; 2]>,
     #[serde(default)]
     pub controls: Vec<SequenceControl>,
     /// Rendered bottom-to-top (`index 0` is background, `N - 1` is foreground).
@@ -1091,6 +1141,41 @@ pub struct VideoClip {
     pub layer: Layer,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preserved: BTreeMap<String, serde_json::Value>,
+}
+
+/// `preserved` key of a clip holding `[head, tail]`: the frames cut from its start and end by
+/// splits and trims. `head` offsets the clip's clocks (expression `frame`, wiggle, shake) so
+/// they keep counting from the old start; a negative `head` means the start was extended.
+pub const CLIP_CUT_KEY: &str = "zoidcraftCut";
+
+/// Reads [`CLIP_CUT_KEY`] from a clip's `preserved` map (`[0, 0]` when never cut).
+#[must_use]
+pub fn clip_cut(preserved: &BTreeMap<String, serde_json::Value>) -> [f64; 2] {
+    let at = |i: usize| {
+        preserved
+            .get(CLIP_CUT_KEY)
+            .and_then(|v| v.get(i))
+            .and_then(serde_json::Value::as_f64)
+            .filter(|f| f.is_finite())
+            .unwrap_or(0.0)
+    };
+    [at(0), at(1)]
+}
+
+impl VideoClip {
+    /// Frames cut from the start and end of this clip (see [`CLIP_CUT_KEY`]).
+    #[must_use]
+    pub fn cut(&self) -> [f64; 2] {
+        clip_cut(&self.preserved)
+    }
+}
+
+impl AudioClip {
+    /// Frames cut from the start and end of this clip (see [`CLIP_CUT_KEY`]).
+    #[must_use]
+    pub fn cut(&self) -> [f64; 2] {
+        clip_cut(&self.preserved)
+    }
 }
 
 /// Timeline clip hosting stereo audio gain/pan parameters.

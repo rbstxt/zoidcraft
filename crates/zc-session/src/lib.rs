@@ -11,6 +11,7 @@ mod plugin_deps;
 mod pro_commands;
 mod property_conv;
 mod pz_clipboard;
+mod retime;
 pub mod selection;
 mod sync_from_project;
 mod sync_objects_to_project;
@@ -43,9 +44,10 @@ pub use selection::{
 
 pub(crate) use document::track_locked_error;
 use plugin_deps::collect_plugin_deps_from_project;
+#[cfg(test)]
+pub(crate) use property_conv::prop_f64_static;
 pub(crate) use property_conv::{
-    eval_session_property_at, prop_f64_static, prop_str_static, property_track_to_session,
-    session_property_to_track,
+    eval_session_property_at, prop_str_static, property_track_to_session, session_property_to_track,
 };
 pub(crate) use sync_from_project::parse_uuid_or_new;
 pub(crate) use sync_to_project::regenerate_cloned_layer_ids;
@@ -212,7 +214,7 @@ pub struct Session {
     /// Monotonic counter bumped on non-history session state mutations (e.g. plugin toggles).
     pub(crate) plugin_revision: u64,
     /// Keyframe shifts to apply when cloning `layer_masks` for newly split clips on sync.
-    pub(crate) pending_clip_side_table_shifts: BTreeMap<String, f64>,
+    pub(crate) pending_retimes: BTreeMap<String, (f64, f64)>,
     /// Set by command handlers that mutate `self.project` directly (and rebuild `self.document`
     /// from `self.project` if needed) so `Session::execute` can skip a redundant
     /// `sync_document_to_project()` pass.
@@ -269,7 +271,7 @@ impl Session {
             prev_doc_plugin_deps,
             external_plugin_requirements,
             plugin_revision: 0,
-            pending_clip_side_table_shifts: BTreeMap::new(),
+            pending_retimes: BTreeMap::new(),
             doc_already_synced_with_project: false,
             next_id,
             synced_clips: 0,
@@ -286,6 +288,22 @@ impl Session {
             return comp;
         }
         &self.project.sequence
+    }
+
+    /// Work area in sequence frames, with an exclusive end.
+    pub fn work_area(&self) -> [f64; 2] {
+        let fps = self.document.fps.max(1.0);
+        let length = self.document.sequence_length.max(1.0);
+        let preserved = &self.active_sequence().preserved;
+        let boundary = |key: &str, fallback: f64| {
+            preserved
+                .get(key)
+                .and_then(Value::as_f64)
+                .map_or(fallback, |seconds| (seconds * fps).round())
+        };
+        let start = boundary("workAreaStartSeconds", 0.0).clamp(0.0, length - 1.0);
+        let end = boundary("workAreaEndSeconds", length).clamp(start + 1.0, length);
+        [start, end]
     }
 
     /// Mutable view of the currently active [`zc_project::Sequence`].
@@ -330,6 +348,101 @@ impl Session {
             .retain(|digest, _| referenced.contains(digest));
     }
 
+    /// Sets the active sequence work area in frames `[start_frame, end_frame)` (undoable).
+    pub fn set_work_area(&mut self, start_frame: f64, end_frame: f64) -> Result<(), SessionError> {
+        let fps = self.document.fps.max(1.0);
+        let length = self.document.sequence_length.max(1.0);
+        let start = start_frame.round().clamp(0.0, (length - 1.0).max(0.0));
+        let end = end_frame.round().clamp((start + 1.0).min(length), length);
+        let [old_start, old_end] = self.work_area();
+        if (start - old_start).abs() < 1e-6 && (end - old_end).abs() < 1e-6 {
+            return Ok(());
+        }
+        let before = if self.history.is_in_transaction() {
+            None
+        } else {
+            Some(self.capture_history_snapshot())
+        };
+        let preserved = &mut self.active_sequence_mut().preserved;
+        if start <= 0.0 && end >= length {
+            preserved.remove("workAreaStartSeconds");
+            preserved.remove("workAreaEndSeconds");
+        } else {
+            preserved.insert("workAreaStartSeconds".to_owned(), json!(start / fps));
+            preserved.insert("workAreaEndSeconds".to_owned(), json!(end / fps));
+        }
+        self.playback.bump_epoch();
+        if let Some(snap) = before {
+            self.history.push("Set Work Area", snap);
+            self.gc_asset_blobs();
+        } else {
+            self.history.record_transaction_edit();
+        }
+        Ok(())
+    }
+
+    /// Returns whether a video or audio track is marked as shy.
+    #[must_use]
+    pub fn track_shy(&self, track_id: &str) -> bool {
+        let seq = self.active_sequence();
+        seq.video_tracks
+            .iter()
+            .find(|t| t.id.to_string() == track_id)
+            .and_then(|t| t.preserved.get("shy").and_then(Value::as_bool))
+            .or_else(|| {
+                seq.audio_tracks
+                    .iter()
+                    .find(|t| t.id.to_string() == track_id)
+                    .and_then(|t| t.preserved.get("shy").and_then(Value::as_bool))
+            })
+            .unwrap_or(false)
+    }
+
+    /// Marks or unmarks a video or audio track as shy (undoable and persisted in `preserved`).
+    pub fn set_track_shy(&mut self, track_id: &str, shy: bool) -> Result<(), SessionError> {
+        let in_video = self.document.video_tracks.iter().any(|t| t.id == track_id);
+        let in_audio = !in_video && self.document.audio_tracks.iter().any(|t| t.id == track_id);
+        if !in_video && !in_audio {
+            return Err(SessionError::NotFound(format!("track '{track_id}'")));
+        }
+        if self.track_shy(track_id) == shy {
+            return Ok(());
+        }
+        let before = if self.history.is_in_transaction() {
+            None
+        } else {
+            Some(self.capture_history_snapshot())
+        };
+        self.sync_document_to_project();
+        let seq = self.active_sequence_mut();
+        let preserved = if in_video {
+            seq.video_tracks
+                .iter_mut()
+                .find(|t| t.id.to_string() == track_id)
+                .map(|t| &mut t.preserved)
+        } else {
+            seq.audio_tracks
+                .iter_mut()
+                .find(|t| t.id.to_string() == track_id)
+                .map(|t| &mut t.preserved)
+        };
+        if let Some(map) = preserved {
+            if shy {
+                map.insert("shy".to_owned(), json!(true));
+            } else {
+                map.remove("shy");
+            }
+        }
+        self.playback.bump_epoch();
+        if let Some(snap) = before {
+            self.history.push("Toggle Track Shy", snap);
+            self.gc_asset_blobs();
+        } else {
+            self.history.record_transaction_edit();
+        }
+        Ok(())
+    }
+
     /// Toggles the Camera+ 3D flag on a video track (undoable and persisted to `VideoTrack::is_3d`).
     pub fn set_track_3d(&mut self, track_id: &str, is_3d: bool) -> Result<(), SessionError> {
         let track_idx = self
@@ -370,32 +483,6 @@ impl Session {
     /// Marks the current session revision as saved.
     pub fn mark_saved(&mut self) {
         self.history.mark_saved();
-    }
-
-    /// Frames `[start, end)` of the work area, or of the whole composition when none is set.
-    #[must_use]
-    pub fn work_area(&self) -> [f64; 2] {
-        let length = self.document.sequence_length.max(1.0);
-        if let Some([start, end]) = self.active_sequence().work_area {
-            // The composition may have become shorter since.
-            let (start, end) = (start.max(0.0), end.min(length));
-            if end - start >= 1.0 {
-                return [start, end];
-            }
-        }
-        [0.0, length]
-    }
-
-    /// Frames `[start, end)` that playback runs through from the current one: the work area once
-    /// the playhead is inside it, the whole composition otherwise.
-    #[must_use]
-    pub fn play_range(&self) -> [f64; 2] {
-        let [start, end] = self.work_area();
-        if (start..end).contains(&self.playback.current_frame) {
-            [start, end]
-        } else {
-            [0.0, self.document.sequence_length.max(1.0)]
-        }
     }
 
     /// Revision counter that changes on every edit, undo/redo, transaction edit, and plugin
@@ -496,7 +583,7 @@ impl Session {
     /// pushing an undo entry.
     pub fn cancel_transaction(&mut self) -> Result<(), SessionError> {
         let baseline = self.history.cancel_transaction()?;
-        self.restore_snapshot(baseline);
+        self.restore_snapshot(baseline, false);
         self.gc_asset_blobs();
         Ok(())
     }
@@ -824,7 +911,12 @@ impl Session {
     /// for mutating project commands.
     pub fn execute(&mut self, command: Command) -> Result<Value, SessionError> {
         let label = command.id();
-        let records_undo = command.is_undoable();
+        let noop_comp_switch = matches!(
+            &command,
+            Command::SetActiveComposition { comp_id }
+                if *comp_id == self.document.active_composition_id
+        );
+        let records_undo = command.is_undoable() && !noop_comp_switch;
         if records_undo {
             let before = if self.history.is_in_transaction() {
                 None
@@ -909,7 +1001,11 @@ impl Session {
         }
     }
 
-    pub(crate) fn restore_snapshot(&mut self, mut snapshot: SessionSnapshot) {
+    pub(crate) fn restore_snapshot(
+        &mut self,
+        mut snapshot: SessionSnapshot,
+        restore_active_comp: bool,
+    ) {
         let prev_active_comp = self.document.active_composition_id;
         // Rehydrate ONLY assets explicitly recorded in `asset_blob_refs` (preserving
         // exact content-addressed versions and leaving originally-`None` assets as `None`).
@@ -936,8 +1032,9 @@ impl Session {
             }
         }
         // Preserve pure view navigation (`active_composition_id`) across unrelated Undo/Redo
-        // whenever the currently viewed composition still exists in the restored project.
-        if prev_active_comp != self.document.active_composition_id {
+        // whenever the currently viewed composition still exists in the restored project,
+        // while honoring explicit `comp.set_active` undo/redo entries.
+        if !restore_active_comp && prev_active_comp != self.document.active_composition_id {
             let target_comp =
                 prev_active_comp.filter(|id| self.project.compositions.contains_key(id));
             if target_comp != self.document.active_composition_id {

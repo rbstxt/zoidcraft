@@ -8,12 +8,12 @@ use crate::document::{
     effect_tree_contains,
 };
 use crate::plugin_defaults::default_shape2d_rectangle_path;
-use crate::pro_commands::clone_layer_masks_shifted;
 use crate::property_conv::{
     find_shape2d_fill_mut, find_shape2d_stroke_size_mut, parse_preserved_bool_u64,
     parse_preserved_rgba, prop_f64_static, prop_str_static, prop_vec3_static, prop_vec4_static,
     property_track_matches_session, session_property_to_track,
 };
+use crate::retime::retime;
 use crate::sync_from_project::parse_uuid_or_new;
 use crate::sync_objects_to_project::{collect_existing_objects, rebuild_object_tree};
 
@@ -50,7 +50,7 @@ impl Session {
         let mut used_ids_local = std::mem::take(&mut self.used_ids);
         let mut alloc_uuid = || alloc_sync_uuid(&mut next_id_counter, &mut used_ids_local);
 
-        let pending_shifts = std::mem::take(&mut self.pending_clip_side_table_shifts);
+        let pending_retimes = std::mem::take(&mut self.pending_retimes);
         let mut new_compositions_to_insert: Vec<(zc_project::Uuid, zc_project::Sequence)> =
             Vec::new();
 
@@ -198,7 +198,8 @@ impl Session {
                 .any(|st| st.clips.iter().any(|sc| sc.source_clip_id.is_some()));
             let vclip_templates = needs_vclip_templates.then(|| existing_vclips.clone());
 
-            let mut cloned_layer_pairs: Vec<(zc_project::Uuid, zc_project::Uuid, f64)> = Vec::new();
+            let mut cloned_layer_pairs: Vec<(zc_project::Uuid, zc_project::Uuid)> = Vec::new();
+            let mut retimed_layers: Vec<(zc_project::Uuid, (f64, f64))> = Vec::new();
             let mut side_updates = ClipSideTableUpdates::default();
             let mut synced_vtracks = Vec::with_capacity(self.document.video_tracks.len());
             let mut live_clip_ids: BTreeSet<zc_project::Uuid> = BTreeSet::new();
@@ -283,18 +284,19 @@ impl Session {
                                             true,
                                             &mut alloc_uuid,
                                         );
-                                        let shift =
-                                            pending_shifts.get(&sclip.id).copied().unwrap_or(0.0);
-                                        cloned_layer_pairs.push((
-                                            old_layer_id,
-                                            cloned.layer.id,
-                                            shift,
-                                        ));
+                                        cloned_layer_pairs.push((old_layer_id, cloned.layer.id));
                                         cloned
                                     })
                             })
                         });
                         sclip.source_clip_id = None;
+                        let base = base.map(|mut base| {
+                            if let Some(&by) = pending_retimes.get(&sclip.id) {
+                                retime(&mut base.layer, by);
+                                retimed_layers.push((base.layer.id, by));
+                            }
+                            base
+                        });
                         let mut synced = sync_video_clip_from_session(
                             sclip,
                             base,
@@ -362,12 +364,10 @@ impl Session {
             target_seq.video_tracks = synced_vtracks;
 
             // Propagate sequence side-tables (`layer_masks`, `precomp_offsets`, etc.) from source
-            // clip layers onto split / duplicated clip layers (shifting mask keyframes on split!).
-            for (old_lid, new_lid, shift) in cloned_layer_pairs {
+            // clip layers onto split / duplicated clip layers.
+            for (old_lid, new_lid) in cloned_layer_pairs {
                 if let Some(masks) = target_seq.layer_masks.get(&old_lid).cloned() {
-                    target_seq
-                        .layer_masks
-                        .insert(new_lid, clone_layer_masks_shifted(&masks, shift));
+                    target_seq.layer_masks.insert(new_lid, masks);
                 }
                 if let Some(&offset) = target_seq.precomp_offsets.get(&old_lid) {
                     target_seq.precomp_offsets.insert(new_lid, offset);
@@ -380,6 +380,18 @@ impl Session {
                 }
                 if let Some(cam_objs) = target_seq.camera_layer_objects.get(&old_lid).cloned() {
                     target_seq.camera_layer_objects.insert(new_lid, cam_objs);
+                }
+            }
+            // Masks, camera and 3D-layer keys move with the clip that was cut.
+            for (lid, by) in retimed_layers {
+                if let Some(masks) = target_seq.layer_masks.get_mut(&lid) {
+                    retime(masks, by);
+                }
+                if let Some(p3d) = target_seq.layer_3d_props.get_mut(&lid) {
+                    retime(p3d, by);
+                }
+                if let Some(objects) = target_seq.camera_layer_objects.get_mut(&lid) {
+                    retime(objects, by);
                 }
             }
             apply_side_updates(target_seq, side_updates);
@@ -489,7 +501,7 @@ impl Session {
 
     /// Returns `false` without touching the project when the edit needs the full sync.
     fn sync_owning_clip(&mut self, target_id: &str) -> bool {
-        if !self.pending_clip_side_table_shifts.is_empty() {
+        if !self.pending_retimes.is_empty() {
             return false;
         }
         let group_children = &self.document.effect_group_children;
@@ -1127,6 +1139,14 @@ fn sync_effect_from_session(
     fx
 }
 
+fn store_cut(preserved: &mut BTreeMap<String, Value>, cut: [f64; 2]) {
+    if cut == [0.0, 0.0] {
+        preserved.remove(zc_project::CLIP_CUT_KEY);
+    } else {
+        preserved.insert(zc_project::CLIP_CUT_KEY.to_owned(), json!(cut));
+    }
+}
+
 fn sync_video_clip_from_session(
     sclip: &mut SessionClip,
     existing: Option<zc_project::VideoClip>,
@@ -1239,6 +1259,7 @@ fn sync_video_clip_from_session(
     vc.name = sclip.name.clone();
     vc.start = sclip.start;
     vc.length = sclip.length;
+    store_cut(&mut vc.preserved, sclip.cut);
     vc.layer.name = sclip.name.clone();
     if let Some(arr) = sclip
         .properties
@@ -1858,6 +1879,7 @@ fn sync_audio_clip_from_session(
     ac.name = sclip.name.clone();
     ac.start = sclip.start;
     ac.length = sclip.length;
+    store_cut(&mut ac.preserved, sclip.cut);
     ac.audio.name = sclip.name.clone();
     if let Some(prop) = sclip.properties.get("time") {
         ac.time_curve = session_property_to_track(prop, Some(&ac.time_curve));

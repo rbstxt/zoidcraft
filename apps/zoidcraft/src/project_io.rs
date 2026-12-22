@@ -583,6 +583,10 @@ pub(crate) fn recovery_banner_anchor_pos(viewport_rect: Option<Rect>) -> Option<
     ))
 }
 
+/// Height reserved at the top of the viewport for floating HUD pills (gizmo/camera/guides/FPS)
+/// so top-center banners never cover the viewport toolbar.
+pub(crate) const VIEWPORT_HUD_TOP_CLEARANCE_PX: f32 = 40.0;
+
 /// Computes `(clamped_banner_width, viewport_inner_bounds)` strictly within
 /// `viewport_rect.shrink(8.0)` so viewport banners never spill onto the Media sidebar
 /// even at compact `800×540` window sizes.
@@ -590,7 +594,21 @@ pub(crate) fn compute_viewport_banner_bounds(
     viewport_rect: Rect,
     max_width: f32,
 ) -> Option<(f32, Rect)> {
-    let bounds = viewport_rect.shrink(8.0);
+    compute_viewport_banner_bounds_with_top_inset(viewport_rect, max_width, 8.0)
+}
+
+/// Computes `(clamped_banner_width, viewport_inner_bounds)` clamped within `viewport_rect`
+/// with a custom top inset (e.g. below the floating viewport HUD toolbar).
+pub(crate) fn compute_viewport_banner_bounds_with_top_inset(
+    viewport_rect: Rect,
+    max_width: f32,
+    top_inset: f32,
+) -> Option<(f32, Rect)> {
+    let min_x = viewport_rect.left() + 8.0;
+    let max_x = viewport_rect.right() - 8.0;
+    let min_y = (viewport_rect.top() + top_inset).min(viewport_rect.bottom() - 8.0);
+    let max_y = viewport_rect.bottom() - 8.0;
+    let bounds = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, max_y));
     if bounds.width() <= 40.0 || bounds.height() <= 30.0 {
         return None;
     }
@@ -2823,7 +2841,13 @@ impl ZoidCraftApp {
 
                 let (banner_w, clamp_bounds) = self
                     .last_viewport_rect
-                    .and_then(|vp| compute_viewport_banner_bounds(vp, 560.0))
+                    .and_then(|vp| {
+                        compute_viewport_banner_bounds_with_top_inset(
+                            vp,
+                            560.0,
+                            VIEWPORT_HUD_TOP_CLEARANCE_PX,
+                        )
+                    })
                     .map_or((480.0, None), |(w, b)| (w, Some(b)));
                 let inner_w = (banner_w - 18.0).max(120.0);
 

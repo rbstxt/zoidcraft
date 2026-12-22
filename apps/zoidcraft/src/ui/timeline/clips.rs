@@ -398,7 +398,7 @@ pub(crate) fn paint_inline_clip_rename(
 
     if escape {
         state.drag_state = TimelineDragState::None;
-    } else if enter || (!just_opened && edit_resp.inner.lost_focus()) {
+    } else if !just_opened && (enter || edit_resp.inner.lost_focus()) {
         let trimmed = buffer.trim().to_string();
         if !trimmed.is_empty() {
             let _ = session.execute(Command::SetPropertyValue {
@@ -429,7 +429,7 @@ pub(crate) fn process_active_drag_state(
     let pointer_pos = ui.input(|i| i.pointer.latest_pos());
     let primary_down = ui.input(|i| i.pointer.primary_down());
     let modifiers = ui.input(|i| i.modifiers);
-    let snap_active = state.snap_enabled ^ modifiers.alt;
+    let snap_active = state.snap_enabled && !modifiers.alt;
     state.snap_guide_x = None;
 
     let current_state = std::mem::take(&mut state.drag_state);
@@ -635,6 +635,9 @@ pub(crate) fn process_active_drag_state(
             trim.rate_stretch = modifiers.shift;
             let mut exclude = BTreeSet::new();
             exclude.insert(trim.clip_id.clone());
+            for other in &trim.other_clips {
+                exclude.insert(other.clip_id.clone());
+            }
             let targets = collect_clip_snap_targets(session, &exclude);
 
             if let Some(pos) = pointer_pos {
@@ -653,7 +656,14 @@ pub(crate) fn process_active_drag_state(
                 if adjust_time {
                     min_delta = min_delta.max(-trim.orig_time_start * fps);
                 }
-                let max_delta = (trim.orig_length - 1.0).max(0.0);
+                let mut max_delta = (trim.orig_length - 1.0).max(0.0);
+                for other in &trim.other_clips {
+                    min_delta = min_delta.max(-other.orig_start);
+                    if !trim.rate_stretch && !other.time_animated {
+                        min_delta = min_delta.max(-other.orig_time_start * fps);
+                    }
+                    max_delta = max_delta.min((other.orig_length - 1.0).max(0.0));
+                }
                 trim.preview_delta_frames =
                     if min_delta.is_finite() && max_delta.is_finite() && min_delta <= max_delta {
                         (snapped - trim.orig_start).clamp(min_delta, max_delta)
@@ -678,18 +688,48 @@ pub(crate) fn process_active_drag_state(
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                 state.drag_state = TimelineDragState::TrimmingLeft(trim);
             } else if trim.preview_delta_frames.abs() > 1e-6 {
-                let _ = session.execute(Command::TrimClipLeft {
-                    clip_id: trim.clip_id,
-                    delta_frames: trim.preview_delta_frames,
-                    rate_stretch: trim.rate_stretch,
-                });
-                action.clips_modified = true;
+                let delta = trim.preview_delta_frames;
+                if trim.other_clips.is_empty() {
+                    let _ = session.execute(Command::TrimClipLeft {
+                        clip_id: trim.clip_id,
+                        delta_frames: delta,
+                        rate_stretch: trim.rate_stretch,
+                    });
+                    action.clips_modified = true;
+                } else if session.begin_transaction("Trim Clips").is_ok() {
+                    let mut changed = session
+                        .execute(Command::TrimClipLeft {
+                            clip_id: trim.clip_id,
+                            delta_frames: delta,
+                            rate_stretch: trim.rate_stretch,
+                        })
+                        .is_ok();
+                    for other in trim.other_clips {
+                        if session
+                            .execute(Command::TrimClipLeft {
+                                clip_id: other.clip_id,
+                                delta_frames: delta,
+                                rate_stretch: trim.rate_stretch,
+                            })
+                            .is_ok()
+                        {
+                            changed = true;
+                        }
+                    }
+                    let _ = session.commit_transaction(changed);
+                    if changed {
+                        action.clips_modified = true;
+                    }
+                }
             }
         }
         TimelineDragState::TrimmingRight(mut trim) => {
             trim.rate_stretch = modifiers.shift;
             let mut exclude = BTreeSet::new();
             exclude.insert(trim.clip_id.clone());
+            for other in &trim.other_clips {
+                exclude.insert(other.clip_id.clone());
+            }
             let targets = collect_clip_snap_targets(session, &exclude);
 
             if let Some(pos) = pointer_pos {
@@ -704,7 +744,10 @@ pub(crate) fn process_active_drag_state(
                     );
                 }
                 let orig_end = trim.orig_start + trim.orig_length;
-                let min_delta = -(trim.orig_length - 1.0).max(0.0);
+                let mut min_delta = -(trim.orig_length - 1.0).max(0.0);
+                for other in &trim.other_clips {
+                    min_delta = min_delta.max(-(other.orig_length - 1.0).max(0.0));
+                }
                 trim.preview_delta_frames = (snapped - orig_end).max(min_delta);
             }
 
@@ -724,12 +767,39 @@ pub(crate) fn process_active_drag_state(
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                 state.drag_state = TimelineDragState::TrimmingRight(trim);
             } else if trim.preview_delta_frames.abs() > 1e-6 {
-                let _ = session.execute(Command::TrimClipRight {
-                    clip_id: trim.clip_id,
-                    delta_frames: trim.preview_delta_frames,
-                    rate_stretch: trim.rate_stretch,
-                });
-                action.clips_modified = true;
+                let delta = trim.preview_delta_frames;
+                if trim.other_clips.is_empty() {
+                    let _ = session.execute(Command::TrimClipRight {
+                        clip_id: trim.clip_id,
+                        delta_frames: delta,
+                        rate_stretch: trim.rate_stretch,
+                    });
+                    action.clips_modified = true;
+                } else if session.begin_transaction("Trim Clips").is_ok() {
+                    let mut changed = session
+                        .execute(Command::TrimClipRight {
+                            clip_id: trim.clip_id,
+                            delta_frames: delta,
+                            rate_stretch: trim.rate_stretch,
+                        })
+                        .is_ok();
+                    for other in trim.other_clips {
+                        if session
+                            .execute(Command::TrimClipRight {
+                                clip_id: other.clip_id,
+                                delta_frames: delta,
+                                rate_stretch: trim.rate_stretch,
+                            })
+                            .is_ok()
+                        {
+                            changed = true;
+                        }
+                    }
+                    let _ = session.commit_transaction(changed);
+                    if changed {
+                        action.clips_modified = true;
+                    }
+                }
             }
         }
         TimelineDragState::DraggingMarker {
@@ -789,44 +859,11 @@ pub(crate) fn process_active_drag_state(
                 action.clips_modified = true;
             }
         }
-        TimelineDragState::DraggingWorkArea { edge, mut preview } => {
-            let mut snap_targets = collect_clip_snap_targets(session, &BTreeSet::new());
-            snap_targets.push(session.playback.current_frame.round());
-            if let Some(pos) = pointer_pos {
-                let content_x = f64::from(pos.x - ruler_rect.left()) + state.scroll_x;
-                let raw_frame = px_to_frame(content_x.max(0.0), fps, state.zoom).round();
-                let (snapped, snap_hit) =
-                    snap_frame(raw_frame, &snap_targets, fps, state.zoom, snap_active);
-                if let Some(hit) = snap_hit {
-                    state.snap_guide_x = Some(
-                        ruler_rect.left()
-                            + (frame_to_px(hit, fps, state.zoom) - state.scroll_x) as f32,
-                    );
-                }
-                preview[edge] = if edge == 0 {
-                    snapped.clamp(0.0, (preview[1] - 1.0).max(0.0))
-                } else {
-                    snapped.max(preview[0] + 1.0).min(total_frames.max(1.0))
-                };
-            }
-            if primary_down {
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-                state.drag_state = TimelineDragState::DraggingWorkArea { edge, preview };
-            } else if preview != session.work_area() {
-                let _ = session.execute(Command::SetWorkArea {
-                    range: Some(preview),
-                });
-            }
-        }
         TimelineDragState::DraggingKeyframe(mut drag) => {
-            let mut snap_targets = vec![0.0, session.playback.current_frame.round(), total_frames];
-            for marker in &session.active_sequence().markers {
-                if marker.frame.is_finite() {
-                    snap_targets.push(marker.frame);
-                }
-            }
-            for row in collect_keyframe_rows(session) {
-                for item in row.keyframes {
+            let mut snap_targets = collect_clip_snap_targets(session, &BTreeSet::new());
+            let rows = state.keyframe_rows_cached(session);
+            for row in rows.iter() {
+                for item in &row.keyframes {
                     let is_dragged = drag.keyframes.iter().any(|dk| {
                         dk.target_id == row.target_id
                             && dk.property == row.property
@@ -862,20 +899,37 @@ pub(crate) fn process_active_drag_state(
                     drag.moved = true;
                 }
                 drag.preview_delta_frames = delta;
+                if let Some(pivot) = drag.scale_pivot {
+                    let span = drag.anchor_orig_abs_frame - pivot;
+                    let mut scale = ((snapped_abs - pivot) / span).max(1e-3);
+                    if min_abs < pivot {
+                        scale = scale.min(pivot / (pivot - min_abs));
+                    }
+                    drag.scale = scale;
+                    drag.moved |= (scale - 1.0).abs() > 1e-6;
+                }
             }
 
             if primary_down {
                 ui.ctx().set_cursor_icon(CursorIcon::Move);
                 state.drag_state = TimelineDragState::DraggingKeyframe(drag);
             } else if drag.moved
-                && drag.preview_delta_frames.abs() > 1e-6
-                && session.begin_transaction("Move Keyframes").is_ok()
+                && ((drag.scale_pivot.is_none() && drag.preview_delta_frames.abs() > 1e-6)
+                    || (drag.scale - 1.0).abs() > 1e-6)
+                && session
+                    .begin_transaction(if drag.scale_pivot.is_some() {
+                        "Scale Keyframes"
+                    } else {
+                        "Move Keyframes"
+                    })
+                    .is_ok()
             {
                 let mut new_selection = Vec::new();
                 let mut changed = false;
                 // Insert at new frames first so DeleteKeyframe never hits sole-keyframe guard.
                 for kf in &drag.keyframes {
-                    let new_frame = kf.orig_local_frame + drag.preview_delta_frames;
+                    let new_frame =
+                        drag.preview_frame(kf.frame_offset + kf.orig_local_frame) - kf.frame_offset;
                     if session
                         .execute(Command::SetKeyframe {
                             target_id: kf.target_id.clone(),
@@ -890,7 +944,7 @@ pub(crate) fn process_active_drag_state(
                             &kf.target_id,
                             &kf.property,
                             new_frame,
-                            kf.control_points,
+                            kf.control_points.map(|[x, y]| [x * drag.scale, y]),
                             kf.continuous_tangent,
                             Some(kf.tween),
                         );
@@ -908,7 +962,9 @@ pub(crate) fn process_active_drag_state(
                         let still_occupied = drag.keyframes.iter().any(|other| {
                             other.target_id == kf.target_id
                                 && other.property == kf.property
-                                && ((other.orig_local_frame + drag.preview_delta_frames)
+                                && ((drag
+                                    .preview_frame(other.frame_offset + other.orig_local_frame)
+                                    - other.frame_offset)
                                     - kf.orig_local_frame)
                                     .abs()
                                     < 1e-6
@@ -971,7 +1027,7 @@ pub(crate) fn process_active_drag_state(
                         if !additive {
                             session.selection.clear_keyframes();
                         }
-                        let rows = collect_keyframe_rows(session);
+                        let rows = state.keyframe_rows_cached(session);
                         for (idx, row) in rows.iter().enumerate() {
                             let cy = kf_lanes_rect.top() + (idx as f32 + 0.5) * KEYFRAME_ROW_HEIGHT
                                 - state.keyframe_scroll_y;
@@ -1030,56 +1086,65 @@ pub(crate) fn paint_trim_proxy(
     fps: f64,
 ) {
     let doc = session.document();
-    let loc = doc
-        .video_tracks
-        .iter()
-        .enumerate()
-        .find_map(|(ti, t)| (t.id == trim.track_id).then_some((TrackKind::Video, ti)))
-        .or_else(|| {
-            doc.audio_tracks
-                .iter()
-                .enumerate()
-                .find_map(|(ti, t)| (t.id == trim.track_id).then_some((TrackKind::Audio, ti)))
-        });
-    let Some((kind, ti)) = loc else {
-        return;
+    let paint_one = |track_id: &str, orig_start: f64, orig_length: f64| {
+        let loc = doc
+            .video_tracks
+            .iter()
+            .filter(|t| !state.hide_shy_tracks || !session.track_shy(&t.id))
+            .enumerate()
+            .find_map(|(ti, t)| (t.id == track_id).then_some((TrackKind::Video, ti)))
+            .or_else(|| {
+                doc.audio_tracks
+                    .iter()
+                    .filter(|t| !state.hide_shy_tracks || !session.track_shy(&t.id))
+                    .enumerate()
+                    .find_map(|(ti, t)| (t.id == track_id).then_some((TrackKind::Audio, ti)))
+            });
+        let Some((kind, ti)) = loc else {
+            return;
+        };
+        let (lanes_rect, track_h, scroll_y) = match kind {
+            TrackKind::Video => (
+                video_lanes_rect,
+                state.video_track_height,
+                state.video_scroll_y,
+            ),
+            TrackKind::Audio => (
+                audio_lanes_rect,
+                state.audio_track_height,
+                state.audio_scroll_y,
+            ),
+        };
+        let (y0, y1) = track_row_y_bounds(kind, ti, track_h, lanes_rect, scroll_y);
+        let (cy0, cy1) = clip_y_bounds(kind, y0, y1);
+        let (new_start, new_len) = if is_left {
+            (
+                orig_start + trim.preview_delta_frames,
+                (orig_length - trim.preview_delta_frames).max(1.0),
+            )
+        } else {
+            (
+                orig_start,
+                (orig_length + trim.preview_delta_frames).max(1.0),
+            )
+        };
+        let x0 =
+            lanes_rect.left() + (frame_to_px(new_start, fps, state.zoom) - state.scroll_x) as f32;
+        let x1 = lanes_rect.left()
+            + (frame_to_px(new_start + new_len, fps, state.zoom) - state.scroll_x) as f32;
+        let rect = Rect::from_min_max(pos2(x0, cy0), pos2(x1.max(x0 + 2.0), cy1));
+        ui.painter().with_clip_rect(lanes_rect).rect(
+            rect,
+            CornerRadius::ZERO,
+            rgb_to_color32_alpha(palette.clip_selected, 130),
+            Stroke::new(2.0, Color32::BLACK),
+            StrokeKind::Inside,
+        );
     };
-    let (lanes_rect, track_h, scroll_y) = match kind {
-        TrackKind::Video => (
-            video_lanes_rect,
-            state.video_track_height,
-            state.video_scroll_y,
-        ),
-        TrackKind::Audio => (
-            audio_lanes_rect,
-            state.audio_track_height,
-            state.audio_scroll_y,
-        ),
-    };
-    let (y0, y1) = track_row_y_bounds(kind, ti, track_h, lanes_rect, scroll_y);
-    let (cy0, cy1) = clip_y_bounds(kind, y0, y1);
-    let (new_start, new_len) = if is_left {
-        (
-            trim.orig_start + trim.preview_delta_frames,
-            (trim.orig_length - trim.preview_delta_frames).max(1.0),
-        )
-    } else {
-        (
-            trim.orig_start,
-            (trim.orig_length + trim.preview_delta_frames).max(1.0),
-        )
-    };
-    let x0 = lanes_rect.left() + (frame_to_px(new_start, fps, state.zoom) - state.scroll_x) as f32;
-    let x1 = lanes_rect.left()
-        + (frame_to_px(new_start + new_len, fps, state.zoom) - state.scroll_x) as f32;
-    let rect = Rect::from_min_max(pos2(x0, cy0), pos2(x1.max(x0 + 2.0), cy1));
-    ui.painter().with_clip_rect(lanes_rect).rect(
-        rect,
-        CornerRadius::ZERO,
-        rgb_to_color32_alpha(palette.clip_selected, 130),
-        Stroke::new(2.0, Color32::BLACK),
-        StrokeKind::Inside,
-    );
+    paint_one(&trim.track_id, trim.orig_start, trim.orig_length);
+    for other in &trim.other_clips {
+        paint_one(&other.track_id, other.orig_start, other.orig_length);
+    }
 }
 
 pub(crate) fn paste_timeline_at_playhead_with_text(
@@ -1285,7 +1350,7 @@ pub(crate) fn show_timeline_context_menu(
     let est_h = match &menu {
         TimelineContextMenu::Clip { .. } => 264.0,
         TimelineContextMenu::Lane { .. } => 126.0,
-        TimelineContextMenu::Ruler { .. } => 124.0,
+        TimelineContextMenu::Ruler { .. } => 64.0,
         TimelineContextMenu::Marker { .. } => 124.0,
     };
     let clamped_x = anchor
@@ -1608,6 +1673,34 @@ pub(crate) fn show_timeline_context_menu(
                                 close_menu = true;
                             }
                             menu_sep(ui);
+                            if menu_item(ui, "Set Work Area Start (B)", true, false) {
+                                if session
+                                    .execute(Command::SetWorkAreaBoundary { start: true })
+                                    .is_ok()
+                                {
+                                    action.clips_modified = true;
+                                }
+                                close_menu = true;
+                            }
+                            if menu_item(ui, "Set Work Area End (N)", true, false) {
+                                if session
+                                    .execute(Command::SetWorkAreaBoundary { start: false })
+                                    .is_ok()
+                                {
+                                    action.clips_modified = true;
+                                }
+                                close_menu = true;
+                            }
+                            let [wa_s, wa_e] = session.work_area();
+                            let seq_len = session.document().sequence_length;
+                            let wa_trimmed = wa_s > 0.0 || wa_e < seq_len;
+                            if menu_item(ui, "Reset Work Area", wa_trimmed, false) {
+                                if session.set_work_area(0.0, seq_len).is_ok() {
+                                    action.clips_modified = true;
+                                }
+                                close_menu = true;
+                            }
+                            menu_sep(ui);
                             if menu_item(ui, "Add Video Track", true, false) {
                                 add_track_of_kind(session, state, TrackKind::Video, *tracks_height);
                                 action.clips_modified = true;
@@ -1620,26 +1713,6 @@ pub(crate) fn show_timeline_context_menu(
                             }
                         }
                         TimelineContextMenu::Ruler { clicked_frame, .. } => {
-                            let [area_start, area_end] = session.work_area();
-                            let has_area = session.active_sequence().work_area.is_some();
-                            for (label, enabled, range) in [
-                                (
-                                    "Start Work Area Here",
-                                    *clicked_frame < area_end,
-                                    Some([*clicked_frame, area_end]),
-                                ),
-                                (
-                                    "End Work Area Here",
-                                    *clicked_frame >= area_start,
-                                    Some([area_start, *clicked_frame + 1.0]),
-                                ),
-                                ("Reset Work Area", has_area, None),
-                            ] {
-                                if menu_item(ui, label, enabled, false) {
-                                    let _ = session.execute(Command::SetWorkArea { range });
-                                    close_menu = true;
-                                }
-                            }
                             if menu_item(ui, "Add Marker at Playhead", true, false) {
                                 let count = session.active_sequence().markers.len();
                                 if session
@@ -1665,6 +1738,62 @@ pub(crate) fn show_timeline_context_menu(
                                     })
                                     .is_ok()
                                 {
+                                    action.clips_modified = true;
+                                }
+                                close_menu = true;
+                            }
+                            menu_sep(ui);
+                            if menu_item(ui, "Set Work Area Start (B)", true, false) {
+                                if session
+                                    .execute(Command::SetWorkAreaBoundary { start: true })
+                                    .is_ok()
+                                {
+                                    action.clips_modified = true;
+                                }
+                                close_menu = true;
+                            }
+                            if menu_item(ui, "Set Work Area End (N)", true, false) {
+                                if session
+                                    .execute(Command::SetWorkAreaBoundary { start: false })
+                                    .is_ok()
+                                {
+                                    action.clips_modified = true;
+                                }
+                                close_menu = true;
+                            }
+                            let wa_here_s =
+                                format!("Set Work Area Start Here (F:{:.0})", clicked_frame);
+                            if menu_item(ui, &wa_here_s, true, false) {
+                                let [_, wa_e] = session.work_area();
+                                let end = if *clicked_frame >= wa_e {
+                                    clicked_frame + 1.0
+                                } else {
+                                    wa_e
+                                };
+                                if session.set_work_area(*clicked_frame, end).is_ok() {
+                                    action.clips_modified = true;
+                                }
+                                close_menu = true;
+                            }
+                            let wa_here_e =
+                                format!("Set Work Area End Here (F:{:.0})", clicked_frame);
+                            if menu_item(ui, &wa_here_e, true, false) {
+                                let [wa_s, _] = session.work_area();
+                                let start = if *clicked_frame < wa_s {
+                                    *clicked_frame
+                                } else {
+                                    wa_s
+                                };
+                                if session.set_work_area(start, clicked_frame + 1.0).is_ok() {
+                                    action.clips_modified = true;
+                                }
+                                close_menu = true;
+                            }
+                            let [wa_s, wa_e] = session.work_area();
+                            let seq_len = session.document().sequence_length;
+                            if menu_item(ui, "Reset Work Area", wa_s > 0.0 || wa_e < seq_len, false)
+                            {
+                                if session.set_work_area(0.0, seq_len).is_ok() {
                                     action.clips_modified = true;
                                 }
                                 close_menu = true;
