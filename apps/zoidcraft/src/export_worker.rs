@@ -107,7 +107,6 @@ pub(crate) struct ExportBitrateContext {
 
 pub(crate) enum ExportWorkerEvent {
     Progress(ExportProgress),
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     PreviewFrame {
         width: u32,
         height: u32,
@@ -263,13 +262,64 @@ pub(crate) fn promote_active_composition_for_export(
 // Export & Audio Mixing Helpers (Spec 04 §4.1 & §4.2 Parity with CLI)
 // ---------------------------------------------------------------------------
 
+pub(crate) const EXPORT_PREVIEW_MAX_WIDTH: u32 = 240;
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) const WEB_EXPORT_PREVIEW_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Rate-limits live export preview thumbnails so the Export tab updates smoothly without
+/// slowing down rendering or encoding.
+pub(crate) struct ExportPreviewThrottle {
+    interval: Duration,
+    last_emitted_at: Option<Instant>,
+}
+
+impl ExportPreviewThrottle {
+    pub(crate) const fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last_emitted_at: None,
+        }
+    }
+
+    pub(crate) fn should_emit_at(&mut self, now: Instant) -> bool {
+        let emit = self
+            .last_emitted_at
+            .is_none_or(|prev| now.saturating_duration_since(prev) >= self.interval);
+        if emit {
+            self.last_emitted_at = Some(now);
+        }
+        emit
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn maybe_build_rgba_event(
+        &mut self,
+        now: Instant,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Option<ExportWorkerEvent> {
+        if !self.should_emit_at(now) {
+            return None;
+        }
+        let (tw, th, thumb_rgba) =
+            zc_export::downsample_rgba_thumbnail(rgba, width, height, EXPORT_PREVIEW_MAX_WIDTH);
+        (tw > 0 && th > 0).then_some(ExportWorkerEvent::PreviewFrame {
+            width: tw,
+            height: th,
+            rgba: thumb_rgba,
+        })
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 struct PreviewFrameProvider<P> {
     inner: P,
     events: mpsc::Sender<ExportWorkerEvent>,
     width: u32,
     height: u32,
-    last_thumb_at: Option<Instant>,
+    throttle: ExportPreviewThrottle,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -280,7 +330,7 @@ impl<P> PreviewFrameProvider<P> {
             events,
             width,
             height,
-            last_thumb_at: None,
+            throttle: ExportPreviewThrottle::new(Duration::from_millis(250)),
         }
     }
 }
@@ -300,18 +350,20 @@ where
 
     fn render_frame(&mut self, frame_index: u32, out: &mut Vec<u8>) -> Result<(), ExportError> {
         self.inner.render_frame(frame_index, out)?;
-        let should_emit = self
-            .last_thumb_at
-            .is_none_or(|t| t.elapsed() >= Duration::from_millis(250));
-        if should_emit {
-            self.last_thumb_at = Some(Instant::now());
+        if self.throttle.should_emit_at(Instant::now()) {
             let (tw, th, thumb_rgba) = match self.inner.frame_format() {
-                zc_render::FrameFormat::Rgba8 => {
-                    zc_export::downsample_rgba_thumbnail(out, self.width, self.height, 240)
-                }
-                zc_render::FrameFormat::Yuv420 => {
-                    zc_export::downsample_yuv420_thumbnail(out, self.width, self.height, 240)
-                }
+                zc_render::FrameFormat::Rgba8 => zc_export::downsample_rgba_thumbnail(
+                    out,
+                    self.width,
+                    self.height,
+                    EXPORT_PREVIEW_MAX_WIDTH,
+                ),
+                zc_render::FrameFormat::Yuv420 => zc_export::downsample_yuv420_thumbnail(
+                    out,
+                    self.width,
+                    self.height,
+                    EXPORT_PREVIEW_MAX_WIDTH,
+                ),
             };
             if tw > 0 && th > 0 {
                 let _ = self.events.send(ExportWorkerEvent::PreviewFrame {

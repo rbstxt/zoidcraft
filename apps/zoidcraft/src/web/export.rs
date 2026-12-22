@@ -687,6 +687,7 @@ async fn run_export(
         if let Some(engine) = &mut engine {
             let mut fitted = Vec::new();
             let mut padded = Vec::new();
+            let mut preview_throttle = ExportPreviewThrottle::new(WEB_EXPORT_PREVIEW_INTERVAL);
             for offset in 0..total_frames {
                 check_cancel(&cancel)?;
                 let sequence_frame =
@@ -722,6 +723,14 @@ async fn run_export(
                 } else {
                     &rgba
                 };
+                if let Some(preview_event) = preview_throttle.maybe_build_rgba_event(
+                    Instant::now(),
+                    frame_rgba,
+                    settings.width,
+                    settings.height,
+                ) {
+                    let _ = events.send(preview_event);
+                }
                 let (method, bytes) = if settings.container == CoreExportContainer::PngSequence {
                     let png = encode_png(frame_rgba, settings.width, settings.height)
                         .map_err(|err| err.to_string())?;

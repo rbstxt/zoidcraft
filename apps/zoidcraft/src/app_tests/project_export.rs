@@ -1469,3 +1469,69 @@ fn newer_plugin_version_notice_shows_once_without_mutating_project_and_keeps_unk
 
     let _ = fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn web_export_preview_throttle_caps_thumbnails_to_two_per_second_and_feeds_panel() {
+    let mut throttle = ExportPreviewThrottle::new(WEB_EXPORT_PREVIEW_INTERVAL);
+    let t0 = Instant::now();
+    let frame_a = vec![40u8; 640 * 360 * 4];
+    let frame_b = vec![200u8; 640 * 360 * 4];
+
+    // First rendered frame immediately emits a downsampled preview thumbnail.
+    let first = throttle
+        .maybe_build_rgba_event(t0, &frame_a, 640, 360)
+        .expect("first frame must emit preview thumbnail");
+    match &first {
+        ExportWorkerEvent::PreviewFrame {
+            width,
+            height,
+            rgba,
+        } => {
+            assert_eq!(*width, EXPORT_PREVIEW_MAX_WIDTH);
+            assert_eq!(*height, 135);
+            assert_eq!(rgba.len(), (*width as usize) * (*height as usize) * 4);
+            assert_eq!(rgba[0], 40);
+        }
+        _ => panic!("expected PreviewFrame event"),
+    }
+
+    // Frames within 500ms are skipped so browser export emits at most ~2 previews/sec.
+    assert!(
+        throttle
+            .maybe_build_rgba_event(t0 + Duration::from_millis(100), &frame_b, 640, 360)
+            .is_none()
+    );
+    assert!(
+        throttle
+            .maybe_build_rgba_event(t0 + Duration::from_millis(499), &frame_b, 640, 360)
+            .is_none()
+    );
+
+    // At >= 500ms the next thumbnail is emitted and received by poll_export_job_with_preview.
+    let second = throttle
+        .maybe_build_rgba_event(t0 + Duration::from_millis(500), &frame_b, 640, 360)
+        .expect("frame after 500ms must emit next preview thumbnail");
+    let (tx, rx) = mpsc::channel::<ExportWorkerEvent>();
+    tx.send(first).expect("send first preview");
+    tx.send(second).expect("send second preview");
+
+    let job = ActiveExportJob {
+        cancel: Arc::new(AtomicBool::new(false)),
+        rx,
+        handle: None,
+        started_at: t0,
+        queue_job_id: None,
+        label: "Web MP4".to_owned(),
+        bitrate_context: None,
+    };
+    let mut status = ExportStatus {
+        exporting: true,
+        ..ExportStatus::default()
+    };
+    let mut preview_slot = None;
+    let res = poll_export_job_with_preview(&job, &mut status, Some(&mut preview_slot));
+    assert!(res.is_none());
+    let (pw, ph, prgba) = preview_slot.expect("panel preview slot populated");
+    assert_eq!((pw, ph), (EXPORT_PREVIEW_MAX_WIDTH, 135));
+    assert_eq!(prgba[0], 200);
+}
