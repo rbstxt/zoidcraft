@@ -59,6 +59,8 @@ pub struct PlaybackSnapshot {
     pub fps: f64,
     /// Sequence length in frames.
     pub total_frames: f64,
+    /// Playback bounds with an exclusive end.
+    pub work_area: [f64; 2],
     /// Whether looping is enabled when crossing sequence boundaries.
     pub loop_enabled: bool,
     /// Active audio clock sample rate in Hz.
@@ -103,6 +105,7 @@ struct ClockShared {
     speed_bits: AtomicU64,
     fps_bits: AtomicU64,
     total_frames_bits: AtomicU64,
+    work_area_bits: [AtomicU64; 2],
     loop_enabled: AtomicBool,
     sample_rate: AtomicU32,
     hardware_clock_active: AtomicBool,
@@ -139,6 +142,7 @@ impl ClockShared {
             speed_bits: AtomicU64::new(0.0_f64.to_bits()),
             fps_bits: AtomicU64::new(clean_fps.to_bits()),
             total_frames_bits: AtomicU64::new(clean_total.to_bits()),
+            work_area_bits: [0.0_f64, clean_total].map(|frame| AtomicU64::new(frame.to_bits())),
             loop_enabled: AtomicBool::new(false),
             sample_rate: AtomicU32::new(clean_sr),
             hardware_clock_active: AtomicBool::new(false),
@@ -189,6 +193,10 @@ impl ClockShared {
             speed: f64::from_bits(self.speed_bits.load(Ordering::Relaxed)),
             fps: f64::from_bits(self.fps_bits.load(Ordering::Relaxed)),
             total_frames: f64::from_bits(self.total_frames_bits.load(Ordering::Relaxed)),
+            work_area: self
+                .work_area_bits
+                .each_ref()
+                .map(|bits| f64::from_bits(bits.load(Ordering::Relaxed))),
             loop_enabled: self.loop_enabled.load(Ordering::Relaxed),
             sample_rate: self.sample_rate.load(Ordering::Relaxed).max(1),
             hardware_clock_active: self.hardware_clock_active.load(Ordering::Relaxed),
@@ -210,7 +218,7 @@ impl ClockShared {
         let elapsed_samples = hw_sample.saturating_sub(anchor_sample) as f64;
         let elapsed_sec = elapsed_samples / f64::from(snap.sample_rate);
         let raw_frame = snap.anchor_exact_frame + elapsed_sec * snap.fps * snap.speed;
-        apply_bounds(raw_frame, snap.total_frames, snap.loop_enabled)
+        apply_bounds(raw_frame, snap.work_area, snap.loop_enabled)
     }
 
     /// Returns the estimated currently audible hardware sample count (submitted samples minus
@@ -268,7 +276,7 @@ impl ClockShared {
             snap.anchor_exact_frame + elapsed_sec * snap.fps * snap.speed
         };
 
-        apply_bounds(raw_frame, snap.total_frames, snap.loop_enabled)
+        apply_bounds(raw_frame, snap.work_area, snap.loop_enabled)
     }
 
     /// Computes current exact frame (using hardware counter if active, else monotonic wall clock).
@@ -328,6 +336,9 @@ impl ClockShared {
         self.fps_bits.store(snap.fps.to_bits(), Ordering::Relaxed);
         self.total_frames_bits
             .store(snap.total_frames.to_bits(), Ordering::Relaxed);
+        for (bits, frame) in self.work_area_bits.iter().zip(snap.work_area) {
+            bits.store(frame.to_bits(), Ordering::Relaxed);
+        }
         self.loop_enabled
             .store(snap.loop_enabled, Ordering::Relaxed);
         self.sample_rate
@@ -411,19 +422,18 @@ impl ClockShared {
 /// Applies Spec 02 §5.1 boundary and loop wrap rules.
 /// Returns `(bounded_frame, should_stop_playback)`.
 #[inline]
-fn apply_bounds(raw_frame: f64, total_frames: f64, loop_enabled: bool) -> (f64, bool) {
-    if !raw_frame.is_finite() || !total_frames.is_finite() || total_frames <= 0.0 {
-        return (0.0, !loop_enabled);
+fn apply_bounds(raw_frame: f64, [start, end]: [f64; 2], loop_enabled: bool) -> (f64, bool) {
+    let length = end - start;
+    if !raw_frame.is_finite() || length <= 0.0 {
+        return (start, !loop_enabled);
     }
-    if raw_frame >= 0.0 && raw_frame < total_frames {
+    if raw_frame >= start && raw_frame < end {
         return (raw_frame, false);
     }
     if loop_enabled {
-        let wrapped = ((raw_frame % total_frames) + total_frames) % total_frames;
-        (wrapped, false)
+        (start + (raw_frame - start).rem_euclid(length), false)
     } else {
-        let max_frame = (total_frames - 1.0).max(0.0);
-        (raw_frame.clamp(0.0, max_frame), true)
+        (raw_frame.clamp(start, (end - 1.0).max(start)), true)
     }
 }
 
@@ -621,6 +631,16 @@ impl MasterPlaybackClock {
 
     /// Updates sequence `fps` and `total_frames`, clamping the current playhead and bumping epoch.
     pub fn set_timeline_config(&self, fps: f64, total_frames: f64) -> u64 {
+        self.set_timeline_work_area(fps, total_frames, [0.0, total_frames])
+    }
+
+    /// Sets playback bounds while leaving the entire sequence available for scrubbing.
+    pub fn set_timeline_work_area(
+        &self,
+        fps: f64,
+        total_frames: f64,
+        [start, end]: [f64; 2],
+    ) -> u64 {
         self.shared
             .commit_update(true, |snap, wall_anchor_nanos, ctx| {
                 if fps.is_finite() && fps > 0.0 {
@@ -630,6 +650,16 @@ impl MasterPlaybackClock {
                     snap.total_frames = total_frames;
                 }
                 let max_frame = (snap.total_frames - 1.0).max(0.0);
+                snap.work_area = if start.is_finite()
+                    && end.is_finite()
+                    && start >= 0.0
+                    && end >= start + 1.0
+                    && end <= snap.total_frames
+                {
+                    [start, end]
+                } else {
+                    [0.0, snap.total_frames]
+                };
                 snap.anchor_exact_frame = ctx.current_frame.clamp(0.0, max_frame);
                 snap.anchor_sample_count = ctx.hw_now;
                 *wall_anchor_nanos = ctx.now_nanos;
@@ -1242,7 +1272,9 @@ fn render_callback_frames_windowed_with_loop_head<T, F>(
                 } else {
                     mix.and_then(|m| sample_slice(m.as_slice(), mix_origin_frame, exact_frame))
                         .or_else(|| {
-                            loop_head.and_then(|lh| sample_slice(lh.as_slice(), 0.0, exact_frame))
+                            loop_head.and_then(|lh| {
+                                sample_slice(lh.as_slice(), snap.work_area[0], exact_frame)
+                            })
                         })
                         .unwrap_or([0.0_f32, 0.0_f32])
                 };

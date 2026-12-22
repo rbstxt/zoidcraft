@@ -505,13 +505,19 @@ impl PlaybackState {
 
     /// Advances playback by `dt_seconds` using exact CM3 boundary and loop semantics (Spec 02 §5.1).
     pub fn advance(&mut self, dt_seconds: f64, fps: f64, total_frames: f64) {
+        self.advance_in_work_area(dt_seconds, fps, [0.0, total_frames]);
+    }
+
+    /// Advances playback inside the work area, whose end is exclusive.
+    pub fn advance_in_work_area(&mut self, dt_seconds: f64, fps: f64, [start, end]: [f64; 2]) {
+        let length = end - start;
         if !self.is_playing()
             || !dt_seconds.is_finite()
             || dt_seconds <= 0.0
             || !fps.is_finite()
             || fps <= 0.0
-            || !total_frames.is_finite()
-            || total_frames < 0.0
+            || !length.is_finite()
+            || length < 0.0
         {
             return;
         }
@@ -520,17 +526,16 @@ impl PlaybackState {
         if !next.is_finite() {
             return;
         }
-        if next >= total_frames || next < 0.0 {
-            if self.looping && total_frames > 0.0 {
-                let wrapped = next.rem_euclid(total_frames);
-                self.current_frame = if wrapped >= total_frames || !wrapped.is_finite() {
-                    0.0
+        if next >= end || next < start {
+            if self.looping && length > 0.0 {
+                let wrapped = start + (next - start).rem_euclid(length);
+                self.current_frame = if wrapped >= end || !wrapped.is_finite() {
+                    start
                 } else {
                     wrapped
                 };
             } else {
-                let max_frame = (total_frames - 1.0).max(0.0);
-                self.current_frame = next.clamp(0.0, max_frame);
+                self.current_frame = next.clamp(start, (end - 1.0).max(start));
                 self.speed = 0.0;
             }
             self.bump_epoch();
