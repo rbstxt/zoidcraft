@@ -7,6 +7,7 @@ mod practical_intro;
 mod preferences;
 mod preview;
 mod project_export;
+mod shader_packs;
 mod ui_tour;
 mod viewport_ui;
 

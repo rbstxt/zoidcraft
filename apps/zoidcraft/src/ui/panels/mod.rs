@@ -80,6 +80,8 @@ mod state;
 mod tests;
 mod theme_editor;
 
+#[cfg(test)]
+pub(crate) use effects_tab::build_effect_picker_items;
 #[allow(unused_imports)]
 pub(crate) use export_tab::{
     allowed_audio_codecs, allowed_video_codecs, available_export_containers,

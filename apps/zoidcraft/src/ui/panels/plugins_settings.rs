@@ -1305,6 +1305,116 @@ pub(super) fn show_plugins_tab(
                                 }
                             }
                         }
+
+                        if session.plugins.is_imported_pack(&desc.id) {
+                            let skipped_entries: Vec<String> = session
+                                .plugins
+                                .imported_pack(&desc.id)
+                                .map(|p| {
+                                    p.skipped
+                                        .iter()
+                                        .map(|s| format!("{}: {}", s.id, s.reason))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let skipped_count = if !skipped_entries.is_empty() {
+                                skipped_entries.len()
+                            } else {
+                                session
+                                    .plugins
+                                    .installed_pack_summary(&desc.id)
+                                    .map_or(0, |s| s.skipped_count)
+                            };
+                            let action_resp = Frame::NONE
+                                .fill(BG_PANEL)
+                                .inner_margin(egui::Margin {
+                                    left: 6,
+                                    right: 16,
+                                    top: 3,
+                                    bottom: 5,
+                                })
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if cm3_prop_button(
+                                            ui,
+                                            "Re-import...",
+                                            ButtonVariant::Normal,
+                                            false,
+                                            theme,
+                                        )
+                                        .on_hover_text(
+                                            "Re-import or update this effect pack from a .zip archive",
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push(PanelAction::ImportEffectPackZip);
+                                        }
+                                        #[cfg(not(target_arch = "wasm32"))]
+                                        if cm3_prop_button(
+                                            ui,
+                                            "Folder...",
+                                            ButtonVariant::Normal,
+                                            false,
+                                            theme,
+                                        )
+                                        .on_hover_text(
+                                            "Re-import or update this effect pack from a folder",
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push(PanelAction::ImportEffectPackFolder);
+                                        }
+                                        if cm3_prop_button(
+                                            ui,
+                                            "Remove",
+                                            ButtonVariant::Danger,
+                                            false,
+                                            theme,
+                                        )
+                                        .on_hover_text(
+                                            "Remove this imported effect pack from ZoidCraft",
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push(PanelAction::RemoveEffectPack(
+                                                desc.id.clone(),
+                                            ));
+                                        }
+                                        if skipped_count > 0 {
+                                            let tip = if skipped_entries.is_empty() {
+                                                format!(
+                                                    "{skipped_count} broken entry(s) were skipped"
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Skipped broken entries:\n{}",
+                                                    skipped_entries.join("\n")
+                                                )
+                                            };
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{skipped_count} skipped"
+                                                ))
+                                                .font(theme.font(FONT_COMPACT))
+                                                .color(Color32::from_rgb(0xf2, 0xd1, 0x8b)),
+                                            )
+                                            .on_hover_text(tip);
+                                        }
+                                    });
+                                });
+                            let r = action_resp.response.rect;
+                            let div_y = (r.bottom() - 1.0).round();
+                            ui.painter().rect_filled(
+                                Rect::from_min_max(
+                                    Pos2::new(r.left(), div_y),
+                                    Pos2::new(r.right(), div_y + 1.0),
+                                ),
+                                CornerRadius::ZERO,
+                                BORDER_ROW_SOFT,
+                            );
+                        }
                     }
                 }
             }
