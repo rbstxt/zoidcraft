@@ -1,3 +1,4 @@
+use super::effects_pass::temporal_sample_env;
 use super::*;
 
 /// Texture bound to a Shader+ Feedback property for one shader evaluation.

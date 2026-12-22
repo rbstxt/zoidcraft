@@ -212,7 +212,7 @@ impl ProjectRenderEngine {
                 env.project,
                 env.sequence,
                 env.plugins,
-                sample_abs_frame,
+                sample_env.abs_frame,
                 track_idx,
                 width,
                 height,
