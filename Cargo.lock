@@ -3946,6 +3946,7 @@ name = "zc-export"
 version = "0.2.7"
 dependencies = [
  "image",
+ "rustix 0.38.44",
  "thiserror 2.0.21",
  "tracing",
  "zc-audio",
