@@ -800,6 +800,7 @@ where
 
         let display_name = sidecar_display_names
             .get(&entry_id)
+            .map(String::as_str)
             .or_else(|| entry_obj.get("name").and_then(Value::as_str))
             .map(|s| sanitize_text_field(s, 128))
             .filter(|s| !s.is_empty())
@@ -807,6 +808,7 @@ where
 
         let category = sidecar_categories
             .get(&entry_id)
+            .map(String::as_str)
             .or_else(|| entry_obj.get("category").and_then(Value::as_str))
             .map(|s| sanitize_text_field(s, 96))
             .filter(|s| !s.is_empty())
@@ -814,6 +816,7 @@ where
 
         let description = sidecar_descriptions
             .get(&entry_id)
+            .map(String::as_str)
             .or_else(|| entry_obj.get("description").and_then(Value::as_str))
             .map(|s| sanitize_text_field(s, 256))
             .unwrap_or_default();
@@ -1288,13 +1291,11 @@ pub fn persist_pack_to_dir(
     }
 
     let had_existing = target_dir.exists();
-    if had_existing {
-        if let Err(err) = fs::rename(&target_dir, &backup_dir) {
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err(PackImportError::Io(format!(
-                "cannot replace existing pack '{pack_id}': {err}"
-            )));
-        }
+    if had_existing && let Err(err) = fs::rename(&target_dir, &backup_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(PackImportError::Io(format!(
+            "cannot replace existing pack '{pack_id}': {err}"
+        )));
     }
     if let Err(err) = fs::rename(&staging_dir, &target_dir) {
         if had_existing {
@@ -1352,11 +1353,11 @@ pub fn scan_installed_pack_summaries(packs_root: &Path) -> Vec<InstalledPackSumm
         if name.starts_with('.') || !is_valid_pack_identifier(&name) {
             continue;
         }
-        if let Some(mut summary) = read_pack_summary_from_dir(&path) {
-            if summary.descriptor.id == name {
-                summary.source_dir = Some(path);
-                out.push(summary);
-            }
+        if let Some(mut summary) = read_pack_summary_from_dir(&path)
+            && summary.descriptor.id == name
+        {
+            summary.source_dir = Some(path);
+            out.push(summary);
         }
     }
     out.sort_by(|a, b| a.descriptor.id.cmp(&b.descriptor.id));
