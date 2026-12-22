@@ -204,7 +204,7 @@ impl UserPreferences {
                 .as_bool()
                 .unwrap_or(defaults.check_updates_on_startup),
             skipped_update_version: settings.get("skipped_update_version").map_or(
-                defaults.skipped_update_version,
+                defaults.skipped_update_version.clone(),
                 |value| {
                     value
                         .as_str()
@@ -213,6 +213,14 @@ impl UserPreferences {
                         .map(str::to_owned)
                 },
             ),
+            automatic_backup_interval_minutes: serde_json::from_value(
+                settings["automatic_backup_interval_minutes"].clone(),
+            )
+            .unwrap_or(defaults.automatic_backup_interval_minutes),
+            save_reminder_minutes: serde_json::from_value(
+                settings["save_reminder_minutes"].clone(),
+            )
+            .unwrap_or(defaults.save_reminder_minutes),
         };
         let preview_quality = PreviewQuality::ALL
             .into_iter()
@@ -268,6 +276,8 @@ impl UserPreferences {
                 "ffmpeg_setup_dismissed": settings.ffmpeg_setup_dismissed,
                 "check_updates_on_startup": settings.check_updates_on_startup,
                 "skipped_update_version": settings.skipped_update_version,
+                "automatic_backup_interval_minutes": settings.automatic_backup_interval_minutes,
+                "save_reminder_minutes": settings.save_reminder_minutes,
             },
             "enabled_plugins": self.enabled_plugins,
             "plugin_configs": self.plugin_configs,

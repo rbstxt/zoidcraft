@@ -1705,9 +1705,11 @@ impl Cm3Workspace {
         } else {
             self.dirty_since_sec = None;
         }
-        let save_overdue = self
-            .dirty_since_sec
-            .is_some_and(|start| now - start >= 600.0);
+        let reminder_secs = f64::from(self.panels.app_settings.save_reminder_minutes) * 60.0;
+        let save_overdue = reminder_secs > 0.0
+            && self
+                .dirty_since_sec
+                .is_some_and(|start| now - start >= reminder_secs);
         let unsaved_to_disk = is_dirty || !self.project_has_disk_backing;
         let save_tooltip = if is_dirty {
             let elapsed = self

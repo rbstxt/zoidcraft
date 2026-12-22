@@ -1165,6 +1165,12 @@ impl ZoidCraftApp {
                 self.pending_unsaved_dialog =
                     Some(PendingUnsavedAction::OpenDroppedProject(project_path));
             } else {
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.backup_before_unsaved_action(PendingUnsavedAction::OpenDroppedProject(
+                    project_path.clone(),
+                )) {
+                    return;
+                }
                 self.open_project_from_path(&project_path);
             }
             return;

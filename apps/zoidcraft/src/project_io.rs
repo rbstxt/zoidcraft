@@ -6,9 +6,6 @@ use super::*;
 pub(crate) const TOAST_LIFETIME: Duration = Duration::from_secs(4);
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
-
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_RECOVERY_SNAPSHOTS: usize = 10;
 
 /// Total disk budget for retained recovery snapshots. Rotation always keeps the newest
@@ -46,13 +43,9 @@ pub(crate) const WEB_AUTOSAVE_MAX_ENCODED_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) const WEB_AUTOSAVE_EXTERNALIZE_THRESHOLD_BYTES: usize = 256 * 1024;
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) const WEB_AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
-
 // ---------------------------------------------------------------------------
 // Base64 & Chunked Web Autosave Codec (Zero External Crates)
 // ---------------------------------------------------------------------------
-
 #[cfg(any(target_arch = "wasm32", test))]
 const BASE64_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -560,6 +553,19 @@ pub(crate) struct PendingProjectSave {
     pub stop_requested: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+pub(crate) enum RestorePointContinuation {
+    UnsavedAction(PendingUnsavedAction),
+    RestoreSnapshot(PathBuf),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PendingRestorePointBackup {
+    pub rx: Receiver<Result<RecoverySnapshotInfo, String>>,
+    pub continuation: RestorePointContinuation,
+}
+
 /// Computes the bottom-center anchor point inside the viewport for the non-blocking
 /// crash-recovery banner so it never obscures the top toolbar, sidebar, top-left viewport
 /// HUD, or floating Graph Editor titlebar.
@@ -775,6 +781,7 @@ pub(crate) fn default_recovery_dir() -> PathBuf {
 pub(crate) fn parse_autosave_timestamp_secs(filename: &str, fallback_secs: u64) -> u64 {
     let Some(stem) = filename
         .strip_prefix("autosave-")
+        .or_else(|| filename.strip_prefix("manual-"))
         .and_then(|s| s.strip_suffix(".zcraft"))
     else {
         return fallback_secs;
@@ -797,7 +804,9 @@ pub(crate) fn list_recovery_snapshots_in_dir(dir: &Path) -> Vec<RecoverySnapshot
         let Some(filename) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
             continue;
         };
-        if !filename.starts_with("autosave-") || !filename.ends_with(".zcraft") {
+        if !(filename.starts_with("autosave-") || filename.starts_with("manual-"))
+            || !filename.ends_with(".zcraft")
+        {
             continue;
         }
         let meta = entry.metadata().ok();
@@ -909,17 +918,38 @@ pub(crate) fn save_recovery_snapshot_to_dir(
     dir: &Path,
     max_keep: usize,
 ) -> Result<RecoverySnapshotInfo, String> {
+    save_recovery_snapshot_with_kind(project, dir, max_keep, false)
+}
+
+/// Writes a manual restore point. Manual points are listed for recovery but are exempt
+/// from automatic count/size rotation and remain until the user deletes them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_manual_recovery_snapshot_to_dir(
+    project: &Project,
+    dir: &Path,
+) -> Result<RecoverySnapshotInfo, String> {
+    save_recovery_snapshot_with_kind(project, dir, MAX_RECOVERY_SNAPSHOTS, true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_recovery_snapshot_with_kind(
+    project: &Project,
+    dir: &Path,
+    max_keep: usize,
+    manual: bool,
+) -> Result<RecoverySnapshotInfo, String> {
     fs::create_dir_all(dir).map_err(|e| format!("failed to create recovery directory: {e}"))?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     let secs = now.as_secs();
     let millis = now.subsec_millis();
-    let mut candidate_name = format!("autosave-{secs}-{millis:03}.zcraft");
+    let prefix = if manual { "manual" } else { "autosave" };
+    let mut candidate_name = format!("{prefix}-{secs}-{millis:03}.zcraft");
     let mut path = dir.join(&candidate_name);
     let mut seq = 1u32;
     while path.exists() {
-        candidate_name = format!("autosave-{secs}-{millis:03}-{seq}.zcraft");
+        candidate_name = format!("{prefix}-{secs}-{millis:03}-{seq}.zcraft");
         path = dir.join(&candidate_name);
         seq = seq.saturating_add(1);
     }
@@ -927,9 +957,15 @@ pub(crate) fn save_recovery_snapshot_to_dir(
     save_zcraft(project, &path).map_err(|e| format!("failed to write recovery snapshot: {e}"))?;
     let size_bytes = fs::metadata(&path).map_or(0, |m| m.len());
 
-    // Prune older snapshots beyond count and total-size limits, always keeping the newest entry.
-    let all = list_recovery_snapshots_in_dir(dir);
-    for old_path in recovery_snapshot_paths_to_prune(&all, max_keep, MAX_RECOVERY_STORAGE_BYTES) {
+    // Prune older automatic snapshots beyond count and total-size limits. Manual restore
+    // points are exempt and remain until the user deletes them.
+    let automatic: Vec<RecoverySnapshotInfo> = list_recovery_snapshots_in_dir(dir)
+        .into_iter()
+        .filter(|snap| snap.filename.starts_with("autosave-"))
+        .collect();
+    for old_path in
+        recovery_snapshot_paths_to_prune(&automatic, max_keep, MAX_RECOVERY_STORAGE_BYTES)
+    {
         let _ = fs::remove_file(old_path);
     }
 
@@ -1198,7 +1234,15 @@ impl ZoidCraftApp {
             return;
         }
         let elapsed = WEB_AUTOSAVE_RUNTIME.with(|rt| rt.borrow().last_autosave_at.elapsed());
-        if elapsed >= WEB_AUTOSAVE_INTERVAL {
+        let Some(interval) = self
+            .workspace
+            .panels
+            .app_settings
+            .automatic_backup_interval()
+        else {
+            return;
+        };
+        if elapsed >= interval {
             WEB_AUTOSAVE_RUNTIME.with(|rt| {
                 rt.borrow_mut().last_autosave_at = Instant::now();
             });
@@ -1310,9 +1354,176 @@ impl ZoidCraftApp {
         self.graph_editor.show_all_easings_popup = false;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn needs_restore_point_before_replace(&self) -> bool {
+        // A clean disk-backed project can already be recovered by reopening its file. Dirty
+        // in-memory edits cannot, so destructive replacement first captures them as a manual
+        // restore point that automatic rotation will not remove.
+        self.session.is_dirty()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_restore_point_backup_then(&mut self, continuation: RestorePointContinuation) -> bool {
+        if let Some(pending) = self.pending_restore_point_backup.as_mut() {
+            // The backup modal blocks project edits; if a close request arrives meanwhile, the
+            // newest requested action takes priority when the backup finishes.
+            pending.continuation = continuation;
+            return true;
+        }
+        if self.session.history.is_in_transaction() {
+            let _ = self.session.commit_transaction(true);
+        }
+        let project = prepare_project_for_zcraft_save(&self.session);
+        let recovery_dir = self.recovery_dir.clone();
+        let (tx, rx) = mpsc::channel();
+        match thread::Builder::new()
+            .name("zc-restore-point-backup".to_owned())
+            .spawn(move || {
+                let res = save_manual_recovery_snapshot_to_dir(&project, &recovery_dir);
+                let _ = tx.send(res);
+            }) {
+            Ok(_) => {
+                self.pending_restore_point_backup =
+                    Some(PendingRestorePointBackup { rx, continuation });
+                true
+            }
+            Err(err) => {
+                self.failed_restore_point_backup = Some((err.to_string(), continuation));
+                true
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn backup_before_unsaved_action(&mut self, action: PendingUnsavedAction) -> bool {
+        self.needs_restore_point_before_replace()
+            && self.start_restore_point_backup_then(RestorePointContinuation::UnsavedAction(action))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_pending_restore_point_backup(&mut self, ctx: &egui::Context) {
+        let outcome = {
+            let Some(pending) = self.pending_restore_point_backup.as_ref() else {
+                return;
+            };
+            pending.rx.try_recv()
+        };
+        match outcome {
+            Ok(result) => {
+                let pending = self
+                    .pending_restore_point_backup
+                    .take()
+                    .expect("restore-point backup was present while polling");
+                match result {
+                    Ok(_info) => {
+                        self.last_autosave_at = Instant::now();
+                        self.last_autosave_revision = self.session.revision();
+                        self.refresh_recovery_snapshots();
+                        self.perform_restore_point_continuation(pending.continuation, ctx);
+                    }
+                    Err(err) => {
+                        self.failed_restore_point_backup = Some((err, pending.continuation));
+                    }
+                }
+            }
+            Err(TryRecvError::Disconnected) => {
+                let pending = self
+                    .pending_restore_point_backup
+                    .take()
+                    .expect("restore-point backup was present while polling");
+                self.failed_restore_point_backup = Some((
+                    "background restore-point worker stopped".to_owned(),
+                    pending.continuation,
+                ));
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn perform_restore_point_continuation(
+        &mut self,
+        continuation: RestorePointContinuation,
+        ctx: &egui::Context,
+    ) {
+        match continuation {
+            RestorePointContinuation::UnsavedAction(action) => {
+                self.perform_pending_unsaved_action_after_backup(action, ctx);
+            }
+            RestorePointContinuation::RestoreSnapshot(path) => {
+                self.perform_restore_recovery_snapshot(&path);
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn show_restore_point_backup_modals(&mut self, ctx: &egui::Context) {
+        if self.pending_restore_point_backup.is_some() {
+            Area::new(Id::unique("zc_restore_backup_backdrop"))
+                .order(Order::Foreground)
+                .fixed_pos(Pos2::ZERO)
+                .show(ctx, |ui| {
+                    let screen = ctx.input(|i| i.viewport_rect());
+                    let _ = ui.allocate_rect(screen, egui::Sense::click());
+                    ui.painter().rect_filled(
+                        screen,
+                        CornerRadius::ZERO,
+                        Color32::from_black_alpha(110),
+                    );
+                });
+            egui::Window::new("Backing up project")
+                .id(Id::unique("zc_restore_backup_progress"))
+                .order(Order::Tooltip)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label("Saving a restore point before replacing the current project...");
+                });
+        }
+
+        let Some((error, continuation)) = self.failed_restore_point_backup.clone() else {
+            return;
+        };
+        let mut continue_without_backup = false;
+        let mut keep_current = false;
+        egui::Window::new("Backup failed")
+            .id(Id::unique("zc_restore_backup_failed"))
+            .order(Order::Tooltip)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "The current project could not be backed up: {error}"
+                ));
+                ui.label("Continuing may discard unsaved work if the next step fails.");
+                ui.horizontal(|ui| {
+                    if ui.button("Keep current project").clicked() {
+                        keep_current = true;
+                    }
+                    if ui.button("Continue without backup").clicked() {
+                        continue_without_backup = true;
+                    }
+                });
+            });
+        if keep_current {
+            self.failed_restore_point_backup = None;
+        } else if continue_without_backup {
+            self.failed_restore_point_backup = None;
+            self.perform_restore_point_continuation(continuation, ctx);
+        }
+    }
+
     pub(crate) fn handle_new_project(&mut self) {
         if self.needs_confirmation_before_replace_or_close() {
             self.pending_unsaved_dialog = Some(PendingUnsavedAction::NewProject);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.backup_before_unsaved_action(PendingUnsavedAction::NewProject) {
             return;
         }
         self.perform_new_project();
@@ -1375,6 +1586,10 @@ impl ZoidCraftApp {
             self.pending_unsaved_dialog = Some(PendingUnsavedAction::OpenProject);
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.backup_before_unsaved_action(PendingUnsavedAction::OpenProject) {
+            return;
+        }
         self.perform_open_project();
     }
 
@@ -1405,6 +1620,30 @@ impl ZoidCraftApp {
         }
     }
 
+    fn missing_media_relink_notice(&self) -> Option<String> {
+        let names: Vec<String> = self
+            .session
+            .project
+            .assets
+            .values()
+            .filter(|rec| rec.missing)
+            .map(|rec| rec.filename.clone())
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        let shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        let extra = names.len().saturating_sub(3);
+        let list = if extra > 0 {
+            format!("{shown}, +{extra} more")
+        } else {
+            shown
+        };
+        Some(format!(
+            "missing media: {list}; use Media panel > Relink Missing File"
+        ))
+    }
+
     pub(crate) fn finish_open_pz(
         &mut self,
         path: &Path,
@@ -1431,13 +1670,16 @@ impl ZoidCraftApp {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("project.pz");
-                if warn_count > 0 {
-                    self.show_toast(format!(
-                        "Imported {name} ({warn_count} compatibility warning(s))"
-                    ));
+                let mut msg = if warn_count > 0 {
+                    format!("Imported {name} ({warn_count} compatibility warning(s))")
                 } else {
-                    self.show_toast(format!("Imported {name}"));
+                    format!("Imported {name}")
+                };
+                if let Some(missing) = self.missing_media_relink_notice() {
+                    msg.push_str("; ");
+                    msg.push_str(&missing);
                 }
+                self.show_toast(msg);
             }
             Err(err) => self.show_toast(format!("Failed to import .pz: {err}")),
         }
@@ -1474,7 +1716,12 @@ impl ZoidCraftApp {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("project.zcraft");
-                self.show_toast(format!("Opened {name}"));
+                let mut msg = format!("Opened {name}");
+                if let Some(missing) = self.missing_media_relink_notice() {
+                    msg.push_str("; ");
+                    msg.push_str(&missing);
+                }
+                self.show_toast(msg);
             }
             Err(err) => self.show_toast(format!("Failed to open .zcraft: {err}")),
         }
@@ -1941,7 +2188,15 @@ impl ZoidCraftApp {
         if !needs_snapshot {
             return;
         }
-        if self.last_autosave_at.elapsed() >= AUTOSAVE_INTERVAL {
+        let Some(interval) = self
+            .workspace
+            .panels
+            .app_settings
+            .automatic_backup_interval()
+        else {
+            return;
+        };
+        if self.last_autosave_at.elapsed() >= interval {
             self.last_autosave_at = Instant::now();
             if self.session.history.is_in_transaction() {
                 return;
@@ -1980,26 +2235,45 @@ impl ZoidCraftApp {
         if self.session.history.is_in_transaction() {
             let _ = self.session.commit_transaction(true);
         }
+        if self.pending_autosave.is_some() {
+            self.show_toast("A recovery snapshot is already in progress");
+            return;
+        }
         let project_to_save = prepare_project_for_zcraft_save(&self.session);
-        match save_recovery_snapshot_to_dir(
-            &project_to_save,
-            &self.recovery_dir,
-            MAX_RECOVERY_SNAPSHOTS,
-        ) {
-            Ok(info) => {
-                self.last_autosave_at = Instant::now();
-                self.last_autosave_revision = self.session.revision();
-                self.refresh_recovery_snapshots();
-                self.show_toast(format!("Saved recovery snapshot: {}", info.filename));
+        let revision = self.session.revision();
+        let recovery_dir = self.recovery_dir.clone();
+        let (tx, rx) = mpsc::channel();
+        match thread::Builder::new()
+            .name("zc-manual-restore-point".to_owned())
+            .spawn(move || {
+                let res = save_manual_recovery_snapshot_to_dir(&project_to_save, &recovery_dir)
+                    .map(|_| revision);
+                let _ = tx.send(res);
+            }) {
+            Ok(_) => {
+                self.pending_autosave = Some(rx);
+                self.show_toast("Saving recovery snapshot...");
             }
             Err(err) => {
-                self.show_toast(format!("Failed to save recovery snapshot: {err}"));
+                self.show_toast(format!("Failed to start recovery snapshot: {err}"));
             }
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn handle_restore_recovery_snapshot(&mut self, path: &Path) {
+        if self.needs_restore_point_before_replace()
+            && self.start_restore_point_backup_then(RestorePointContinuation::RestoreSnapshot(
+                path.to_path_buf(),
+            ))
+        {
+            return;
+        }
+        self.perform_restore_recovery_snapshot(path);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn perform_restore_recovery_snapshot(&mut self, path: &Path) {
         match load_zcraft(path) {
             Ok(project) => {
                 let name = path
@@ -2098,6 +2372,18 @@ impl ZoidCraftApp {
     }
 
     pub(crate) fn perform_pending_unsaved_action(
+        &mut self,
+        pending: PendingUnsavedAction,
+        ctx: &egui::Context,
+    ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.backup_before_unsaved_action(pending.clone()) {
+            return;
+        }
+        self.perform_pending_unsaved_action_after_backup(pending, ctx);
+    }
+
+    fn perform_pending_unsaved_action_after_backup(
         &mut self,
         pending: PendingUnsavedAction,
         ctx: &egui::Context,
@@ -2780,6 +3066,33 @@ mod recovery_rotation_tests {
         let oversized_newest = vec![snapshot(9, 10_000), snapshot(8, 10_000)];
         let prune = recovery_snapshot_paths_to_prune(&oversized_newest, 2, 100);
         assert_eq!(prune, vec![oversized_newest[1].path.clone()]);
+    }
+
+    #[test]
+    fn manual_restore_points_survive_automatic_rotation() {
+        let dir = std::env::temp_dir().join(format!("zc-manual-recovery-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create recovery test dir");
+        let project = Project::new_cm3_default();
+        let manual = save_manual_recovery_snapshot_to_dir(&project, &dir).expect("manual point");
+        save_recovery_snapshot_to_dir(&project, &dir, 1).expect("automatic point 1");
+        save_recovery_snapshot_to_dir(&project, &dir, 1).expect("automatic point 2");
+
+        let snapshots = list_recovery_snapshots_in_dir(&dir);
+        assert!(
+            snapshots
+                .iter()
+                .any(|snap| snap.filename == manual.filename),
+            "manual restore point must survive automatic rotation"
+        );
+        assert!(
+            snapshots
+                .iter()
+                .filter(|snap| snap.filename.starts_with("autosave-"))
+                .count()
+                <= 1,
+            "automatic restore points must still rotate"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

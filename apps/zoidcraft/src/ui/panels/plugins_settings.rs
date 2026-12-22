@@ -284,6 +284,68 @@ pub(super) fn show_restore_tab(
                         actions.push(PanelAction::NewProject);
                     }
 
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Automatic backup interval")
+                                .font(theme.font(FONT_SMALL))
+                                .color(TEXT_PRIMARY),
+                        )
+                        .on_hover_text("How often unsaved work is copied to a restore point");
+                        let current = state.app_settings.automatic_backup_interval_minutes;
+                        let selected = if current == 0 {
+                            "Off".to_owned()
+                        } else {
+                            format!("{current} min")
+                        };
+                        egui::ComboBox::from_id_salt("restore_backup_interval")
+                            .selected_text(selected)
+                            .show_ui(ui, |ui| {
+                                for minutes in [0, 1, 5, 10, 15, 30, 60] {
+                                    let label = if minutes == 0 {
+                                        "Off".to_owned()
+                                    } else {
+                                        format!("{minutes} min")
+                                    };
+                                    ui.selectable_value(
+                                        &mut state.app_settings.automatic_backup_interval_minutes,
+                                        minutes,
+                                        label,
+                                    );
+                                }
+                            });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Save reminder")
+                                .font(theme.font(FONT_SMALL))
+                                .color(TEXT_PRIMARY),
+                        )
+                        .on_hover_text("When the Save dot turns accent while work remains unsaved");
+                        let current = state.app_settings.save_reminder_minutes;
+                        let selected = if current == 0 {
+                            "Off".to_owned()
+                        } else {
+                            format!("{current} min")
+                        };
+                        egui::ComboBox::from_id_salt("restore_save_reminder")
+                            .selected_text(selected)
+                            .show_ui(ui, |ui| {
+                                for minutes in [0, 5, 10, 20, 30] {
+                                    let label = if minutes == 0 {
+                                        "Off".to_owned()
+                                    } else {
+                                        format!("{minutes} min")
+                                    };
+                                    ui.selectable_value(
+                                        &mut state.app_settings.save_reminder_minutes,
+                                        minutes,
+                                        label,
+                                    );
+                                }
+                            });
+                    });
+
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                     ui.add_space(6.0);
@@ -308,7 +370,7 @@ pub(super) fn show_restore_tab(
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(
-                                    "No disk recovery snapshots yet. Modified projects autosave every 60 seconds.",
+                                    "No disk recovery snapshots yet. Modified projects autosave at the selected interval.",
                                 )
                                 .font(theme.font(FONT_SMALL))
                                 .color(TEXT_OPTION_DESC),
