@@ -27,7 +27,9 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ExportError;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::ffmpeg::{configure_process_group, kill_process_tree_and_reap, probe_ffmpeg};
+use crate::ffmpeg::probe_ffmpeg;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::process::{configure_process_group, kill_process_tree_and_reap};
 
 /// Official FFmpeg download portal shown as a fallback when no automatic package manager is found.
 pub const FFMPEG_DOWNLOAD_URL: &str = "https://ffmpeg.org/download.html";
