@@ -1770,10 +1770,20 @@ pub(crate) fn paint_track_header(
         COLOR_TRACK_HEADER_TEXT,
         name_max_w,
     ) {
+        let elided = galley.elided;
         let text_pos = Align2::LEFT_CENTER
             .anchor_size(pos2(row_rect.left() + 5.0, cy), galley.size())
             .min;
         name_painter.galley(text_pos, galley, COLOR_TRACK_HEADER_TEXT);
+        if elided {
+            let _ = ui
+                .interact(
+                    name_clip,
+                    ui.scope_id().with(("trk_name_tip", &track.id)),
+                    Sense::hover(),
+                )
+                .on_hover_text(&track.name);
+        }
     }
 }
 
@@ -1954,14 +1964,21 @@ pub(crate) fn paint_track_icon_button(
         }
         TrackIcon::Shy(on) => {
             // Minimalist "peeking behind a wall" shy glyph.
+            let wall_y = c.y + 3.5;
+            let y_head = if on { c.y + 0.6 } else { c.y - 1.2 };
+            let head = pos2(c.x, y_head);
+            painter.circle_stroke(head, 3.1, Stroke::new(1.2, fg));
+            painter.circle_filled(pos2(c.x - 1.25, y_head - 0.45), 0.65, fg);
+            painter.circle_filled(pos2(c.x + 1.25, y_head - 0.45), 0.65, fg);
             painter.line_segment(
-                [pos2(c.x - 5.5, c.y + 3.5), pos2(c.x + 5.5, c.y + 3.5)],
-                Stroke::new(1.4, fg),
+                [pos2(c.x - 5.5, wall_y), pos2(c.x + 5.5, wall_y)],
+                Stroke::new(1.5, fg),
             );
-            let y_head = if on { c.y + 1.0 } else { c.y - 1.0 };
-            painter.circle_stroke(pos2(c.x, y_head), 3.4, Stroke::new(1.3, fg));
             if on {
-                painter.circle_filled(pos2(c.x, y_head), 1.4, fg);
+                painter.line_segment(
+                    [pos2(c.x - 3.0, wall_y + 2.2), pos2(c.x + 3.0, wall_y + 2.2)],
+                    Stroke::new(1.2, fg),
+                );
             }
         }
         TrackIcon::Delete => {

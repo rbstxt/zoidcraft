@@ -848,9 +848,22 @@ pub fn show_channel_track_list(
                     } else {
                         Color32::from_rgb(0xac, 0xac, 0xac)
                     };
-                    paint_cm3_icon(p, solo_rect.shrink(2.5), Cm3Icon::SoloCircle, solo_fg);
+                    p.text(
+                        solo_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "S",
+                        FontId::monospace(10.0),
+                        solo_fg,
+                    );
                     if soloed {
-                        p.circle_filled(solo_rect.center(), 2.0, solo_fg);
+                        let y = solo_rect.bottom() - 2.5;
+                        p.line_segment(
+                            [
+                                pos2(solo_rect.left() + 4.0, y),
+                                pos2(solo_rect.right() - 4.0, y),
+                            ],
+                            Stroke::new(1.2, solo_fg),
+                        );
                     }
                     if solo_resp.clicked() {
                         state.solo_track = if soloed {
