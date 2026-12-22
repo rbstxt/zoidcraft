@@ -442,7 +442,7 @@ fn restore_dropdown_row(
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(label)
-                            .font(theme.font(FONT_BODY))
+                            .font(theme.font(FONT_SMALL))
                             .color(TEXT_PRIMARY),
                     )
                     .truncate(),
