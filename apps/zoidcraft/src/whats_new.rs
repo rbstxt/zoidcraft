@@ -26,8 +26,10 @@ pub(crate) struct ReleaseNoteEntry {
 pub(crate) const RELEASE_NOTES: &[ReleaseNoteEntry] = &[
     ReleaseNoteEntry {
         version: "0.2.8",
-        title: "Shader Pack Import, Bitrate, Plugin Notices & What's New",
+        title: "Media & Shader Pack Import, New Effects & Smoother Preview",
         highlights: &[
+            "Added image sequence, animated PNG, clipboard and asset folder import.",
+            "Added full Tracery detection, and closer Datamosh, ASCII and Smart Motion Blur results.",
             "Added declarative shader pack import (.zip and folder) with lazy startup loading.",
             "Video export completion now reports measured average total bitrate next to the requested bitrate.",
             "Opening a project saved with a newer enabled plugin version now shows a non-blocking notice while keeping unknown saved data intact.",
