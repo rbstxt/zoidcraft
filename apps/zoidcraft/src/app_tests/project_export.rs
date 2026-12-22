@@ -488,6 +488,11 @@ fn queued_export_snapshot_preserves_original_project_across_project_switch_and_c
             comp_id: Some(comp_uuid),
         })
         .expect("activate comp");
+    // Sequence fps is shared across compositions. Set the rate after activation so
+    // the outgoing main sequence does not overwrite the composition's rate during the switch.
+    app.session
+        .execute(Command::SetFps { fps: 48.0 })
+        .expect("set active composition fps");
 
     let cfg_a = UiExportSettings {
         container: UiExportContainer::Mp4,
@@ -694,6 +699,11 @@ fn queued_export_from_child_composition_promotes_and_mixes_child_not_root() {
             comp_id: Some(child_comp_id),
         })
         .expect("activate child composition");
+    // Sequence fps is shared across compositions. Set the rate after activation so
+    // switching away from the 30 fps root does not overwrite it first.
+    app.session
+        .execute(Command::SetFps { fps: 48.0 })
+        .expect("set child composition fps");
     let ui_cfg = UiExportSettings {
         container: UiExportContainer::Wav,
         sample_rate_hz: sr,
