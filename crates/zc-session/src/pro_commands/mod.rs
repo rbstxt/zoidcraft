@@ -1238,6 +1238,7 @@ impl Session {
         labels
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn exec_add_sequence_control(
         &mut self,
         name: String,
@@ -1296,6 +1297,7 @@ impl Session {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn exec_update_sequence_control(
         &mut self,
         control_id: String,
