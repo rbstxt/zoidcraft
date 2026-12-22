@@ -331,7 +331,7 @@ where
     let mut encoded_frames = 0_u32;
     let mut last_reported = 0_u32;
     let cap_before_done = total_frames.saturating_sub(1);
-    process.finish(|| {
+    let (_, stderr_text) = process.finish(|| {
         drain_export_progress(
             &progress_rx,
             &mut encoded_frames,
@@ -362,6 +362,17 @@ where
     );
 
     drop(temp_audio_guard);
+    if !temp_output_guard.path().is_file() {
+        let detail = if stderr_text.trim().is_empty() {
+            "ffmpeg exited successfully without creating its output file".to_string()
+        } else {
+            format!("ffmpeg exited successfully without creating its output file: {stderr_text}")
+        };
+        return Err(ExportError::FfmpegFailed {
+            exit_code: Some(0),
+            stderr: detail,
+        });
+    }
     publish_temp_output(temp_output_guard.path(), &settings.output_path)?;
     temp_output_guard.disarm();
 
@@ -1223,6 +1234,17 @@ where
     }
 
     drop(temp_audio_guard);
+    if !temp_output_guard.path().is_file() {
+        let detail = if stderr_text.trim().is_empty() {
+            "ffmpeg exited successfully without creating its output file".to_string()
+        } else {
+            format!("ffmpeg exited successfully without creating its output file: {stderr_text}")
+        };
+        return Err(ExportError::FfmpegFailed {
+            exit_code: Some(0),
+            stderr: detail,
+        });
+    }
     publish_temp_output(temp_output_guard.path(), &settings.output_path)?;
     temp_output_guard.disarm();
 
@@ -1534,7 +1556,7 @@ mod tests {
                 "error",
                 "-count_packets",
                 "-show_entries",
-                "stream=codec_type,codec_name,width,height,nb_read_frames",
+                "stream=codec_type,codec_name,width,height,nb_read_packets",
                 "-of",
                 "default=noprint_wrappers=1",
             ])
@@ -1554,7 +1576,7 @@ mod tests {
             assert!(text.contains("width=160"), "unexpected width: {text}");
             assert!(text.contains("height=90"), "unexpected height: {text}");
             assert!(
-                text.contains("nb_read_frames=30"),
+                text.contains("nb_read_packets=30"),
                 "H.264 export must contain exactly 30 video packets: {text}"
             );
         }
