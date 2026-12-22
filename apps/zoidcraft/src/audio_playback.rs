@@ -460,6 +460,9 @@ pub(crate) fn compute_audio_mix_hash(
 
     fnv_mix_f64(&mut hash, fps);
     fnv_mix_f64(&mut hash, seq_len);
+    for boundary in session.work_area() {
+        fnv_mix_f64(&mut hash, boundary);
+    }
     fnv_mix(&mut hash, &session.revision().to_le_bytes());
     if let Some(active_comp_id) = session.document().active_composition_id {
         fnv_mix(&mut hash, &[1]);
@@ -889,12 +892,7 @@ impl ZoidCraftApp {
         {
             return hash;
         }
-        let mut hash = compute_audio_mix_hash(&self.session, &self.decoded_audio, fps, seq_len);
-        if hash != 0 {
-            for boundary in self.session.work_area() {
-                fnv_mix_f64(&mut hash, boundary);
-            }
-        }
+        let hash = compute_audio_mix_hash(&self.session, &self.decoded_audio, fps, seq_len);
         self.cached_audio_mix_hash = Some((key, hash));
         hash
     }

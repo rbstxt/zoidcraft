@@ -284,6 +284,7 @@ impl Session {
                             clip.cut = clip.cut.map(|frames| frames * scale);
                             clip.media_length = clip.media_length.map(|frames| frames * scale);
                             clip.scale_all_keyframes(scale);
+                            clip.sync_time_property();
                             self.pending_retimes.insert(clip.id.clone(), (scale, 0.0));
                         }
                     }
