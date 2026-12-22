@@ -1265,7 +1265,7 @@ mod tests {
     }
 
     #[test]
-    fn expressions_depend_on_the_other_clips_under_the_playhead_and_the_controls() {
+    fn expressions_depend_on_the_whole_sequence_and_the_controls() {
         let mut before = two_tracks();
         before.sequence.video_tracks[1].enabled = false;
         before.sequence.controls.push(SequenceControl {
@@ -1293,9 +1293,19 @@ mod tests {
             "a control changed"
         );
         after.sequence.controls[0].track = PropertyTrack::number(1.0);
+        // Only the clip edit is left. It cannot be seen - the track is disabled and the
+        // frames are far away - but an expression can name any layer and sample any time,
+        // so no frame the expression is live at can be trusted any more.
+        assert_eq!(
+            changed_frames(&before, &after).len(),
+            300,
+            "an expression can read any layer at any time"
+        );
+        after.sequence.video_tracks[1].clips[0].layer.opacity = PropertyTrack::number(1.0);
         assert_eq!(
             changed_frames(&before, &after),
-            (150..180).collect::<Vec<_>>()
+            Vec::<u32>::new(),
+            "undoing the edit restores every frame"
         );
     }
 
