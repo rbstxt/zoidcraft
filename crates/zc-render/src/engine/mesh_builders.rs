@@ -1250,7 +1250,9 @@ pub(super) fn build_trapcode_form_mesh(
 pub(super) struct TrapcodePlexusConfig {
     pub count: u32,
     pub radius: f32,
-    /// `0 = sphere-shell`, `1 = box`, `2 = cylinder`, `3 = plane`, `4 = ring`.
+    /// Full primitive extents. `radius * 2` is used for legacy scalar-radius projects.
+    pub size: [f32; 3],
+    /// `0 = box`, `1 = sphere`, `2 = cylinder`, `3 = plane`, `4 = ring`.
     pub primitive_shape: u32,
     pub max_distance: f32,
     pub max_connections: u32,
@@ -1262,81 +1264,27 @@ pub(super) struct TrapcodePlexusConfig {
     pub seed: i32,
 }
 
-/// Builds a Trapcode Plexus 3D proximity network with animated fBm noise, vertex point nodes,
-/// nearest-neighbor connection capping (`max_connections`), and distance-attenuated 3D beams.
-pub(super) fn build_trapcode_plexus_mesh_ex(cfg: &TrapcodePlexusConfig) -> MeshData {
-    let n = cfg.count.clamp(1, 160) as usize;
-    let radius = cfg.radius.max(0.5);
-    let max_dist = cfg.max_distance.max(0.01);
-    let max_conns = cfg.max_connections.clamp(1, 12) as usize;
+/// Builds a Trapcode Plexus 3D proximity network. Primitive points and the
+/// uniform-grid link search reuse `workspace`; only the final render mesh is
+/// freshly encoded when the evaluated geometry changes.
+pub(super) fn build_trapcode_plexus_mesh_ex(
+    cfg: &TrapcodePlexusConfig,
+    workspace: &mut PlexusWorkspace,
+) -> MeshData {
+    workspace.set_primitive_points(cfg.count, cfg.primitive_shape, cfg.size);
+    let n = workspace.points.len();
+    if n == 0 {
+        return MeshData::empty();
+    }
+    let max_dist = cfg.max_distance.max(0.0);
     let beam_r = cfg.line_width.clamp(0.04, 4.0);
     let node_r = cfg.point_size.clamp(0.08, 6.0);
     let seed_f = cfg.seed as f32 * 0.917;
-    let golden_angle = PI * (1.0 + 5.0_f32.sqrt());
     let noise_freq = cfg.noise_frequency.max(0.005);
     let evol = cfg.time * 0.7;
 
-    let mut pts = Vec::with_capacity(n);
-    for i in 0..n {
-        let s = f64::from(cfg.seed) + 1.0;
-        let rx = text_seeded_random(s, i as i32, 0) as f32 * 2.0 - 1.0;
-        let ry = text_seeded_random(s, i as i32, 1) as f32 * 2.0 - 1.0;
-        let rz = text_seeded_random(s, i as i32, 2) as f32 * 2.0 - 1.0;
-        let base_p = match cfg.primitive_shape {
-            1 => Vec3::new(rx * radius, ry * radius, rz * radius),
-            2 => {
-                let rings = ((n as f32 / 3.0).sqrt().round() as usize).max(1);
-                let per_ring = n.div_ceil(rings).max(1);
-                let ring = i / per_ring;
-                let seg = i % per_ring;
-                let ang = (seg as f32 / per_ring as f32) * TAU;
-                let y = if rings > 1 {
-                    (ring as f32 / (rings - 1) as f32 - 0.5) * radius * 2.0
-                } else {
-                    0.0
-                };
-                Vec3::new(ang.cos() * radius, y, ang.sin() * radius)
-            }
-            3 => {
-                let cols = (n as f32).sqrt().round().max(1.0) as usize;
-                let rows = n.div_ceil(cols).max(1);
-                let cx = i % cols;
-                let cy = i / cols;
-                Vec3::new(
-                    if cols > 1 {
-                        (cx as f32 / (cols - 1) as f32 - 0.5) * radius * 2.0
-                    } else {
-                        0.0
-                    },
-                    0.0,
-                    if rows > 1 {
-                        (cy as f32 / (rows - 1) as f32 - 0.5) * radius * 2.0
-                    } else {
-                        0.0
-                    },
-                )
-            }
-            4 => {
-                let ang = (i as f32 / n as f32) * TAU;
-                let r_ring = radius * (0.68 + 0.32 * (0.5 + 0.5 * rx));
-                Vec3::new(ang.cos() * r_ring, ry * radius * 0.12, ang.sin() * r_ring)
-            }
-            // 0 = Fibonacci sphere with volumetric radial jitter (`plexus-object.js:251-263`)
-            _ => {
-                let phi = (1.0 - (2.0 * (i as f32 + 0.5)) / (n as f32))
-                    .clamp(-1.0, 1.0)
-                    .acos();
-                let theta = golden_angle * (i as f32);
-                let radial = radius * (0.68 + 0.36 * (0.5 + 0.5 * rx));
-                Vec3::new(
-                    phi.sin() * theta.cos() * radial,
-                    phi.cos() * radial,
-                    phi.sin() * theta.sin() * radial,
-                )
-            }
-        };
-
-        let noise_disp = if cfg.noise_amplitude.abs() > 1e-5 {
+    if cfg.noise_amplitude.abs() > 1e-5 {
+        for base_p in &mut workspace.points {
             let nx = form_fbm(
                 base_p.x * noise_freq,
                 base_p.y * noise_freq,
@@ -1361,21 +1309,20 @@ pub(super) fn build_trapcode_plexus_mesh_ex(cfg: &TrapcodePlexusConfig) -> MeshD
                 evol,
                 seed_f + 8.9,
             );
-            Vec3::new(nx, ny, nz) * cfg.noise_amplitude
-        } else {
-            Vec3::ZERO
-        };
-
-        pts.push(base_p + noise_disp);
+            *base_p += Vec3::new(nx, ny, nz) * cfg.noise_amplitude;
+        }
     }
+
+    workspace.build_distance_edges(max_dist, cfg.max_connections);
 
     let unit_node = build_octahedron(node_r, 0);
     let mut vertices = Vec::with_capacity(n * unit_node.vertices.len());
     let mut colors = Vec::with_capacity(n * unit_node.vertices.len());
     let mut indices = Vec::with_capacity(n * unit_node.indices.len());
 
-    // 1. Emit bright octahedral vertex point nodes at every Plexus vertex.
-    for &pt in &pts {
+    // Emit octahedral point nodes at every source point, including points beyond
+    // the reference renderer's 12,000-point link cap.
+    for &pt in &workspace.points {
         let base_v = vertices.len() as u32;
         for v in &unit_node.vertices {
             let mut nv = *v;
@@ -1390,49 +1337,21 @@ pub(super) fn build_trapcode_plexus_mesh_ex(cfg: &TrapcodePlexusConfig) -> MeshD
         }
     }
 
-    // 2. Connect each vertex to at most `max_connections` nearest neighbors within `max_distance`.
-    let max_d2 = max_dist * max_dist;
-    let mut conn_counts = vec![0usize; n];
-    let mut neighbors: Vec<(f32, usize)> = Vec::new();
-    for i in 0..n {
-        if conn_counts[i] >= max_conns {
-            continue;
-        }
-        neighbors.clear();
-        for j in (i + 1)..n {
-            if conn_counts[j] >= max_conns {
-                continue;
-            }
-            let d2 = (pts[j] - pts[i]).length_squared();
-            if d2 > 1e-6 && d2 <= max_d2 {
-                neighbors.push((d2, j));
-            }
-        }
-        neighbors.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for &(d2, j) in &neighbors {
-            if conn_counts[i] >= max_conns {
-                break;
-            }
-            if conn_counts[j] >= max_conns {
-                continue;
-            }
-            conn_counts[i] += 1;
-            conn_counts[j] += 1;
-            let dist_frac = (d2.sqrt() / max_dist).clamp(0.0, 1.0);
-            let falloff = (1.0 - dist_frac * 0.62).clamp(0.38, 1.0);
-            let w = beam_r * (0.65 + 0.35 * falloff);
-            let beam_col = [falloff, falloff, (falloff * 1.05).min(1.0), 1.0];
-            push_crossed_beam(
-                &mut vertices,
-                &mut colors,
-                &mut indices,
-                pts[i],
-                pts[j],
-                w,
-                beam_col,
-                beam_col,
-            );
-        }
+    for edge in &workspace.edges {
+        let dist_frac = (edge.distance_squared.sqrt() / max_dist.max(0.0001)).clamp(0.0, 1.0);
+        let falloff = (1.0 - dist_frac * 0.62).clamp(0.38, 1.0);
+        let w = beam_r * (0.65 + 0.35 * falloff);
+        let beam_col = [falloff, falloff, (falloff * 1.05).min(1.0), 1.0];
+        push_crossed_beam(
+            &mut vertices,
+            &mut colors,
+            &mut indices,
+            workspace.points[edge.a],
+            workspace.points[edge.b],
+            w,
+            beam_col,
+            beam_col,
+        );
     }
 
     MeshData::with_colors(vertices, indices, colors)
@@ -1447,19 +1366,24 @@ pub(super) fn build_trapcode_plexus_mesh(
     time: f32,
     seed: i32,
 ) -> MeshData {
-    build_trapcode_plexus_mesh_ex(&TrapcodePlexusConfig {
-        count,
-        radius,
-        primitive_shape: 0,
-        max_distance: max_dist,
-        max_connections: 6,
-        noise_amplitude: radius * 0.14,
-        noise_frequency: 0.08,
-        point_size: (beam_r * 2.2).clamp(0.25, 3.0),
-        line_width: beam_r,
-        time,
-        seed,
-    })
+    let mut workspace = PlexusWorkspace::default();
+    build_trapcode_plexus_mesh_ex(
+        &TrapcodePlexusConfig {
+            count,
+            radius,
+            primitive_shape: 0,
+            size: [radius * 2.0, radius * 2.0, radius * 2.0],
+            max_distance: max_dist,
+            max_connections: 6,
+            noise_amplitude: radius * 0.14,
+            noise_frequency: 0.08,
+            point_size: (beam_r * 2.2).clamp(0.25, 3.0),
+            line_width: beam_r,
+            time,
+            seed,
+        },
+        &mut workspace,
+    )
 }
 
 /// Builds a swept tapered 3D Stroke / Ribbon tube along an animated 3D spline path

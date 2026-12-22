@@ -2643,14 +2643,21 @@ impl ProjectRenderEngine {
                 }
             }
             TrapcodeExtendedKind::Plexus => {
-                let count =
-                    eval_obj_u32(obj, &["count", "points", "vertices"], 24, env).clamp(3, 160);
+                let count = eval_obj_u32(
+                    obj,
+                    &["primitiveCount", "count", "points", "vertices"],
+                    24,
+                    env,
+                )
+                .min(PLEXUS_MAX_POINTS);
                 let radius = eval_obj_f32(obj, &["radius", "size"], 18.0, env).max(1.0);
+                let primitive_size =
+                    eval_obj_vec3(obj, &["primitiveSize"], Vec3::splat(radius * 2.0), env);
                 let primitive_shape = parse_plexus_primitive_shape(obj, env);
                 let max_distance =
-                    eval_obj_f32(obj, &["maxDistance", "distance"], radius * 0.85, env).max(0.5);
-                let max_connections =
-                    eval_obj_u32(obj, &["maxConnections", "connections"], 6, env).clamp(1, 12);
+                    eval_obj_f32(obj, &["maxDistance", "distance"], radius * 0.85, env).max(0.0);
+                let max_connections = eval_obj_u32(obj, &["maxConnections", "connections"], 5, env)
+                    .min(PLEXUS_MAX_CONNECTIONS);
                 let line_width =
                     eval_obj_f32(obj, &["lineWidth", "beamThickness", "thickness"], 0.25, env)
                         .clamp(0.05, 4.0);
@@ -2669,6 +2676,7 @@ impl ProjectRenderEngine {
                 let cfg = TrapcodePlexusConfig {
                     count,
                     radius,
+                    size: primitive_size.to_array(),
                     primitive_shape,
                     max_distance,
                     max_connections,
@@ -2679,22 +2687,26 @@ impl ProjectRenderEngine {
                     time: t,
                     seed,
                 };
-                let mesh = build_trapcode_plexus_mesh_ex(&cfg);
+                let mesh = build_trapcode_plexus_mesh_ex(&cfg, &mut self.plexus_workspace);
                 if !mesh.indices.is_empty() {
-                    let mut h = fnv1a_hash64(b"trapcode_plexus_ex_v3");
+                    let mut h = fnv1a_hash64(b"trapcode_plexus_ex_v4");
                     h = hash_u64(
                         h,
                         u64::from(count)
                             ^ (u64::from(primitive_shape) << 16)
                             ^ (u64::from(max_connections) << 24),
                     );
-                    h = hash_u64(h, u64::from(radius.to_bits()));
+                    h = hash_u64(h, u64::from(primitive_size.x.to_bits()));
+                    h = hash_u64(h, u64::from(primitive_size.y.to_bits()));
+                    h = hash_u64(h, u64::from(primitive_size.z.to_bits()));
                     h = hash_u64(h, u64::from(max_distance.to_bits()));
                     h = hash_u64(h, u64::from(noise_amplitude.to_bits()));
                     h = hash_u64(h, u64::from(noise_frequency.to_bits()));
                     h = hash_u64(h, u64::from(point_size.to_bits()));
                     h = hash_u64(h, u64::from(line_width.to_bits()));
-                    h = hash_f64(h, f64::from(t));
+                    if noise_amplitude.abs() > 1e-5 {
+                        h = hash_f64(h, f64::from(t));
+                    }
                     h = hash_u64(h, seed as u64);
                     let key = MeshCacheKey {
                         object_id: obj.id,
@@ -3846,16 +3858,16 @@ fn parse_form_base_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
 }
 
 fn parse_plexus_primitive_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
-    if let Some(s) = eval_obj_str(obj, &["primitiveShape", "shape", "geometryType"], env) {
+    if let Some(s) = eval_obj_str(obj, &["primitiveShape", "primitive", "shape"], env) {
         return match s.trim().to_ascii_lowercase().as_str() {
-            "1" | "box" | "cube" => 1,
+            "1" | "sphere" | "fibonacci" => 1,
             "2" | "cylinder" => 2,
             "3" | "plane" | "grid" => 3,
             "4" | "ring" | "torus" | "circle" => 4,
             _ => 0,
         };
     }
-    eval_obj_u32(obj, &["primitiveShape", "shape", "geometryType"], 0, env).min(4)
+    eval_obj_u32(obj, &["primitiveShape", "primitive", "shape"], 0, env).min(4)
 }
 
 pub(super) fn default_scene_camera(width: u32, height: u32) -> CameraParams {

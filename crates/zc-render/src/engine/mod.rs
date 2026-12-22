@@ -110,6 +110,7 @@ mod raster_2d;
 mod scene3d_graph;
 mod scene3d_pass;
 mod trapcode_particular;
+mod trapcode_plexus;
 
 #[cfg(test)]
 mod tests;
@@ -127,6 +128,7 @@ use raster_2d::*;
 use scene3d_graph::*;
 use scene3d_pass::*;
 use trapcode_particular::*;
+use trapcode_plexus::*;
 
 /// Computes the key passed to the WebCodecs bridge for a project video asset.
 #[cfg(target_arch = "wasm32")]
@@ -584,6 +586,7 @@ pub struct ProjectRenderEngine {
     cube_lut_cache: HashMap<u64, CachedCubeLut>,
     node_effect_cache: HashMap<u64, CachedNodeEffect>,
     voronoi_stage_cache: HashMap<u64, CachedVoronoiStage>,
+    plexus_workspace: PlexusWorkspace,
     unit_quad_mesh: Option<Arc<GpuMesh>>,
     readback_staging: Option<(wgpu::Buffer, u64)>,
     registered_custom_3d_materials: HashSet<String>,
@@ -669,6 +672,7 @@ impl ProjectRenderEngine {
             cube_lut_cache: HashMap::new(),
             node_effect_cache: HashMap::new(),
             voronoi_stage_cache: HashMap::new(),
+            plexus_workspace: PlexusWorkspace::default(),
             unit_quad_mesh: None,
             readback_staging: None,
             registered_custom_3d_materials: HashSet::new(),

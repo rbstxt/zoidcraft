@@ -951,3 +951,55 @@ fn particular_emitter_indexes_match_reference_shapes() {
         "sphere emission must stay inside the emitter ellipsoid"
     );
 }
+
+#[test]
+fn plexus_primitives_use_reference_indexes_and_saved_count() {
+    let mut workspace = PlexusWorkspace::default();
+
+    workspace.set_primitive_points(8, 0, [10.0, 20.0, 30.0]);
+    assert_eq!(workspace.points.len(), 8);
+    assert_eq!(workspace.points[0], Vec3::new(-5.0, -10.0, -15.0));
+    assert_eq!(workspace.points[7], Vec3::new(5.0, 10.0, 15.0));
+
+    workspace.set_primitive_points(8, 1, [60.0, 60.0, 60.0]);
+    assert_eq!(workspace.points.len(), 8);
+    for &p in &workspace.points {
+        assert!(
+            (p.length() - 10.0).abs() < 1e-4,
+            "primitive index 1 must be the reference Fibonacci sphere shell"
+        );
+    }
+    assert_ne!(
+        workspace.points[0],
+        Vec3::new(-30.0, -30.0, -30.0),
+        "primitive indexes 0 and 1 must not be swapped"
+    );
+
+    workspace.set_primitive_points(PLEXUS_MAX_POINTS + 25, 1, [10.0, 10.0, 10.0]);
+    assert_eq!(workspace.points.len(), PLEXUS_MAX_POINTS as usize);
+}
+
+#[test]
+fn plexus_distance_grid_links_across_cells_and_reuses_buffers() {
+    let mut workspace = PlexusWorkspace::default();
+    workspace.points = vec![
+        Vec3::new(-0.1, 0.0, 0.0),
+        Vec3::new(0.8, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(5.0, 0.0, 0.0),
+    ];
+    workspace.build_distance_edges(1.0, 5);
+    let pairs: Vec<(usize, usize)> = workspace.edges.iter().map(|e| (e.a, e.b)).collect();
+    assert_eq!(pairs, vec![(0, 1), (1, 2)]);
+    assert!(
+        workspace.edges.iter().all(|e| e.distance_squared < 1.0),
+        "distance mode uses the strict reference radius"
+    );
+
+    let storage = workspace.grid_storage_lengths();
+    let edge_capacity = workspace.edges.capacity();
+    workspace.points[2].z = 0.2;
+    workspace.build_distance_edges(1.0, 5);
+    assert_eq!(workspace.grid_storage_lengths(), storage);
+    assert_eq!(workspace.edges.capacity(), edge_capacity);
+}
