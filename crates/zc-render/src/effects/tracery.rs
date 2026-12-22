@@ -657,9 +657,8 @@ pub(crate) struct TraceryDetectionState {
     width: u32,
     height: u32,
     pending: bool,
-    copy_issued: bool,
     issued_generation: u64,
-    completed_generation: std::sync::Arc<std::sync::Mutex<u64>>,
+    completed_generation: std::sync::Arc<std::sync::Mutex<(u64, bool)>>,
     data: Vec<u8>,
     valid: bool,
 }
@@ -679,9 +678,8 @@ impl TraceryDetectionState {
             width: 0,
             height: 0,
             pending: false,
-            copy_issued: false,
             issued_generation: 0,
-            completed_generation: std::sync::Arc::new(std::sync::Mutex::new(0)),
+            completed_generation: std::sync::Arc::new(std::sync::Mutex::new((0, false))),
             data: Vec::new(),
             valid: false,
         }
@@ -721,17 +719,12 @@ impl TraceryDetectionState {
         self.width = width;
         self.height = height;
         self.pending = false;
-        self.copy_issued = false;
         self.valid = false;
         self.data = vec![0; size as usize];
     }
 
     pub(crate) fn busy(&self) -> bool {
         self.pending
-    }
-
-    pub(crate) fn dimensions(&self) -> (u32, u32) {
-        (self.width, self.height)
     }
 
     pub(crate) fn copy_parts(&self) -> Option<(wgpu::Texture, wgpu::Buffer)> {
@@ -746,55 +739,49 @@ impl TraceryDetectionState {
     pub(crate) fn poll_latest(&mut self, device: &wgpu::Device) -> Option<&[u8]> {
         let _ = device.poll(wgpu::PollType::Poll);
         if self.pending {
-            let completed = *self
+            let (completed, succeeded) = *self
                 .completed_generation
                 .lock()
                 .expect("tracery detection generation lock");
             if completed >= self.issued_generation {
-                if let Some(buffer) = &self.buffer {
-                    let slice = buffer.slice(..);
-                    {
-                        let mapped = slice.get_mapped_range();
-                        self.data.copy_from_slice(&mapped);
+                if succeeded {
+                    if let Some(buffer) = &self.buffer {
+                        let slice = buffer.slice(..);
+                        {
+                            let mapped = slice.get_mapped_range().expect("completed tracery map");
+                            self.data.copy_from_slice(&mapped);
+                        }
+                        buffer.unmap();
+                        self.valid = true;
                     }
-                    buffer.unmap();
-                    self.valid = true;
                 }
                 self.pending = false;
-                self.copy_issued = false;
             }
-        } else if self.copy_issued {
-            // The copy was encoded with the previous frame's batch and is therefore already
-            // submitted by the time a later frame reaches this point. Arm the map here rather
-            // than blocking or splitting the frame's command ordering with a direct submit.
-            self.begin_map();
         }
         self.valid.then_some(self.data.as_slice())
     }
 
-    pub(crate) fn note_copy_issued(&mut self) {
-        self.copy_issued = true;
-    }
-
-    /// Arms the already-submitted copy for asynchronous mapping.
-    pub(crate) fn begin_map(&mut self) {
+    /// Prepares an asynchronous map request. The returned closure must be invoked only
+    /// after the command encoder containing this frame's copy has been submitted.
+    pub(crate) fn prepare_map_after_submit(
+        &mut self,
+    ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
         if self.pending {
-            return;
+            return None;
         }
-        let Some(buffer) = &self.buffer else {
-            return;
-        };
+        let buffer = self.buffer.as_ref()?.clone();
         self.issued_generation = self.issued_generation.wrapping_add(1);
         self.pending = true;
         let completed = std::sync::Arc::clone(&self.completed_generation);
         let generation = self.issued_generation;
-        buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |_result| {
-                // Mark completion even after a device loss so detection can retry instead
-                // of leaving the nonblocking state machine permanently busy.
-                *completed.lock().expect("tracery detection generation lock") = generation;
-            });
+        Some(Box::new(move || {
+            buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    *completed.lock().expect("tracery detection generation lock") =
+                        (generation, result.is_ok());
+                });
+        }))
     }
 }
 

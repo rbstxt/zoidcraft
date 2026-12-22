@@ -19,13 +19,29 @@ pub(crate) const UNIFORM_ALIGN: usize = 256;
 #[derive(Debug, Default)]
 pub(crate) struct CommandBatch(Mutex<BatchState>);
 
-#[derive(Debug, Default)]
+type PostSubmitCallback = Box<dyn FnOnce() + Send + 'static>;
+
+#[derive(Default)]
 struct BatchState {
     open: bool,
     encoder: Option<wgpu::CommandEncoder>,
     encoders_recorded: u32,
     /// Uniform bytes gathered since the last submission, written once right before the next one.
     uniform_chunks: Vec<UniformChunk>,
+    /// Work that must run only after the encoder containing already-recorded copies is submitted.
+    post_submit: Vec<PostSubmitCallback>,
+}
+
+impl std::fmt::Debug for BatchState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BatchState")
+            .field("open", &self.open)
+            .field("encoder", &self.encoder)
+            .field("encoders_recorded", &self.encoders_recorded)
+            .field("uniform_chunks", &self.uniform_chunks)
+            .field("post_submit_len", &self.post_submit.len())
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -69,6 +85,9 @@ impl Drop for FrameEncoder {
         let mut batch = self.ctx.batch_state();
         if !batch.open {
             self.ctx.queue.submit([encoder.finish()]);
+            for callback in batch.post_submit.drain(..) {
+                callback();
+            }
             return;
         }
         batch.encoder = Some(encoder);
@@ -153,6 +172,9 @@ impl BatchState {
         self.uniform_chunks.truncate(1);
         if let Some(encoder) = self.encoder.take() {
             queue.submit([encoder.finish()]);
+            for callback in self.post_submit.drain(..) {
+                callback();
+            }
         }
     }
 
@@ -249,5 +271,12 @@ impl GpuContext {
             return batch.push_uniform(&self.device, bytes);
         }
         UniformSlice::dedicated(&self.device, bytes)
+    }
+
+    /// Runs `callback` immediately after the next queue submission on this context.
+    /// Effects use this to arm readback mapping only after the encoder containing their
+    /// copy has actually been submitted, which WebGPU validation requires.
+    pub(crate) fn after_next_submit(&self, callback: impl FnOnce() + Send + 'static) {
+        self.batch_state().post_submit.push(Box::new(callback));
     }
 }

@@ -392,7 +392,7 @@ impl EffectRegistry {
     ) -> Result<(), EffectError> {
         let canonical = self.ensure_pipeline(device, "tracery", false)?;
         let detect_format = wgpu::TextureFormat::Rgba8Unorm;
-        let quality = tracery_option(params, "detectionQuality", 2).clamp(0, 3) as u32;
+        let quality = tracery_option(params, "detectionQuality", 2).clamp(0, 3);
         let (detect_w, detect_h) = tracery_detection_size(quality);
         let detect_enabled = params.bool_or("detectEnable", true);
         let detection_needed = detect_enabled || params.bool_or("showMask", false);
@@ -422,8 +422,21 @@ impl EffectRegistry {
         ud.p7 = [detect_w as f32, detect_h as f32, 1.0, 0.0];
 
         // Record the low-resolution detection pass in the frame's normal encoder so it
-        // remains correctly ordered after any earlier effect in the batch. Copying is skipped
-        // while the tiny staging buffer is mapped; the map itself is armed on a later frame.
+        // remains correctly ordered after any earlier effect in the batch. The map request
+        // is armed by a post-submit callback because WebGPU rejects submissions that use a
+        // buffer whose mapping is already pending.
+        let post_map = if detection_can_copy {
+            match self.batch_ctx.clone() {
+                Some(ctx) => self
+                    .tracery_detection
+                    .as_mut()
+                    .and_then(TraceryDetectionState::prepare_map_after_submit)
+                    .map(|arm| (ctx, arm)),
+                None => None,
+            }
+        } else {
+            None
+        };
         if let (Some(view), Some((texture, buffer))) =
             (detection_view.as_ref(), detection_parts.as_ref())
         {
@@ -438,7 +451,7 @@ impl EffectRegistry {
                 None,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             );
-            if detection_can_copy {
+            if let Some((ctx, arm_map)) = post_map {
                 encoder.copy_texture_to_buffer(
                     wgpu::TexelCopyTextureInfo {
                         texture,
@@ -460,9 +473,7 @@ impl EffectRegistry {
                         depth_or_array_layers: 1,
                     },
                 );
-                if let Some(state) = self.tracery_detection.as_mut() {
-                    state.note_copy_issued();
-                }
+                ctx.after_next_submit(arm_map);
             }
         }
 
