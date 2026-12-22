@@ -313,6 +313,7 @@ impl UiTourHarness {
         self.app.workspace.viewport_draw_tool = None;
         self.app.viewport.active_draw_tool = None;
         self.app.viewport.pen_draft = None;
+        self.app.viewport.clear_path_vertex_selection();
         self.app
             .workspace
             .panels
@@ -464,10 +465,10 @@ fn add_tour_mask(
     let clip_uuid = Uuid::parse_str(shape_clip_id).expect("shape clip uuid");
     let path = zc_session::path_model::new_path(
         &[
-            zc_session::path_model::PathVertex::corner([-210.0, -105.0]),
-            zc_session::path_model::PathVertex::corner([190.0, -105.0]),
-            zc_session::path_model::PathVertex::corner([190.0, 96.0]),
-            zc_session::path_model::PathVertex::corner([-210.0, 96.0]),
+            zc_session::path_model::PathVertex::corner([480.0, 270.0]),
+            zc_session::path_model::PathVertex::corner([1440.0, 270.0]),
+            zc_session::path_model::PathVertex::corner([1440.0, 810.0]),
+            zc_session::path_model::PathVertex::corner([480.0, 810.0]),
         ],
         vec!["corner".to_owned(); 4],
         true,
@@ -585,6 +586,14 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
         Some(1),
     );
     tour.capture_both("10-mask-tool-selected", 2)?;
+    tour.app
+        .session
+        .execute(Command::RemoveLayerMask {
+            clip_id: Uuid::parse_str(&ids.shape_plus_clip_id).expect("shape clip uuid"),
+            mask_id: "ui-tour-mask".to_owned(),
+        })
+        .expect("remove tour mask");
+    tour.clear_transient_ui();
 
     tour.open_tab(SideTab::Objects);
     tour.select_clip(&ids.scene_clip_id, "scene");
@@ -657,6 +666,11 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     tour.app.workspace.graph_open = true;
     tour.capture_both("23-light-graph-editor", 16)?;
 
+    tour.clear_transient_ui();
+    tour.open_tab(SideTab::Objects);
+    tour.select_clip(&ids.shape_plus_clip_id, "zoidium:shape-plus/shape-layer");
+    tour.capture_both("24-shape-contents", 2)?;
+
     let mut names = fs::read_dir(&out_dir)
         .map_err(|err| format!("read {}: {err}", out_dir.display()))?
         .filter_map(std::result::Result::ok)
@@ -665,6 +679,6 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     names.sort();
     fs::write(out_dir.join("manifest.txt"), names.join("\n") + "\n")
         .map_err(|err| format!("write manifest: {err}"))?;
-    assert_eq!(names.len(), 46, "expected 46 UI tour PNGs, got {names:?}");
+    assert_eq!(names.len(), 48, "expected 48 UI tour PNGs, got {names:?}");
     Ok(())
 }

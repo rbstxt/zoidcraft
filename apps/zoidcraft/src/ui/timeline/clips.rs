@@ -2028,8 +2028,11 @@ pub(crate) fn compute_video_audio_split_y_for_activity(
 
     let total_need = (v_need + a_need).max(1.0);
 
-    let min_v = (strip_h + video_track_height).min(avail * 0.45);
-    let min_a = (strip_h + audio_track_height).min(avail * 0.55);
+    let min_video_rows = if video_count >= 2 { 2.0 } else { 1.0 };
+    let min_v = (strip_h + video_track_height * min_video_rows).min(avail * 0.62);
+    let min_a = (strip_h + audio_track_height)
+        .min(avail * 0.55)
+        .min((avail - min_v).max(0.0));
     let max_v = (avail - min_a).max(min_v);
 
     let desired_v = if total_need <= avail {

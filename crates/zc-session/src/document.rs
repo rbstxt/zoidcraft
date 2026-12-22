@@ -267,6 +267,10 @@ pub struct SessionEffect {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
+    /// Owning shader-pack plugin ID when instantiated from a shader pack, preserved so
+    /// saved projects keep their dependency notice without altering rendered shaders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_plugin_id: Option<String>,
     pub properties: BTreeMap<String, SessionProperty>,
 }
 

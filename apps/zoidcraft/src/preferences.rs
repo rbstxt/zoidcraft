@@ -388,12 +388,34 @@ pub(crate) fn apply_default_project_fps(session: &mut Session, fps: f64) {
 }
 
 impl ZoidCraftApp {
+    pub(crate) fn effective_enabled_plugins(&self) -> Vec<String> {
+        let mut enabled: BTreeSet<String> = self.session.plugins.enabled_ids().clone();
+        // While the background startup scan of installed shader packs has not finished yet,
+        // preserve previously saved plugin IDs unknown to the registry so early saves cannot
+        // erase enabled imported packs.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.shader_packs.pending_startup_scan.is_some() {
+            for id in &self.shader_packs.saved_enabled_plugins {
+                if self.session.plugins.get(id).is_none() {
+                    enabled.insert(id.clone());
+                }
+            }
+        }
+        enabled.into_iter().collect()
+    }
+
     pub(crate) fn save_user_preferences(&mut self, retry_failed_write: bool) {
         let Some(path) = &self.preferences_path else {
             return;
         };
+        let enabled_plugins = self.effective_enabled_plugins();
         let plugins = &self.session.plugins;
-        let fingerprint = preferences_fingerprint(&self.workspace, plugins, &self.theme);
+        let mut fingerprint = preferences_fingerprint(&self.workspace, plugins, &self.theme);
+        if enabled_plugins.len() != plugins.enabled_ids().len() {
+            let mut hasher = DefaultHasher::new();
+            (fingerprint, &enabled_plugins).hash(&mut hasher);
+            fingerprint = hasher.finish();
+        }
         if let Some((previous, saved)) = self.last_preferences_write
             && previous == fingerprint
             && (saved || !retry_failed_write)
@@ -403,7 +425,7 @@ impl ZoidCraftApp {
 
         let preferences = UserPreferences {
             app_settings: self.workspace.panels.app_settings.clone(),
-            enabled_plugins: plugins.enabled_ids().iter().cloned().collect(),
+            enabled_plugins,
             plugin_configs: plugins.export_settings().plugin_configs,
             preview_quality: self.workspace.player_plus.preview_quality,
             theme: self.theme.clone(),

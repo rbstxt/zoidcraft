@@ -1946,7 +1946,7 @@ pub(crate) fn effect_kind_to_session_id(kind: &zc_project::EffectKind) -> String
     }
 }
 
-fn effect_to_session(
+pub(crate) fn effect_to_session(
     fx: &zc_project::EffectInstance,
     group_children: &mut BTreeMap<String, Vec<SessionEffect>>,
     prop_meta: &mut BTreeMap<String, BTreeMap<String, BTreeMap<String, Value>>>,
@@ -2014,6 +2014,12 @@ fn effect_to_session(
         kind: effect_kind_to_session_id(&fx.kind),
         name: fx.name.clone(),
         source_id: None,
+        pack_plugin_id: fx
+            .preserved
+            .get("zoidcraftPackPlugin")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         properties,
     }
 }

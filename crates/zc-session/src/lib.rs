@@ -42,6 +42,14 @@ pub use selection::{
     TIME_FORMAT_FRAME_NUMBER, TIME_FORMAT_TIMECODE_FRAMES, TIME_FORMAT_TIMECODE_MS,
 };
 
+/// Validates an untrusted shader-pack GLSL ES 1.00 fragment shader using ZoidCraft's
+/// native custom-shader compiler and its built-in size/complexity limits.
+pub fn validate_pack_shader_glsl(source: &str) -> Result<(), String> {
+    zc_shader::translate_glsl_es100(source)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
 pub(crate) use document::track_locked_error;
 use plugin_deps::collect_plugin_deps_from_project;
 #[cfg(test)]

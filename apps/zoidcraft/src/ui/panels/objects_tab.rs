@@ -464,33 +464,6 @@ pub(super) fn required_plugin_for_object(kind: &str) -> Option<(&'static str, &'
     }
 }
 
-/// Full-height inline fuzzy picker with wrapped descriptions and fresh scroll-to-top per open.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn show_panel_fuzzy_picker(
-    ui: &mut Ui,
-    panel_rect: Rect,
-    id: Id,
-    open_seq: u64,
-    items: &[FuzzyItem],
-    recent_ids: &[String],
-    state: &mut FuzzyPickerState,
-    theme: &Cm3Theme,
-) -> FuzzyPickerEvent {
-    let mut enable_plugin = None;
-    show_panel_fuzzy_picker_with_plugins(
-        ui,
-        panel_rect,
-        id,
-        open_seq,
-        items,
-        recent_ids,
-        state,
-        theme,
-        |_| None,
-        &mut enable_plugin,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show_panel_fuzzy_picker_with_plugins(
     ui: &mut Ui,
@@ -503,6 +476,39 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins(
     theme: &Cm3Theme,
     disabled_plugin_for: impl Fn(&str) -> Option<(&'static str, &'static str)>,
     enable_plugin_out: &mut Option<String>,
+) -> FuzzyPickerEvent {
+    show_panel_fuzzy_picker_with_plugins_and_thumbs(
+        ui,
+        panel_rect,
+        id,
+        open_seq,
+        items,
+        recent_ids,
+        state,
+        theme,
+        disabled_plugin_for,
+        enable_plugin_out,
+        None,
+        |_| false,
+        |_, _| None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_panel_fuzzy_picker_with_plugins_and_thumbs(
+    ui: &mut Ui,
+    panel_rect: Rect,
+    id: Id,
+    open_seq: u64,
+    items: &[FuzzyItem],
+    recent_ids: &[String],
+    state: &mut FuzzyPickerState,
+    theme: &Cm3Theme,
+    disabled_plugin_for: impl Fn(&str) -> Option<(&'static str, &'static str)>,
+    enable_plugin_out: &mut Option<String>,
+    status_hint: Option<&str>,
+    has_thumbnail: impl Fn(&str) -> bool,
+    mut thumbnail_for: impl FnMut(&egui::Context, &str) -> Option<egui::TextureId>,
 ) -> FuzzyPickerEvent {
     let mut event = FuzzyPickerEvent::None;
     let inner = panel_rect.shrink(1.0);
@@ -547,6 +553,20 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins(
                     state.just_opened = false;
                 }
             });
+
+        if let Some(hint) = status_hint {
+            Frame::NONE
+                .fill(BG_TITLE)
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new(hint)
+                            .font(theme.font(FONT_COMPACT))
+                            .color(TEXT_MUTED),
+                    );
+                });
+        }
 
         let filtered: Vec<&FuzzyItem> = if state.query.trim().is_empty() {
             items.iter().collect()
@@ -660,7 +680,11 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins(
                     }
 
                     let avail_w = ui.available_width();
-                    let text_wrap_w = (avail_w - 16.0).max(80.0);
+                    // Reserve thumbnail space based on whether the item *has* a thumbnail
+                    // rather than whether it is already decoded so rows never jump.
+                    let item_has_thumb = has_thumbnail(&item.id);
+                    let thumb_indent = if item_has_thumb { 38.0 } else { 0.0 };
+                    let text_wrap_w = (avail_w - 16.0 - thumb_indent).max(80.0);
                     let disabled_plugin = disabled_plugin_for(&item.id);
                     let has_desc = !item.desc.is_empty();
                     let desc_galley = has_desc.then(|| {
@@ -672,10 +696,11 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins(
                         )
                     });
                     let warn_bar_h = if disabled_plugin.is_some() { 24.0 } else { 0.0 };
+                    let min_row_h = if item_has_thumb { 36.0 } else { 28.0 };
                     let row_h = if let Some(ref g) = desc_galley {
                         (26.0 + g.size().y + 6.0 + warn_bar_h).max(42.0 + warn_bar_h)
                     } else {
-                        28.0 + warn_bar_h
+                        min_row_h + warn_bar_h
                     };
                     let (row_rect, row_resp) =
                         ui.allocate_exact_size(Vec2::new(avail_w, row_h), Sense::click());
@@ -683,6 +708,11 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins(
                     let is_active = idx == state.active_index;
                     if key_navigated && is_active {
                         row_resp.scroll_to_me(None);
+                    }
+
+                    let row_visible = ui.is_rect_visible(row_rect);
+                    if !row_visible {
+                        continue;
                     }
 
                     if is_active {
@@ -707,12 +737,34 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins(
                         Stroke::new(1.0, BORDER_ROW_SOFT),
                     );
 
+                    if item_has_thumb {
+                        let thumb_rect = Rect::from_min_size(
+                            Pos2::new(
+                                (row_rect.left() + 6.0).round(),
+                                (row_rect.top() + (row_h - warn_bar_h - 24.0) * 0.5).round(),
+                            ),
+                            Vec2::new(32.0, 24.0),
+                        );
+                        ui.painter()
+                            .rect_filled(thumb_rect, CornerRadius::ZERO, BG_SUNKEN);
+                        if let Some(tex_id) = thumbnail_for(ui.ctx(), &item.id) {
+                            ui.painter().image(
+                                tex_id,
+                                thumb_rect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        }
+                        paint_crisp_panel_border(ui.painter(), thumb_rect, BORDER_CONTROL);
+                    }
+
+                    let text_left = row_rect.left() + 8.0 + thumb_indent;
                     let row_clip = ui
                         .painter()
                         .with_clip_rect(row_rect.shrink2(Vec2::new(4.0, 0.0)));
                     row_clip.text(
                         Pos2::new(
-                            row_rect.left() + 8.0,
+                            text_left,
                             if has_desc || disabled_plugin.is_some() {
                                 row_rect.top() + 13.0
                             } else {
@@ -726,7 +778,7 @@ pub(super) fn show_panel_fuzzy_picker_with_plugins(
                     );
                     if let Some(g) = desc_galley {
                         row_clip.galley(
-                            Pos2::new(row_rect.left() + 8.0, row_rect.top() + 24.0),
+                            Pos2::new(text_left, row_rect.top() + 24.0),
                             g,
                             TEXT_OPTION_DESC,
                         );

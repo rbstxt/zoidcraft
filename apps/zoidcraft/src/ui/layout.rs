@@ -881,6 +881,11 @@ pub enum UiAction {
     OpenProject,
     DisablePlugins(Vec<String>),
     DisableAllOptionalPlugins,
+    ImportEffectPackZip,
+    #[cfg(not(target_arch = "wasm32"))]
+    ImportEffectPackFolder,
+    RemoveEffectPack(String),
+    OpenPluginsTab,
     SaveProject {
         include_assets: bool,
     },
@@ -907,6 +912,7 @@ pub enum UiAction {
         clip_id: String,
         focus_text: bool,
     },
+    OpenSideTab(SideTab),
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),
     RunExportQueue,
@@ -1025,6 +1031,11 @@ fn map_panel_action(act: PanelAction) -> UiAction {
         PanelAction::NewProject => UiAction::NewProject,
         PanelAction::DisablePlugins(ids) => UiAction::DisablePlugins(ids),
         PanelAction::DisableAllOptionalPlugins => UiAction::DisableAllOptionalPlugins,
+        PanelAction::ImportEffectPackZip => UiAction::ImportEffectPackZip,
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::ImportEffectPackFolder => UiAction::ImportEffectPackFolder,
+        PanelAction::RemoveEffectPack(id) => UiAction::RemoveEffectPack(id),
+        PanelAction::OpenPluginsTab => UiAction::OpenPluginsTab,
         PanelAction::ImportMedia => UiAction::ImportMedia,
         #[cfg(target_arch = "wasm32")]
         PanelAction::RelinkWebAsset(id) => UiAction::RelinkWebAsset(id),
@@ -1088,6 +1099,7 @@ fn map_panel_action(act: PanelAction) -> UiAction {
             clip_id,
             focus_text,
         },
+        PanelAction::OpenSideTab(tab) => UiAction::OpenSideTab(tab),
         PanelAction::StatusMessage(msg) => UiAction::StatusMessage(msg),
         PanelAction::ImportThemeFile => UiAction::ImportThemeFile,
         PanelAction::ExportThemeFile { file_name, json } => {
