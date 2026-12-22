@@ -318,7 +318,12 @@ pub(crate) fn paint_and_interact_timecode(
     rect: Rect,
     fps: f64,
 ) {
-    let toggle_w = 48.0;
+    // "TC" and "Time" are shorter than "Frames"; a full timecode needs that room.
+    let toggle_w = if session.playback.time_format % 3 == TIME_FORMAT_FRAME_NUMBER {
+        48.0
+    } else {
+        28.0
+    };
     let toggle_h = 22.0;
     let btn_top = rect.top() + 6.0;
     let toggle_rect = Rect::from_min_size(

@@ -2188,7 +2188,7 @@ fn render_time_column_defaults_hidden_formats_compactly_and_toggles() {
     let mut session = Session::new();
     let mut state = TimelineViewState::new();
     let screen_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 260.0));
-    let rt_pos = pos2(HEADER_WIDTH - 102.0, 17.0);
+    let rt_pos = pos2(HEADER_WIDTH - 122.0, 17.0);
     let mut step = |time, events: Vec<egui::Event>| {
         let mut full = ctx.run_ui(
             egui::RawInput {
