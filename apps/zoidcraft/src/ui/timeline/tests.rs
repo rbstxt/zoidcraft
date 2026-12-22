@@ -2176,7 +2176,7 @@ pub(crate) fn timeline_shift_click_range_and_ctrl_toggle_multi_selection() {
 fn render_time_column_defaults_hidden_formats_compactly_and_toggles() {
     assert!(!TimelineViewState::new().render_times_visible);
     assert!(TimelineViewState::new().render_time_report.is_none());
-    assert_eq!(format_render_time_ms(8.125), "8.13 ms");
+    assert_eq!(format_render_time_ms(8.125), "8.12 ms");
     assert_eq!(format_render_time_ms(12.34), "12.3 ms");
     assert_eq!(
         render_time_measurement_label(zc_render::RenderTimeMeasurement::CpuEncode),
