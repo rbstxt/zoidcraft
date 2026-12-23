@@ -271,6 +271,9 @@ const BUILTIN_FONT_CHOICES: [(&str, &str, &str); 3] = [
 enum FontChoice {
     Builtin(&'static str, &'static str, &'static str),
     ProjectAsset(String, String, String),
+    /// In-memory font contributed by an enabled API-1 plugin
+    /// `(display, lowercased display, plugin id, font id)`; never touches the file system.
+    PluginFont(String, String, String, String),
     #[cfg(not(target_arch = "wasm32"))]
     SystemFont(String, String, std::path::PathBuf),
 }
@@ -280,6 +283,7 @@ impl FontChoice {
         match self {
             Self::Builtin(_, l, _) => l,
             Self::ProjectAsset(_, l, _) => l.as_str(),
+            Self::PluginFont(l, _, _, _) => l.as_str(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::SystemFont(l, _, _) => l.as_str(),
         }
@@ -289,6 +293,7 @@ impl FontChoice {
         match self {
             Self::Builtin(_, _, low) => low,
             Self::ProjectAsset(_, _, low) => low.as_str(),
+            Self::PluginFont(_, low, _, _) => low.as_str(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::SystemFont(_, low, _) => low.as_str(),
         }
@@ -466,7 +471,6 @@ pub(super) fn show_font_selector_row(
             .collect();
         project_fonts.sort_by(|a, b| a.1.cmp(&b.1));
 
-        #[cfg(not(target_arch = "wasm32"))]
         let mut project_stems: BTreeSet<String> = BTreeSet::new();
         for (aid, fname) in project_fonts {
             let stem = std::path::Path::new(&fname)
@@ -475,32 +479,33 @@ pub(super) fn show_font_selector_row(
                 .unwrap_or(&fname)
                 .to_owned();
             let stem_lower = stem.to_ascii_lowercase();
-            #[cfg(not(target_arch = "wasm32"))]
             project_stems.insert(stem_lower.clone());
             choices.push(FontChoice::ProjectAsset(aid, stem, stem_lower));
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut plugin_font_paths: Vec<(String, String, std::path::PathBuf)> = Vec::new();
-        #[cfg(not(target_arch = "wasm32"))]
+        // Plugin fonts come straight from the plugin registry's in-memory bytes: listing them
+        // here must not touch the file system on every frame.
+        let mut plugin_fonts: Vec<(String, String, String, String)> = Vec::new();
         for plugin in session.plugins.enabled_api_plugins() {
-            let Some(source_dir) = plugin.source_dir.as_ref() else {
-                continue;
-            };
             for font in &plugin.fonts {
-                let path = source_dir.join(&font.file);
-                if path.is_file() {
-                    let display = font.name.clone();
-                    plugin_font_paths.push((display.clone(), display.to_ascii_lowercase(), path));
-                }
+                let display = font.name.clone();
+                plugin_fonts.push((
+                    display.clone(),
+                    display.to_ascii_lowercase(),
+                    plugin.manifest.id.clone(),
+                    font.id.clone(),
+                ));
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        plugin_font_paths.sort_by(|a, b| a.0.cmp(&b.0));
-        #[cfg(not(target_arch = "wasm32"))]
-        for (display, display_lower, path) in plugin_font_paths {
-            if !project_stems.contains(display_lower.as_str()) {
-                choices.push(FontChoice::SystemFont(display, display_lower, path));
+        plugin_fonts.sort_by(|a, b| a.0.cmp(&b.0));
+        for (display, display_lower, plugin_id, font_id) in plugin_fonts {
+            if project_stems.is_empty() || !project_stems.contains(display_lower.as_str()) {
+                choices.push(FontChoice::PluginFont(
+                    display,
+                    display_lower,
+                    plugin_id,
+                    font_id,
+                ));
             }
         }
 
@@ -521,6 +526,11 @@ pub(super) fn show_font_selector_row(
                 FontChoice::Builtin(k, _, _) => k.eq_ignore_ascii_case(&cur_font),
                 FontChoice::ProjectAsset(aid, lbl, _) => {
                     aid == &cur_font || lbl.eq_ignore_ascii_case(&cur_font)
+                }
+                FontChoice::PluginFont(lbl, _, plugin_id, font_id) => {
+                    lbl.eq_ignore_ascii_case(&cur_font)
+                        || cur_font == format!("{plugin_id}/{font_id}")
+                        || cur_font == *font_id
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 FontChoice::SystemFont(lbl, _, path) => {
@@ -693,6 +703,47 @@ pub(super) fn show_font_selector_row(
         let resolved_value: Option<String> = match choice {
             FontChoice::Builtin(key, _, _) => Some(key.to_owned()),
             FontChoice::ProjectAsset(aid, _, _) => Some(aid),
+            FontChoice::PluginFont(display, _, plugin_id, font_id) => {
+                // Embed the plugin font into `session.project.assets` so the project renders
+                // cleanly and stays portable across `.zcraft` / `.pz` export, exactly like a
+                // chosen OS system font.
+                let found = session
+                    .plugins
+                    .api_plugin(&plugin_id)
+                    .and_then(|plugin| plugin.fonts.iter().find(|f| f.id == font_id))
+                    .map(|f| (f.file.clone(), f.bytes.clone()));
+                match found {
+                    Some((file, bytes)) if !bytes.is_empty() => {
+                        let filename = std::path::Path::new(&file)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map_or(display, ToOwned::to_owned);
+                        let existing_id = session
+                            .project
+                            .assets
+                            .values()
+                            .find(|a| a.filename == filename && a.bytes.is_some())
+                            .map(|a| a.id.clone());
+                        let asset_id = existing_id.unwrap_or_else(|| {
+                            let id = session.project.insert_binary_asset(
+                                AssetKind::Font,
+                                filename.clone(),
+                                bytes.to_vec(),
+                            );
+                            session.project.media.push(zc_project::MediaItem {
+                                id: zc_project::Uuid::new_v4(),
+                                name: filename,
+                                asset_id: Some(id.clone()),
+                                kind: AssetKind::Font,
+                                preserved: BTreeMap::new(),
+                            });
+                            id
+                        });
+                        Some(asset_id)
+                    }
+                    _ => None,
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
             FontChoice::SystemFont(display, _, path) => {
                 // Embed the selected OS system font into `session.project.assets` so the

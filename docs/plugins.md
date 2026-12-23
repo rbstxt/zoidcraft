@@ -69,6 +69,9 @@ Values outside the range are clamped, wrong types fall back to the default.
   into "My themes".
 - **templates** appear under "Plugin templates" in the Assets tab, marked with the plugin name. The file is a `.zcraft` project
   archive; opening a template loads it as a new unsaved project after the usual unsaved-changes confirmation.
+- **fonts** are usable everywhere a font is referenced: the text font picker lists them without touching the disk, and rendering,
+  export and reopened projects resolve them by contribution id (`plugin/font-id`), font name or file name even when the project never
+  embedded a copy. Choosing one in the picker still embeds it into the project so the project stays portable.
 - **functions**: written in the normal expression language, available to every expression as `name(...)`. They can call built-in
   functions and functions of the same plugin that appear before them, so recursion cannot be written.
 - **commands** can also be a macro: `"run": { "steps": "steps.json" }`, an array of editor commands in the JSON form that

@@ -935,6 +935,45 @@ impl PluginRegistry {
             .map(|preset| (plugin.as_ref(), preset))
     }
 
+    /// Finds the bytes of a font contributed by an enabled API-1 plugin. `key` may be the
+    /// full contribution id `<plugin>/<font-id>`, the font id, the font name, or the font file
+    /// name (all case-insensitive); ids take precedence over names so two plugins can ship
+    /// fonts of the same family name without ambiguity.
+    #[must_use]
+    pub fn find_api_font_bytes(&self, key: &str) -> Option<&[u8]> {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let mut by_name: Option<&[u8]> = None;
+        for id in &self.order {
+            if !self.is_enabled(id) {
+                continue;
+            }
+            let Some(plugin) = self.api_plugins.get(id) else {
+                continue;
+            };
+            for font in &plugin.fonts {
+                let full_id = format!("{}/{}", plugin.manifest.id, font.id);
+                if trimmed == font.id
+                    || trimmed == full_id
+                    || lower == font.id.to_ascii_lowercase()
+                    || lower == full_id.to_ascii_lowercase()
+                {
+                    return Some(&font.bytes[..]);
+                }
+                if by_name.is_none()
+                    && (lower == font.name.to_ascii_lowercase()
+                        || lower == font.file.to_ascii_lowercase())
+                {
+                    by_name = Some(&font.bytes[..]);
+                }
+            }
+        }
+        by_name
+    }
+
     /// Returns `expression` with the functions of enabled plugins that it uses defined before it.
     #[must_use]
     pub fn with_expression_functions<'a>(&self, expression: &'a str) -> Cow<'a, str> {

@@ -1064,7 +1064,7 @@ impl Session {
         let placed_chars = find_video_clip_ref(seq, clip_id)
             .and_then(|vc| find_object3d_in_clip(seq, vc, object_id))
             .cloned()
-            .map(|obj| zc_render::text3d_letter_positions(&self.project, &obj))
+            .map(|obj| zc_render::text3d_letter_positions(&self.project, &self.plugins, &obj))
             .unwrap_or_default();
         if placed_chars.is_empty() {
             return Err(SessionError::InvalidOperation(

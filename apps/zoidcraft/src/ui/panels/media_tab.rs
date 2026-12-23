@@ -2025,8 +2025,11 @@ pub(crate) fn plugin_clip_preset_entries(
         .enabled_api_plugins()
         .into_iter()
         .flat_map(|plugin| {
-            plugin.presets.iter().filter_map(move |preset| {
-                (preset.kind == zc_plugin::manifest::PresetKind::Clip).then(|| {
+            plugin
+                .presets
+                .iter()
+                .filter(|preset| preset.kind == zc_plugin::manifest::PresetKind::Clip)
+                .map(move |preset| {
                     (
                         plugin.manifest.id.clone(),
                         preset.id.clone(),
@@ -2034,7 +2037,6 @@ pub(crate) fn plugin_clip_preset_entries(
                         plugin.manifest.name.clone(),
                     )
                 })
-            })
         })
         .collect();
     out.retain(|(_, _, name, plugin_name)| {

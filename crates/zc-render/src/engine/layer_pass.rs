@@ -2021,7 +2021,7 @@ impl ProjectRenderEngine {
         collect_shape_plus_text_font_info(payload, &mut text_info, 0);
 
         let resolved_primary = if text_info.has_text {
-            resolve_font_bytes(env.project, text_info.font.as_deref())
+            resolve_font_bytes(env.project, env.plugins, text_info.font.as_deref())
         } else {
             None
         };
@@ -2029,7 +2029,7 @@ impl ProjectRenderEngine {
             .as_ref()
             .map_or(DEFAULT_TTF_FONT_BYTES, ResolvedFont::as_slice);
         let resolved_explicit_fallback = if text_info.has_text {
-            resolve_font_bytes(env.project, text_info.fallback_font.as_deref())
+            resolve_font_bytes(env.project, env.plugins, text_info.fallback_font.as_deref())
         } else {
             None
         };
@@ -2328,7 +2328,7 @@ impl ProjectRenderEngine {
             .iter()
             .any(|op| matches!(op, EvalPaintOp::Stroke(_, w) if *w > 0.0));
         let text_transform = extract_primary_shape_transform(shapes, env);
-        let resolved_font = resolve_font_bytes(env.project, font);
+        let resolved_font = resolve_font_bytes(env.project, env.plugins, font);
         let primary_bytes = resolved_font
             .as_ref()
             .map_or(DEFAULT_TTF_FONT_BYTES, ResolvedFont::as_slice);
@@ -2358,6 +2358,7 @@ impl ProjectRenderEngine {
             let ext_opts = Text3DExtendedOptions::default();
             let char_meshes = self.get_or_build_text_character_meshes(
                 env.project,
+                env.plugins,
                 font,
                 &params,
                 &ext_opts,

@@ -370,6 +370,7 @@ impl ProjectRenderEngine {
                         let (params, options) = build_text3d_params_and_options(data, node.obj);
                         let other = self.get_or_build_text_character_meshes(
                             env.project,
+                            env.plugins,
                             data.font.as_deref(),
                             &params,
                             &options,

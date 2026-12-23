@@ -1591,3 +1591,62 @@ fn form_model_and_mask_assets_seed_reference_lattices() {
     assert_eq!(sampled.len(), 3);
     assert!(sampled.iter().all(|p| *p == Vec3::new(-50.0, 50.0, 50.0)));
 }
+
+#[test]
+fn plugin_fonts_resolve_for_rendering_by_name_id_and_file() {
+    use zc_plugin::{PluginValidationHooks, parse_api_plugin_files};
+
+    let manifest = serde_json::json!({
+        "format":"zoidcraft-plugin","api":1,"id":"acme.fonts","name":"Fonts","version":"1.0.0","author":"A",
+        "contributes":{
+            "fonts":[{"id":"test-font","name":"Plugin Test Font","file":"TestFont.ttf"}]
+        }
+    });
+    let files = std::collections::BTreeMap::from([
+        (
+            "plugin.json".to_owned(),
+            std::sync::Arc::from(serde_json::to_vec(&manifest).unwrap()),
+        ),
+        (
+            "TestFont.ttf".to_owned(),
+            std::sync::Arc::from(&b"fake plugin font bytes"[..]),
+        ),
+    ]);
+    let hooks = PluginValidationHooks::new(&|_| Ok(()));
+    let prepared = parse_api_plugin_files(files, &hooks).expect("parse plugin");
+    let mut registry = PluginRegistry::new();
+    registry
+        .install_api_plugin(prepared.plugin, true)
+        .expect("install plugin");
+    registry.enable("acme.fonts").expect("enable plugin");
+
+    let project = Project::new_cm3_default();
+    for key in [
+        "Plugin Test Font",
+        "plugin test font",
+        "test-font",
+        "acme.fonts/test-font",
+        "TestFont.ttf",
+    ] {
+        let resolved =
+            super::super::assets_cache::resolve_font_bytes(&project, &registry, Some(key));
+        assert!(
+            resolved.is_some_and(|f| f.as_slice() == b"fake plugin font bytes".as_slice()),
+            "plugin font must resolve for rendering by '{key}'"
+        );
+    }
+
+    // Disabling the plugin removes the resolution at once, without a restart.
+    registry
+        .disable("acme.fonts", &std::collections::BTreeSet::new())
+        .expect("disable plugin");
+    assert!(
+        super::super::assets_cache::resolve_font_bytes(
+            &project,
+            &registry,
+            Some("Plugin Test Font")
+        )
+        .is_none(),
+        "disabled plugin font must no longer resolve"
+    );
+}

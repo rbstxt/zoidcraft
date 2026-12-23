@@ -1377,6 +1377,7 @@ impl ProjectRenderEngine {
                                 build_text3d_params_and_options(text_data, obj);
                             let char_meshes = self.get_or_build_text_character_meshes(
                                 env.project,
+                                env.plugins,
                                 text_data.font.as_deref(),
                                 &text_params,
                                 &ext_opts,

@@ -1727,7 +1727,7 @@ impl ZoidCraftApp {
             .session
             .plugins
             .api_plugin(plugin_id)
-            .filter(|plugin| self.session.plugins.is_enabled(plugin_id))
+            .filter(|_| self.session.plugins.is_enabled(plugin_id))
             .and_then(|plugin| {
                 plugin
                     .templates

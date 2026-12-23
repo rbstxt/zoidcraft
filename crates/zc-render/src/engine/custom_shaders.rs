@@ -1012,7 +1012,7 @@ impl ProjectRenderEngine {
             .limits()
             .max_texture_dimension_2d
             .clamp(16, 2048);
-        let resolved_font = resolve_font_bytes(env.project, opts.font.as_deref());
+        let resolved_font = resolve_font_bytes(env.project, env.plugins, opts.font.as_deref());
         let font_bytes = resolved_font
             .as_ref()
             .map_or(DEFAULT_TTF_FONT_BYTES, ResolvedFont::as_slice);

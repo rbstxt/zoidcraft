@@ -463,18 +463,22 @@ fn gpu_split_letters_draw_where_the_whole_text_did() {
         color: PropertyTrack::color([1.0, 1.0, 1.0]),
         side: 2,
     });
-    let letters: Vec<Object3D> = text3d_letter_positions(&Project::new_cm3_default(), &text)
-        .into_iter()
-        .map(|(character, at)| {
-            let mut letter = text.clone();
-            letter.id = Uuid::new_v4();
-            letter.position = PropertyTrack::vec3(at);
-            if let Object3DKind::Text3D(ref mut data) = letter.kind {
-                data.text = character.to_string();
-            }
-            letter
-        })
-        .collect();
+    let letters: Vec<Object3D> = text3d_letter_positions(
+        &Project::new_cm3_default(),
+        &zc_plugin::PluginRegistry::new(),
+        &text,
+    )
+    .into_iter()
+    .map(|(character, at)| {
+        let mut letter = text.clone();
+        letter.id = Uuid::new_v4();
+        letter.position = PropertyTrack::vec3(at);
+        if let Object3DKind::Text3D(ref mut data) = letter.kind {
+            data.text = character.to_string();
+        }
+        letter
+    })
+    .collect();
     assert_eq!(letters.len(), 4);
 
     let mut render = |objects: Vec<Object3D>| {

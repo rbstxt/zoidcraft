@@ -759,6 +759,7 @@ impl ProjectRenderEngine {
     pub(super) fn get_or_build_text_character_meshes(
         &mut self,
         project: &Project,
+        plugins: &zc_plugin::PluginRegistry,
         font: Option<&str>,
         params: &Text3DParams,
         options: &Text3DExtendedOptions,
@@ -769,6 +770,11 @@ impl ProjectRenderEngine {
             font_hash = fnv1a_hash64(f.as_bytes());
             if let Some(rec) = project.assets.get(f) {
                 font_hash = hash_u64(font_hash, hash_asset_record(rec));
+            } else if plugins.find_api_font_bytes(f).is_some() {
+                // Plugin fonts resolve by name/id without a project asset record: key the cache
+                // by the plugin registry revision so enabling, disabling, removing or updating
+                // a plugin never serves stale meshes.
+                font_hash = hash_u64(font_hash, plugins.revision());
             }
         }
         let key = TextCharMeshCacheKey {
@@ -804,7 +810,7 @@ impl ProjectRenderEngine {
         }
 
         let built = Arc::new(build_text3d_character_meshes_with_fallback(
-            project, font, params, options, text_scale,
+            project, plugins, font, params, options, text_scale,
         ));
         while self.text_char_mesh_cache.len() >= MAX_CACHED_TEXT_CHAR_MESHES {
             let Some(oldest) = self
@@ -1572,6 +1578,7 @@ pub(super) fn resolve_system_cjk_fallback_font() -> Option<Arc<[u8]>> {
 
 pub(super) fn resolve_font_bytes<'a>(
     project: &'a Project,
+    plugins: &'a zc_plugin::PluginRegistry,
     font: Option<&str>,
 ) -> Option<ResolvedFont<'a>> {
     let font_key = font?.trim();
@@ -1611,6 +1618,10 @@ pub(super) fn resolve_font_bytes<'a>(
                 return Some(ResolvedFont::Owned(bytes));
             }
         }
+    }
+    // Fonts contributed by enabled API-1 plugins (already in memory, no disk access).
+    if let Some(bytes) = plugins.find_api_font_bytes(font_key) {
+        return Some(ResolvedFont::Borrowed(bytes));
     }
     // Built-in bundled OFL fonts available offline without embedding.
     match font_key.to_ascii_lowercase().as_str() {
