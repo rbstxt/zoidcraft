@@ -405,26 +405,31 @@ pub(crate) fn save_web_autosave_snapshot(
     )?;
 
     let prev_chunks = read_web_autosave_chunk_count(&storage);
-    for (idx, chunk) in chunks.iter().enumerate() {
-        let key = format!("{WEB_AUTOSAVE_CHUNK_PREFIX}{idx}");
-        if storage.set_item(&key, chunk).is_err() {
-            // Roll back partial chunks beyond previous snapshot if quota was hit mid-write.
-            for cleanup_idx in 0..=idx {
-                let cleanup_key = format!("{WEB_AUTOSAVE_CHUNK_PREFIX}{cleanup_idx}");
-                let _ = storage.remove_item(&cleanup_key);
-            }
-            let _ = storage.remove_item(WEB_AUTOSAVE_META_KEY);
-            return Err("Browser localStorage quota exceeded while saving autosave".to_owned());
-        }
-    }
-    if storage.set_item(WEB_AUTOSAVE_META_KEY, &meta_json).is_err() {
-        for idx in 0..chunks.len() {
-            let key = format!("{WEB_AUTOSAVE_CHUNK_PREFIX}{idx}");
+    let chunk_key = |idx: usize| format!("{WEB_AUTOSAVE_CHUNK_PREFIX}{idx}");
+    let written_keys = || {
+        (0..chunks.len())
+            .map(chunk_key)
+            .chain([WEB_AUTOSAVE_META_KEY.to_owned()])
+    };
+    let previous: Vec<Option<String>> = written_keys()
+        .map(|key| storage.get_item(&key).ok().flatten())
+        .collect();
+    let stored = chunks
+        .iter()
+        .chain([&meta_json])
+        .zip(written_keys())
+        .all(|(value, key)| storage.set_item(&key, value).is_ok());
+    if !stored {
+        // Free the space first, then put the previous snapshot back: an older one beats none.
+        for key in written_keys() {
             let _ = storage.remove_item(&key);
         }
-        return Err(
-            "Browser localStorage quota exceeded while writing autosave metadata".to_owned(),
-        );
+        for (key, value) in written_keys().zip(&previous) {
+            if let Some(value) = value {
+                let _ = storage.set_item(&key, value);
+            }
+        }
+        return Err("Browser localStorage quota exceeded while saving autosave".to_owned());
     }
     for stale_idx in chunks.len()..prev_chunks {
         let key = format!("{WEB_AUTOSAVE_CHUNK_PREFIX}{stale_idx}");
@@ -548,10 +553,13 @@ pub(crate) struct PendingProjectSave {
     pub rx: Receiver<ProjectSaveCompletion>,
     pub cancel: Arc<AtomicBool>,
     pub target_path: PathBuf,
+    /// Undo history revision that is being written.
     pub revision: u64,
     pub include_assets: bool,
     pub started_at: Instant,
     pub stop_requested: bool,
+    /// Another project was opened since, so the result says nothing about the open one.
+    pub detached: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1345,13 +1353,10 @@ impl ZoidCraftApp {
         else {
             return;
         };
-        if elapsed >= interval {
+        if elapsed >= interval && !self.session.history.is_in_transaction() {
             WEB_AUTOSAVE_RUNTIME.with(|rt| {
                 rt.borrow_mut().last_autosave_at = Instant::now();
             });
-            if self.session.history.is_in_transaction() {
-                return;
-            }
             match save_web_autosave_snapshot(&self.session) {
                 Ok(_) => {
                     WEB_AUTOSAVE_RUNTIME.with(|rt| {
@@ -1646,9 +1651,7 @@ impl ZoidCraftApp {
         #[cfg(target_arch = "wasm32")]
         self.web.clear_pending();
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.pending_autosave = None;
-        }
+        self.detach_background_saves();
         if self.session.history.is_in_transaction() {
             let _ = self.session.cancel_transaction();
         }
@@ -1663,6 +1666,8 @@ impl ZoidCraftApp {
         self.current_file = None;
         self.workspace.project_has_disk_backing = false;
         self.pending_unsaved_dialog = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.restart_autosave_interval();
         #[cfg(target_arch = "wasm32")]
         {
             set_web_unsaved_dirty(false);
@@ -1930,9 +1935,7 @@ impl ZoidCraftApp {
         #[cfg(target_arch = "wasm32")]
         self.web.clear_pending();
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.pending_autosave = None;
-        }
+        self.detach_background_saves();
         let mut plugins = self.session.plugins.clone();
         // Automatically re-enable safe built-in plugins recorded when this `.zcraft` was saved
         // so reopening a saved project renders identically without a false warning banner.
@@ -1947,6 +1950,8 @@ impl ZoidCraftApp {
         self.workspace.project_has_disk_backing = path.is_some();
         self.current_file = path;
         self.pending_unsaved_dialog = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.restart_autosave_interval();
         self.invalidate_project_hash_caches();
         self.cached_missing_plugins_revision = None;
         self.cached_missing_plugins.clear();
@@ -2155,8 +2160,21 @@ impl ZoidCraftApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn start_project_save_to_path(&mut self, target_path: &Path, include_assets: bool) -> bool {
-        if self.pending_project_save.is_some() {
+    pub(crate) fn start_project_save_to_path(
+        &mut self,
+        target_path: &Path,
+        include_assets: bool,
+    ) -> bool {
+        if let Some(pending) = &self.pending_project_save {
+            if !pending.detached
+                && !pending.stop_requested
+                && include_assets
+                && pending.include_assets
+                && pending.revision == self.session.history.revision()
+                && pending.target_path == target_path
+            {
+                return true;
+            }
             self.show_toast("A project save is already in progress");
             return false;
         }
@@ -2164,7 +2182,7 @@ impl ZoidCraftApp {
             return false;
         };
 
-        let revision = self.session.revision();
+        let revision = self.session.history.revision();
         let target = target_path.to_path_buf();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -2192,6 +2210,7 @@ impl ZoidCraftApp {
                     include_assets,
                     started_at: Instant::now(),
                     stop_requested: false,
+                    detached: false,
                 });
                 true
             }
@@ -2208,9 +2227,6 @@ impl ZoidCraftApp {
             let Some(pending) = self.pending_project_save.as_ref() else {
                 return;
             };
-            if pending.stop_requested || self.session.revision() != pending.revision {
-                pending.cancel.store(true, Ordering::Relaxed);
-            }
             pending.rx.try_recv()
         };
 
@@ -2220,26 +2236,27 @@ impl ZoidCraftApp {
                     .pending_project_save
                     .take()
                     .expect("pending save was present while polling");
-                let revision_unchanged = self.session.revision() == pending.revision;
+                let revision_unchanged =
+                    !pending.detached && self.session.history.revision() == pending.revision;
                 match completion.result {
                     Ok(()) => {
-                        if pending.include_assets {
+                        if pending.include_assets && !pending.detached {
                             self.current_file = Some(pending.target_path.clone());
                             self.workspace.project_has_disk_backing = true;
-                            if revision_unchanged {
-                                self.session.mark_saved();
-                            }
+                            self.session.history.mark_revision_saved(pending.revision);
                         }
                         let msg = Self::saved_project_message(
                             &pending.target_path,
                             pending.include_assets,
                             completion.omitted_embedded_count,
                             &completion.missing_asset_names,
-                            pending.include_assets && !revision_unchanged,
+                            pending.include_assets && !pending.detached && !revision_unchanged,
                         );
                         self.show_toast(msg);
                         if let Some(action) = self.pending_post_save_action.take() {
-                            if pending.include_assets && revision_unchanged {
+                            if (pending.include_assets && revision_unchanged)
+                                || !self.needs_confirmation_before_replace_or_close()
+                            {
                                 self.perform_pending_unsaved_action(action, ctx);
                             } else {
                                 self.pending_unsaved_dialog = Some(action);
@@ -2247,12 +2264,7 @@ impl ZoidCraftApp {
                         }
                     }
                     Err(zc_project::ProjectError::Cancelled) => {
-                        let msg = if pending.stop_requested {
-                            "Save stopped before replacing the project file".to_owned()
-                        } else {
-                            "Save cancelled because the project changed".to_owned()
-                        };
-                        self.show_toast(msg);
+                        self.show_toast("Save stopped before replacing the project file");
                         if let Some(action) = self.pending_post_save_action.take() {
                             self.pending_unsaved_dialog = Some(action);
                         }
@@ -2276,6 +2288,23 @@ impl ZoidCraftApp {
                 ctx.request_repaint_after(Duration::from_millis(150));
             }
         }
+    }
+
+    /// Lets a save of the project that is being replaced finish, without its result touching the
+    /// next project: that one would otherwise take over the file name and overwrite the file.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn detach_background_saves(&mut self) {
+        self.pending_autosave = None;
+        if let Some(pending) = self.pending_project_save.as_mut() {
+            pending.detached = true;
+        }
+    }
+
+    /// Revisions of the replaced project mean nothing for the one that is open now.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn restart_autosave_interval(&mut self) {
+        self.last_autosave_revision = self.session.revision();
+        self.last_autosave_at = Instant::now();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -2401,11 +2430,10 @@ impl ZoidCraftApp {
         else {
             return;
         };
-        if self.last_autosave_at.elapsed() >= interval {
+        // A drag in progress only puts the backup off until it ends.
+        if self.last_autosave_at.elapsed() >= interval && !self.session.history.is_in_transaction()
+        {
             self.last_autosave_at = Instant::now();
-            if self.session.history.is_in_transaction() {
-                return;
-            }
             let recovery_project = prepare_project_for_autosave(&self.session);
             let recovery_dir = self.recovery_dir.clone();
             let (tx, rx) = mpsc::channel();

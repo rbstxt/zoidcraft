@@ -305,8 +305,11 @@ impl Drop for ZoidCraftApp {
             let _ = job.cancel_and_join_bounded(Duration::from_millis(50));
         }
         self.renderer = None;
+        // A panic also drops the app, and then the backups must be offered on the next start.
         #[cfg(not(target_arch = "wasm32"))]
-        write_clean_shutdown_marker(&self.recovery_dir);
+        if !std::thread::panicking() {
+            write_clean_shutdown_marker(&self.recovery_dir);
+        }
     }
 }
 
@@ -359,7 +362,16 @@ impl eframe::App for ZoidCraftApp {
                 || self.failed_restore_point_backup.is_some();
             #[cfg(target_arch = "wasm32")]
             let restore_backup_busy = false;
-            if restore_backup_busy || self.needs_confirmation_before_replace_or_close() {
+            #[cfg(not(target_arch = "wasm32"))]
+            let saving = self.pending_project_save.is_some();
+            #[cfg(target_arch = "wasm32")]
+            let saving = false;
+            if saving && !restore_backup_busy && self.active_export.is_none() {
+                // Quitting now would drop the file that is being written.
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending_unsaved_dialog = None;
+                self.pending_post_save_action = Some(PendingUnsavedAction::CloseWindow);
+            } else if restore_backup_busy || self.needs_confirmation_before_replace_or_close() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(pending) = self.pending_restore_point_backup.as_mut() {
