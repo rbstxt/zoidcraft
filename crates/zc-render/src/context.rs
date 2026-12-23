@@ -33,6 +33,8 @@ pub enum RenderError {
     Shader(String),
     #[error("effect error: {0}")]
     Effect(String),
+    #[error("a video did not deliver its next frame in time")]
+    MediaStalled,
 }
 
 /// Maximum number of asynchronous WebGPU validation errors retained for host diagnostics.

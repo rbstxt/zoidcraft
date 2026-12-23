@@ -1,5 +1,6 @@
 mod objects_effects;
 mod properties;
+mod track_matte;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -263,19 +264,21 @@ impl Session {
                 }
                 let next_fps_f64 = fps.round().clamp(1.0, 240.0);
                 let next_fps_u32 = next_fps_f64 as u32;
-                self.sync_document_to_project();
                 let sequence_rate = |seq: &zc_project::Sequence| {
                     seq.exact_fps
                         .filter(|f| f.is_finite() && *f > 0.0)
                         .unwrap_or_else(|| f64::from(seq.fps.max(1)))
                 };
                 let ratio = next_fps_f64 / sequence_rate(self.active_sequence());
-                let main_ratio = next_fps_f64 / sequence_rate(&self.project.sequence);
-                rescale_sequence_timing(&mut self.project.sequence, next_fps_u32, None, main_ratio);
-                for comp in self.project.compositions.values_mut() {
+                // Commit together after every composition passes timing validation.
+                let mut project = self.project.clone();
+                let main_ratio = next_fps_f64 / sequence_rate(&project.sequence);
+                rescale_sequence_timing(&mut project.sequence, next_fps_u32, None, main_ratio)?;
+                for comp in project.compositions.values_mut() {
                     let comp_ratio = next_fps_f64 / sequence_rate(comp);
-                    rescale_sequence_timing(comp, next_fps_u32, None, comp_ratio);
+                    rescale_sequence_timing(comp, next_fps_u32, None, comp_ratio)?;
                 }
+                self.project = project;
                 let active_id = self.document.active_composition_id;
                 let active_seq = match active_id {
                     Some(cid) => self
@@ -301,7 +304,8 @@ impl Session {
                     }
                 }
                 self.playback.bump_epoch();
-                self.doc_already_synced_with_project = true;
+                // The rebuilt document normalizes linear clip time keys. Flush it
+                // through the usual sync path before rendering or saving.
                 Ok(json!({ "fps": self.document.fps }))
             }
             Command::SetSequenceLength { frames } => {
@@ -335,7 +339,11 @@ impl Session {
                 let current = self.capture_history_snapshot();
                 match self.history.undo(current) {
                     Some((label, prev)) => {
-                        let restore_comp = label == SWITCH_COMPOSITION;
+                        let restore_comp = label == SWITCH_COMPOSITION
+                            || (label == "comp.delete"
+                                && prev.document.active_composition_id.is_some_and(|id| {
+                                    !self.project.compositions.contains_key(&id)
+                                }));
                         self.keep_clean_after_view_change(&label, was_dirty);
                         self.restore_snapshot(prev, restore_comp);
                         self.gc_asset_blobs();
@@ -555,7 +563,9 @@ impl Session {
                     if t.locked {
                         return Err(track_locked_error(&t.name, &t.id));
                     }
-                    self.document.video_tracks.remove(idx)
+                    let removed = self.document.video_tracks.remove(idx);
+                    self.remove_matte_track_references(&removed.id);
+                    removed
                 } else if let Some(idx) = self
                     .document
                     .audio_tracks
@@ -617,6 +627,7 @@ impl Session {
                         "clip length must be finite and >= 1".to_string(),
                     ));
                 }
+                crate::retime::validate_clip_span(start, length)?;
                 let (track_kind, track_idx) = if let Some(idx) = self
                     .document
                     .video_tracks
@@ -840,6 +851,7 @@ impl Session {
                     ));
                 }
 
+                crate::retime::validate_clip_span(start, src_track.clips[src_clip_idx].length)?;
                 let mut clip = match src_kind {
                     TrackKind::Video => self.document.video_tracks[src_track_idx]
                         .clips
@@ -991,6 +1003,7 @@ impl Session {
                     }
                 }
                 let new_length = (old_length + clamped_delta).max(1.0);
+                crate::retime::validate_clip_span(clip.start, new_length)?;
                 let applied_delta = new_length - old_length;
                 let retime = if rate_stretch && old_length > 0.0 {
                     let scale = new_length / old_length;
@@ -1102,6 +1115,7 @@ impl Session {
                 }
 
                 let mut cloned = track.clips[clip_idx].clone();
+                crate::retime::validate_clip_span(cloned.start + cloned.length, cloned.length)?;
                 let new_clip_id = self.alloc_uuid_id();
                 let cloned_kind = cloned.kind.clone();
                 cloned.source_clip_id = cloned

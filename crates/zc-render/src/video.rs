@@ -12,15 +12,15 @@ mod web;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    VideoDecoderPool, VideoStreamSession, default_managed_tools_dir, derive_sibling_ffprobe_path,
+    VideoDecoderPool, default_managed_tools_dir, derive_sibling_ffprobe_path,
     ffprobe_binary_available, probe_video_metadata, refresh_media_tool_cache,
     resolve_ffmpeg_binary_path, resolve_ffprobe_binary_path, set_custom_media_tool_paths,
 };
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    VideoDecoderPool, VideoStreamSession, ffprobe_binary_available, probe_video_metadata,
-    register_web_video_metadata, resolve_ffmpeg_binary_path, resolve_ffprobe_binary_path,
-    web_video_frame_is_exact, zc_webcodecs_get_video_frame,
+    VideoDecoderPool, ffprobe_binary_available, probe_video_metadata, register_web_video_metadata,
+    resolve_ffmpeg_binary_path, resolve_ffprobe_binary_path, web_video_frame_is_exact,
+    zc_webcodecs_get_video_frame,
 };
 
 /// Maximum number of simultaneously active persistent `ffmpeg` decoder sessions (LRU evicted).
@@ -37,9 +37,34 @@ pub const MAX_PREFETCH_BYTES: usize = 64 * 1024 * 1024;
 pub struct VideoMetadata {
     pub width: u32,
     pub height: u32,
+    /// Average frame rate.
     pub fps: f64,
+    /// Rate on which every frame time falls: the frame rate itself if it is constant, a multiple
+    /// of it if it varies.
+    pub grid_fps: f64,
     pub duration_secs: f64,
     pub has_audio: bool,
+}
+
+impl VideoMetadata {
+    /// Number of the grid frame that is on display at `time_secs`. Equal numbers mean the same
+    /// picture. The tolerance absorbs rounding in frame times such as 2/60 s.
+    #[must_use]
+    pub fn frame_index(&self, time_secs: f64) -> u64 {
+        (clamp_video_time(time_secs, self) * self.grid_fps + 1e-3).floor() as u64
+    }
+
+    /// Time at which the grid frame on display at `time_secs` starts.
+    #[must_use]
+    pub fn frame_time(&self, time_secs: f64) -> f64 {
+        self.frame_index(time_secs) as f64 / self.grid_fps
+    }
+
+    /// Half a grid frame in seconds: how far a stored frame time may be off.
+    #[must_use]
+    pub fn half_grid_frame(&self) -> f64 {
+        0.5 / self.grid_fps
+    }
 }
 
 /// Decoded straight-alpha RGBA8 video frame produced by [`VideoDecoderPool`].

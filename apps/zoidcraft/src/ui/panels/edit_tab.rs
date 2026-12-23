@@ -1274,6 +1274,7 @@ fn show_edit_layer_masks_section(
 fn parse_hex_rgb_f32(hex: &str) -> [f32; 3] {
     let s = hex.trim().trim_start_matches('#');
     if s.len() == 6
+        && s.is_ascii()
         && let (Ok(r), Ok(g), Ok(b)) = (
             u8::from_str_radix(&s[0..2], 16),
             u8::from_str_radix(&s[2..4], 16),

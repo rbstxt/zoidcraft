@@ -47,6 +47,7 @@ fn make_headless_app_for_test() -> ZoidCraftApp {
         audio_failure_latch: AudioOutputFailureLatch::default(),
         last_audio_epoch: init_epoch,
         last_audio_playing: false,
+        audio_idle_since: Instant::now(),
         last_audio_speed: 0.0,
         last_audio_frame: 0.0,
         last_audio_loop: init_loop,

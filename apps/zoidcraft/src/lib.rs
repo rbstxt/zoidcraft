@@ -194,6 +194,8 @@ struct ZoidCraftApp {
     audio_failure_latch: AudioOutputFailureLatch,
     last_audio_epoch: u64,
     last_audio_playing: bool,
+    /// When playback last stopped with the output stream open.
+    audio_idle_since: Instant,
     last_audio_speed: f64,
     last_audio_frame: f64,
     last_audio_loop: bool,
@@ -305,8 +307,11 @@ impl Drop for ZoidCraftApp {
             let _ = job.cancel_and_join_bounded(Duration::from_millis(50));
         }
         self.renderer = None;
+        // A panic also drops the app, and then the backups must be offered on the next start.
         #[cfg(not(target_arch = "wasm32"))]
-        write_clean_shutdown_marker(&self.recovery_dir);
+        if !std::thread::panicking() {
+            write_clean_shutdown_marker(&self.recovery_dir);
+        }
     }
 }
 
@@ -359,7 +364,21 @@ impl eframe::App for ZoidCraftApp {
                 || self.failed_restore_point_backup.is_some();
             #[cfg(target_arch = "wasm32")]
             let restore_backup_busy = false;
-            if restore_backup_busy || self.needs_confirmation_before_replace_or_close() {
+            #[cfg(not(target_arch = "wasm32"))]
+            let saving = self.pending_project_save.is_some()
+                && !restore_backup_busy
+                && self.active_export.is_none();
+            #[cfg(target_arch = "wasm32")]
+            let saving = false;
+            if saving {
+                // Quitting now would drop the file that is being written.
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending_unsaved_dialog = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.pending_post_save_action = Some(PendingUnsavedAction::CloseWindow);
+                }
+            } else if restore_backup_busy || self.needs_confirmation_before_replace_or_close() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(pending) = self.pending_restore_point_backup.as_mut() {
@@ -386,9 +405,14 @@ impl eframe::App for ZoidCraftApp {
         }
         #[cfg(target_arch = "wasm32")]
         self.poll_web_tasks(&ctx);
-        self.poll_pending_media_imports(&ctx);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.poll_pending_image_sequence_imports(&ctx);
+        // An import ends the open undo step, which would cut a drag in two.
+        if self.session.history.is_in_transaction() && ctx.input(|i| i.pointer.any_down()) {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        } else {
+            self.poll_pending_media_imports(&ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.poll_pending_image_sequence_imports(&ctx);
+        }
         self.sync_timeline_audio_peaks();
         self.tick_playback_and_meter(&ctx);
         let was_playing = self.session.playback.is_playing();
@@ -1193,6 +1217,7 @@ impl ZoidCraftApp {
             audio_failure_latch: AudioOutputFailureLatch::default(),
             last_audio_epoch: init_epoch,
             last_audio_playing: false,
+            audio_idle_since: Instant::now(),
             last_audio_speed: 0.0,
             last_audio_frame: 0.0,
             last_audio_loop: init_loop,
