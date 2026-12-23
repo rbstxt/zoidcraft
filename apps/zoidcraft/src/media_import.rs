@@ -980,7 +980,7 @@ impl ZoidCraftApp {
             for importer in &plugin.manifest.contributes.importers {
                 for ext in &importer.extensions {
                     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
-                    if !ext.is_empty() && !extensions.iter().any(|e| *e == ext) {
+                    if !ext.is_empty() && !extensions.contains(&ext) {
                         extensions.push(ext);
                     }
                 }

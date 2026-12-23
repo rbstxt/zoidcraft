@@ -79,7 +79,9 @@ impl ModuleRuntime {
         });
     }
 
-    fn module_for(
+    /// Returns the compiled module for one plugin, compiling and caching it on first use.
+    /// Shared by session commands/importers and the application render/audio providers.
+    pub fn module_for(
         &mut self,
         plugin: &LoadedApiPlugin,
         module_name: &str,
@@ -132,7 +134,7 @@ impl PreparedModuleCall {
 
 /// Fills defaults and clamps/coerces property inputs with the contribution schema, rejecting
 /// unknown property ids. Shared by macro and module plugin commands.
-pub(crate) fn coerce_plugin_properties(
+pub fn coerce_plugin_properties(
     input_properties: &BTreeMap<String, Value>,
     property_schemas: &[zc_plugin::PluginPropertySchema],
 ) -> Result<BTreeMap<String, Value>, SessionError> {
@@ -759,7 +761,7 @@ mod tests {
         assert_eq!(session.history.undo_len(), before_undo + 1);
         session.execute(Command::Undo).expect("undo");
         assert_ne!(session.document().project_name, "Module Project");
-        assert!(session.module_runtime.len() >= 1);
+        assert!(!session.module_runtime.is_empty());
     }
 
     #[test]

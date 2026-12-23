@@ -24,6 +24,7 @@ pub(crate) fn plugin_importer_for_path(
 }
 
 /// Same resolution for web drops, which carry a file name instead of a path.
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn plugin_importer_for_filename(
     session: &zc_session::Session,
     filename: &str,
@@ -146,6 +147,7 @@ impl ZoidCraftApp {
     }
 
     /// Web/direct path: runs the importer synchronously on the calling thread.
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn run_plugin_importer_bytes(
         &mut self,
         filename: &str,
