@@ -3,10 +3,10 @@ use super::*;
 /// Parsed LM-63 Type C photometry. Candela rows are horizontal C-planes, each
 /// containing every vertical angle (`candela[h * vertical.len() + v]`).
 pub(super) struct ParsedIes {
-    vertical: Vec<f32>,
-    horizontal: Vec<f32>,
-    candela: Vec<f32>,
-    peak: f32,
+    pub(super) vertical: Vec<f32>,
+    pub(super) horizontal: Vec<f32>,
+    pub(super) candela: Vec<f32>,
+    pub(super) peak: f32,
 }
 
 /// Parses an ANSI/IESNA LM-63 Type C file with `TILT=NONE`, matching Zoidium

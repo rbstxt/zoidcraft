@@ -84,20 +84,20 @@ pub(super) fn subdivide_cubic_2d(
 }
 
 pub(super) struct GlyphOutline2DCollector {
-    contours: Vec<Vec<[f64; 2]>>,
-    current: Vec<[f64; 2]>,
-    cursor: [f64; 2],
-    scale: f64,
-    tol_sq: f64,
+    pub(super) contours: Vec<Vec<[f64; 2]>>,
+    pub(super) current: Vec<[f64; 2]>,
+    pub(super) cursor: [f64; 2],
+    pub(super) scale: f64,
+    pub(super) tol_sq: f64,
 }
 
 impl GlyphOutline2DCollector {
     #[inline]
-    fn map(&self, x: f32, y: f32) -> [f64; 2] {
+    pub(super) fn map(&self, x: f32, y: f32) -> [f64; 2] {
         [f64::from(x) * self.scale, f64::from(y) * self.scale]
     }
 
-    fn finish_current(&mut self) {
+    pub(super) fn finish_current(&mut self) {
         while self.current.len() >= 2
             && pt2_dist_sq(
                 self.current[0],
@@ -151,14 +151,14 @@ impl OutlineBuilder for GlyphOutline2DCollector {
 }
 
 pub(super) struct GlyphBezier2DCollector {
-    contours: Vec<Vec<[f64; 6]>>,
-    current: Vec<[f64; 6]>,
-    cursor: [f64; 2],
-    scale: f64,
+    pub(super) contours: Vec<Vec<[f64; 6]>>,
+    pub(super) current: Vec<[f64; 6]>,
+    pub(super) cursor: [f64; 2],
+    pub(super) scale: f64,
 }
 
 impl GlyphBezier2DCollector {
-    fn new(scale: f64) -> Self {
+    pub(super) fn new(scale: f64) -> Self {
         Self {
             contours: Vec::new(),
             current: Vec::new(),
@@ -168,11 +168,11 @@ impl GlyphBezier2DCollector {
     }
 
     #[inline]
-    fn map(&self, x: f32, y: f32) -> [f64; 2] {
+    pub(super) fn map(&self, x: f32, y: f32) -> [f64; 2] {
         [f64::from(x) * self.scale, f64::from(y) * self.scale]
     }
 
-    fn finish_current(&mut self) {
+    pub(super) fn finish_current(&mut self) {
         if self.current.len() > 1 {
             let first = self.current[0];
             let last = *self.current.last().unwrap_or(&first);

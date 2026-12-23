@@ -54,10 +54,10 @@ fn seed_random_affects_wiggle_and_gauss_random_and_noise_is_smooth() {
 }
 
 struct MotionExprTestCtx {
-    frame: f64,
-    fps: f64,
-    camera_pos: [f64; 3],
-    target_pos: [f64; 3],
+    pub(super) frame: f64,
+    pub(super) fps: f64,
+    pub(super) camera_pos: [f64; 3],
+    pub(super) target_pos: [f64; 3],
 }
 
 impl MotionExprTestCtx {
@@ -65,7 +65,7 @@ impl MotionExprTestCtx {
     //   key 1: t = 1.0, v = 10.0
     //   key 2: t = 2.0, v = 30.0
     //   key 3: t = 3.0, v = 40.0
-    fn sample_scalar(t: f64) -> f64 {
+    pub(super) fn sample_scalar(t: f64) -> f64 {
         if t <= 1.0 {
             10.0
         } else if t <= 2.0 {

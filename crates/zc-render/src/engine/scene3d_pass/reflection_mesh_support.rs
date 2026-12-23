@@ -4,7 +4,7 @@ impl ProjectRenderEngine {
     /// Captures all `reflection only` (`1`) and `both` (`2`) scene objects into a 6-face
     /// cubemap around the scene origin and converts it to an equirectangular `Rgba8Unorm`
     /// environment map matching `SCENE3D_WGSL` reflection sampling.
-    fn render_reflection_env_map(
+    pub(super) fn render_reflection_env_map(
         &mut self,
         collected: &CollectedScene3D,
         refl_mesh_indices: &[usize],

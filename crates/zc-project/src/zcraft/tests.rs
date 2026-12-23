@@ -8,7 +8,7 @@ use std::fs;
 struct TestDir(std::path::PathBuf);
 
 impl TestDir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let path = std::env::temp_dir().join(format!("zc-zcraft-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&path).expect("create test dir");
         Self(path)

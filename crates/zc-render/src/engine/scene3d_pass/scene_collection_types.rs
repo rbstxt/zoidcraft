@@ -1,19 +1,19 @@
 use super::*;
 
 pub(super) struct PendingEffectedMesh {
-    node_idx: usize,
-    object_id: Uuid,
-    base_mesh: MeshData,
-    world: Mat4,
-    effector_chain: Vec<usize>,
-    mat_eval: EvaluatedMaterial,
-    slot_mats: HashMap<u32, EvaluatedMaterial>,
-    cast_shadow: bool,
-    receive_shadow: bool,
-    is_voronoi: bool,
-    salt: u64,
-    reflection_visibility: u32,
-    char_ctx: Option<CharacterFractureContext>,
+    pub(super) node_idx: usize,
+    pub(super) object_id: Uuid,
+    pub(super) base_mesh: MeshData,
+    pub(super) world: Mat4,
+    pub(super) effector_chain: Vec<usize>,
+    pub(super) mat_eval: EvaluatedMaterial,
+    pub(super) slot_mats: HashMap<u32, EvaluatedMaterial>,
+    pub(super) cast_shadow: bool,
+    pub(super) receive_shadow: bool,
+    pub(super) is_voronoi: bool,
+    pub(super) salt: u64,
+    pub(super) reflection_visibility: u32,
+    pub(super) char_ctx: Option<CharacterFractureContext>,
 }
 
 #[derive(Clone)]

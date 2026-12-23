@@ -99,19 +99,19 @@ pub struct PreparedEffectorField {
     pub world_scale: [f64; 3],
     pub low: f64,
     pub high: f64,
-    pos: [f64; 3],
-    inv_rot: [f64; 9],
-    has_rotation: bool,
-    is_legacy_fast: bool,
-    inv_half_scale: [f64; 3],
-    falloff: f64,
-    inv_falloff: f64,
-    linear_sweep: f64,
-    linear_width: f64,
-    linear_plane: f64,
-    noise_inv_scale: [f64; 3],
-    noise_evo: [f64; 3],
-    noise_seed: i32,
+    pub(super) pos: [f64; 3],
+    pub(super) inv_rot: [f64; 9],
+    pub(super) has_rotation: bool,
+    pub(super) is_legacy_fast: bool,
+    pub(super) inv_half_scale: [f64; 3],
+    pub(super) falloff: f64,
+    pub(super) inv_falloff: f64,
+    pub(super) linear_sweep: f64,
+    pub(super) linear_width: f64,
+    pub(super) linear_plane: f64,
+    pub(super) noise_inv_scale: [f64; 3],
+    pub(super) noise_evo: [f64; 3],
+    pub(super) noise_seed: i32,
 }
 
 impl PartialEq for PreparedEffectorField {
@@ -124,7 +124,12 @@ impl PartialEq for PreparedEffectorField {
 }
 
 impl PreparedEffectorField {
-    fn from_parts(field: EffectorField, world_scale: [f64; 3], low: f64, high: f64) -> Self {
+    pub(super) fn from_parts(
+        field: EffectorField,
+        world_scale: [f64; 3],
+        low: f64,
+        high: f64,
+    ) -> Self {
         let rot_deg = [
             f64::from(field.rotation_deg.x),
             f64::from(field.rotation_deg.y),

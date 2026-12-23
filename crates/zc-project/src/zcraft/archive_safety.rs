@@ -116,9 +116,9 @@ impl ZcraftMeta {
 
 /// Reader wrapper that enforces a hard byte limit across an uncompressed archive stream.
 pub(crate) struct LimitedReader<R> {
-    inner: R,
-    remaining: u64,
-    exceeded: Arc<AtomicBool>,
+    pub(super) inner: R,
+    pub(super) remaining: u64,
+    pub(super) exceeded: Arc<AtomicBool>,
 }
 
 impl<R> LimitedReader<R> {

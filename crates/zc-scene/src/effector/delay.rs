@@ -63,17 +63,17 @@ pub fn delay_weight(mode: DelayMode, age: f64, damping: f64, cycles: f64) -> f64
 
 #[derive(Clone, Debug)]
 pub(super) struct FittedPieceTransform {
-    center: [f64; 3],
-    scale: [f64; 3],
-    rotation: [f64; 4], // [x, y, z, w]
+    pub(super) center: [f64; 3],
+    pub(super) scale: [f64; 3],
+    pub(super) rotation: [f64; 4], // [x, y, z, w]
 }
 
 pub(super) struct PieceTransformBasis {
-    count: usize,
-    piece_ids: Vec<u32>,
-    centers: Vec<[f64; 3]>,
-    sizes: Vec<u32>,
-    inverses: Vec<Option<[f64; 9]>>,
+    pub(super) count: usize,
+    pub(super) piece_ids: Vec<u32>,
+    pub(super) centers: Vec<[f64; 3]>,
+    pub(super) sizes: Vec<u32>,
+    pub(super) inverses: Vec<Option<[f64; 9]>>,
 }
 
 pub(super) fn invert_3x3(g: [f64; 9]) -> Option<[f64; 9]> {

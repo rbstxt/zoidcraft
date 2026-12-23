@@ -1,8 +1,8 @@
 use super::*;
 
 struct MockSceneContext {
-    frame: f64,
-    fps: f64,
+    pub(super) frame: f64,
+    pub(super) fps: f64,
 }
 
 impl ExprContext for MockSceneContext {
