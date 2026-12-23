@@ -676,6 +676,7 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 | `khronos_api` | `3.1.0` | `Apache-2.0` | https://github.com/brendanzab/gl-rs/ |
 | `kurbo` | `0.13.1` | `Apache-2.0 OR MIT` | https://github.com/linebender/kurbo |
 | `lazy_static` | `1.5.1` | `MIT OR Apache-2.0` | https://github.com/rust-lang-nursery/lazy-static.rs |
+| `leb128fmt` | `0.1.0` | `MIT OR Apache-2.0` | https://github.com/bluk/leb128fmt |
 | `libc` | `0.2.191` | `MIT OR Apache-2.0` | https://github.com/rust-lang/libc |
 | `libloading` | `0.8.9` | `ISC` | https://github.com/nagisa/rust_libloading/ |
 | `libm` | `0.2.16` | `MIT` | https://github.com/rust-lang/compiler-builtins |
@@ -810,6 +811,7 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 | `smallvec` | `1.16.6` | `MIT OR Apache-2.0` | https://github.com/smallvec/smallvec |
 | `smithay-client-toolkit` | `0.19.2` | `MIT` | https://github.com/smithay/client-toolkit |
 | `smol_str` | `0.2.2` | `MIT OR Apache-2.0` | https://github.com/rust-analyzer/smol_str |
+| `spin` | `0.9.9` | `MIT` | https://github.com/mvdnes/spin-rs |
 | `spirv` | `0.4.0+sdk-1.4.341.0` | `Apache-2.0` | https://github.com/gfx-rs/rspirv |
 | `static_assertions` | `1.1.0` | `MIT OR Apache-2.0` | https://github.com/nvzqz/static-assertions-rs |
 | `strsim` | `0.11.1` | `MIT` | https://github.com/rapidfuzz/strsim-rs |
@@ -865,6 +867,14 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 | `wasm-bindgen-macro` | `0.2.130` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro |
 | `wasm-bindgen-macro-support` | `0.2.130` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support |
 | `wasm-bindgen-shared` | `0.2.130` | `MIT OR Apache-2.0` | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared |
+| `wasm-encoder` | `0.228.0` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder |
+| `wasmi` | `2.0.6` | `MIT/Apache-2.0` | https://github.com/wasmi-labs/wasmi |
+| `wasmi_collections` | `2.0.6` | `MIT/Apache-2.0` | https://github.com/wasmi-labs/wasmi |
+| `wasmi_core` | `2.0.6` | `MIT/Apache-2.0` | https://github.com/wasmi-labs/wasmi |
+| `wasmi_ir` | `2.0.6` | `MIT/Apache-2.0` | https://github.com/wasmi-labs/wasmi |
+| `wasmparser` | `0.228.0` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmparser |
+| `wast` | `228.0.0` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wast |
+| `wat` | `1.228.0` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wat |
 | `wayland-backend` | `0.3.17` | `MIT` | https://github.com/smithay/wayland-rs |
 | `wayland-client` | `0.31.15` | `MIT` | https://github.com/smithay/wayland-rs |
 | `wayland-csd-frame` | `0.3.0` | `MIT` | https://github.com/rust-windowing/wayland-csd-frame |
