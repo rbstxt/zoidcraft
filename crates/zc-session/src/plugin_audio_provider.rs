@@ -13,6 +13,7 @@ use zc_plugin::{AudioContribution, LoadedApiPlugin, PluginRegistry};
 use crate::ModuleRuntime;
 use crate::plugin_modules::coerce_plugin_properties;
 
+#[derive(Default)]
 struct AudioProviderInner {
     runtime: ModuleRuntime,
     /// Most recent module failure per contribution id, for the effect inspector.

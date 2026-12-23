@@ -906,7 +906,7 @@ pub(super) fn collect_sequence_audio_clips(
                     // Built-in toggleable plugins are not API-1 audio contributions.
                     if zc_plugin::builtin_plugins()
                         .iter()
-                        .any(|p| p.id == plugin_id)
+                        .any(|p| p.id == *plugin_id)
                     {
                         return None;
                     }
