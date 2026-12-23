@@ -522,6 +522,36 @@ pub(crate) fn track_id_for_drop_placement(
     }
 }
 
+/// Links a newly created video/audio pair in the project model inside the caller's transaction.
+/// Timeline editing reads the project-level `link`/`clip_links` data when it needs pairing, and
+/// undo snapshots the whole project, so this stays part of the same atomic import/drop step.
+pub(crate) fn link_clip_pair(session: &mut Session, first_clip_id: &str, second_clip_id: &str) {
+    let Ok(first_uuid) = zc_project::Uuid::parse_str(first_clip_id) else {
+        return;
+    };
+    let Ok(second_uuid) = zc_project::Uuid::parse_str(second_clip_id) else {
+        return;
+    };
+    let seq = session.active_sequence_mut();
+    let link_id = seq.clip_links.keys().copied().max().unwrap_or(0) + 1;
+    for track in &mut seq.video_tracks {
+        for clip in &mut track.clips {
+            if clip.id == first_uuid || clip.id == second_uuid {
+                clip.link = Some(link_id);
+            }
+        }
+    }
+    for track in &mut seq.audio_tracks {
+        for clip in &mut track.clips {
+            if clip.id == first_uuid || clip.id == second_uuid {
+                clip.link = Some(link_id);
+            }
+        }
+    }
+    seq.clip_links
+        .insert(link_id, vec![first_uuid, second_uuid]);
+}
+
 pub(crate) fn placement_frame(placement: DropPlacement) -> f64 {
     match placement {
         DropPlacement::ExistingTrack { frame, .. } | DropPlacement::InsertTrack { frame, .. } => {
@@ -743,6 +773,7 @@ pub(crate) fn process_timeline_media_drop(
     }
     if let Some(clip_id) = execute_media_payload_drop(session, &payload, planned.placement) {
         action.clips_modified = true;
+        action.open_edit_clip_id = Some(clip_id.clone());
         if matches!(payload.kind.as_str(), "text" | "text_2d") {
             action.edit_text_clip_id = Some(clip_id);
         }
@@ -770,16 +801,16 @@ pub(crate) fn process_viewport_media_drop(
     session: &mut Session,
     panel_rect: Rect,
     canvas_rect: Rect,
-) -> bool {
+) -> Option<String> {
     let Some(payload) = DragAndDrop::payload::<MediaDragPayload>(ui.ctx()) else {
-        return false;
+        return None;
     };
     let Some(pointer) = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))
     else {
-        return false;
+        return None;
     };
     if !panel_rect.contains(pointer) {
-        return false;
+        return None;
     }
     let is_audio = media_track_kind(&payload.kind) == TrackKind::Audio;
     ui.ctx().set_cursor_icon(if is_audio {
@@ -788,7 +819,7 @@ pub(crate) fn process_viewport_media_drop(
         CursorIcon::Grabbing
     });
     if is_audio || !ui.input(|i| i.pointer.any_released()) {
-        return false;
+        return None;
     }
 
     let index = session.document().video_tracks.len();
@@ -832,7 +863,7 @@ pub(crate) fn process_viewport_media_drop(
     if started_tx && session.history.is_in_transaction() {
         let _ = session.commit_transaction(created.is_some());
     }
-    created.is_some()
+    created
 }
 
 /// Captures timeline lane geometry for an OS file drop at the current pointer position.
@@ -858,7 +889,7 @@ pub(crate) fn file_drop_target_from_state(
         },
         audio: LaneDropGeometry {
             rect: audio_rect,
-            row_height: state.audio_track_height,
+            row_height: state.last_audio_lane_row_height,
             scroll_y: state.audio_scroll_y,
             scroll_x: state.scroll_x,
             zoom: state.zoom,

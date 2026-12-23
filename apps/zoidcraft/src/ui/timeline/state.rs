@@ -511,6 +511,7 @@ pub struct TimelineAction {
     pub open_graph_editor_for: Option<(String, String)>,
     pub selected_text_clip_id: Option<String>,
     pub edit_text_clip_id: Option<String>,
+    pub open_edit_clip_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -590,6 +591,7 @@ pub struct TimelineViewState {
     pub(crate) last_audio_lanes_height: Option<f32>,
     pub(crate) last_video_lanes_rect: Option<Rect>,
     pub(crate) last_audio_lanes_rect: Option<Rect>,
+    pub(crate) last_audio_lane_row_height: f32,
     pub(crate) status_toast: Option<(String, f64)>,
     /// Cached keyframe rows keyed by `(session.revision(), selection_hash)`.
     pub(crate) cached_kf_rows: Option<CachedKeyframeRows>,
@@ -661,6 +663,7 @@ impl TimelineViewState {
             last_audio_lanes_height: None,
             last_video_lanes_rect: None,
             last_audio_lanes_rect: None,
+            last_audio_lane_row_height: DEFAULT_AUDIO_TRACK_HEIGHT,
             status_toast: None,
             cached_kf_rows: None,
         }

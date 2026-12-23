@@ -328,6 +328,7 @@ pub fn show_timeline(
     );
     state.last_video_lanes_rect = Some(video_tracks_lanes_rect);
     state.last_audio_lanes_rect = Some(audio_tracks_lanes_rect);
+    state.last_audio_lane_row_height = effective_audio_h;
     let max_kf_scroll =
         (kf_rows.len() as f32 * KEYFRAME_ROW_HEIGHT - kf_lanes_rect.height()).max(0.0);
     let max_video_scroll = (video_track_count as f32 * state.video_track_height
