@@ -192,6 +192,8 @@ struct ZoidCraftApp {
     audio_failure_latch: AudioOutputFailureLatch,
     last_audio_epoch: u64,
     last_audio_playing: bool,
+    /// When playback last stopped with the output stream open.
+    audio_idle_since: Instant,
     last_audio_speed: f64,
     last_audio_frame: f64,
     last_audio_loop: bool,
@@ -1167,6 +1169,7 @@ impl ZoidCraftApp {
             audio_failure_latch: AudioOutputFailureLatch::default(),
             last_audio_epoch: init_epoch,
             last_audio_playing: false,
+            audio_idle_since: Instant::now(),
             last_audio_speed: 0.0,
             last_audio_frame: 0.0,
             last_audio_loop: init_loop,

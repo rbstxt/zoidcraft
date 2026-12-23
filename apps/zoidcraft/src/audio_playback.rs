@@ -5,6 +5,9 @@ use super::*;
 /// Longest time one pass may advance silent playback by, so that waking from sleep does not skip.
 const MAX_TICK_SECONDS: f64 = 1.0;
 
+/// How long the output stream stays open after playback stops.
+const AUDIO_IDLE_CLOSE: Duration = Duration::from_secs(30);
+
 /// Maximum live audio playback mix window duration in seconds (60s = 2.88M stereo frames at 48 kHz,
 /// well inside `zc-audio`'s 32 Mi sample cap even for multi-hour timelines).
 #[cfg(not(target_arch = "wasm32"))]
@@ -1098,6 +1101,36 @@ impl ZoidCraftApp {
 
         if !is_playing && self.last_audio_playing {
             self.audio_failure_latch.on_playback_stopped();
+            self.audio_idle_since = now;
+            if self.audio_output.is_none() {
+                // The mix counts as loaded although no device took it. Forget it, or the next
+                // Play would stay silent even with a device present.
+                self.audio_mix_hash = 0;
+                self.audio_stream_attempted_hash = 0;
+            }
+        }
+        if self
+            .audio_output
+            .as_ref()
+            .is_some_and(AudioOutputHandle::is_lost)
+        {
+            tracing::info!("audio output device is gone; opening the current default device");
+            self.reset_live_audio_output();
+            if is_playing {
+                self.audio_clock
+                    .seek_preserving_playback(self.session.playback.current_frame);
+                self.audio_clock.set_speed(speed);
+                self.last_audio_playing = true;
+                self.last_audio_speed = speed;
+            }
+        } else if !is_playing && self.audio_output.is_some() {
+            // An open stream keeps the device, and on macOS the whole computer, awake.
+            let idle = now.saturating_duration_since(self.audio_idle_since);
+            if idle >= AUDIO_IDLE_CLOSE {
+                self.reset_live_audio_output();
+            } else {
+                ctx.request_repaint_after(AUDIO_IDLE_CLOSE - idle);
+            }
         }
 
         // Lazily build and seamlessly hot-swap bounded 60-second CPAL live audio windows off
