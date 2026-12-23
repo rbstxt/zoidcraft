@@ -653,7 +653,9 @@ pub(crate) fn paint_and_interact_ruler(
         Rect::from_min_size(pos2(sx - 2.0, rect.top()), vec2(12.0, wa_handle_h + 2.0))
     };
     let wa_end_rect = {
-        let ex = wa_x_of(state, wa_end).clamp(rect.left() + 8.0, rect.right());
+        let ex = wa_x_of(state, wa_end)
+            .min(rect.right())
+            .max(rect.left() + 8.0);
         Rect::from_min_size(pos2(ex - 10.0, rect.top()), vec2(12.0, wa_handle_h + 2.0))
     };
 
@@ -971,7 +973,7 @@ pub(crate) fn paint_and_interact_ruler(
         }
     };
     let sx_vis = wa_x0.clamp(rect.left(), (rect.right() - 8.0).max(rect.left()));
-    let ex_vis = wa_x1.clamp(rect.left() + 8.0, rect.right());
+    let ex_vis = wa_x1.min(rect.right()).max(rect.left() + 8.0);
     let start_col = handle_col(true);
     let end_col = handle_col(false);
     let tab_border = Color32::from_rgb(0x16, 0x16, 0x16);

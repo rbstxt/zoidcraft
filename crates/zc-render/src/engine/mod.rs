@@ -667,6 +667,7 @@ pub struct ProjectRenderEngine {
     current_render_dims: Option<(u32, u32)>,
     transparent_background: bool,
     output_is_provisional: bool,
+    interactive: bool,
     render_time_profiling: bool,
     active_render_times: Option<RenderTimeReport>,
     render_time_force_cpu: bool,
@@ -770,6 +771,7 @@ impl ProjectRenderEngine {
             current_render_dims: None,
             transparent_background: false,
             output_is_provisional: false,
+            interactive: false,
             render_time_profiling: false,
             active_render_times: None,
             render_time_force_cpu: false,
@@ -808,8 +810,18 @@ impl ProjectRenderEngine {
         self.output_target.as_ref()
     }
 
-    /// Whether the last frame shows a stand-in for video that the browser is still decoding, so
-    /// that it must not be cached.
+    /// Lets a frame come out without a video picture that takes long to decode, see
+    /// [`Self::output_is_provisional`]. Otherwise, as an export needs it, rendering waits and
+    /// fails with [`RenderError::MediaStalled`] rather than leaving out the picture.
+    pub fn set_interactive(&mut self) {
+        self.interactive = true;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.video_pool
+            .set_patience(std::time::Duration::from_secs(3));
+    }
+
+    /// Whether the last frame lacks a video picture that is still being decoded, so that it must
+    /// not be cached.
     #[must_use]
     pub fn output_is_provisional(&self) -> bool {
         self.output_is_provisional
@@ -1176,6 +1188,9 @@ impl ProjectRenderEngine {
         self.targets.trim_stale(4);
         self.effects.trim_scratch_stale(4);
         let stored = self.output_target.insert(final_target);
+        if cfg!(not(target_arch = "wasm32")) && self.output_is_provisional && !self.interactive {
+            return Err(RenderError::MediaStalled);
+        }
         Ok(&stored.view)
     }
 

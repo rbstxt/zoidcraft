@@ -13,10 +13,12 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
 #[cfg(not(target_arch = "wasm32"))]
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 
 use eframe::egui;
+#[cfg(not(target_arch = "wasm32"))]
+use zc_render::video::tool_command;
 
 /// Non-empty sentinel used to seed `egui-winit`'s in-memory fallback clipboard on launch
 /// without touching the user's real OS clipboard, guaranteeing `Cmd/Ctrl+V` always emits
@@ -252,7 +254,7 @@ pub fn read_os_clipboard_raw() -> Option<String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn pipe_to_command(program: &str, args: &[&str], text: &str) -> bool {
-    let Ok(mut child) = Command::new(program)
+    let Ok(mut child) = tool_command(program)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -273,7 +275,7 @@ fn pipe_to_command(program: &str, args: &[&str], text: &str) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_from_command(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program)
+    let out = tool_command(program)
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())

@@ -67,3 +67,14 @@ fn pack_uniforms_lazy_normalized_lookup_handles_exact_and_spaced_keys() {
     let buf_spaced = pack_uniforms(&compiled.uniform_layout, &spaced);
     assert_eq!(buf_exact, buf_spaced);
 }
+
+#[test]
+fn full_width_characters_beside_operators_do_not_panic() {
+    // A Japanese input method easily leaves a full-width space or letter in the code.
+    for src in ["a =\u{3000}b;", "a+あ", "あ<é", "é", "a<<\u{3000}", "="] {
+        let tokens = tokenize(src);
+        assert!(!tokens.is_empty(), "{src}");
+        let shader = format!("void main() {{ {src} }}");
+        let _ = translate_glsl_es100(&shader);
+    }
+}

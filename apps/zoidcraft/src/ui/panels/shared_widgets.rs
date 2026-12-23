@@ -899,8 +899,9 @@ pub(super) fn format_shader_compile_error(raw: &str, source: &str) -> String {
             // Try to extract byte span to compute line/column when it maps into user source
             let loc_hint = extract_span_start(rest).and_then(|start_byte| {
                 // Only map directly when the span lies within the user source length
-                if start_byte < source.len() {
-                    let prefix = &source[..start_byte];
+                if start_byte < source.len()
+                    && let Some(prefix) = source.get(..start_byte)
+                {
                     let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
                     let col = prefix
                         .rsplit('\n')
