@@ -659,7 +659,8 @@ fn alloc_sync_uuid(next_id: &mut u64, used_ids: &mut BTreeSet<String>) -> zc_pro
     }
 }
 
-fn prune_sequence_side_tables(seq: &mut zc_project::Sequence) {
+/// Drops the data of layers, effects and tracks that are not in the sequence.
+pub(crate) fn prune_sequence_side_tables(seq: &mut zc_project::Sequence) {
     seq.track_layer_input_ids
         .retain(|id, _| seq.video_tracks.iter().any(|track| track.id == *id));
     if seq.layer_masks.is_empty()

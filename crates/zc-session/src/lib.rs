@@ -18,6 +18,7 @@ mod sync_objects_to_project;
 mod sync_to_project;
 #[cfg(test)]
 mod tests;
+mod track_matte;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
