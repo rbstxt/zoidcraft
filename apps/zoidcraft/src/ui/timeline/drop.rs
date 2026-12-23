@@ -1175,4 +1175,64 @@ pub(crate) mod drop_tests {
             }
         );
     }
+    #[test]
+    fn video_tile_drop_with_sound_adds_linked_audio_in_one_undo_step() {
+        let mut session = Session::new();
+        let mut preserved = BTreeMap::new();
+        preserved.insert("hasAudio".to_owned(), json!(true));
+        session.project.assets.insert(
+            "video-with-sound".to_owned(),
+            zc_project::AssetRecord {
+                id: "video-with-sound".to_owned(),
+                kind: zc_project::AssetKind::Av,
+                source: zc_project::AssetSource::File,
+                filename: "movie.mp4".to_owned(),
+                url: None,
+                external: false,
+                bytes: None,
+                missing: false,
+                sha256: String::new(),
+                size: 0,
+                preserved,
+            },
+        );
+        let payload = MediaDragPayload {
+            kind: "video".to_owned(),
+            title: "movie.mp4".to_owned(),
+            asset_id: Some("video-with-sound".to_owned()),
+            length: 30.0,
+        };
+        let video_clip_id = execute_media_payload_drop(
+            &mut session,
+            &payload,
+            DropPlacement::InsertTrack {
+                index: 1,
+                frame: 20.0,
+                line_y: 0.0,
+            },
+        )
+        .expect("video tile drop creates its video clip");
+        assert_eq!(session.document().video_tracks.len(), 2);
+        assert_eq!(session.document().audio_tracks[0].clips.len(), 1);
+        let audio_clip_id = session.document().audio_tracks[0].clips[0].id.clone();
+        assert_eq!(
+            session.selection.clip_ids.first(),
+            Some(&video_clip_id),
+            "the video clip, not its linked audio companion, stays selected"
+        );
+        assert!(session.active_sequence().clip_links.values().any(|ids| {
+            ids.iter().any(|id| id.to_string() == video_clip_id)
+                && ids.iter().any(|id| id.to_string() == audio_clip_id)
+        }));
+
+        let undone = session
+            .execute(Command::Undo)
+            .expect("undo executes")
+            .get("undone")
+            .and_then(Value::as_bool);
+        assert_eq!(undone, Some(true));
+        assert_eq!(session.document().video_tracks.len(), 1);
+        assert_eq!(session.document().audio_tracks[0].clips.len(), 0);
+        assert!(session.active_sequence().clip_links.is_empty());
+    }
 }

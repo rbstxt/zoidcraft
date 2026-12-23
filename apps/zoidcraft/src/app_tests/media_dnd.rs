@@ -125,6 +125,7 @@ fn video_row_boundary(app: &ZoidCraftApp, upper_index: usize) -> Pos2 {
 }
 
 fn drag_text_tile_to(ui: &mut HeadlessAppUi, target: Pos2) {
+    ui.app.workspace.open_tab(SideTab::Media);
     let output = ui.frame(Vec::new());
     let tile = find_media_text_tile(&output);
     ui.press(tile);
@@ -144,6 +145,11 @@ fn video_clip_count(app: &ZoidCraftApp) -> usize {
 }
 
 fn undo_once(app: &mut ZoidCraftApp) {
+    if app.session.history.active_transaction_label() == Some("edit text") {
+        app.session
+            .cancel_transaction()
+            .expect("cancel the empty focused-text inspector transaction");
+    }
     let result = app
         .session
         .execute(Command::Undo)
@@ -207,7 +213,19 @@ fn media_text_tile_drags_to_empty_boundary_occupied_and_viewport_with_single_und
     assert_eq!(video_clip_count(&ui.app), base_clips);
 
     // (c) An occupied row never overwrites the default Scene clip: insertion escalates above it.
-    let target = video_row_center(&ui.app, 0);
+    let mut target = video_row_center(&ui.app, 0);
+    let lanes = ui
+        .app
+        .timeline
+        .last_video_lanes_rect
+        .expect("timeline lane geometry");
+    let scene = ui.app.session.document().video_tracks[0].clips[0].clone();
+    target.x = lanes.left()
+        + (crate::ui::timeline::frame_to_px(
+            scene.start + scene.length * 0.5,
+            ui.app.session.document().fps,
+            ui.app.timeline.zoom,
+        ) - ui.app.timeline.scroll_x) as f32;
     drag_text_tile_to(&mut ui, target);
     assert_eq!(
         ui.app.session.document().video_tracks.len(),

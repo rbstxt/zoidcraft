@@ -274,11 +274,7 @@ impl UiTourHarness {
         self.render_frame(Vec::new())
     }
 
-    fn capture(&mut self, name: &str, settle_frames: usize) -> Result<(), String> {
-        for _ in 0..settle_frames.max(1) {
-            self.render_frame(Vec::new())?;
-        }
-        self.wait_for_preview(name)?;
+    fn write_current_target(&mut self, name: &str) -> Result<(), String> {
         let mut pixels = Vec::new();
         readback_rgba8_with_staging(&self.gpu, &self.target, &mut self.staging, &mut pixels)
             .map_err(|err| format!("failed to read back {name}: {err}"))?;
@@ -287,6 +283,18 @@ impl UiTourHarness {
         fs::write(self.out_dir.join(name), png)
             .map_err(|err| format!("failed to write {name}: {err}"))?;
         Ok(())
+    }
+
+    fn capture_current(&mut self, name: &str) -> Result<(), String> {
+        self.write_current_target(name)
+    }
+
+    fn capture(&mut self, name: &str, settle_frames: usize) -> Result<(), String> {
+        for _ in 0..settle_frames.max(1) {
+            self.render_frame(Vec::new())?;
+        }
+        self.wait_for_preview(name)?;
+        self.write_current_target(name)
     }
 
     fn capture_both(&mut self, base: &str, settle_frames: usize) -> Result<(), String> {
@@ -593,6 +601,7 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
 
     // Keep a real drag active while capturing: the payload ghost follows the pointer over the
     // timeline, and the timeline paints its drop preview/insertion affordance in the same frame.
+    tour.resize(TOUR_WIDTH, TOUR_HEIGHT)?;
     let media_frame = tour.render_frame_with_output(Vec::new())?;
     let tile_pos = find_tour_text_tile(&media_frame)
         .ok_or_else(|| "Text tile was not visible for the media-drag tour shot".to_owned())?;
@@ -608,7 +617,10 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
         (tile_pos.y + timeline_target.y) * 0.5,
     ))?;
     tour.drag_to(timeline_target)?;
-    tour.capture("02b-media-drag-timeline-1280x748.png", 1)?;
+    if egui::DragAndDrop::payload::<crate::ui::timeline::MediaDragPayload>(&tour.ctx).is_none() {
+        return Err("the Text tile drag payload was not active for the tour shot".to_owned());
+    }
+    tour.capture_current("02b-media-drag-timeline-1280x748.png")?;
     tour.tap_key(Key::Escape)?;
     tour.release_at(timeline_target)?;
 
