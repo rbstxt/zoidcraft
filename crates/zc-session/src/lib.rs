@@ -20,6 +20,7 @@ mod sync_objects_to_project;
 mod sync_to_project;
 #[cfg(test)]
 mod tests;
+mod track_matte;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -53,21 +54,31 @@ pub fn validate_pack_shader_glsl(source: &str) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
-/// Validates the syntax and Expressions+ safety rules of one API-1 expression-function
-/// contribution without executing it. References to earlier functions in the same plugin are
-/// resolved dynamically at expression-evaluation time.
+/// Validates one expression function of a plugin without running it. `earlier` are the functions
+/// of the same plugin that it may call.
 pub fn validate_api_plugin_function(
     function: &zc_plugin::FunctionContribution,
+    earlier: &[zc_plugin::FunctionContribution],
 ) -> Result<(), String> {
-    let source = format!(
-        "function {}({}){{\nreturn (\n{}\n);\n}}\n;0",
+    let check = |source: &str| {
+        let source = zc_plugin::add_expression_functions(source, std::iter::once(earlier));
+        zc_expr::compile(&source, zc_expr::ExprMode::ExpressionsPlus)
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    };
+    // Outside of a function first: a stray `}` in the body must not end the function early.
+    let params: String = function
+        .params
+        .iter()
+        .map(|name| format!("let {name} = 0;\n"))
+        .collect();
+    check(&format!("{params}(\n{}\n)", function.body))?;
+    check(&format!(
+        "function {}({}) {{\nreturn (\n{}\n);\n}}\n0",
         function.name,
         function.params.join(","),
         function.body
-    );
-    zc_expr::compile(&source, zc_expr::ExprMode::ExpressionsPlus)
-        .map(|_| ())
-        .map_err(|err| err.to_string())
+    ))
 }
 
 pub(crate) use document::track_locked_error;

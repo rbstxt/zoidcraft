@@ -14,6 +14,8 @@ use crate::{
 };
 
 use crate::pz_clipboard::{find_object3d_in_clip, find_video_clip_ref};
+use crate::sync_to_project::prune_sequence_side_tables;
+use crate::track_matte::{remap_track_mattes, track_names};
 
 use freeze_expr::{
     FreezeExprState, FreezeTimeExprContext, offset_property_track_expressions_time_origin,
@@ -582,14 +584,8 @@ impl Session {
 
         let mut new_vtracks = Vec::new();
         let mut new_atracks = Vec::new();
-        let mut moved_layer_ids = Vec::new();
-
-        // Extract selected clips from active sequence and move their side-tables into the new comp.
-        let mut moved_layer_masks = BTreeMap::new();
-        let mut moved_precomp_offsets = BTreeMap::new();
-        let mut moved_camera_objs = BTreeMap::new();
-        let mut moved_backdrops = BTreeMap::new();
-        let mut moved_layer_3d = BTreeMap::new();
+        // Old positions of the video tracks that `new_vtracks` came from.
+        let mut moved_vtracks = Vec::new();
 
         let track_alloc_count_v = self.active_sequence().video_tracks.len();
         let track_alloc_count_a = self.active_sequence().audio_tracks.len();
@@ -600,6 +596,7 @@ impl Session {
             .map(|_| parse_uuid_or_new(&self.alloc_uuid_id()))
             .collect();
 
+        let side_tables;
         {
             let seq = self.active_sequence_mut();
             for (idx, vt) in seq.video_tracks.iter_mut().enumerate() {
@@ -608,12 +605,12 @@ impl Session {
                     !unique_ids.contains(&vc.id) || {
                         let mut moved = vc.clone();
                         moved.start = (moved.start - min_start).max(0.0);
-                        moved_layer_ids.push(moved.layer.id);
                         extracted.push(moved);
                         false
                     }
                 });
                 if !extracted.is_empty() {
+                    moved_vtracks.push(idx);
                     new_vtracks.push(zc_project::VideoTrack {
                         id: fresh_vtrack_ids[idx],
                         name: format!("V{}", new_vtracks.len() + 1),
@@ -622,7 +619,7 @@ impl Session {
                         locked: false,
                         is_3d: vt.is_3d,
                         clips: extracted,
-                        preserved: BTreeMap::new(),
+                        preserved: vt.preserved.clone(),
                     });
                 }
             }
@@ -649,23 +646,48 @@ impl Session {
                     });
                 }
             }
-            for lid in &moved_layer_ids {
-                if let Some(m) = seq.layer_masks.remove(lid) {
-                    moved_layer_masks.insert(*lid, m);
-                }
-                if let Some(o) = seq.precomp_offsets.remove(lid) {
-                    moved_precomp_offsets.insert(*lid, o);
-                }
-                if let Some(c) = seq.camera_layer_objects.remove(lid) {
-                    moved_camera_objs.insert(*lid, c);
-                }
-                if let Some(b) = seq.scene_backdrops.remove(lid) {
-                    moved_backdrops.insert(*lid, b);
-                }
-                if let Some(p) = seq.layer_3d_props.remove(lid) {
-                    moved_layer_3d.insert(*lid, p);
-                }
-            }
+            // Layers and effects keep their IDs, so both sequences start with all of their data and
+            // then drop what belongs to the other one.
+            side_tables = zc_project::Sequence {
+                layer_masks: seq.layer_masks.clone(),
+                precomp_offsets: seq.precomp_offsets.clone(),
+                camera_layer_objects: seq.camera_layer_objects.clone(),
+                scene_backdrops: seq.scene_backdrops.clone(),
+                layer_3d_props: seq.layer_3d_props.clone(),
+                bypassed_effects: seq.bypassed_effects.clone(),
+                track_layer_input_ids: new_vtracks
+                    .iter()
+                    .zip(&moved_vtracks)
+                    .filter_map(|(track, &old)| {
+                        let input = seq.track_layer_input_ids.get(&seq.video_tracks[old].id)?;
+                        Some((track.id, input.clone()))
+                    })
+                    .collect(),
+                clip_links: seq
+                    .clip_links
+                    .iter()
+                    .map(|(&link, members)| {
+                        let mut members = members.clone();
+                        members.retain(|id| unique_ids.contains(id));
+                        (link, members)
+                    })
+                    .filter(|(_, members)| !members.is_empty())
+                    .collect(),
+                motion_blur: seq.motion_blur.clone(),
+                ..zc_project::Sequence::default()
+            };
+            seq.clip_links.retain(|_, members| {
+                members.retain(|id| !unique_ids.contains(id));
+                !members.is_empty()
+            });
+            prune_sequence_side_tables(seq);
+
+            let names = track_names(seq);
+            remap_track_mattes(
+                moved_vtracks.iter().copied().zip(&mut new_vtracks),
+                &names,
+                |old| moved_vtracks.iter().position(|&moved| moved == old),
+            );
 
             // Place the replacement PrecompRef clip without overlapping unselected clips,
             // falling onto a disabled track, shifting z-order across unrelated tracks, or
@@ -690,6 +712,9 @@ impl Session {
                     }
                     ti
                 } else {
+                    remap_track_mattes(seq.video_tracks.iter_mut().enumerate(), &names, |old| {
+                        Some(old + usize::from(old >= ti))
+                    });
                     seq.video_tracks.insert(
                         ti,
                         zc_project::VideoTrack {
@@ -796,7 +821,7 @@ impl Session {
             });
         }
 
-        let comp = zc_project::Sequence {
+        let mut comp = zc_project::Sequence {
             id: comp_id,
             name: trimmed.to_owned(),
             resolution,
@@ -807,13 +832,9 @@ impl Session {
             controls: child_controls,
             video_tracks: new_vtracks,
             audio_tracks: new_atracks,
-            layer_masks: moved_layer_masks,
-            precomp_offsets: moved_precomp_offsets,
-            camera_layer_objects: moved_camera_objs,
-            scene_backdrops: moved_backdrops,
-            layer_3d_props: moved_layer_3d,
-            ..zc_project::Sequence::default()
+            ..side_tables
         };
+        prune_sequence_side_tables(&mut comp);
         self.project.compositions.insert(comp_id, comp);
         self.enable_plugin_requirement("precomp-plus");
 
@@ -1791,14 +1812,13 @@ impl Session {
                 .iter()
                 .flat_map(|vt| vt.clips.iter())
                 .find(|c| c.id == clip_id);
-            let expression_prelude = self.plugins.enabled_expression_prelude();
             let state = FreezeExprState {
                 project: &self.project,
                 sequence: active_seq,
                 abs_frame: frame,
                 fps,
                 config: &config,
-                expression_prelude: &expression_prelude,
+                plugins: &self.plugins,
                 control_cache: RefCell::new(HashMap::new()),
                 active_stack: RefCell::new(HashSet::new()),
             };
@@ -1816,14 +1836,8 @@ impl Session {
                 active_object_id: None,
                 active_effect_id: None,
             };
-            let owned_expr;
-            let expr_src = if expression_prelude.is_empty() {
-                expr_src.as_str()
-            } else {
-                owned_expr = format!("{expression_prelude}\n;{expr_src}");
-                owned_expr.as_str()
-            };
-            let outcome = zc_expr::eval_with_fallback(expr_src, &ctx, &config);
+            let source = self.plugins.with_expression_functions(&expr_src);
+            let outcome = zc_expr::eval_with_fallback(&source, &ctx, &config);
             if outcome.error.is_none() {
                 let evaluated = outcome.value.to_number();
                 if evaluated.is_finite() {

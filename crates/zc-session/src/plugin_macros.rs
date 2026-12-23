@@ -275,6 +275,21 @@ mod tests {
     }
 
     #[test]
+    fn plugin_functions_may_call_earlier_ones_but_not_leave_their_body() {
+        let function = |name: &str, body: &str| zc_plugin::FunctionContribution {
+            name: name.to_owned(),
+            params: vec!["t".to_owned()],
+            body: body.to_owned(),
+        };
+        let earlier = [function("half", "t / 2")];
+        let check =
+            |body: &str| crate::validate_api_plugin_function(&function("next", body), &earlier);
+        check("half(t) + 1").unwrap();
+        assert!(check("missing(t)").is_err());
+        assert!(check("0); } function other(t) { return (0").is_err());
+    }
+
+    #[test]
     fn invalid_macro_changes_nothing() {
         let mut session = Session::new();
         install_macro_plugin(&mut session);

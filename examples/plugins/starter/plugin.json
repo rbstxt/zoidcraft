@@ -51,6 +51,11 @@
         "name": "starterBounce",
         "params": ["t", "height"],
         "body": "abs(sin(t * PI)) * height"
+      },
+      {
+        "name": "starterDoubleBounce",
+        "params": ["t"],
+        "body": "starterBounce(t, 1) + starterBounce(t * 2, 0.5)"
       }
     ],
     "commands": [

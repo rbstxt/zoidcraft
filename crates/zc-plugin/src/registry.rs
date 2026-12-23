@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -5,7 +6,9 @@ use std::sync::Arc;
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::api::{InstalledPlugin, InstalledPluginSummary, LoadedApiPlugin};
+use crate::api::{
+    InstalledPlugin, InstalledPluginSummary, LoadedApiPlugin, add_expression_functions,
+};
 use crate::catalog::{
     builtin_plugins, builtin_shader_pack_effects, find_builtin_shader_pack_effect,
 };
@@ -882,19 +885,17 @@ impl PluginRegistry {
             .collect()
     }
 
-    /// Concatenated JavaScript prelude contributed by all enabled, loaded API-1 plugins.
-    /// Registry order is deterministic and per-plugin ordering rules prevent recursion.
+    /// Returns `expression` with the functions of enabled plugins that it uses defined before it.
     #[must_use]
-    pub fn enabled_expression_prelude(&self) -> String {
-        let mut out = String::new();
-        for id in &self.order {
-            if self.is_enabled(id)
-                && let Some(plugin) = self.api_plugins.get(id)
-            {
-                out.push_str(&plugin.expression_prelude());
-            }
-        }
-        out
+    pub fn with_expression_functions<'a>(&self, expression: &'a str) -> Cow<'a, str> {
+        add_expression_functions(
+            expression,
+            self.order
+                .iter()
+                .filter(|id| self.is_enabled(id))
+                .filter_map(|id| self.api_plugins.get(id))
+                .map(|plugin| plugin.manifest.contributes.functions.as_slice()),
+        )
     }
 
     /// Stores a JSON configuration blob for a registered plugin.

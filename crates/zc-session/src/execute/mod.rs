@@ -1,6 +1,5 @@
 mod objects_effects;
 mod properties;
-mod track_matte;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -530,6 +529,7 @@ impl Session {
                         clips: Vec::new(),
                     },
                 );
+                self.insert_matte_track_references(index);
                 Ok(json!({ "track_id": id, "kind": "video", "name": track_name, "index": index }))
             }
             Command::InsertAudioTrack { index, name } => {

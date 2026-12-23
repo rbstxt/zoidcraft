@@ -594,7 +594,7 @@ fn starter_plugin_imports_runs_and_is_removed() {
         .api_plugin("zoidcraft.starter")
         .expect("plugin installed");
     assert!(plugin.manifest.contributes.skipped.is_empty());
-    assert_eq!(plugin.manifest.contributes.valid_count(), 5);
+    assert_eq!(plugin.manifest.contributes.valid_count(), 6);
     assert!(
         app.shader_packs
             .plugins_dir
