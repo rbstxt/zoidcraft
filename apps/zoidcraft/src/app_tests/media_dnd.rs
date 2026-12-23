@@ -32,9 +32,11 @@ impl HeadlessAppUi {
             ..Default::default()
         };
         <ZoidCraftApp as eframe::App>::raw_input_hook(&mut self.app, &self.ctx, &mut raw);
-        self.ctx.run_ui(raw, |ui| {
+        let mut output = self.ctx.run_ui(raw, |ui| {
             <ZoidCraftApp as eframe::App>::ui(&mut self.app, ui, &mut self.frame);
-        })
+        });
+        output.textures_delta.clear();
+        output
     }
 
     fn press(&mut self, pos: Pos2) {

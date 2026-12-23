@@ -730,7 +730,7 @@ pub(crate) fn process_timeline_media_drop(
         (file_extension_kind(path.as_deref()), 150.0, true)
     };
     let track_kind = media_track_kind(kind);
-    let (lanes_rect, row_height, scroll_y, max_scroll_y) = match track_kind {
+    let (lanes_rect, row_height, _scroll_y, max_scroll_y) = match track_kind {
         TrackKind::Video => (
             video_lanes_rect,
             state.video_track_height,
@@ -872,9 +872,7 @@ pub(crate) fn process_viewport_media_drop(
     panel_rect: Rect,
     canvas_rect: Rect,
 ) -> Option<String> {
-    let Some(payload) = DragAndDrop::payload::<MediaDragPayload>(ui.ctx()) else {
-        return None;
-    };
+    let payload = DragAndDrop::payload::<MediaDragPayload>(ui.ctx())?;
     let pointer = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))?;
     if !panel_rect.contains(pointer) {
         return None;
