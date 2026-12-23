@@ -12,7 +12,6 @@ mod safe_guides;
 mod transform_2d;
 mod zoom_camera_controls;
 pub(crate) use fps_badge::*;
-pub(crate) use fps_badge_tests::*;
 pub(crate) use hud_chrome::*;
 pub(crate) use motion_path_eval::*;
 pub(crate) use motion_path_interaction::*;

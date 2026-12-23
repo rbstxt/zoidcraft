@@ -8,14 +8,9 @@ mod scene_collection_types;
 mod scene_rendering;
 mod trapcode_collection;
 pub(crate) use ies_photometry::*;
-pub(crate) use ies_tests::*;
-pub(crate) use object_collection::*;
 pub(crate) use optical_flare_helpers::*;
 pub(crate) use particular_params::*;
-pub(crate) use reflection_mesh_support::*;
 pub(crate) use scene_collection_types::*;
-pub(crate) use scene_rendering::*;
-pub(crate) use trapcode_collection::*;
 
 use super::*;
 

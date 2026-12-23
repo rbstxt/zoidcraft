@@ -6,10 +6,7 @@ mod mode_analysis;
 mod syntax;
 mod validation;
 pub use cache_purity::is_cacheable;
-pub(crate) use cache_purity::*;
-pub(crate) use mode_analysis::*;
 pub use mode_analysis::{has_unseeded_zero_arg_random, is_extended};
-pub(crate) use syntax::*;
 pub use syntax::{
     ArrayElem, ArrayPatternElem, AssignOp, AssignTarget, BinaryOp, CallArg, ChainOp, Expr,
     ForInStmt, ForInit, ForOfStmt, ForStmt, FunctionBody, FunctionDecl, FunctionExpr, Literal,

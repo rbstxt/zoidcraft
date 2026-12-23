@@ -13,6 +13,5 @@ pub use core_types::{
 };
 pub(crate) use transform_math::*;
 pub use uniform_packing::pack_effect_uniforms;
-pub(crate) use uniform_packing::*;
 
 use super::*;

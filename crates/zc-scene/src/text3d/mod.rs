@@ -16,13 +16,11 @@ pub use glyph_meshing::{
     build_text3d_character_meshes_with_fallback, build_text3d_mesh,
     build_text3d_mesh_with_fallback, build_text3d_mesh_with_options, font_has_missing_glyphs,
 };
-pub(crate) use outline2d::*;
 pub use outline2d::{
     GlyphBezierOutline2D, GlyphOutline2D, extract_glyph_bezier_outline_2d,
     extract_glyph_bezier_outline_2d_with_fallback, extract_glyph_outline_2d,
     extract_glyph_outline_2d_with_fallback, font_kerning_2d, font_kerning_2d_with_fallback,
 };
-pub(crate) use types::*;
 pub use types::{
     BevelProfile, BevelSide, Text3DCharacterMesh, Text3DError, Text3DExtendedOptions, Text3DParams,
     TextAlignMode, TextScaleMode, UvMode,

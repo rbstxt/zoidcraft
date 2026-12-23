@@ -14,19 +14,13 @@ mod workspace_layout;
 mod workspace_types;
 pub(crate) use audio_meters::*;
 pub use audio_meters::{AudioMeterState, paint_audio_meter};
-pub(crate) use file_sidebar::*;
 pub(crate) use painting_icons::*;
-pub(crate) use playback_chrome::*;
-pub(crate) use playback_toolbar::*;
 pub(crate) use split_panels::*;
 pub use split_panels::{
     SPLITTER_HITBOX_SIZE, SPLITTER_SIZE, SplitOrientation, SplitPanelState, begin_split_panel,
     compute_splitter_hitbox, show_split_pane, show_split_panel,
 };
-pub(crate) use tests::*;
 pub use workspace_core::compute_viewport_canvas_rect;
-pub(crate) use workspace_core::*;
-pub(crate) use workspace_layout::*;
 pub(crate) use workspace_types::*;
 pub use workspace_types::{
     Cm3Workspace, PanelFocus, PlaybackToolbarMetrics, PlayerPlusState, PreviewQuality,

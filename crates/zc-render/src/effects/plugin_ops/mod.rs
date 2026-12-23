@@ -9,13 +9,8 @@ mod motion_and_tracery;
 mod pixel_polly;
 mod text_field;
 pub(crate) use compression_effects::*;
-pub(crate) use gpu_utilities::*;
 pub(crate) use magic_looks_color::*;
-pub(crate) use magic_looks_ops::*;
 pub(crate) use magic_looks_specs::*;
-pub(crate) use motion_and_tracery::*;
-pub(crate) use pixel_polly::*;
-pub(crate) use text_field::*;
 
 use super::*;
 

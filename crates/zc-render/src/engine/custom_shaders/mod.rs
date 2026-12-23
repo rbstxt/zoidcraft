@@ -12,7 +12,6 @@ pub(crate) use curves_and_luts::*;
 pub(crate) use feedback_and_text_raster::*;
 pub(crate) use gradient_baking::*;
 pub(crate) use layer_input_parsing::*;
-pub(crate) use shader_application::*;
 pub(crate) use shader_plus_paths::*;
 pub(crate) use shader_plus_text::*;
 pub(crate) use uniform_scanning::*;

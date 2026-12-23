@@ -10,7 +10,6 @@ pub(crate) use object_effectors::*;
 pub(crate) use parameter_parsing::*;
 pub(crate) use property_eval::*;
 pub(crate) use runtime_chain::*;
-pub(crate) use tests::*;
 pub(crate) use text_plus::*;
 
 use super::*;

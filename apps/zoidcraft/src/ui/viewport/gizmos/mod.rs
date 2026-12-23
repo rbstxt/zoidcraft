@@ -15,7 +15,6 @@ pub(crate) use gizmo_3d::*;
 pub(crate) use gizmo_math::*;
 pub(crate) use raycast_picking::*;
 pub(crate) use repeater_helpers::*;
-pub(crate) use scene_plus_helper_tests::*;
 
 use super::*;
 

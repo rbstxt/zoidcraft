@@ -4,12 +4,6 @@ mod interpolation_tests;
 mod language_tests;
 mod random_motion_tests;
 mod scene_context_tests;
-pub(crate) use compatibility_tests::*;
-pub(crate) use expresstext_tests::*;
-pub(crate) use interpolation_tests::*;
-pub(crate) use language_tests::*;
-pub(crate) use random_motion_tests::*;
-pub(crate) use scene_context_tests::*;
 
 use super::*;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
