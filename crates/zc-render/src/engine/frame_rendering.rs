@@ -156,6 +156,9 @@ impl ProjectRenderEngine {
         self.targets.trim_stale(4);
         self.effects.trim_scratch_stale(4);
         let stored = self.output_target.insert(final_target);
+        if cfg!(not(target_arch = "wasm32")) && self.output_is_provisional && !self.interactive {
+            return Err(RenderError::MediaStalled);
+        }
         Ok(&stored.view)
     }
 

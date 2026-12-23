@@ -79,7 +79,7 @@ pub(crate) fn open_url_in_os_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let res = ProcessCommand::new("open").arg(url).spawn();
     #[cfg(target_os = "windows")]
-    let res = ProcessCommand::new("cmd")
+    let res = zc_render::video::tool_command("cmd")
         .args(["/C", "start", "", url])
         .spawn();
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]

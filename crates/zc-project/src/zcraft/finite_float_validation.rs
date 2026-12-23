@@ -260,8 +260,12 @@ impl ser::SerializeStructVariant for FiniteFloatValidator {
     }
 }
 
-pub(super) fn validate_project_finite_floats(project: &Project) -> Result<(), ProjectError> {
-    project
+/// Rejects non-finite floating-point values before JSON would encode them as null.
+///
+/// # Errors
+/// Returns an error if the value serializes a non-finite number.
+pub fn validate_finite_floats(value: &impl Serialize) -> Result<(), ProjectError> {
+    value
         .serialize(FiniteFloatValidator)
         .map_err(|err| ProjectError::UnsupportedFormat(err.0))
 }

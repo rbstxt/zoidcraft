@@ -56,9 +56,20 @@ pub(super) fn save_zcraft_to_writer_with_limits<W: Write>(
 ) -> Result<(), ProjectError> {
     // Reject non-finite floats (which `serde_json` would silently write as `null`)
     // via a zero-allocation pass before writing JSON or touching disk.
-    validate_project_finite_floats(project)?;
+    validate_finite_floats(project)?;
 
-    let project_json = serde_json::to_vec_pretty(project)?;
+    // Manifest metadata travels with the in-memory project but belongs only in
+    // manifest.json. Older archives may also have written it to project.json.
+    let project_json = if project.preserved.contains_key("created_utc")
+        || project.preserved.contains_key("_zcraft_save")
+    {
+        let mut document = project.clone();
+        document.preserved.remove("created_utc");
+        document.preserved.remove("_zcraft_save");
+        serde_json::to_vec_pretty(&document)?
+    } else {
+        serde_json::to_vec_pretty(project)?
+    };
     if (project_json.len() as u64) > max_json_bytes {
         return Err(ProjectError::JsonEntryTooLarge {
             entry: "project.json".to_owned(),
@@ -67,12 +78,13 @@ pub(super) fn save_zcraft_to_writer_with_limits<W: Write>(
     }
     check_json_depth(&project_json, max_json_depth)?;
 
+    let project_digest = sha256_hex(&project_json);
     let mut integrity = BTreeMap::new();
     integrity.insert(
         "project.json".to_owned(),
         IntegrityEntry {
             size: project_json.len() as u64,
-            sha256: sha256_hex(&project_json),
+            sha256: project_digest.clone(),
         },
     );
 
@@ -130,6 +142,14 @@ pub(super) fn save_zcraft_to_writer_with_limits<W: Write>(
         .filter(|s| !s.is_empty())
         .map_or_else(|| now_utc.clone(), ToOwned::to_owned);
 
+    let modified_utc = project
+        .preserved
+        .get("_zcraft_save")
+        .filter(|metadata| metadata["project_digest"].as_str() == Some(project_digest.as_str()))
+        .and_then(|metadata| metadata["modified_utc"].as_str())
+        .filter(|timestamp| !timestamp.is_empty())
+        .map_or(now_utc, ToOwned::to_owned);
+
     let saved_features: BTreeMap<String, Vec<String>> = project
         .preserved
         .get("manifest_plugin_features")
@@ -152,7 +172,7 @@ pub(super) fn save_zcraft_to_writer_with_limits<W: Write>(
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
         project_name: project.name.clone(),
         created_utc,
-        modified_utc: now_utc,
+        modified_utc,
         imported_from_pz_version: project.imported_from_pz_version,
         required_plugins,
         missing_assets,

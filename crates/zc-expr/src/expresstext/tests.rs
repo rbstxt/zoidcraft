@@ -699,3 +699,10 @@ fn text_pivot_turns_letters_around_the_text_center() {
     );
     assert!((out.position[0] - 10.0).abs() < 1e-9, "{:?}", out.position);
 }
+
+#[test]
+fn formula_rejects_full_width_characters_without_panicking() {
+    for src in ["1+\u{ff11}", "あ", "x<é", "1 =\u{3000}2", "é+1"] {
+        assert!(parse_formula(src).is_err(), "{src}");
+    }
+}

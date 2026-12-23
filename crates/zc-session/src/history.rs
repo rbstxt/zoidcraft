@@ -196,6 +196,12 @@ impl<T> UndoStack<T> {
         self.saved_revision = Some(self.current_revision);
     }
 
+    /// Marks an earlier [`Self::revision`] as the saved one, for a save that finished while
+    /// editing went on. Undoing back to it makes the history clean again.
+    pub fn mark_revision_saved(&mut self, revision: u64) {
+        self.saved_revision = Some(revision);
+    }
+
     /// Returns `true` while a live transaction is in progress.
     #[must_use]
     pub fn is_in_transaction(&self) -> bool {

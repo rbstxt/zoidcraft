@@ -90,6 +90,7 @@ impl ProjectRenderEngine {
             current_render_dims: None,
             transparent_background: false,
             output_is_provisional: false,
+            interactive: false,
             render_time_profiling: false,
             active_render_times: None,
             render_time_force_cpu: false,
@@ -128,8 +129,18 @@ impl ProjectRenderEngine {
         self.output_target.as_ref()
     }
 
-    /// Whether the last frame shows a stand-in for video that the browser is still decoding, so
-    /// that it must not be cached.
+    /// Lets a frame come out without a video picture that takes long to decode, see
+    /// [`Self::output_is_provisional`]. Otherwise, as an export needs it, rendering waits and
+    /// fails with [`RenderError::MediaStalled`] rather than leaving out the picture.
+    pub fn set_interactive(&mut self) {
+        self.interactive = true;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.video_pool
+            .set_patience(std::time::Duration::from_secs(3));
+    }
+
+    /// Whether the last frame lacks a video picture that is still being decoded, so that it must
+    /// not be cached.
     #[must_use]
     pub fn output_is_provisional(&self) -> bool {
         self.output_is_provisional

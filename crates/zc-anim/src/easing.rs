@@ -1002,7 +1002,14 @@ pub fn rescale_segment_handles(
         end_value: old_v1,
         in_tangent: in_h,
     });
-    handles_from_curve(new_f0, new_v0, new_f1, new_v1, bez)
+    let (new_out, new_in) = handles_from_curve(new_f0, new_v0, new_f1, new_v1, bez);
+    if new_out.into_iter().chain(new_in).all(f64::is_finite) {
+        (new_out, new_in)
+    } else {
+        // Finite endpoints can still have a difference too large for f64. Keep
+        // the stored handles when their normalized shape cannot be represented.
+        (out_h, in_h)
+    }
 }
 
 /// Uniform Catmull-Rom spline interpolation between `p1` and `p2` at `t in [0, 1]` (Spec 02 §3.3).

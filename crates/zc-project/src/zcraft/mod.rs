@@ -23,7 +23,7 @@ pub(crate) use archive_safety::{
     validate_archive_path,
 };
 use archive_safety::{append_tar_file, current_utc_iso8601, is_valid_sha256_hex};
-use finite_float_validation::validate_project_finite_floats;
+pub use finite_float_validation::validate_finite_floats;
 pub use load::{load_zcraft, load_zcraft_from_bytes};
 #[cfg(test)]
 use load::{load_zcraft_from_reader_with_limits, load_zcraft_with_limits};

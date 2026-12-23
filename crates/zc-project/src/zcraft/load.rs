@@ -246,6 +246,15 @@ pub(super) fn load_zcraft_from_reader_with_limits<R: Read>(
                 serde_json::Value::String(meta_doc.created_utc.clone()),
             );
         }
+        if let Some(entry) = meta_doc.integrity.get("project.json") {
+            project.preserved.insert(
+                "_zcraft_save".to_owned(),
+                serde_json::json!({
+                    "project_digest": entry.sha256,
+                    "modified_utc": meta_doc.modified_utc,
+                }),
+            );
+        }
         let mut features_map: BTreeMap<String, Vec<String>> = project
             .preserved
             .get("manifest_plugin_features")

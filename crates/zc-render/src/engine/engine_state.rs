@@ -41,6 +41,7 @@ pub struct ProjectRenderEngine {
     pub(super) current_render_dims: Option<(u32, u32)>,
     pub(super) transparent_background: bool,
     pub(super) output_is_provisional: bool,
+    pub(super) interactive: bool,
     pub(super) render_time_profiling: bool,
     pub(super) active_render_times: Option<RenderTimeReport>,
     pub(super) render_time_force_cpu: bool,

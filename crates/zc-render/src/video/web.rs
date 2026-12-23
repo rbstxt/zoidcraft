@@ -205,37 +205,6 @@ pub fn ffprobe_binary_available() -> bool {
     false
 }
 
-/// A standalone video stream backed by the browser's WebCodecs cache.
-pub struct VideoStreamSession {
-    key: VideoStreamKey,
-    meta: VideoMetadata,
-}
-
-impl VideoStreamSession {
-    /// Resolves the asset key from a registered path/hex hash, falling back to the
-    /// FNV-1a 64-bit hash of the path's UTF-8 bytes.
-    #[must_use]
-    pub fn new(input_path: PathBuf, meta: VideoMetadata, dec_w: u32, dec_h: u32) -> Self {
-        let raw = input_path.to_string_lossy();
-        let asset_hash = lookup_registered_hash_for_str(&raw)
-            .or_else(|| parse_hex_u64_key(&raw))
-            .unwrap_or_else(|| fnv1a_hash64(raw.as_bytes()));
-        Self {
-            key: VideoStreamKey {
-                asset_hash,
-                dec_w: dec_w.max(2),
-                dec_h: dec_h.max(2),
-            },
-            meta,
-        }
-    }
-
-    /// Reads the cached straight-alpha RGBA8 frame for the requested time.
-    pub fn request_frame(&mut self, target_secs: f64) -> Option<Arc<Vec<u8>>> {
-        decode_frame_bytes(self.key, &self.meta, target_secs).map(Arc::new)
-    }
-}
-
 /// Tracks recently used WebCodecs streams. The host owns the decoder and frame cache.
 #[derive(Default)]
 pub struct VideoDecoderPool {
@@ -247,6 +216,18 @@ impl VideoDecoderPool {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether asking again may help: the browser decodes in the background.
+    #[must_use]
+    pub fn is_frame_pending(&self) -> bool {
+        true
+    }
+
+    /// Whether the asset is known to be a video that can be read.
+    #[must_use]
+    pub fn is_known_video(&self, asset_hash: u64) -> bool {
+        registered_metadata(asset_hash).is_some()
     }
 
     /// Returns the number of recently used decoder streams tracked by this pool.

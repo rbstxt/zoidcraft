@@ -96,7 +96,8 @@ pub(super) fn paint_meter_channel(ui: &mut Ui, bar: Rect, rms: f32, peak_hold: f
     let clamped_peak = peak_hold.clamp(0.0, 1.0);
     let py = ((bar.bottom() - 1.0) - (bar.height() - 1.0).max(0.0) * clamped_peak)
         .round()
-        .clamp(bar.top(), bar.bottom() - 1.0);
+        .min(bar.bottom() - 1.0)
+        .max(bar.top());
     paint_crisp_rect_filled(
         ui.painter(),
         Rect::from_min_size(Pos2::new(bar.left(), py), Vec2::new(bar.width(), 1.0)),

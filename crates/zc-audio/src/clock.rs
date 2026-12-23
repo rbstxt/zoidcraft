@@ -69,6 +69,15 @@ pub struct PlaybackSnapshot {
     pub hardware_clock_active: bool,
 }
 
+/// Output position published by one audio callback.
+#[derive(Clone, Copy)]
+struct OutputCursor {
+    written: u64,
+    latency: u64,
+    callback_nanos: u64,
+    callback_samples: u64,
+}
+
 struct CommitContext {
     hw_now: u64,
     now_nanos: u64,
@@ -102,6 +111,11 @@ struct ClockShared {
     callback_epoch_start_sample: AtomicU64,
     /// Monotonic timestamp (`now_nanos`) when the live audio callback last executed (`0` = never).
     last_callback_nanos: AtomicU64,
+    /// Samples written by that callback.
+    last_callback_samples: AtomicU64,
+    /// Odd while the callback publishes its cursor (`hardware_sample_count`,
+    /// `output_latency_samples`, `last_callback_*`), even otherwise.
+    cursor_seq: AtomicU64,
     speed_bits: AtomicU64,
     fps_bits: AtomicU64,
     total_frames_bits: AtomicU64,
@@ -139,6 +153,8 @@ impl ClockShared {
             callback_latched_epoch: AtomicU64::new(0),
             callback_epoch_start_sample: AtomicU64::new(0),
             last_callback_nanos: AtomicU64::new(0),
+            last_callback_samples: AtomicU64::new(0),
+            cursor_seq: AtomicU64::new(0),
             speed_bits: AtomicU64::new(0.0_f64.to_bits()),
             fps_bits: AtomicU64::new(clean_fps.to_bits()),
             total_frames_bits: AtomicU64::new(clean_total.to_bits()),
@@ -221,13 +237,70 @@ impl ClockShared {
         apply_bounds(raw_frame, snap.work_area, snap.loop_enabled)
     }
 
-    /// Returns the estimated currently audible hardware sample count (submitted samples minus
-    /// the device's queued playback latency reported by CPAL).
-    #[inline]
-    fn audible_sample_count(&self) -> u64 {
-        let written = self.hardware_sample_count.load(Ordering::Acquire);
-        let latency = self.output_latency_samples.load(Ordering::Acquire);
-        written.saturating_sub(latency)
+    fn read_output_cursor(&self) -> OutputCursor {
+        let read = || OutputCursor {
+            written: self.hardware_sample_count.load(Ordering::Relaxed),
+            latency: self.output_latency_samples.load(Ordering::Relaxed),
+            callback_nanos: self.last_callback_nanos.load(Ordering::Relaxed),
+            callback_samples: self.last_callback_samples.load(Ordering::Relaxed),
+        };
+        for _ in 0..64 {
+            let before = self.cursor_seq.load(Ordering::Acquire);
+            if before & 1 == 0 {
+                let cursor = read();
+                fence(Ordering::Acquire);
+                if self.cursor_seq.load(Ordering::Relaxed) == before {
+                    return cursor;
+                }
+            }
+            std::hint::spin_loop();
+        }
+        read()
+    }
+
+    /// Publishes the samples a callback has just written. Never blocks.
+    fn publish_output_cursor(&self, callback_nanos: u64, samples: u64, latency: u64) {
+        let seq = self.cursor_seq.load(Ordering::Relaxed);
+        self.cursor_seq
+            .store(seq.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.output_latency_samples
+            .store(latency, Ordering::Relaxed);
+        self.last_callback_nanos
+            .store(callback_nanos, Ordering::Relaxed);
+        self.last_callback_samples.store(samples, Ordering::Relaxed);
+        self.hardware_sample_count
+            .fetch_add(samples, Ordering::Relaxed);
+        self.cursor_seq
+            .store(seq.wrapping_add(2), Ordering::Release);
+    }
+
+    /// Samples heard since submission index `anchor`.
+    ///
+    /// Callbacks arrive once per buffer, which can be longer than a video frame, so the time
+    /// since the last one is added. It is limited to the samples that callback wrote, so the
+    /// next callback continues from there, unless callbacks have stopped.
+    fn audible_samples_since(
+        &self,
+        anchor: u64,
+        sample_rate: u32,
+        live_stream: bool,
+        now_nanos: u64,
+    ) -> f64 {
+        let cursor = self.read_output_cursor();
+        let since_callback = if live_stream && cursor.callback_nanos != 0 {
+            let gap = now_nanos.saturating_sub(cursor.callback_nanos);
+            let samples = gap as f64 * 1e-9 * f64::from(sample_rate);
+            if gap >= CALLBACK_STALL_TIMEOUT_NANOS {
+                samples
+            } else {
+                samples.min(cursor.callback_samples as f64)
+            }
+        } else {
+            0.0
+        };
+        let queued = cursor.written.saturating_sub(anchor) as f64;
+        (queued + since_callback - cursor.latency as f64).max(0.0)
     }
 
     /// Evaluates current exact frame and stop flag from an already-consistent `(snap, wall_anchor_nanos)`.
@@ -257,19 +330,10 @@ impl ClockShared {
                 }
             } else {
                 let anchor = self.callback_epoch_start_sample.load(Ordering::Acquire);
-                let hw = self.audible_sample_count();
-                let elapsed_samples = hw.saturating_sub(anchor) as f64;
+                let elapsed_samples =
+                    self.audible_samples_since(anchor, snap.sample_rate, live_stream, now_nanos);
                 let elapsed_sec = elapsed_samples / f64::from(snap.sample_rate);
-                let last_cb = self.last_callback_nanos.load(Ordering::Acquire);
-                let stall_extra_sec = if live_stream
-                    && last_cb != 0
-                    && now_nanos.saturating_sub(last_cb) >= CALLBACK_STALL_TIMEOUT_NANOS
-                {
-                    (now_nanos.saturating_sub(last_cb) as f64) * 1e-9
-                } else {
-                    0.0
-                };
-                snap.anchor_exact_frame + (elapsed_sec + stall_extra_sec) * snap.fps * snap.speed
+                snap.anchor_exact_frame + elapsed_sec * snap.fps * snap.speed
             }
         } else {
             let elapsed_sec = (now_nanos.saturating_sub(wall_anchor_nanos) as f64) * 1e-9;
@@ -397,6 +461,7 @@ impl ClockShared {
             *wall_anchor_nanos = ctx.now_nanos;
             self.last_callback_nanos
                 .store(ctx.now_nanos, Ordering::Release);
+            self.last_callback_samples.store(0, Ordering::Release);
         });
 
         stream_id
@@ -788,8 +853,13 @@ impl MasterPlaybackClock {
         let stream_id = self.shared.attach_hardware_clock(device_sr);
 
         let shared_cb = Arc::clone(&self.shared);
-        let err_fn = |err: cpal::Error| {
+        let lost = Arc::new(AtomicBool::new(false));
+        let lost_cb = Arc::clone(&lost);
+        let err_fn = move |err: cpal::Error| {
             log_cpal_stream_error(&err);
+            if ends_cpal_stream(err.kind()) {
+                lost_cb.store(true, Ordering::Release);
+            }
         };
 
         let ch_usize = usize::from(device_channels);
@@ -996,6 +1066,7 @@ impl MasterPlaybackClock {
 
         Ok(AudioOutputHandle {
             stream: Some(stream),
+            lost,
             stream_id,
             shared: Arc::clone(&self.shared),
             sample_rate: device_sr,
@@ -1018,10 +1089,26 @@ fn is_transient_cpal_xrun(err: &cpal::Error) -> bool {
     msg.contains("underrun") || msg.contains("overrun")
 }
 
+/// Whether no more audio will come out of a stream that reported `kind`.
+#[cfg(not(target_arch = "wasm32"))]
+fn ends_cpal_stream(kind: cpal::ErrorKind) -> bool {
+    matches!(
+        kind,
+        cpal::ErrorKind::DeviceNotAvailable
+            | cpal::ErrorKind::HostUnavailable
+            | cpal::ErrorKind::StreamInvalidated
+    )
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn log_cpal_stream_error(err: &cpal::Error) {
     if is_transient_cpal_xrun(err) {
         tracing::debug!("cpal output stream transient xrun: {err}");
+    } else if matches!(
+        err.kind(),
+        cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied
+    ) {
+        tracing::info!("cpal output stream: {err}");
     } else {
         tracing::error!("cpal output stream error: {err}");
     }
@@ -1223,9 +1310,7 @@ fn render_callback_frames_windowed_with_loop_head<T, F>(
     if channels == 0 || output.is_empty() {
         return;
     }
-    shared
-        .last_callback_nanos
-        .store(shared.now_nanos(), Ordering::Release);
+    let callback_nanos = shared.now_nanos();
     let frame_count = (output.len() / channels) as u64;
     let snap = shared.read_snapshot();
     // Read the current submitted sample cursor BEFORE filling, then advance it AFTER
@@ -1301,12 +1386,7 @@ fn render_callback_frames_windowed_with_loop_head<T, F>(
     let max_reasonable_latency = u64::from(snap.sample_rate).saturating_mul(2);
     let min_latency = frame_count.min(max_reasonable_latency);
     let latency_samples = reported_delay_samples.clamp(min_latency, max_reasonable_latency);
-    shared
-        .output_latency_samples
-        .store(latency_samples, Ordering::Release);
-    shared
-        .hardware_sample_count
-        .fetch_add(frame_count, Ordering::Release);
+    shared.publish_output_cursor(callback_nanos, frame_count, latency_samples);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1345,6 +1425,8 @@ pub struct AudioOutputHandle {
     stream: Option<cpal::Stream>,
     #[cfg(target_arch = "wasm32")]
     stream: Option<web::WebAudioStream>,
+    /// Set by the stream's error callback once the device or the stream is gone.
+    lost: Arc<AtomicBool>,
     stream_id: u64,
     shared: Arc<ClockShared>,
     sample_rate: u32,
@@ -1368,6 +1450,12 @@ impl AudioOutputHandle {
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.stream.is_some()
+    }
+
+    /// Returns whether the output device went away, so the stream must be opened again.
+    #[must_use]
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
     }
 
     /// Stops the stream and returns its clock to wall-clock playback.
@@ -1719,6 +1807,51 @@ mod tests {
             (frame - 30.0).abs() < 1e-6,
             "stalled unlatched live stream must fall back to wall clock (30.0), got {frame}"
         );
+    }
+
+    #[test]
+    fn playhead_moves_between_callbacks_and_never_goes_back() {
+        const BUFFER: u64 = 4_800; // 100 ms, six video frames at 60 fps
+        const MS: u64 = 1_000_000;
+        let clock = MasterPlaybackClock::new(60.0, 6_000.0);
+        clock.set_hardware_clock_mode(true, STANDARD_SAMPLE_RATE);
+        clock.shared.active_stream_id.store(1, Ordering::Release);
+        clock.play();
+        let snap = clock.snapshot();
+        clock
+            .shared
+            .callback_epoch_start_sample
+            .store(clock.hardware_sample_count(), Ordering::Release);
+        clock
+            .shared
+            .callback_latched_epoch
+            .store(snap.epoch_id, Ordering::Release);
+
+        let mut previous = 0.0;
+        for callback in 0..5_u64 {
+            let start = 1_000 * MS + callback * 100 * MS;
+            clock.shared.publish_output_cursor(start, BUFFER, BUFFER);
+            // The 110 ms reading comes from a late next callback.
+            for ms in [0, 10, 50, 99, 100, 110] {
+                let (frame, _) = clock.shared.evaluate_snapshot_at(&snap, 0, start + ms * MS);
+                let expected = (callback * 100 + ms.min(100)) as f64 * 0.06;
+                assert!((frame - expected).abs() < 1e-6, "{frame} != {expected}");
+                assert!(frame >= previous - 1e-9, "{frame} < {previous}");
+                previous = frame;
+            }
+        }
+        // Callbacks that stay away hand over to the wall clock.
+        let (frame, _) = clock.shared.evaluate_snapshot_at(&snap, 0, 2_400 * MS);
+        assert!((frame - 84.0).abs() < 1e-6, "{frame}");
+    }
+
+    #[test]
+    fn only_a_gone_device_ends_the_stream() {
+        use cpal::ErrorKind;
+        assert!(ends_cpal_stream(ErrorKind::DeviceNotAvailable));
+        assert!(ends_cpal_stream(ErrorKind::StreamInvalidated));
+        assert!(!ends_cpal_stream(ErrorKind::Xrun));
+        assert!(!ends_cpal_stream(ErrorKind::DeviceChanged));
     }
 
     #[test]
