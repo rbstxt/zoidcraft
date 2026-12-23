@@ -180,32 +180,14 @@ pub(super) fn tokenize(src: &str) -> Vec<Token> {
             i += 3;
             continue;
         }
-        if let Some(pair) = src.get(i..i + 2) {
-            if matches!(
-                pair,
-                "<=" | ">="
-                    | "=="
-                    | "!="
-                    | "&&"
-                    | "||"
-                    | "^^"
-                    | "+="
-                    | "-="
-                    | "*="
-                    | "/="
-                    | "%="
-                    | "++"
-                    | "--"
-                    | "<<"
-                    | ">>"
-                    | "&="
-                    | "|="
-                    | "^="
-            ) {
-                tokens.push(Token::Punct(pair.to_string()));
-                i += 2;
-                continue;
-            }
+        if let Some(
+            pair @ ("<=" | ">=" | "==" | "!=" | "&&" | "||" | "^^" | "+=" | "-=" | "*=" | "/="
+            | "%=" | "++" | "--" | "<<" | ">>" | "&=" | "|=" | "^="),
+        ) = src.get(i..i + 2)
+        {
+            tokens.push(Token::Punct(pair.to_string()));
+            i += 2;
+            continue;
         }
 
         // Single-character punctuation
