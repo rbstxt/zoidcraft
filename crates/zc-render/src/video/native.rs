@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
@@ -11,7 +11,7 @@ use tracing::debug;
 
 use super::{
     DecodedVideoImage, MAX_ACTIVE_VIDEO_SESSIONS, MAX_PREFETCH_BYTES, MAX_PREFETCH_FRAMES,
-    VideoMetadata, VideoStreamKey, compute_decode_dimensions,
+    VideoMetadata, VideoStreamKey, compute_decode_dimensions, tool_command,
 };
 
 /// Candidate executable filename for `tool_name` (`ffmpeg` on Unix, `ffmpeg.exe` on Windows).
@@ -331,7 +331,7 @@ pub fn resolve_ffprobe_binary_path() -> PathBuf {
 pub fn ffprobe_binary_available() -> bool {
     let bin = resolve_ffprobe_binary_path();
     is_usable_executable(&bin)
-        || Command::new(&bin)
+        || tool_command(&bin)
             .arg("-version")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -435,7 +435,7 @@ fn parse_json_f64(val: &serde_json::Value) -> Option<f64> {
 #[must_use]
 pub fn probe_video_metadata(path: &Path) -> Option<VideoMetadata> {
     let ffprobe_bin = resolve_ffprobe_binary_path();
-    let output = Command::new(ffprobe_bin)
+    let output = tool_command(ffprobe_bin)
         .args([
             "-v",
             "error",
@@ -564,7 +564,7 @@ fn probe_webm_vpx_decoder(path: &Path) -> Option<&'static str> {
     if !matches!(ext.as_deref(), Some("webm" | "mkv")) {
         return None;
     }
-    let output = Command::new(resolve_ffprobe_binary_path())
+    let output = tool_command(resolve_ffprobe_binary_path())
         .args([
             "-v",
             "error",
@@ -648,7 +648,7 @@ impl ActiveStream {
         let half_frame = meta.half_grid_frame();
         let seek = (goal_secs - half_frame - SEEK_LEADS_SECS[lead]).max(0.0);
 
-        let mut cmd = Command::new(resolve_ffmpeg_binary_path());
+        let mut cmd = tool_command(resolve_ffmpeg_binary_path());
         cmd.args(["-hide_banner", "-v", "info", "-nostdin"]);
         if let Some(decoder) = vpx_decoder {
             // Pass `-c:v libvpx` / `-c:v libvpx-vp9` before `-i` so WebM `yuva420p` alpha
@@ -1285,14 +1285,14 @@ mod tests {
     }
 
     fn has_ffmpeg_and_ffprobe() -> bool {
-        let ffmpeg_ok = Command::new(resolve_ffmpeg_binary_path())
+        let ffmpeg_ok = tool_command(resolve_ffmpeg_binary_path())
             .arg("-version")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
-        let ffprobe_ok = Command::new(resolve_ffprobe_binary_path())
+        let ffprobe_ok = tool_command(resolve_ffprobe_binary_path())
             .arg("-version")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1305,7 +1305,7 @@ mod tests {
     fn generate_test_mp4(path: &Path) -> bool {
         // Prefer libx264 (standard H.264), falling back to mpeg4 if libx264 is absent.
         for codec in ["libx264", "mpeg4"] {
-            let mut cmd = Command::new(resolve_ffmpeg_binary_path());
+            let mut cmd = tool_command(resolve_ffmpeg_binary_path());
             cmd.args([
                 "-y",
                 "-v",
@@ -1427,7 +1427,7 @@ mod tests {
             let path =
                 std::env::temp_dir().join(format!("zc_video_{name}_{}.mkv", std::process::id()));
             let _guard = TempFileGuard(path.clone());
-            let encoded = Command::new(resolve_ffmpeg_binary_path())
+            let encoded = tool_command(resolve_ffmpeg_binary_path())
                 .args(["-y", "-v", "error", "-nostdin", "-f", "lavfi", "-i"])
                 .arg("testsrc2=size=160x90:rate=30:duration=2")
                 .args(["-vf", filter, "-fps_mode", "passthrough"])
@@ -1435,7 +1435,7 @@ mod tests {
                 .arg(&path)
                 .status();
             assert!(encoded.is_ok_and(|status| status.success()));
-            let raw = Command::new(resolve_ffmpeg_binary_path())
+            let raw = tool_command(resolve_ffmpeg_binary_path())
                 .args(["-v", "error", "-nostdin", "-i"])
                 .arg(&path)
                 .args(["-fps_mode", "passthrough", "-vf", "format=rgba"])

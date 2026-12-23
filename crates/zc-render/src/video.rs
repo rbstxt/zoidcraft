@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+#[cfg(not(target_arch = "wasm32"))]
+mod tool;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -16,6 +18,8 @@ pub use native::{
     ffprobe_binary_available, probe_video_metadata, refresh_media_tool_cache,
     resolve_ffmpeg_binary_path, resolve_ffprobe_binary_path, set_custom_media_tool_paths,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use tool::tool_command;
 #[cfg(target_arch = "wasm32")]
 pub use web::{
     VideoDecoderPool, ffprobe_binary_available, probe_video_metadata, register_web_video_metadata,

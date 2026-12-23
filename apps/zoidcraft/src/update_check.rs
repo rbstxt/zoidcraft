@@ -400,10 +400,6 @@ fn fetch_latest_release_json(user_agent: &str) -> Result<String, String> {
 
 #[cfg(target_os = "windows")]
 fn fetch_latest_release_json(user_agent: &str) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
     let safe_ua = user_agent.replace('\'', "''");
     let script = format!(
         "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
@@ -412,7 +408,7 @@ fn fetch_latest_release_json(user_agent: &str) -> Result<String, String> {
          -Headers @{{Accept='application/vnd.github+json'; 'User-Agent'='{safe_ua}'}} \
          -Uri '{GITHUB_LATEST_RELEASE_API}').Content"
     );
-    let output = ProcessCommand::new("powershell.exe")
+    let output = zc_render::video::tool_command("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -421,7 +417,6 @@ fn fetch_latest_release_json(user_agent: &str) -> Result<String, String> {
             "-Command",
             &script,
         ])
-        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
