@@ -128,7 +128,7 @@ use zc_render::{CameraParams, ProjectRenderEngine, RenderOverrides, RenderTarget
 #[cfg(not(target_arch = "wasm32"))]
 use zc_render::{readback_rgba8, unpremultiply_rgba8};
 
-use zc_session::{Command, Session, SessionClip, SessionObject3D, SessionProperty};
+use zc_session::{Command, Session, SessionClip, SessionObject3D, SessionProperty, TrackKind};
 
 use ui::graph_editor::{GraphDragState, GraphEditorState, show_graph_editor_window};
 
@@ -162,6 +162,8 @@ struct ZoidCraftApp {
     applied_theme: Option<Cm3Theme>,
     workspace: Cm3Workspace,
     timeline: TimelineViewState,
+    /// Clip created by an imported OS-file drop whose inspector should be shown after the UI pass.
+    pending_open_edit_clip_id: Option<String>,
     graph_editor: GraphEditorState,
     viewport: ViewportState,
     renderer: Option<ViewportGpuPresenter>,
@@ -453,7 +455,16 @@ impl eframe::App for ZoidCraftApp {
                     .collect()
             });
             if !dropped_paths.is_empty() {
-                self.handle_dropped_files(dropped_paths);
+                let drop_target = ctx
+                    .input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))
+                    .and_then(|pointer| {
+                        crate::ui::timeline::file_drop_target_from_state(
+                            &self.timeline,
+                            pointer,
+                            self.session.document().fps,
+                        )
+                    });
+                self.handle_dropped_files_with_target(dropped_paths, drop_target);
             }
         }
 
@@ -624,7 +635,9 @@ impl eframe::App for ZoidCraftApp {
         let mut ui_actions = Vec::new();
         let mut open_graph_target: Option<(String, String)> = None;
         let mut vp_edit_text_clip: Option<String> = None;
+        let mut vp_open_edit_clip: Option<String> = None;
         let mut tl_edit_text_clip: Option<(String, bool)> = None;
+        let mut tl_open_edit_clip: Option<String> = None;
         let mut canvas_rect_this_frame: Option<Rect> = None;
         let mut viewport_rect_this_frame: Option<Rect> = None;
         let mut viewport_force_refresh = false;
@@ -663,6 +676,9 @@ impl eframe::App for ZoidCraftApp {
                         if let Some(cid) = vp_action.edit_text_clip_id {
                             vp_edit_text_clip = Some(cid);
                         }
+                        if let Some(cid) = vp_action.open_edit_clip_id {
+                            vp_open_edit_clip = Some(cid);
+                        }
                     },
                     |tl_ui, _tl_rect, focused, session| {
                         timeline_state.focused = focused && !graph_focused_for_timeline;
@@ -674,6 +690,9 @@ impl eframe::App for ZoidCraftApp {
                             tl_edit_text_clip = Some((cid, true));
                         } else if let Some(cid) = tl_action.selected_text_clip_id {
                             tl_edit_text_clip = Some((cid, false));
+                        }
+                        if let Some(cid) = tl_action.open_edit_clip_id {
+                            tl_open_edit_clip = Some(cid);
                         }
                     },
                 );
@@ -723,6 +742,12 @@ impl eframe::App for ZoidCraftApp {
             self.workspace.panels.floating_windows.clear_focus();
         }
 
+        if vp_open_edit_clip.is_some()
+            || tl_open_edit_clip.is_some()
+            || self.pending_open_edit_clip_id.take().is_some()
+        {
+            self.workspace.open_tab(SideTab::Edit);
+        }
         let edit_text_clip = vp_edit_text_clip
             .map(|cid| (cid, true))
             .or(tl_edit_text_clip);
@@ -1194,6 +1219,7 @@ impl ZoidCraftApp {
             applied_theme: Some(theme),
             workspace,
             timeline: TimelineViewState::new(),
+            pending_open_edit_clip_id: None,
             graph_editor: GraphEditorState::new(),
             viewport,
             renderer,

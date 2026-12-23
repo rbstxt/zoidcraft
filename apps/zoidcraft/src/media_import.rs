@@ -201,6 +201,9 @@ pub(crate) struct VideoImportPayload {
     pub(crate) decoded_audio: Option<DecodedAudio>,
     pub(crate) desired_start: f64,
     pub(crate) place_at_playhead: bool,
+    pub(crate) drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    /// OS drops without usable pointer geometry still belong on a new playhead track.
+    pub(crate) force_new_track_without_target: bool,
 }
 
 pub(crate) type MediaImportOutcome = Result<VideoImportPayload, String>;
@@ -248,6 +251,25 @@ pub(crate) fn prepare_video_import_work(
     existing_embedded_bytes: u64,
     desired_start: f64,
     place_at_playhead: bool,
+) -> MediaImportOutcome {
+    prepare_video_import_work_with_target(
+        path,
+        existing_embedded_bytes,
+        desired_start,
+        place_at_playhead,
+        None,
+        false,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn prepare_video_import_work_with_target(
+    path: &Path,
+    existing_embedded_bytes: u64,
+    desired_start: f64,
+    place_at_playhead: bool,
+    drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    force_new_track_without_target: bool,
 ) -> MediaImportOutcome {
     let meta = fs::metadata(path).map_err(|err| format!("Failed to inspect media file: {err}"))?;
     let file_len = meta.len();
@@ -331,6 +353,8 @@ pub(crate) fn prepare_video_import_work(
         decoded_audio,
         desired_start,
         place_at_playhead,
+        drop_target,
+        force_new_track_without_target,
     })
 }
 
@@ -622,10 +646,22 @@ impl ZoidCraftApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn spawn_video_import_with_placement(
+    pub(crate) fn spawn_video_import_with_drop_target(
         &mut self,
         path: PathBuf,
         place_at_playhead: bool,
+        drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    ) -> String {
+        self.spawn_video_import_with_drop_target_impl(path, place_at_playhead, drop_target, true)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn_video_import_with_drop_target_impl(
+        &mut self,
+        path: PathBuf,
+        place_at_playhead: bool,
+        drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+        force_new_track_without_target: bool,
     ) -> String {
         let filename = path
             .file_name()
@@ -638,11 +674,13 @@ impl ZoidCraftApp {
         let spawn_res = thread::Builder::new()
             .name("zc-video-import".to_owned())
             .spawn(move || {
-                let outcome = prepare_video_import_work(
+                let outcome = prepare_video_import_work_with_target(
                     &path,
                     existing_embedded_bytes,
                     desired_start,
                     place_at_playhead,
+                    drop_target,
+                    force_new_track_without_target,
                 );
                 let _ = tx.send(outcome);
             });
@@ -704,20 +742,6 @@ impl ZoidCraftApp {
             .begin_transaction(format!("Import {}", payload.filename))
             .is_ok();
 
-        let asset_id = payload.asset_record.id.clone();
-        let is_external = payload.asset_record.external;
-        self.session
-            .project
-            .assets
-            .insert(asset_id.clone(), payload.asset_record);
-        self.session.project.media.push(MediaItem {
-            id: Uuid::new_v4(),
-            name: payload.filename.clone(),
-            asset_id: Some(asset_id.clone()),
-            kind: AssetKind::Av,
-            preserved: BTreeMap::new(),
-        });
-
         let active_fps = self.session.document().fps.max(1.0);
         let duration_secs = payload.probed.duration_secs.or_else(|| {
             payload
@@ -726,15 +750,70 @@ impl ZoidCraftApp {
                 .map(|audio| audio.buffer.duration_secs())
                 .filter(|d| d.is_finite() && *d > 0.0)
         });
+        let mut asset_record = payload.asset_record;
+        if let Some(secs) = duration_secs {
+            asset_record
+                .preserved
+                .insert("durationSecs".to_owned(), json!(secs));
+        }
+        if payload.decoded_audio.is_some() {
+            asset_record
+                .preserved
+                .insert("hasAudio".to_owned(), json!(true));
+        }
+        let asset_id = asset_record.id.clone();
+        let is_external = asset_record.external;
+        self.session
+            .project
+            .assets
+            .insert(asset_id.clone(), asset_record);
+        self.session.project.media.push(MediaItem {
+            id: Uuid::new_v4(),
+            name: payload.filename.clone(),
+            asset_id: Some(asset_id.clone()),
+            kind: AssetKind::Av,
+            preserved: BTreeMap::new(),
+        });
+
         let length = duration_secs
             .map(|secs| (secs * active_fps).round().max(1.0))
             .unwrap_or(150.0);
         let desired_start = payload.desired_start.round().max(0.0);
 
         let mut placement_warning: Option<String> = None;
-        let track_id = payload
-            .place_at_playhead
-            .then(|| {
+        let file_placement = payload
+            .drop_target
+            .and_then(|target| {
+                crate::ui::timeline::plan_file_drop(&self.session, target, TrackKind::Video, length)
+            })
+            .map(|planned| planned.placement);
+        let mut clip_start = desired_start;
+        let track_id = if payload.place_at_playhead {
+            if let Some(placement) = file_placement {
+                if matches!(placement, crate::ui::timeline::DropPlacement::Rejected) {
+                    placement_warning = Some(format!(
+                        "Imported {} to Media (target track is locked)",
+                        payload.filename
+                    ));
+                    None
+                } else {
+                    clip_start = crate::ui::timeline::placement_frame(placement);
+                    crate::ui::timeline::track_id_for_drop_placement(
+                        &mut self.session,
+                        TrackKind::Video,
+                        placement,
+                    )
+                }
+            } else if payload.force_new_track_without_target {
+                self.session
+                    .execute(Command::AddVideoTrack { name: None })
+                    .ok()
+                    .and_then(|res| {
+                        res.get("track_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+            } else {
                 choose_free_video_track_at(&self.session, desired_start, length).or_else(|| {
                     self.session
                         .execute(Command::AddVideoTrack { name: None })
@@ -745,18 +824,22 @@ impl ZoidCraftApp {
                                 .map(str::to_owned)
                         })
                 })
-            })
-            .flatten();
+            }
+        } else {
+            None
+        };
+        let mut video_clip_id: Option<String> = None;
         if let Some(track_id) = track_id {
             match self.session.execute(Command::AddClip {
                 track_id,
                 kind: "video".to_owned(),
                 name: Some(payload.filename.clone()),
-                start: desired_start,
+                start: clip_start,
                 length,
             }) {
                 Ok(res) => {
                     if let Some(clip_id) = res.get("clip_id").and_then(Value::as_str) {
+                        video_clip_id = Some(clip_id.to_owned());
                         let _ = self.session.execute(Command::SetPropertyValue {
                             target_id: clip_id.to_owned(),
                             property: "assetId".to_owned(),
@@ -768,6 +851,9 @@ impl ZoidCraftApp {
                             .session
                             .selection
                             .select_clip(clip_id, Some("video"), false);
+                        if payload.drop_target.is_some() {
+                            self.pending_open_edit_clip_id = Some(clip_id.to_owned());
+                        }
                     }
                 }
                 Err(err) => {
@@ -785,7 +871,7 @@ impl ZoidCraftApp {
             self.store_decoded_audio(asset_id.clone(), audio);
 
             let audio_track_id = if payload.place_at_playhead {
-                choose_free_audio_track_at(&self.session, desired_start, length).or_else(|| {
+                choose_free_audio_track_at(&self.session, clip_start, length).or_else(|| {
                     self.session
                         .execute(Command::AddAudioTrack { name: None })
                         .ok()
@@ -803,26 +889,32 @@ impl ZoidCraftApp {
                     track_id: audio_track_id,
                     kind: "audio".to_owned(),
                     name: Some(payload.filename.clone()),
-                    start: desired_start,
+                    start: clip_start,
                     length,
                 })
                 && let Some(audio_clip_id) = res.get("clip_id").and_then(Value::as_str)
-                && self
-                    .session
-                    .execute(Command::SetPropertyValue {
-                        target_id: audio_clip_id.to_owned(),
-                        property: "assetId".to_owned(),
-                        value: json!(asset_id),
-                    })
-                    .is_err()
             {
-                for at in &mut self.session.project.sequence.audio_tracks {
-                    if let Some(ac) = at
-                        .clips
-                        .iter_mut()
-                        .find(|c| c.id.to_string() == audio_clip_id)
-                    {
-                        ac.media = Some(asset_id.clone());
+                if let Some(video_clip_id) = &video_clip_id {
+                    crate::ui::timeline::link_clip_pair(
+                        &mut self.session,
+                        video_clip_id,
+                        audio_clip_id,
+                    );
+                }
+                let bound = self.session.execute(Command::SetPropertyValue {
+                    target_id: audio_clip_id.to_owned(),
+                    property: "assetId".to_owned(),
+                    value: json!(asset_id),
+                });
+                if bound.is_err() {
+                    for at in &mut self.session.project.sequence.audio_tracks {
+                        if let Some(ac) = at
+                            .clips
+                            .iter_mut()
+                            .find(|c| c.id.to_string() == audio_clip_id)
+                        {
+                            ac.media = Some(asset_id.clone());
+                        }
                     }
                 }
             }
@@ -894,29 +986,63 @@ impl ZoidCraftApp {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn import_media_from_path_with_placement(
         &mut self,
         path: &Path,
         place_at_playhead: bool,
     ) -> Result<String, String> {
+        self.import_media_from_path_with_drop_target_impl(path, place_at_playhead, None, false)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn import_media_from_path_with_drop_target(
+        &mut self,
+        path: &Path,
+        place_at_playhead: bool,
+        drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    ) -> Result<String, String> {
+        self.import_media_from_path_with_drop_target_impl(
+            path,
+            place_at_playhead,
+            drop_target,
+            true,
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn import_media_from_path_with_drop_target_impl(
+        &mut self,
+        path: &Path,
+        place_at_playhead: bool,
+        drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+        force_new_track_without_target: bool,
+    ) -> Result<String, String> {
         if is_video_path(path) {
             let existing = self.existing_embedded_asset_bytes();
             let desired_start = self.session.playback.current_frame.round().max(0.0);
-            let payload =
-                prepare_video_import_work(path, existing, desired_start, place_at_playhead)?;
+            let payload = prepare_video_import_work_with_target(
+                path,
+                existing,
+                desired_start,
+                place_at_playhead,
+                drop_target,
+                force_new_track_without_target,
+            )?;
             return self.finalize_video_import_payload(payload);
         }
 
         let (filename, ext, kind, bytes) = self.read_asset_bytes_within_budget(path)?;
 
-        self.import_media_bytes_with_placement(
+        self.import_media_bytes_with_drop_target_impl(
             filename,
             ext,
             kind,
             bytes,
             Some(canonical_local_url(path)),
             place_at_playhead,
+            drop_target,
+            force_new_track_without_target,
         )
     }
 
@@ -929,6 +1055,53 @@ impl ZoidCraftApp {
         url: Option<String>,
         place_at_playhead: bool,
     ) -> Result<String, String> {
+        self.import_media_bytes_with_drop_target_impl(
+            filename,
+            ext,
+            kind,
+            bytes,
+            url,
+            place_at_playhead,
+            None,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn import_media_bytes_with_drop_target(
+        &mut self,
+        filename: String,
+        ext: String,
+        kind: AssetKind,
+        bytes: Vec<u8>,
+        url: Option<String>,
+        place_at_playhead: bool,
+        drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    ) -> Result<String, String> {
+        self.import_media_bytes_with_drop_target_impl(
+            filename,
+            ext,
+            kind,
+            bytes,
+            url,
+            place_at_playhead,
+            drop_target,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn import_media_bytes_with_drop_target_impl(
+        &mut self,
+        filename: String,
+        ext: String,
+        kind: AssetKind,
+        bytes: Vec<u8>,
+        url: Option<String>,
+        place_at_playhead: bool,
+        drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+        force_new_track_without_target: bool,
+    ) -> Result<String, String> {
         let is_audio_ext = is_audio_extension(&ext);
         let maybe_audio = if is_audio_ext {
             match AudioSource::Bytes(bytes.as_slice().into()).decode(&ext) {
@@ -940,6 +1113,10 @@ impl ZoidCraftApp {
         } else {
             None
         };
+        let audio_duration_secs = maybe_audio
+            .as_ref()
+            .map(|buf| buf.duration_secs())
+            .filter(|secs| secs.is_finite() && *secs > 0.0);
 
         // Ensure no lingering inspector transaction suppresses dirty tracking or rollback.
         if self.session.history.is_in_transaction() {
@@ -969,6 +1146,9 @@ impl ZoidCraftApp {
             .insert_binary_asset(kind, filename.clone(), bytes);
         if let Some(rec) = self.session.project.assets.get_mut(&asset_id) {
             rec.url = url;
+            if let Some(secs) = audio_duration_secs.or(animated_duration_secs) {
+                rec.preserved.insert("durationSecs".to_owned(), json!(secs));
+            }
         }
         self.session.project.media.push(MediaItem {
             id: Uuid::new_v4(),
@@ -988,7 +1168,40 @@ impl ZoidCraftApp {
 
             if place_at_playhead {
                 let desired_start = self.session.playback.current_frame.round().max(0.0);
-                let target_slot =
+                let file_placement = drop_target
+                    .and_then(|target| {
+                        crate::ui::timeline::plan_file_drop(
+                            &self.session,
+                            target,
+                            TrackKind::Audio,
+                            dur_frames,
+                        )
+                    })
+                    .map(|planned| planned.placement);
+                let target_slot = if let Some(placement) = file_placement {
+                    if matches!(placement, crate::ui::timeline::DropPlacement::Rejected) {
+                        placement_warning = Some(format!(
+                            "Imported {filename} to Media (target track is locked)"
+                        ));
+                        None
+                    } else {
+                        crate::ui::timeline::track_id_for_drop_placement(
+                            &mut self.session,
+                            TrackKind::Audio,
+                            placement,
+                        )
+                        .map(|track_id| (track_id, crate::ui::timeline::placement_frame(placement)))
+                    }
+                } else if force_new_track_without_target {
+                    self.session
+                        .execute(Command::AddAudioTrack { name: None })
+                        .ok()
+                        .and_then(|res| {
+                            res.get("track_id")
+                                .and_then(Value::as_str)
+                                .map(|tid| (tid.to_owned(), desired_start))
+                        })
+                } else {
                     choose_audio_clip_placement(&self.session, desired_start, dur_frames).or_else(
                         || {
                             self.session
@@ -1000,7 +1213,8 @@ impl ZoidCraftApp {
                                         .map(|tid| (tid.to_owned(), desired_start))
                                 })
                         },
-                    );
+                    )
+                };
 
                 if let Some((track_id, start)) = target_slot {
                     match self.session.execute(Command::AddClip {
@@ -1033,6 +1247,14 @@ impl ZoidCraftApp {
                                         }
                                     }
                                 }
+                                let _ = self.session.selection.select_clip(
+                                    clip_id,
+                                    Some("audio"),
+                                    false,
+                                );
+                                if drop_target.is_some() {
+                                    self.pending_open_edit_clip_id = Some(clip_id.to_owned());
+                                }
                             }
                         }
                         Err(err) => {
@@ -1059,8 +1281,42 @@ impl ZoidCraftApp {
                         .max(1.0)
                 })
                 .unwrap_or(150.0);
-            let track_id = choose_free_video_track_at(&self.session, desired_start, length)
-                .or_else(|| {
+            let file_placement = drop_target
+                .and_then(|target| {
+                    crate::ui::timeline::plan_file_drop(
+                        &self.session,
+                        target,
+                        TrackKind::Video,
+                        length,
+                    )
+                })
+                .map(|planned| planned.placement);
+            let mut clip_start = desired_start;
+            let track_id = if let Some(placement) = file_placement {
+                if matches!(placement, crate::ui::timeline::DropPlacement::Rejected) {
+                    placement_warning = Some(format!(
+                        "Imported {filename} to Media (target track is locked)"
+                    ));
+                    None
+                } else {
+                    clip_start = crate::ui::timeline::placement_frame(placement);
+                    crate::ui::timeline::track_id_for_drop_placement(
+                        &mut self.session,
+                        TrackKind::Video,
+                        placement,
+                    )
+                }
+            } else if force_new_track_without_target {
+                self.session
+                    .execute(Command::AddVideoTrack { name: None })
+                    .ok()
+                    .and_then(|res| {
+                        res.get("track_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+            } else {
+                choose_free_video_track_at(&self.session, desired_start, length).or_else(|| {
                     self.session
                         .execute(Command::AddVideoTrack { name: None })
                         .ok()
@@ -1069,13 +1325,14 @@ impl ZoidCraftApp {
                                 .and_then(Value::as_str)
                                 .map(str::to_owned)
                         })
-                });
+                })
+            };
             if let Some(track_id) = track_id {
                 match self.session.execute(Command::AddClip {
                     track_id,
                     kind: clip_kind.to_owned(),
                     name: Some(filename.clone()),
-                    start: desired_start,
+                    start: clip_start,
                     length,
                 }) {
                     Ok(res) => {
@@ -1089,6 +1346,7 @@ impl ZoidCraftApp {
                                 self.session
                                     .selection
                                     .select_clip(clip_id, Some(clip_kind), false);
+                            self.pending_open_edit_clip_id = Some(clip_id.to_owned());
                         }
                     }
                     Err(err) => {
@@ -1119,6 +1377,16 @@ impl ZoidCraftApp {
         media_paths: Vec<PathBuf>,
         place_at_playhead: bool,
     ) {
+        self.import_media_paths_best_effort_with_drop_target(media_paths, place_at_playhead, None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn import_media_paths_best_effort_with_drop_target(
+        &mut self,
+        media_paths: Vec<PathBuf>,
+        place_at_playhead: bool,
+        drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    ) {
         if media_paths.is_empty() {
             return;
         }
@@ -1129,10 +1397,15 @@ impl ZoidCraftApp {
         let mut first_err: Option<String> = None;
         for path in media_paths {
             if is_video_path(&path) {
-                last_video_name = self.spawn_video_import_with_placement(path, place_at_playhead);
+                last_video_name =
+                    self.spawn_video_import_with_drop_target(path, place_at_playhead, drop_target);
                 spawned_videos += 1;
             } else {
-                match self.import_media_from_path_with_placement(&path, place_at_playhead) {
+                match self.import_media_from_path_with_drop_target(
+                    &path,
+                    place_at_playhead,
+                    drop_target,
+                ) {
                     Ok(msg) => {
                         imported_count += 1;
                         last_msg = msg;
@@ -1169,7 +1442,11 @@ impl ZoidCraftApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn handle_dropped_files(&mut self, paths: Vec<PathBuf>) {
+    pub(crate) fn handle_dropped_files_with_target(
+        &mut self,
+        paths: Vec<PathBuf>,
+        drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    ) {
         if paths.is_empty() {
             return;
         }
@@ -1234,8 +1511,16 @@ impl ZoidCraftApp {
         }
 
         if !media_paths.is_empty() {
-            if !self.offer_image_sequence_import(media_paths.clone()) {
-                self.import_media_paths_best_effort(media_paths);
+            if !self.offer_image_sequence_import_with_drop_target(
+                media_paths.clone(),
+                true,
+                drop_target,
+            ) {
+                self.import_media_paths_best_effort_with_drop_target(
+                    media_paths,
+                    true,
+                    drop_target,
+                );
             }
             return;
         }

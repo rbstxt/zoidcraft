@@ -818,7 +818,13 @@ pub fn cm3_hsva_color_picker(
                             .color(TEXT_BRIGHT),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("×").clicked() {
+                        if list_icon_button(
+                            ui,
+                            sampler_area_id.with("close"),
+                            Cm3Icon::Remove,
+                            "Close eyedropper sampler",
+                            true,
+                        ) {
                             close_sampler = true;
                         }
                         let [r, g, b] = color.rgb().to_u8();

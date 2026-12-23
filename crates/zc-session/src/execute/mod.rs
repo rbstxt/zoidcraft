@@ -512,6 +512,46 @@ impl Session {
                 });
                 Ok(json!({ "track_id": id, "kind": "audio", "name": track_name }))
             }
+            Command::InsertVideoTrack { index, name } => {
+                let id = self.alloc_uuid_id();
+                let track_name =
+                    name.unwrap_or_else(|| format!("V{}", self.document.video_tracks.len() + 1));
+                let index = index.min(self.document.video_tracks.len());
+                self.document.video_tracks.insert(
+                    index,
+                    SessionTrack {
+                        id: id.clone(),
+                        kind: TrackKind::Video,
+                        name: track_name.clone(),
+                        enabled: true,
+                        solo: false,
+                        locked: false,
+                        is_3d: false,
+                        clips: Vec::new(),
+                    },
+                );
+                Ok(json!({ "track_id": id, "kind": "video", "name": track_name, "index": index }))
+            }
+            Command::InsertAudioTrack { index, name } => {
+                let id = self.alloc_uuid_id();
+                let track_name =
+                    name.unwrap_or_else(|| format!("A{}", self.document.audio_tracks.len() + 1));
+                let index = index.min(self.document.audio_tracks.len());
+                self.document.audio_tracks.insert(
+                    index,
+                    SessionTrack {
+                        id: id.clone(),
+                        kind: TrackKind::Audio,
+                        name: track_name.clone(),
+                        enabled: true,
+                        solo: false,
+                        locked: false,
+                        is_3d: false,
+                        clips: Vec::new(),
+                    },
+                );
+                Ok(json!({ "track_id": id, "kind": "audio", "name": track_name, "index": index }))
+            }
             Command::RemoveTrack { track_id } => {
                 let removed_track = if let Some(idx) = self
                     .document

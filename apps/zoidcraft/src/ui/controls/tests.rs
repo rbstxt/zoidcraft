@@ -1,7 +1,7 @@
 //! Unit tests for CM3 property widgets and floating windows.
 
 use super::*;
-use crate::ui::theme::Cm3Theme;
+use crate::ui::theme::{Cm3Icon, Cm3Theme};
 use egui::{Frame, Id, Key, Pos2, Rect, Ui, Vec2};
 use zc_color::{Rgb, Rgba};
 use zc_project::GradientStop;
@@ -22,6 +22,107 @@ fn run_frame(ctx: &egui::Context, events: Vec<egui::Event>, f: impl FnMut(&mut U
             });
     });
     out.textures_delta.clear();
+}
+
+fn key_press_events(key: Key) -> Vec<egui::Event> {
+    vec![
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+
+#[test]
+fn list_row_action_columns_stay_aligned_when_middle_action_is_unavailable() {
+    let ctx = egui::Context::default();
+    let theme = Cm3Theme::default();
+    let list_id = Id::unique("test_alignment_list");
+    let full_actions = [
+        ListRowAction::new("visibility", Cm3Icon::Eye, "Visibility"),
+        ListRowAction::new("convert", Cm3Icon::ConvertToPath, "Convert"),
+        ListRowAction::new("duplicate", Cm3Icon::Duplicate, "Duplicate"),
+        ListRowAction::new("delete", Cm3Icon::Remove, "Delete"),
+    ];
+    let mut sparse_actions = full_actions.clone();
+    sparse_actions[1].visible = false;
+    let mut full_columns = Vec::new();
+    let mut sparse_columns = Vec::new();
+
+    run_frame(&ctx, vec![], |ui| {
+        ui.set_width(320.0);
+        full_columns = ListRow::new(
+            Id::unique("alignment_row_full"),
+            list_id,
+            "full",
+            "Full row",
+        )
+        .actions(&full_actions)
+        .show(ui, &theme)
+        .action_columns;
+        sparse_columns = ListRow::new(
+            Id::unique("alignment_row_sparse"),
+            list_id,
+            "sparse",
+            "Sparse row",
+        )
+        .actions(&sparse_actions)
+        .show(ui, &theme)
+        .action_columns;
+    });
+
+    assert_eq!(full_columns.len(), 4);
+    assert_eq!(sparse_columns.len(), 4);
+    for (full, sparse) in full_columns.iter().zip(&sparse_columns) {
+        assert_eq!(full.0, sparse.0);
+        assert!(
+            (full.1 - sparse.1).abs() < 1e-3,
+            "action column `{}` moved: full={} sparse={}",
+            full.0,
+            full.1,
+            sparse.1
+        );
+    }
+}
+
+#[test]
+fn list_row_f2_starts_rename_and_enter_commits_it() {
+    let ctx = egui::Context::default();
+    let theme = Cm3Theme::default();
+    let list_id = Id::unique("test_rename_list");
+    let row_id = Id::unique("test_rename_row");
+    let mut rename_event = None;
+    run_frame(&ctx, key_press_events(Key::F2), |ui| {
+        rename_event = ListRow::new(row_id, list_id, "item", "Original")
+            .selected(true)
+            .show(ui, &theme)
+            .rename;
+    });
+    assert_eq!(rename_event, Some(ListRowRename::Start));
+
+    let mut buffer = "Renamed item".to_owned();
+    let mut commit_event = None;
+    run_frame(&ctx, key_press_events(Key::Enter), |ui| {
+        commit_event = ListRow::new(row_id, list_id, "item", "Original")
+            .selected(true)
+            .renaming(Some(&mut buffer), true)
+            .show(ui, &theme)
+            .rename;
+    });
+    assert_eq!(
+        commit_event,
+        Some(ListRowRename::Commit("Renamed item".to_owned()))
+    );
 }
 
 #[test]

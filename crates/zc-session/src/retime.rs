@@ -97,6 +97,7 @@ pub(crate) fn rescale_sequence_timing(
         );
         for clip in &mut vt.clips {
             scale_layer_frame_durations(&mut clip.layer, ratio);
+            reset_unused_time_handles(&mut clip.time_curve, clip.length);
         }
     }
     for at in &mut seq.audio_tracks {
@@ -115,6 +116,10 @@ pub(crate) fn rescale_sequence_timing(
         );
     }
 
+    for clip in seq.audio_tracks.iter_mut().flat_map(|t| &mut t.clips) {
+        reset_unused_time_handles(&mut clip.time_curve, clip.length);
+    }
+
     // 4. Rescale frame-duration properties in camera-layer side tables.
     for objects in seq.camera_layer_objects.values_mut() {
         for obj in objects {
@@ -124,6 +129,17 @@ pub(crate) fn rescale_sequence_timing(
     zc_project::validate_finite_floats(seq).map_err(|error| {
         crate::SessionError::InvalidArgument(format!("could not rescale timing: {error}"))
     })
+}
+
+/// The Bezier handles of a plain time ramp have no effect and are not part of the document. They
+/// stay at their defaults, so that a composition does not change when it is opened.
+fn reset_unused_time_handles(time_curve: &mut PropertyTrack, length: f64) {
+    if crate::sync_from_project::is_plain_time_ramp(time_curve, length) {
+        for key in &mut time_curve.keyframes {
+            key.control_points =
+                zc_project::PropertyKeyframe::linear(key.frame, key.value.clone()).control_points;
+        }
+    }
 }
 
 #[inline]
