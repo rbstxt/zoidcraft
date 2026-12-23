@@ -1429,7 +1429,7 @@ mod tests {
             let _guard = TempFileGuard(path.clone());
             let encoded = Command::new(resolve_ffmpeg_binary_path())
                 .args(["-y", "-v", "error", "-nostdin", "-f", "lavfi", "-i"])
-                .arg("testsrc2=size=64x36:rate=30:duration=2")
+                .arg("testsrc2=size=160x90:rate=30:duration=2")
                 .args(["-vf", filter, "-fps_mode", "passthrough"])
                 .args(["-c:v", "mpeg4", "-q:v", "2", "-g", "12"])
                 .arg(&path)
@@ -1443,8 +1443,10 @@ mod tests {
                 .output()
                 .expect("decode the whole file")
                 .stdout;
-            let frames: Vec<&[u8]> = raw.chunks_exact(64 * 36 * 4).collect();
+            let (frames, _) = raw.as_chunks::<{ 160 * 90 * 4 }>();
             assert_eq!(frames.len(), kept.len(), "{name}");
+            let different: std::collections::HashSet<_> = frames.iter().collect();
+            assert_eq!(different.len(), frames.len(), "{name}: pictures repeat");
 
             let mut pool = VideoDecoderPool::new();
             let mut check = |sixtieth: i32| {
@@ -1452,7 +1454,9 @@ mod tests {
                 let picture = pool
                     .decode_frame_from_path(1, &path, f64::from(sixtieth) / 60.0, None, 8192)
                     .expect("frame");
-                let found = frames.iter().position(|frame| *frame == &picture.rgba[..]);
+                let found = frames
+                    .iter()
+                    .position(|frame| frame[..] == picture.rgba[..]);
                 assert_eq!(found, Some(shown), "{name} at {sixtieth}/60 s");
             };
             (0..118).for_each(&mut check);
