@@ -1248,23 +1248,6 @@ pub(super) fn apply_track_to_constraint(
     }
 }
 
-/// Exact port of Zoidium `zoidium/shared/random.js:vibrateHashNoise`.
-pub(super) fn vibrate_hash_noise(index: f64, seed: f64) -> f64 {
-    let r = ((index + 1.0) * 12.9898 + seed * 78.233).sin() * 43758.5453;
-    (r - r.floor()) * 2.0 - 1.0
-}
-
-/// Exact port of Zoidium `zoidium/shared/random.js:vibrateSampleNoise`.
-pub(super) fn vibrate_sample_noise(x: f64, seed: f64, stepped: bool) -> f64 {
-    let i = x.floor();
-    let mut a = x - i;
-    if stepped {
-        a = (a + 0.5).floor();
-    }
-    a = a * a * (3.0 - 2.0 * a);
-    vibrate_hash_noise(i, seed) * (1.0 - a) + vibrate_hash_noise(i + 1.0, seed) * a
-}
-
 pub(super) fn apply_camera_vibrate_to_trs(
     cam: &zc_project::CameraData,
     preserved: Option<&BTreeMap<String, serde_json::Value>>,
@@ -1319,8 +1302,11 @@ pub(super) fn apply_camera_vibrate_to_trs(
                 if relative {
                     scale *= 0.01 * f64::from(base[h].abs());
                 }
-                out[h] += (vibrate_sample_noise(t * pos_freq, seed + 17.0 * (h as f64), stepped)
-                    * scale) as f32;
+                out[h] += (zc_scene::camera::vibrate_sample_noise_f64(
+                    t * pos_freq,
+                    seed + 17.0 * (h as f64),
+                    stepped,
+                ) * scale) as f32;
             }
             local_pos = Vec3::from_array(out);
         }
@@ -1332,10 +1318,12 @@ pub(super) fn apply_camera_vibrate_to_trs(
                 if relative {
                     scale *= 0.01 * f64::from(base[f].abs());
                 }
-                out[f] +=
-                    (vibrate_sample_noise(t * rot_freq, seed + 101.0 + 17.0 * (f as f64), stepped)
-                        * scale
-                        * (std::f64::consts::PI / 180.0)) as f32;
+                out[f] += (zc_scene::camera::vibrate_sample_noise_f64(
+                    t * rot_freq,
+                    seed + 101.0 + 17.0 * (f as f64),
+                    stepped,
+                ) * scale
+                    * (std::f64::consts::PI / 180.0)) as f32;
             }
             local_euler = Vec3::from_array(out);
         }

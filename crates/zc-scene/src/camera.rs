@@ -210,6 +210,29 @@ pub fn vibrate_sample_noise(x: f64, seed: f64, stepped: bool) -> f64 {
     vibrate_hash_noise(i, seed) * (1.0 - a) + vibrate_hash_noise(i + 1, seed) * a
 }
 
+/// Floating-point lattice form of [`vibrate_hash_noise`] used by renderer and editor previews.
+///
+/// This keeps the historical floating-point index behavior for non-integral inputs instead of
+/// truncating the lattice coordinate to `i64` first.
+#[must_use]
+#[allow(clippy::excessive_precision)]
+pub fn vibrate_hash_noise_f64(index: f64, seed: f64) -> f64 {
+    let r = ((index + 1.0) * 12.9898 + seed * 78.233).sin() * 43758.5453;
+    (r - r.floor()) * 2.0 - 1.0
+}
+
+/// Floating-point lattice form of [`vibrate_sample_noise`].
+#[must_use]
+pub fn vibrate_sample_noise_f64(x: f64, seed: f64, stepped: bool) -> f64 {
+    let i = x.floor();
+    let mut a = x - i;
+    if stepped {
+        a = (a + 0.5).floor();
+    }
+    a = a * a * (3.0 - 2.0 * a);
+    vibrate_hash_noise_f64(i, seed) * (1.0 - a) + vibrate_hash_noise_f64(i + 1.0, seed) * a
+}
+
 /// Camera+ deterministic seeded Vibrate parameters (backwards-compatible compact form).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CameraPlusVibrateParams {

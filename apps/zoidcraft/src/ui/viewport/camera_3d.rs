@@ -34,21 +34,6 @@ pub(crate) fn is_camera_plus_3d_kind(kind: &str) -> bool {
     )
 }
 
-pub(crate) fn vibrate_hash_noise(index: f64, seed: f64) -> f64 {
-    let r = ((index + 1.0) * 12.9898 + seed * 78.233).sin() * 43_758.545_3;
-    (r - r.floor()) * 2.0 - 1.0
-}
-
-pub(crate) fn vibrate_sample_noise(x: f64, seed: f64, stepped: bool) -> f64 {
-    let i = x.floor();
-    let mut a = x - i;
-    if stepped {
-        a = (a + 0.5).floor();
-    }
-    a = a * a * (3.0 - 2.0 * a);
-    vibrate_hash_noise(i, seed) * (1.0 - a) + vibrate_hash_noise(i + 1.0, seed) * a
-}
-
 pub(crate) fn find_scene_camera<'a>(
     clip: &'a SessionClip,
     local_frame: f64,
@@ -295,7 +280,7 @@ impl ResolvedCamera3D {
                         if relative {
                             sc *= 0.01 * f64::from(base[h_idx].abs());
                         }
-                        out[h_idx] += (vibrate_sample_noise(
+                        out[h_idx] += (zc_scene::camera::vibrate_sample_noise_f64(
                             t * pos_freq.max(0.0),
                             seed + 17.0 * (h_idx as f64),
                             stepped,
@@ -311,7 +296,7 @@ impl ResolvedCamera3D {
                         if relative {
                             sc *= 0.01 * f64::from(base[f_idx].abs());
                         }
-                        out[f_idx] += (vibrate_sample_noise(
+                        out[f_idx] += (zc_scene::camera::vibrate_sample_noise_f64(
                             t * rot_freq.max(0.0),
                             seed + 101.0 + 17.0 * (f_idx as f64),
                             stepped,
