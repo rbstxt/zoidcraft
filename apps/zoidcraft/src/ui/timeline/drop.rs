@@ -749,7 +749,10 @@ pub(crate) fn process_timeline_media_drop(
     let near_lane = lanes_rect
         .expand2(vec2(AUTO_SCROLL_MARGIN_PX, AUTO_SCROLL_MARGIN_PX))
         .contains(pointer);
-    if near_lane && !is_os_file {
+    if near_lane && !is_os_file && !ui.input(|i| i.pointer.any_released()) {
+        // Only the outer edge scrolls. In a low pane a wider margin would cover whole rows and move
+        // them away from under the pointer.
+        let margin_y = AUTO_SCROLL_MARGIN_PX.min(row_height * 0.25);
         let step_x = 14.0;
         if pointer.x > lanes_rect.right() - AUTO_SCROLL_MARGIN_PX {
             state.scroll_x = (state.scroll_x + step_x).min(max_scroll_x);
@@ -759,16 +762,16 @@ pub(crate) fn process_timeline_media_drop(
         let step_y = row_height * 0.35;
         match track_kind {
             TrackKind::Video => {
-                if pointer.y < lanes_rect.top() + AUTO_SCROLL_MARGIN_PX {
+                if pointer.y < lanes_rect.top() + margin_y {
                     state.video_scroll_y = (state.video_scroll_y + step_y).min(max_scroll_y);
-                } else if pointer.y > lanes_rect.bottom() - AUTO_SCROLL_MARGIN_PX {
+                } else if pointer.y > lanes_rect.bottom() - margin_y {
                     state.video_scroll_y = (state.video_scroll_y - step_y).max(0.0);
                 }
             }
             TrackKind::Audio => {
-                if pointer.y > lanes_rect.bottom() - AUTO_SCROLL_MARGIN_PX {
+                if pointer.y > lanes_rect.bottom() - margin_y {
                     state.audio_scroll_y = (state.audio_scroll_y + step_y).min(max_scroll_y);
-                } else if pointer.y < lanes_rect.top() + AUTO_SCROLL_MARGIN_PX {
+                } else if pointer.y < lanes_rect.top() + margin_y {
                     state.audio_scroll_y = (state.audio_scroll_y - step_y).max(0.0);
                 }
             }
