@@ -2218,6 +2218,7 @@ fn evaluate_session_expression_raw_with_state(
     compiled.evaluate(&ctx, &cfg).map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
 fn evaluate_session_expression_raw(
     session: &Session,
     target_id: &str,

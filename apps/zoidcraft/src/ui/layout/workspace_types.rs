@@ -332,7 +332,6 @@ pub(crate) fn map_panel_action(act: PanelAction) -> UiAction {
             target_id,
             property,
         },
-        PanelAction::OpenGraphEditor => UiAction::OpenGraphEditor,
         PanelAction::PickAssetForProperty {
             target_id,
             property,

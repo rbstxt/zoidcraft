@@ -1334,7 +1334,6 @@ pub(super) struct EffectGroupChildRow {
     pub(super) name: String,
     pub(super) enabled: bool,
     pub(super) depth: usize,
-    pub(super) is_last: bool,
     pub(super) has_children: bool,
 }
 
@@ -1383,7 +1382,6 @@ fn collect_effect_group_rows(
                 name: child.name.clone(),
                 enabled: effect_track_bool(&child.enabled, true),
                 depth,
-                is_last: i + 1 == count,
                 has_children,
             });
             if has_children && !collapsed.contains(&cid) {

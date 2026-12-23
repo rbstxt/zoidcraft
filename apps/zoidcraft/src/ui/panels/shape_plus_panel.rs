@@ -1499,67 +1499,6 @@ fn shape_plus_tree_swatch_color(
     }
 }
 
-fn paint_shape_plus_tree_swatch(
-    painter: &Painter,
-    rect: Rect,
-    kind: &str,
-    props: &serde_json::Map<String, Value>,
-    frame: f64,
-    row_bg: Color32,
-) {
-    match kind {
-        "fill" => {
-            let rgb = sp_eval_rgb(props.get("color"), frame, [1.0, 1.0, 1.0]);
-            let col = sp_rgb_to_color32(rgb);
-            painter.rect_filled(rect, CornerRadius::same(2), col);
-            painter.rect_stroke(
-                rect,
-                CornerRadius::same(2),
-                Stroke::new(1.0, Color32::BLACK),
-                StrokeKind::Inside,
-            );
-        }
-        "stroke" => {
-            let rgb = sp_eval_rgb(props.get("color"), frame, [1.0, 1.0, 1.0]);
-            let col = sp_rgb_to_color32(rgb);
-            painter.rect_stroke(
-                rect.shrink(1.0),
-                CornerRadius::same(1),
-                Stroke::new(2.5, col),
-                StrokeKind::Inside,
-            );
-            painter.rect_stroke(
-                rect,
-                CornerRadius::same(2),
-                Stroke::new(1.0, Color32::BLACK),
-                StrokeKind::Inside,
-            );
-        }
-        "gradientFill" | "gradientStroke" => {
-            let stops = sp_eval_gradient_stops(props.get("stops"), frame);
-            painter.rect_filled(rect, CornerRadius::ZERO, BG_SUNKEN);
-            paint_gradient_mesh(painter, rect, &stops, 8);
-            if kind == "gradientStroke" {
-                let inner = rect.shrink(3.0);
-                painter.rect_filled(inner, CornerRadius::ZERO, row_bg);
-                painter.rect_stroke(
-                    inner,
-                    CornerRadius::ZERO,
-                    Stroke::new(0.75, Color32::BLACK),
-                    StrokeKind::Outside,
-                );
-            }
-            painter.rect_stroke(
-                rect,
-                CornerRadius::ZERO,
-                Stroke::new(1.0, Color32::BLACK),
-                StrokeKind::Inside,
-            );
-        }
-        _ => {}
-    }
-}
-
 fn sp_rgb_to_color32(rgb: [f64; 3]) -> Color32 {
     Color32::from_rgb(
         (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,

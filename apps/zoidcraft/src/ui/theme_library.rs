@@ -109,6 +109,7 @@ impl UserTheme {
 
     /// Clip fill for a clip of `kind`, or `None` to use the palette's clip color.
     #[must_use]
+    #[cfg(test)]
     pub fn clip_color(&self, kind: &str) -> Option<Rgb> {
         self.clips.get(&clip_type_key(kind)).copied()
     }
@@ -183,6 +184,7 @@ fn parse_color(value: &Value) -> Option<Rgb> {
 
 /// Parses a `#rrggbb` color typed by the user (the leading `#` is optional).
 #[must_use]
+#[cfg(test)]
 pub fn parse_hex_input(text: &str) -> Option<Rgb> {
     let trimmed = text.trim();
     let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);

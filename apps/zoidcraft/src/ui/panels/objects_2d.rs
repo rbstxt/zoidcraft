@@ -1598,6 +1598,7 @@ pub(super) fn tp2d_read_f64(
     default
 }
 
+#[cfg(test)]
 pub(super) fn tp2d_write_f64(
     slot: &mut serde_json::Map<String, Value>,
     canonical_key: &str,
@@ -1655,6 +1656,7 @@ pub(super) fn tp2d_read_vec2(
     default
 }
 
+#[cfg(test)]
 pub(super) fn tp2d_write_vec2(
     slot: &mut serde_json::Map<String, Value>,
     canonical_key: &str,

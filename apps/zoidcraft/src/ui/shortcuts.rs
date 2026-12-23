@@ -134,6 +134,7 @@ pub fn toggle_editing_camera_synced(session: &mut Session) -> bool {
 ///
 /// Strictly returns an empty [`ShortcutOutcome`] without consuming any keys whenever
 /// `ctx.egui_wants_keyboard_input()` is `true` (e.g. text inputs, numeric editors, inline rename).
+#[cfg(test)]
 pub fn dispatch_shortcuts(
     ctx: &Context,
     session: &mut Session,
@@ -214,6 +215,7 @@ pub(crate) fn clear_test_clipboard() {
 /// scoping destructive `Delete`/`Backspace` clip deletion to [`PanelFocus::Timeline`],
 /// [`PanelFocus::Viewport`], and [`PanelFocus::PlaybackToolbar`] so inspector interactions
 /// cannot accidentally delete clips while transport/dropdown interactions still allow clip deletion.
+#[cfg(test)]
 pub fn dispatch_shortcuts_with_focus(
     ctx: &Context,
     session: &mut Session,

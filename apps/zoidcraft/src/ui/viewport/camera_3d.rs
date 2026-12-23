@@ -163,6 +163,7 @@ impl ResolvedCamera3D {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn from_scene_clip(
         clip: &SessionClip,
         local_frame: f64,

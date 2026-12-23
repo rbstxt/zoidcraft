@@ -186,6 +186,7 @@ impl EditorCameraState {
 
     /// Pans both `position` and `target` along the camera's local XY plane using a reference
     /// viewport height of `540 px`. Prefer [`Self::pan_viewport`] when canvas height is known.
+    #[cfg(test)]
     pub fn pan(&mut self, dx: f32, dy: f32, speed_mult: f32) {
         self.pan_viewport(dx, dy, 540.0, speed_mult);
     }
@@ -227,6 +228,7 @@ impl EditorCameraState {
 
     /// Projects a 3D world point onto `canvas_rect` screen coordinates (returns `None` behind camera).
     #[must_use]
+    #[cfg(test)]
     pub fn project_world_point(&self, world: Vec3, canvas_rect: Rect) -> Option<Pos2> {
         let aspect = canvas_rect.width() / canvas_rect.height().max(1.0);
         let vp = self.projection_matrix(aspect) * self.view_matrix();
@@ -753,6 +755,7 @@ impl ViewportState {
     }
 
     /// Replaces the selected vertex set with vertices on a single `(clip_id, source)`.
+    #[cfg(test)]
     pub(crate) fn set_path_vertex_selection(
         &mut self,
         clip_id: String,

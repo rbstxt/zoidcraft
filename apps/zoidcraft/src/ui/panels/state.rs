@@ -115,6 +115,7 @@ impl ExportContainer {
         Self::Wav,
         Self::M4a,
     ];
+    #[cfg(test)]
     pub const LABELS: [&'static str; 7] = [
         "MP4 (.mp4)",
         "WebM (.webm)",
@@ -161,25 +162,6 @@ pub enum ExportVideoCodec {
     Png,
 }
 
-impl ExportVideoCodec {
-    pub const ALL: [Self; 6] = [
-        Self::H264,
-        Self::H265,
-        Self::Vp9,
-        Self::Vp8,
-        Self::Av1,
-        Self::Png,
-    ];
-    pub const LABELS: [&'static str; 6] = [
-        "H.264 / AVC",
-        "H.265 / HEVC",
-        "VP9",
-        "VP8 (legacy)",
-        "AV1",
-        "PNG (lossless)",
-    ];
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExportRateControl {
     #[default]
@@ -221,11 +203,6 @@ pub enum ExportAudioCodec {
     Opus,
     PcmS16Le,
     None,
-}
-
-impl ExportAudioCodec {
-    pub const ALL: [Self; 4] = [Self::AacLc, Self::Opus, Self::PcmS16Le, Self::None];
-    pub const LABELS: [&'static str; 4] = ["AAC-LC", "Opus", "PCM (s16le)", "None"];
 }
 
 /// Complete Export tab configuration matching Spec 04 §4.1.
@@ -588,7 +565,6 @@ pub enum PanelAction {
         target_id: String,
         property: String,
     },
-    OpenGraphEditor,
     PickAssetForProperty {
         target_id: String,
         property: String,

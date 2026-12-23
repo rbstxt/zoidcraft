@@ -114,35 +114,6 @@ use self::state::{clear_inspector_tx_state, commit_inspector_tx_if_open};
 use self::theme_editor::show_theme_editor_window;
 pub use self::theme_editor::{THEME_EDITOR_WINDOW_ID, ThemeEditorState};
 
-/// Renders the currently active CM3 / Zoidium side panel inside `panel_rect` (one sidebar).
-///
-/// With two sidebars, call [`begin_side_panels`], then [`show_side_panel_content`] once per
-/// sidebar, then [`finish_side_panels`], so the per-frame bookkeeping runs once.
-#[allow(clippy::too_many_arguments)]
-pub fn show_side_panel(
-    ui: &mut Ui,
-    tab: SideTab,
-    panel_rect: Rect,
-    viewport_rect: Rect,
-    session: &mut Session,
-    theme: &mut Cm3Theme,
-    state: &mut PanelsState,
-    actions: &mut Vec<PanelAction>,
-) {
-    begin_side_panels(session, state);
-    show_side_panel_content(
-        ui,
-        tab,
-        panel_rect,
-        viewport_rect,
-        session,
-        theme,
-        state,
-        actions,
-    );
-    finish_side_panels(ui.ctx(), viewport_rect, session, theme, state, actions);
-}
-
 /// Per-frame setup before any sidebar panel is drawn.
 pub fn begin_side_panels(session: &mut Session, state: &mut PanelsState) {
     state.inspector_tx_owner_seen = false;

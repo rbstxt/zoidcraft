@@ -43,7 +43,6 @@ pub const SCROLLBAR_HEIGHT: f32 = 6.0;
 pub(crate) const VSCROLLBAR_HIT_WIDTH: f32 = 10.0;
 
 /// Fixed Audio Level Meter panel width (`45 px`).
-pub const AUDIO_METER_WIDTH: f32 = 45.0;
 
 /// Clip edge trim invisible hitbox width (`8 px`).
 pub const TRIM_EDGE_HITBOX_PX: f32 = 8.0;
@@ -67,8 +66,6 @@ pub const MIN_ZOOM: f64 = 1e-4;
 pub const MAX_ZOOM: f64 = 500.0;
 
 pub(crate) const COLOR_PANEL_BG: Color32 = Color32::from_rgb(0x2a, 0x2a, 0x2a);
-
-pub(crate) const COLOR_PANEL_BORDER: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
 
 pub(crate) const COLOR_TIMECODE_BG: Color32 = Color32::from_rgb(0x1d, 0x1d, 0x1d);
 
@@ -131,12 +128,6 @@ pub(crate) const COLOR_TOGGLE_ACTIVE: Color32 = Color32::from_rgb(0x8a, 0x28, 0x
 pub(crate) const COLOR_TOGGLE_INACTIVE: Color32 = Color32::from_rgb(0xac, 0xac, 0xac);
 
 pub(crate) const COLOR_MARQUEE: Color32 = Color32::from_rgb(0x97, 0x97, 0x97);
-
-pub(crate) const COLOR_METER_BG: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
-
-pub(crate) const COLOR_METER_MASK: Color32 = Color32::from_rgba_premultiplied(16, 16, 16, 242);
-
-pub(crate) const COLOR_METER_PEAK: Color32 = Color32::from_rgb(0xce, 0xce, 0x62);
 
 // ---------------------------------------------------------------------------
 // Pure CM3 Coordinate, Ruler, Hash & Timecode Math
@@ -237,6 +228,7 @@ pub fn string_hash(name: &str) -> u32 {
 /// Nonlinear per-frame peak-hold decay for the CM3 Audio Level Meter (Spec 01 §1.7):
 /// `peak_{t+1} = max(frame_max, peak_t - 0.01 / exp(peak_t))`.
 #[must_use]
+#[cfg(test)]
 pub fn decay_audio_meter_peak(current_peak: f32, frame_max: f32) -> f32 {
     let p = current_peak.clamp(0.0, 1.0);
     let decayed = p - 0.01 / p.exp();
@@ -867,19 +859,6 @@ pub fn resolve_non_overlapping_start_within_range(
     Some(best)
 }
 
-/// Checks whether placing `[start, start + length)` on `track` overlaps any clip not in `exclude_ids`,
-/// and returns a non-overlapping clamped start at the nearest flush neighbor edge, or `None`
-/// if placement must be rejected.
-#[must_use]
-pub fn resolve_non_overlapping_start(
-    track: &SessionTrack,
-    proposed_start: f64,
-    length: f64,
-    exclude_ids: &BTreeSet<String>,
-) -> Option<f64> {
-    resolve_non_overlapping_start_within_range(track, proposed_start, length, exclude_ids, None)
-}
-
 /// Extracts the target child composition UUID from a Precomp clip (`PrecompRef` or
 /// `zoidium:precomp-plus/precomp` plugin layer), verifying that the composition exists in `session`.
 #[must_use]
@@ -953,17 +932,6 @@ pub(crate) fn clip_display_name(clip: &SessionClip) -> &str {
 // ---------------------------------------------------------------------------
 // Main Timeline Widget Entry Point
 // ---------------------------------------------------------------------------
-
-pub(crate) fn default_video_audio_split_y(
-    tracks_height: f32,
-    video_track_height: f32,
-    audio_track_height: f32,
-) -> f32 {
-    let total_unit = (video_track_height + audio_track_height).max(1.0);
-    let desired_v =
-        (tracks_height * (video_track_height / total_unit) - DIVIDER_HEIGHT * 0.5).floor();
-    desired_v.clamp(0.0, (tracks_height - DIVIDER_HEIGHT).max(0.0))
-}
 
 /// Computes the vertical header content layout `(center_y, icon_side, font_size)` for a track row
 /// inside `clip_rect`, returning `None` when the visible portion is too narrow (`< 18 px`) to

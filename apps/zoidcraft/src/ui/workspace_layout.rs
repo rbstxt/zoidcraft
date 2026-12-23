@@ -92,6 +92,7 @@ impl EditorLayout {
 
     /// Whether the timeline sits below the sidebar (Video Editor 2 family).
     #[must_use]
+    #[cfg(test)]
     pub const fn is_video_editor(self) -> bool {
         matches!(
             self,

@@ -807,19 +807,6 @@ pub fn commit_optical_flare_stack(
     apply_obj_batch_tx(session, &obj.id, label, &batch, local_frame);
 }
 
-pub type LensFlareElementSpec = (&'static str, u8, [f64; 3], f64, u32, u32, f64);
-
-pub const LENS_FLARE_ELEMENTS: &[LensFlareElementSpec] = &[
-    ("Glow Core", 0, [1.0, 0.95, 0.88], 0.15, 2, 0, 0.1),
-    ("Anamorphic Streak", 1, [0.35, 0.75, 1.0], 1.85, 3, 2, 0.2),
-    ("Chromatic Hoop", 2, [0.75, 0.55, 1.0], 0.3, 4, 0, 1.35),
-    ("Starburst Shimmer", 3, [1.0, 0.92, 0.75], 0.25, 2, 16, 0.2),
-    ("Multi-Iris Ghosts", 2, [0.45, 0.9, 0.85], 0.4, 8, 4, 0.55),
-    ("Warm Halo Ring", 2, [1.0, 0.72, 0.3], 0.45, 5, 6, 0.95),
-    ("Cyan Lens Glint", 1, [0.2, 0.88, 1.0], 1.4, 5, 8, 0.45),
-    ("Amber Spike", 3, [1.0, 0.58, 0.18], 0.65, 4, 12, 0.35),
-];
-
 fn lens_flare_category_presets(cat: LensFlarePresetCategory) -> Vec<LensFlarePreset> {
     match cat {
         LensFlarePresetCategory::Cinematic => vec![
@@ -2710,67 +2697,6 @@ fn designer_presets_for(
                 ],
             ),
         ],
-    }
-}
-
-fn paint_block_tile_graphic(painter: &egui::Painter, rect: Rect, block_key: &str, accent: Color32) {
-    painter.rect_filled(rect, CornerRadius::same(2), BG_INPUT);
-    let c = rect.center();
-    let r = rect.width().min(rect.height()) * 0.32;
-    match block_key {
-        "emitter" | "points" => {
-            painter.circle_stroke(c, r, Stroke::new(1.2, accent));
-            for i in 0..6 {
-                let a = i as f32 * std::f32::consts::TAU / 6.0;
-                painter.circle_filled(
-                    Pos2::new(c.x + a.cos() * r * 0.65, c.y + a.sin() * r * 0.65),
-                    2.2,
-                    TEXT_BRIGHT,
-                );
-            }
-        }
-        "grid" => {
-            for gx in -1..=1 {
-                for gy in -1..=1 {
-                    painter.circle_filled(
-                        Pos2::new(c.x + gx as f32 * r * 0.6, c.y + gy as f32 * r * 0.6),
-                        2.2,
-                        accent,
-                    );
-                }
-            }
-        }
-        "lines" => {
-            let pts = [
-                Pos2::new(c.x - r, c.y - r * 0.5),
-                Pos2::new(c.x + r * 0.8, c.y - r * 0.6),
-                Pos2::new(c.x - r * 0.2, c.y + r * 0.8),
-                Pos2::new(c.x + r, c.y + r * 0.4),
-            ];
-            for i in 0..pts.len() {
-                for j in (i + 1)..pts.len() {
-                    painter.line_segment(
-                        [pts[i], pts[j]],
-                        Stroke::new(1.0, color32_with_alpha(accent, 180)),
-                    );
-                }
-                painter.circle_filled(pts[i], 2.5, TEXT_BRIGHT);
-            }
-        }
-        "physics" | "displace" | "turbulence" => {
-            let mut pts = Vec::with_capacity(9);
-            for i in 0..=8 {
-                let t = i as f32 / 8.0;
-                let x = rect.left() + 8.0 + (rect.width() - 16.0) * t;
-                let y = c.y + (t * std::f32::consts::TAU).sin() * r * 0.65;
-                pts.push(Pos2::new(x, y));
-            }
-            painter.add(egui::Shape::line(pts, Stroke::new(1.6, accent)));
-        }
-        _ => {
-            painter.circle_filled(c, r * 0.7, color32_with_alpha(accent, 90));
-            painter.circle_filled(c, r * 0.35, accent);
-        }
     }
 }
 
