@@ -8,6 +8,7 @@ pub mod controls;
 pub mod fonts;
 pub mod gestures;
 pub mod graph_editor;
+pub mod icons;
 pub mod layout;
 pub mod panels;
 pub mod pro_editors;

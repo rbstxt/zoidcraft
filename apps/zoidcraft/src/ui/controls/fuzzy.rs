@@ -2,8 +2,8 @@
 
 use crate::ui::theme::{
     BG_OPTION_ACTIVE, BG_OPTION_HOVER, BG_PANEL, BG_TITLE, BORDER_FILTER, BORDER_OPTION_ACTIVE,
-    Cm3Theme, FONT_BANNER, FONT_BODY, FONT_SMALL, TEXT_BRIGHT, TEXT_FAINT, TEXT_OPTION_DESC,
-    TEXT_PRIMARY,
+    Cm3Icon, Cm3Theme, FONT_BANNER, FONT_BODY, FONT_SMALL, TEXT_BRIGHT, TEXT_FAINT,
+    TEXT_OPTION_DESC, TEXT_PRIMARY, paint_cm3_icon,
 };
 use egui::{
     Align2, CornerRadius, CursorIcon, Frame, Id, Key, Pos2, ScrollArea, Sense, Stroke, StrokeKind,
@@ -102,6 +102,18 @@ pub fn cm3_fuzzy_picker(
     items: &[FuzzyItem],
     state: &mut FuzzyPickerState,
     theme: &Cm3Theme,
+) -> FuzzyPickerEvent {
+    cm3_fuzzy_picker_with_icon_lookup(ui, id, items, state, theme, &|_| None)
+}
+
+/// [`cm3_fuzzy_picker`] with an optional kind icon before every item.
+pub fn cm3_fuzzy_picker_with_icon_lookup(
+    ui: &mut Ui,
+    id: Id,
+    items: &[FuzzyItem],
+    state: &mut FuzzyPickerState,
+    theme: &Cm3Theme,
+    icon_lookup: &dyn Fn(&FuzzyItem) -> Option<Cm3Icon>,
 ) -> FuzzyPickerEvent {
     let mut event = FuzzyPickerEvent::None;
 
@@ -245,12 +257,26 @@ pub fn cm3_fuzzy_picker(
                         .rect_filled(row_rect, CornerRadius::ZERO, BG_OPTION_HOVER);
                 }
 
+                let icon = icon_lookup(item);
+                if let Some(icon) = icon {
+                    let icon_rect = egui::Rect::from_center_size(
+                        Pos2::new(row_rect.left() + 16.0, row_rect.center().y),
+                        Vec2::splat(17.0),
+                    );
+                    paint_cm3_icon(
+                        ui.painter(),
+                        icon_rect,
+                        icon,
+                        if is_active { TEXT_BRIGHT } else { TEXT_PRIMARY },
+                    );
+                }
+                let text_x = row_rect.left() + if icon.is_some() { 31.0 } else { 8.0 };
                 let row_clip = ui
                     .painter()
                     .with_clip_rect(row_rect.shrink2(Vec2::new(4.0, 0.0)));
                 row_clip.text(
                     Pos2::new(
-                        row_rect.left() + 8.0,
+                        text_x,
                         if has_desc {
                             row_rect.top() + 13.0
                         } else {
@@ -265,7 +291,7 @@ pub fn cm3_fuzzy_picker(
 
                 if has_desc {
                     row_clip.text(
-                        Pos2::new(row_rect.left() + 8.0, row_rect.top() + 31.0),
+                        Pos2::new(text_x, row_rect.top() + 31.0),
                         Align2::LEFT_CENTER,
                         &item.desc,
                         theme.font(FONT_SMALL),
