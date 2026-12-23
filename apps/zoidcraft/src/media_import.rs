@@ -802,8 +802,7 @@ impl ZoidCraftApp {
                     length,
                 })
                 && let Some(audio_clip_id) = res.get("clip_id").and_then(Value::as_str)
-            {
-                if self
+                && self
                     .session
                     .execute(Command::SetPropertyValue {
                         target_id: audio_clip_id.to_owned(),
@@ -811,15 +810,14 @@ impl ZoidCraftApp {
                         value: json!(asset_id),
                     })
                     .is_err()
-                {
-                    for at in &mut self.session.project.sequence.audio_tracks {
-                        if let Some(ac) = at
-                            .clips
-                            .iter_mut()
-                            .find(|c| c.id.to_string() == audio_clip_id)
-                        {
-                            ac.media = Some(asset_id.clone());
-                        }
+            {
+                for at in &mut self.session.project.sequence.audio_tracks {
+                    if let Some(ac) = at
+                        .clips
+                        .iter_mut()
+                        .find(|c| c.id.to_string() == audio_clip_id)
+                    {
+                        ac.media = Some(asset_id.clone());
                     }
                 }
             }

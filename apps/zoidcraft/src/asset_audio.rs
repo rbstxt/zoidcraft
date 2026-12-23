@@ -407,28 +407,22 @@ mod tests {
             eprintln!("skipped: FFmpeg is not installed");
             return;
         }
-        let picture = ["-f", "lavfi", "-i", "color=s=32x32:r=30:d=2"];
+        let picture = "-f lavfi -i color=s=32x32:r=30:d=2 -c:v mpeg4";
         let sound = "aevalsrc='if(lt(mod(t,1),0.05),0.8*sin(2*PI*1000*t),0)':s=48000:d=2";
-        let late = [&picture[..], &["-itsoffset", "0.5"]].concat();
-        let cases: [(&str, &[&str], &[&str], &[f64]); 4] = [
-            (
-                "mp4",
-                &picture,
-                &["-c:v", "mpeg4", "-c:a", "aac"],
-                &[0.0, 1.0],
-            ),
-            ("mp4", &late, &["-c:v", "mpeg4", "-c:a", "aac"], &[0.5, 1.5]),
-            (
-                "mkv",
-                &late,
-                &["-c:v", "mpeg4", "-c:a", "flac"],
-                &[0.5, 1.5],
-            ),
-            ("m4a", &[], &["-c:a", "aac"], &[0.0, 1.0]),
-        ];
-        for (ext, before, codecs, expected) in cases {
+        for (ext, codec, with_picture, start) in [
+            ("mp4", "aac", true, 0.0),
+            ("mp4", "aac", true, 0.5),
+            ("mkv", "flac", true, 0.5),
+            ("m4a", "aac", false, 0.0),
+        ] {
+            let expected = &[start, start + 1.0];
             let file = TempFile::write(&[], ext).expect("temporary file");
-            let args = [before, &["-f", "lavfi", "-i", sound], codecs].concat();
+            let offset = start.to_string();
+            let mut args = vec!["-itsoffset", &offset, "-f", "lavfi", "-i", sound];
+            if with_picture {
+                args.extend(picture.split(' '));
+            }
+            args.extend(["-c:a", codec]);
             assert!(ffmpeg(&args, &file.0), "FFmpeg makes a {ext} file");
             let bytes: Arc<[u8]> = fs::read(&file.0).expect("read it back").into();
             for source in [AudioSource::File(file.0.clone()), AudioSource::Bytes(bytes)] {
