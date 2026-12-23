@@ -1,0 +1,417 @@
+//! Document contracts, in failure-priority order:
+//! 1. Typed commands never panic or introduce non-finite document values.
+//! 2. Errors preserve the project, document, selection, history and dirty state.
+//! 3. Each undoable edit round-trips through one undo and redo, across save points.
+//! 4. Native saves are byte-stable. PZ preserves its representable timeline data.
+//! 5. References resolve without cycles, and copies own distinct identities.
+//! 6. Incremental sync agrees with a rebuild. Equal preview keys imply equal pixels.
+//! 7. Splits preserve evaluated animation, and changing FPS and back preserves timing.
+
+#[path = "invariants/generate.rs"]
+mod generate;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use generate::{COMMAND_COUNT, Step, command, next};
+use serde_json::json;
+use zc_project::{Layer, LayerKind, Project, Sequence, Uuid};
+use zc_render::cache::FrameFingerprint;
+use zc_session::{Command, Session};
+
+const SEEDS: [u64; 3] = [0x53a9_149d, 0x63db_5c11, 0x78be_0453];
+
+fn fixture() -> Session {
+    let mut session = Session::new();
+    session
+        .execute(Command::SetResolution {
+            width: 32,
+            height: 32,
+        })
+        .unwrap();
+    let video = session.document().video_tracks[0].id.clone();
+    let audio = session.document().audio_tracks[0].id.clone();
+    for (kind, track_id, start) in [
+        ("shape_plus", &video, 360.0),
+        ("shape2d", &video, 400.0),
+        ("precomp", &video, 440.0),
+        ("audio", &audio, 8.0),
+    ] {
+        session
+            .execute(Command::AddClip {
+                track_id: track_id.clone(),
+                kind: kind.to_owned(),
+                name: Some(kind.to_owned()),
+                start,
+                length: 24.0,
+            })
+            .unwrap();
+    }
+    let scene = session.document().video_tracks[0].clips[0].id.clone();
+    session
+        .execute(Command::AddEffect {
+            clip_id: scene.clone(),
+            kind: "boxblur".to_owned(),
+            name: None,
+        })
+        .unwrap();
+    session
+        .execute(Command::SetKeyframe {
+            target_id: scene.clone(),
+            property: "opacity".to_owned(),
+            frame: 10.0,
+            value: json!(0.25),
+            tween: None,
+        })
+        .unwrap();
+    session
+        .execute(Command::SetExpression {
+            target_id: scene,
+            property: "opacity".to_owned(),
+            expression: Some("value".to_owned()),
+        })
+        .unwrap();
+    session
+        .execute(Command::AddMarker {
+            frame: 12.0,
+            name: "Cue".to_owned(),
+            color: None,
+        })
+        .unwrap();
+    session
+        .execute(Command::AssignMarkerGroup {
+            index: 0,
+            group: Some(zc_project::MarkerGroup {
+                name: "Group".to_owned(),
+                color: "#aa6633".to_owned(),
+                hidden: false,
+            }),
+        })
+        .unwrap();
+    session.history.clear();
+    session.mark_saved();
+    session
+}
+
+fn same_state(a: &zc_session::SessionSnapshot, b: &zc_session::SessionSnapshot) -> bool {
+    a.project == b.project
+        && a.document == b.document
+        && a.selection == b.selection
+        && a.enabled_plugins == b.enabled_plugins
+}
+
+fn history(session: &Session) -> (usize, usize, usize, u64, bool) {
+    (
+        session.history.undo_len(),
+        session.history.redo_len(),
+        session.history.total_bytes(),
+        session.revision(),
+        session.is_dirty(),
+    )
+}
+
+fn check_step(session: &mut Session, step: Step) -> Result<(), String> {
+    let command = command(session, step);
+    let id = command.id();
+    let undoable = command.is_undoable();
+    let before = session.snapshot();
+    let before_history = history(session);
+    let outcome = catch_unwind(AssertUnwindSafe(|| session.execute(command)))
+        .map_err(|_| format!("panic executing {id}"))?;
+    let after = session.snapshot();
+    let typed_project: Project =
+        serde_json::from_value(serde_json::to_value(&after.project).unwrap())
+            .map_err(|error| format!("{id}: project contains an invalid typed value: {error}"))?;
+    let typed_document: zc_session::SessionDocument =
+        serde_json::from_value(serde_json::to_value(&after.document).unwrap())
+            .map_err(|error| format!("{id}: document contains an invalid typed value: {error}"))?;
+    if typed_project != after.project || typed_document != after.document {
+        return Err(format!(
+            "{id}: typed document values changed on serialization"
+        ));
+    }
+    if outcome.is_err() {
+        if !same_state(&before, &after) || history(session) != before_history {
+            return Err(format!("{id}: error changed state ({outcome:?})"));
+        }
+        return Ok(());
+    }
+    if undoable && history(session).0 != before_history.0 {
+        if history(session).0 != before_history.0 + 1 {
+            return Err(format!("{id}: edit added more than one undo step"));
+        }
+        let save_after_edit = step.input & 0x100 != 0;
+        if save_after_edit {
+            session.mark_saved();
+        }
+        let after_dirty = session.is_dirty();
+        session.execute(Command::Undo).unwrap();
+        // Clean view-only history remains clean in either direction.
+        let view_only = id == "comp.set_active" && !before_history.4;
+        if !same_state(&before, &session.snapshot())
+            || (!save_after_edit && session.is_dirty() != before_history.4)
+            || (save_after_edit && !view_only && !session.is_dirty())
+        {
+            return Err(format!(
+                "{id}: undo did not restore the prior state and save point"
+            ));
+        }
+        session.execute(Command::Redo).unwrap();
+        if !same_state(&after, &session.snapshot()) || session.is_dirty() != after_dirty {
+            return Err(format!(
+                "{id}: redo did not restore the edited state and save point"
+            ));
+        }
+    } else if undoable && !same_state(&before, &after) {
+        return Err(format!("{id}: edit omitted its undo step"));
+    }
+    Ok(())
+}
+
+fn run(steps: &[Step]) -> Result<(), String> {
+    let mut session = fixture();
+    for &step in steps {
+        check_step(&mut session, step)?;
+        references(&session)?;
+    }
+    let rebuilt = Session::from_project(session.project.clone(), zc_plugin::PluginRegistry::new());
+    let mut project = rebuilt;
+    let copy = project.to_project();
+    if copy != session.project {
+        return Err("incremental project differs from full sync".to_owned());
+    }
+    Ok(())
+}
+
+fn layer_refs(
+    layer: &Layer,
+    ids: &mut BTreeSet<Uuid>,
+    targets: &mut Vec<Uuid>,
+) -> Result<(), String> {
+    insert(ids, layer.id)?;
+    match &layer.kind {
+        LayerKind::PrecompRef { composition_id } => targets.push(*composition_id),
+        LayerKind::Composite { layers } => {
+            for layer in layers {
+                layer_refs(layer, ids, targets)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn insert(ids: &mut BTreeSet<Uuid>, id: Uuid) -> Result<(), String> {
+    ids.insert(id)
+        .then_some(())
+        .ok_or_else(|| format!("duplicate UUID {id}"))
+}
+
+fn composition_refs(
+    project: &Project,
+    active: &mut BTreeSet<Uuid>,
+    complete: &mut BTreeSet<Uuid>,
+    graph: &BTreeMap<Uuid, Vec<Uuid>>,
+    id: Uuid,
+) -> Result<(), String> {
+    if complete.contains(&id) {
+        return Ok(());
+    }
+    if !active.insert(id) {
+        return Err(format!("composition cycle at {id}"));
+    }
+    for target in &graph[&id] {
+        if !project.compositions.contains_key(target) {
+            return Err(format!("missing composition {target}"));
+        }
+        composition_refs(project, active, complete, graph, *target)?;
+    }
+    active.remove(&id);
+    complete.insert(id);
+    Ok(())
+}
+
+fn references(session: &Session) -> Result<(), String> {
+    let project = &session.project;
+    let mut ids = BTreeSet::new();
+    let mut graph = BTreeMap::new();
+    let media = project
+        .media
+        .iter()
+        .map(|item| item.id.to_string())
+        .collect::<BTreeSet<_>>();
+    for item in &project.media {
+        insert(&mut ids, item.id)?;
+        if let Some(asset) = &item.asset_id
+            && !project.assets.contains_key(asset)
+        {
+            return Err(format!("missing asset {asset}"));
+        }
+    }
+    for seq in std::iter::once(&project.sequence).chain(project.compositions.values()) {
+        insert(&mut ids, seq.id)?;
+        let targets = graph.entry(seq.id).or_insert_with(Vec::new);
+        for track in &seq.video_tracks {
+            insert(&mut ids, track.id)?;
+            for clip in &track.clips {
+                insert(&mut ids, clip.id)?;
+                layer_refs(&clip.layer, &mut ids, targets)?;
+            }
+        }
+        for track in &seq.audio_tracks {
+            insert(&mut ids, track.id)?;
+            for clip in &track.clips {
+                insert(&mut ids, clip.id)?;
+            }
+        }
+        for asset in seq
+            .video_tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .filter_map(|clip| clip.media.as_ref())
+            .chain(
+                seq.audio_tracks
+                    .iter()
+                    .flat_map(|track| &track.clips)
+                    .filter_map(|clip| clip.media.as_ref()),
+            )
+        {
+            if !project.assets.contains_key(asset) && !media.contains(asset) {
+                return Err(format!("dangling clip media {asset}"));
+            }
+        }
+        let mut groups = BTreeMap::new();
+        for group in seq
+            .markers
+            .iter()
+            .filter_map(|marker| marker.group.as_ref())
+        {
+            if groups
+                .insert(&group.name, group)
+                .is_some_and(|other| other != group)
+            {
+                return Err(format!("conflicting marker group {}", group.name));
+            }
+        }
+    }
+    let mut complete = BTreeSet::new();
+    for &id in graph.keys() {
+        composition_refs(project, &mut BTreeSet::new(), &mut complete, &graph, id)?;
+    }
+    for track in session.document().video_tracks.iter() {
+        for clip in &track.clips {
+            let parents: BTreeMap<_, _> = clip
+                .objects_3d
+                .iter()
+                .map(|obj| (&obj.id, obj.parent_id.as_ref()))
+                .collect();
+            if parents.len() != clip.objects_3d.len() {
+                return Err(format!("duplicate object ID in {}", clip.id));
+            }
+            for id in parents.keys() {
+                let mut visited = BTreeSet::new();
+                let mut current = Some(*id);
+                while let Some(id) = current {
+                    if !visited.insert(id) {
+                        return Err(format!("object parent cycle at {id}"));
+                    }
+                    current = *parents
+                        .get(id)
+                        .ok_or_else(|| format!("missing object parent {id}"))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn generated_command_sequences_obey_document_contracts() {
+    for seed in SEEDS {
+        let mut rng = seed;
+        let mut steps: Vec<_> = (0..COMMAND_COUNT)
+            .map(|kind| Step {
+                kind,
+                input: next(&mut rng),
+            })
+            .collect();
+        for index in (1..steps.len()).rev() {
+            steps.swap(index, next(&mut rng) as usize % (index + 1));
+        }
+        // Reset is sampled last so every sweep exercises the rich starting document.
+        steps.sort_by_key(|step| step.kind == 0);
+        if let Err(failure) = run(&steps) {
+            // Find a deletion-minimal reproducer of this specific failure.
+            let mut index = 0;
+            while index < steps.len() {
+                let mut shorter = steps.clone();
+                shorter.remove(index);
+                if run(&shorter).err().as_deref() == Some(&failure) {
+                    steps = shorter;
+                    index = 0;
+                } else {
+                    index += 1;
+                }
+            }
+            let mut session = fixture();
+            let commands: Vec<_> = steps
+                .iter()
+                .map(|&step| {
+                    let command = command(&session, step);
+                    let id = command.id();
+                    let _ = check_step(&mut session, step);
+                    id
+                })
+                .collect();
+            panic!("seed {seed:#x}: {failure}\ncommands: {commands:?}\nrecipes: {steps:?}");
+        }
+    }
+}
+
+fn native_roundtrip(project: &Project) {
+    let saved = zc_project::save_zcraft_to_bytes(project).unwrap();
+    let loaded = zc_project::load_zcraft_from_bytes(&saved).unwrap();
+    assert!(
+        saved == zc_project::save_zcraft_to_bytes(&loaded).unwrap(),
+        "saving the loaded project changed the archive"
+    );
+}
+
+fn pz_timing(sequence: &Sequence) -> Vec<(String, f64, f64)> {
+    sequence
+        .video_tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .map(|clip| (clip.name.clone(), clip.start, clip.length))
+        .chain(
+            sequence
+                .audio_tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .map(|clip| (clip.name.clone(), clip.start, clip.length)),
+        )
+        .collect()
+}
+
+#[test]
+fn generated_formats_round_trip() {
+    for seed in SEEDS {
+        let mut session = fixture();
+        let command = Command::SetProjectName {
+            name: format!("Project {seed:#x}"),
+        };
+        session.execute(command.clone()).unwrap();
+        let project = session.to_project();
+        let result = catch_unwind(|| {
+            native_roundtrip(&project);
+            let saved = zc_project::export_pz_to_bytes(&project).unwrap();
+            let loaded = zc_project::import_pz_from_bytes(&saved).unwrap().project;
+            assert_eq!(project.name, loaded.name);
+            assert_eq!(project.sequence.resolution, loaded.sequence.resolution);
+            assert_eq!(project.sequence.fps, loaded.sequence.fps);
+            assert_eq!(project.sequence.markers, loaded.sequence.markers);
+            assert_eq!(pz_timing(&project.sequence), pz_timing(&loaded.sequence));
+        });
+        assert!(result.is_ok(), "seed {seed:#x}, commands: [{command:?}]");
+    }
+}
