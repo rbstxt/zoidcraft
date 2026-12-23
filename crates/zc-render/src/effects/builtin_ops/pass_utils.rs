@@ -1,5 +1,3 @@
-use super::*;
-
 pub(crate) fn upload_rgba8_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
