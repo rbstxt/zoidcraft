@@ -95,6 +95,9 @@ pub enum Cm3Icon {
     ShapeTextAnimator,
     ShapeOffsetPaths,
     ShapeMergePaths,
+    // 3D object kinds
+    Light,
+    Particles,
 }
 
 /// Maps normalized `[0, 1] x [0, 1]` coordinates into `rect`.
@@ -272,6 +275,12 @@ fn svg_icon_path(icon: Cm3Icon) -> Option<&'static str> {
         }
         Cm3Icon::ShapeTextAnimator => "M5 18L12 5l7 13M7.5 14h9 M3 21h18",
         Cm3Icon::ShapeOffsetPaths => "M3 3h18v18H3Z M8 8h8v8H8Z",
+        Cm3Icon::Light => {
+            "M8 13a5 5 0 1 1 8 0c-1 1.200-1.500 2-1.500 3.500h-5C9.500 15 9 14.200 8 13Z M9.500 20h5"
+        }
+        Cm3Icon::Particles => {
+            "M5 7h2v2H5Z M12 4h2v2h-2Z M17 9h3v3h-3Z M9 11h3v3H9Z M4 16h3v3H4Z M14 16h2v2h-2Z"
+        }
         Cm3Icon::ShapeMergePaths => "M3 3h12v12H3Z M9 9h12v12H9Z",
         Cm3Icon::ConvertToPath => "m4 20 3-11 9-7 6 6-7 9Z M4 20l9-9 M11 9h4v4h-4Z",
         _ => return None,
@@ -1433,7 +1442,9 @@ pub fn paint_cm3_icon(painter: &Painter, rect: Rect, icon: Cm3Icon, color: Color
         | Cm3Icon::ShapeWiggleTransform
         | Cm3Icon::ShapeTextAnimator
         | Cm3Icon::ShapeOffsetPaths
-        | Cm3Icon::ShapeMergePaths => {
+        | Cm3Icon::ShapeMergePaths
+        | Cm3Icon::Light
+        | Cm3Icon::Particles => {
             debug_assert!(false, "SVG-backed icons return before the procedural match")
         }
     }

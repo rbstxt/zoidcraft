@@ -1447,6 +1447,10 @@ fn object_kind_icon(kind: &str) -> Cm3Icon {
         Cm3Icon::ShapeGroup
     } else if lower.contains("camera") {
         Cm3Icon::Camera
+    } else if lower.contains("light") {
+        Cm3Icon::Light
+    } else if lower.contains("particle") {
+        Cm3Icon::Particles
     } else if lower.contains("text") {
         Cm3Icon::ShapeText
     } else if lower.contains("sphere") || lower.contains("circle") || lower.contains("donut") {

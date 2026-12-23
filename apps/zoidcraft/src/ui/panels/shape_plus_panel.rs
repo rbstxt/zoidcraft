@@ -106,12 +106,30 @@ pub(super) fn show_shape_plus_objects_tab(
         Id::unique("shape_plus_split_p0"),
         top_rect.shrink(2.0),
         |ui, _| {
-            ui.horizontal(|ui| {
+            // Same title row and tight rows as the 3D Objects list.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let header =
+                Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 28.0));
+            ui.painter()
+                .rect_filled(header, CornerRadius::ZERO, BG_TITLE);
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(header.left(), (header.bottom() - 1.0).round()),
+                    header.max,
+                ),
+                CornerRadius::ZERO,
+                BORDER_ROW_SOFT,
+            );
+            let content = egui::UiBuilder::new()
+                .max_rect(header.shrink2(Vec2::new(7.0, 0.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center));
+            ui.scope_builder(content, |ui| {
+                ui.set_min_height(header.height());
                 ui.spacing_mut().item_spacing.x = 3.0;
                 ui.label(
                     egui::RichText::new("Shape+")
-                        .font(theme.font(FONT_TITLE))
-                        .color(TEXT_STRONG),
+                        .font(theme.font(FONT_BODY))
+                        .color(TEXT_PRIMARY),
                 );
                 let reserve = 43.0;
                 ui.add_space((ui.available_width() - reserve).max(0.0));
@@ -286,8 +304,6 @@ pub(super) fn show_shape_plus_objects_tab(
                 }
                 ui.add_space(4.0);
             }
-
-            ui.separator();
 
             // Render hierarchical Shape+ Contents tree with paint swatches, scope hints,
             // Convert to Path, and inline rename.
