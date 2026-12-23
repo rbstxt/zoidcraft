@@ -885,6 +885,56 @@ impl PluginRegistry {
             .collect()
     }
 
+    /// Returns all enabled API-1 presets of `kind` in deterministic registry order, each with
+    /// the plugin that contributes it.
+    #[must_use]
+    pub fn enabled_api_presets(
+        &self,
+        kind: crate::manifest::PresetKind,
+    ) -> Vec<(&LoadedApiPlugin, &crate::api::LoadedPreset)> {
+        let mut out = Vec::new();
+        for id in &self.order {
+            if self.is_enabled(id)
+                && let Some(plugin) = self.api_plugins.get(id)
+            {
+                out.extend(
+                    plugin
+                        .presets
+                        .iter()
+                        .filter(|preset| preset.kind == kind)
+                        .map(|preset| (plugin.as_ref(), preset)),
+                );
+            }
+        }
+        out
+    }
+
+    /// Looks up an enabled API-1 preset of `kind` by `zoidcraft:<plugin>/preset/<id>`,
+    /// `zoidium:<plugin>/preset/<id>`, or `<plugin>/preset/<id>`.
+    #[must_use]
+    pub fn find_api_preset(
+        &self,
+        namespaced_id: &str,
+        kind: crate::manifest::PresetKind,
+    ) -> Option<(&LoadedApiPlugin, &crate::api::LoadedPreset)> {
+        let trimmed = namespaced_id.trim();
+        let stripped = trimmed
+            .strip_prefix("zoidcraft:")
+            .or_else(|| trimmed.strip_prefix("zoidium:"))
+            .unwrap_or(trimmed);
+        let (plugin_id, rest) = stripped.split_once('/')?;
+        let preset_id = rest.strip_prefix("preset/")?;
+        if !self.is_enabled(plugin_id) {
+            return None;
+        }
+        let plugin = self.api_plugins.get(plugin_id)?;
+        plugin
+            .presets
+            .iter()
+            .find(|preset| preset.kind == kind && preset.id == preset_id)
+            .map(|preset| (plugin.as_ref(), preset))
+    }
+
     /// Returns `expression` with the functions of enabled plugins that it uses defined before it.
     #[must_use]
     pub fn with_expression_functions<'a>(&self, expression: &'a str) -> Cow<'a, str> {

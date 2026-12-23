@@ -37,6 +37,12 @@
         "name": "Starter Lower Third",
         "kind": "clip",
         "file": "lower_third.json"
+      },
+      {
+        "id": "starter-look",
+        "name": "Starter Look",
+        "kind": "effects",
+        "file": "starter_look.json"
       }
     ],
     "themes": [

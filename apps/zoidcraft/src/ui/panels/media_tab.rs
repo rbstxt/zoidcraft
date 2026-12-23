@@ -2006,6 +2006,44 @@ struct MediaLibraryEntry {
 enum MediaGridItem<'a> {
     Preset(&'a MediaPreset),
     Imported(MediaLibraryEntry),
+    PluginPreset {
+        plugin_id: String,
+        preset_id: String,
+        title: String,
+        plugin_name: String,
+    },
+}
+
+/// Enabled API-1 plugin clip presets as `(plugin_id, preset_id, preset name, plugin name)`,
+/// filtered by the lowercased media search query.
+pub(crate) fn plugin_clip_preset_entries(
+    session: &Session,
+    query_lower: &str,
+) -> Vec<(String, String, String, String)> {
+    let mut out: Vec<(String, String, String, String)> = session
+        .plugins
+        .enabled_api_plugins()
+        .into_iter()
+        .flat_map(|plugin| {
+            plugin.presets.iter().filter_map(move |preset| {
+                (preset.kind == zc_plugin::manifest::PresetKind::Clip).then(|| {
+                    (
+                        plugin.manifest.id.clone(),
+                        preset.id.clone(),
+                        preset.name.clone(),
+                        plugin.manifest.name.clone(),
+                    )
+                })
+            })
+        })
+        .collect();
+    out.retain(|(_, _, name, plugin_name)| {
+        query_lower.is_empty()
+            || name.to_ascii_lowercase().contains(query_lower)
+            || plugin_name.to_ascii_lowercase().contains(query_lower)
+    });
+    out.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.3.cmp(&b.3)));
+    out
 }
 
 pub(super) fn show_media_tab(
@@ -2215,6 +2253,14 @@ pub(super) fn show_media_tab(
                 })
                 .map(MediaGridItem::Preset)
                 .collect();
+            items.extend(plugin_clip_preset_entries(session, &q).into_iter().map(
+                |(plugin_id, preset_id, title, plugin_name)| MediaGridItem::PluginPreset {
+                    plugin_id,
+                    preset_id,
+                    title,
+                    plugin_name,
+                },
+            ));
 
             let mut seen_asset_ids: BTreeSet<String> = BTreeSet::new();
             let mut seen_names: BTreeSet<String> = BTreeSet::new();
@@ -2287,17 +2333,20 @@ pub(super) fn show_media_tab(
                                     Vec2::new(card_w, card_h),
                                     Sense::click_and_drag(),
                                 );
-                                let (drag_kind, drag_title, drag_asset_id) = match item {
+                                let drag_tuple = match item {
                                     MediaGridItem::Preset(preset) => {
-                                        (preset.kind, preset.title, None)
+                                        Some((preset.kind, preset.title, None))
                                     }
-                                    MediaGridItem::Imported(entry) => (
+                                    MediaGridItem::Imported(entry) => Some((
                                         entry.clip_kind,
                                         entry.name.as_str(),
                                         entry.asset_id.as_deref(),
-                                    ),
+                                    )),
+                                    MediaGridItem::PluginPreset { .. } => None,
                                 };
-                                if resp.drag_started() {
+                                if let Some((drag_kind, drag_title, drag_asset_id)) = drag_tuple
+                                    && resp.drag_started()
+                                {
                                     resp.dnd_set_drag_payload(
                                         crate::ui::timeline::make_media_drag_payload(
                                             session,
@@ -2369,6 +2418,41 @@ pub(super) fn show_media_tab(
                                                 clip_id: cid,
                                                 focus_text: true,
                                             });
+                                        }
+                                    }
+                                    MediaGridItem::PluginPreset {
+                                        plugin_id,
+                                        preset_id,
+                                        title,
+                                        plugin_name,
+                                    } => {
+                                        let resp = resp
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .on_hover_text(format!(
+                                                "{title} — clip preset from {plugin_name}"
+                                            ));
+                                        paint_media_card_icon(
+                                            ui.painter(),
+                                            icon_rect,
+                                            MediaCardIcon::PresetShape,
+                                            TEXT_PRIMARY,
+                                            bg,
+                                        );
+                                        let galley = layout_single_line_ellipsized(
+                                            ui.painter(),
+                                            title,
+                                            card_font.clone(),
+                                            TEXT_PRIMARY,
+                                            label_clip.width().max(24.0),
+                                        );
+                                        let label_y = label_clip.center().y - galley.size().y * 0.5;
+                                        ui.painter().with_clip_rect(label_clip).galley(
+                                            Pos2::new(label_clip.left(), label_y),
+                                            galley,
+                                            TEXT_PRIMARY,
+                                        );
+                                        if resp.clicked() {
+                                            add_plugin_clip_preset(session, plugin_id, preset_id);
                                         }
                                     }
                                     MediaGridItem::Imported(entry) => {
@@ -2475,11 +2559,44 @@ pub(super) fn add_preset_clip(session: &mut Session, kind: &str, title: &str) ->
     add_clip_with_asset(session, kind, title, None)
 }
 
+/// Adds a clip contributed by an enabled API-1 plugin clip preset in exactly one undo step:
+/// the clip is created through the same path as built-in presets, then every property of the
+/// preset JSON is applied before the transaction commits.
+pub(crate) fn add_plugin_clip_preset(
+    session: &mut Session,
+    plugin_id: &str,
+    preset_id: &str,
+) -> Option<String> {
+    let namespaced = format!("zoidcraft:{plugin_id}/preset/{preset_id}");
+    let (_, preset) = session
+        .plugins
+        .find_api_preset(&namespaced, zc_plugin::manifest::PresetKind::Clip)?;
+    let json = preset.json.as_ref()?;
+    let kind = json.get("kind").and_then(Value::as_str)?.to_owned();
+    let title = json
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or(preset.name.as_str())
+        .to_owned();
+    let properties = json.get("properties").and_then(Value::as_object).cloned();
+    add_clip_with_asset_props(session, &kind, &title, None, properties)
+}
+
 fn add_clip_with_asset(
     session: &mut Session,
     kind: &str,
     title: &str,
     asset_id: Option<&str>,
+) -> Option<String> {
+    add_clip_with_asset_props(session, kind, title, asset_id, None)
+}
+
+fn add_clip_with_asset_props(
+    session: &mut Session,
+    kind: &str,
+    title: &str,
+    asset_id: Option<&str>,
+    extra_props: Option<serde_json::Map<String, Value>>,
 ) -> Option<String> {
     let is_audio = kind == "audio";
     let desired_start = session.playback.current_frame.max(0.0).round();
@@ -2533,6 +2650,16 @@ fn add_clip_with_asset(
     let created_clip_id = crate::ui::timeline::add_media_clip_on_track(
         session, track_id, kind, title, asset_id, start, length,
     );
+
+    if let (Some(clip_id), Some(props)) = (created_clip_id.as_deref(), extra_props) {
+        for (property, value) in props {
+            let _ = session.execute(Command::SetPropertyValue {
+                target_id: clip_id.to_owned(),
+                property,
+                value,
+            });
+        }
+    }
 
     if started_tx && session.history.is_in_transaction() {
         let _ = session.commit_transaction(true);
@@ -4194,6 +4321,74 @@ pub(super) fn show_assets_tab(
                         clip_id: cid,
                         focus_text: true,
                     });
+                }
+            }
+
+            for (plugin_id, preset_id, title, plugin_name) in
+                plugin_clip_preset_entries(session, &q)
+            {
+                let (row_rect, resp) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 44.0),
+                    Sense::click(),
+                );
+                let resp = resp
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(format!("{title} — clip preset from {plugin_name}"));
+                let row_bg = if resp.hovered() { BG_HOVER } else { BG_PANEL };
+                ui.painter()
+                    .rect_filled(row_rect, CornerRadius::ZERO, row_bg);
+                ui.painter().line_segment(
+                    [row_rect.left_bottom(), row_rect.right_bottom()],
+                    Stroke::new(1.0, BORDER_ROW_SOFT),
+                );
+                let icon_rect = Rect::from_min_size(
+                    Pos2::new(row_rect.left() + 10.0, row_rect.center().y - 11.0),
+                    Vec2::splat(22.0),
+                );
+                paint_media_card_icon(
+                    ui.painter(),
+                    icon_rect,
+                    MediaCardIcon::PresetShape,
+                    TEXT_PRIMARY,
+                    row_bg,
+                );
+                let tx = icon_rect.right() + 10.0;
+                let max_text_w = (row_rect.right() - tx - 8.0).max(24.0);
+                let text_clip = Rect::from_min_max(
+                    Pos2::new(tx, row_rect.top()),
+                    Pos2::new((row_rect.right() - 6.0).max(tx), row_rect.bottom()),
+                );
+                let title_col = if resp.hovered() {
+                    TEXT_BRIGHT
+                } else {
+                    TEXT_PRIMARY
+                };
+                let title_galley = layout_single_line_ellipsized(
+                    ui.painter(),
+                    &title,
+                    theme.font(FONT_SMALL),
+                    title_col,
+                    max_text_w,
+                );
+                ui.painter().with_clip_rect(text_clip).galley(
+                    Pos2::new(tx, row_rect.top() + 14.0 - title_galley.size().y * 0.5),
+                    title_galley,
+                    title_col,
+                );
+                let sub_galley = layout_single_line_ellipsized(
+                    ui.painter(),
+                    format!("Clip preset · {plugin_name}"),
+                    theme.font(FONT_COMPACT),
+                    TEXT_OPTION_DESC,
+                    max_text_w,
+                );
+                ui.painter().with_clip_rect(text_clip).galley(
+                    Pos2::new(tx, row_rect.top() + 31.0 - sub_galley.size().y * 0.5),
+                    sub_galley,
+                    TEXT_OPTION_DESC,
+                );
+                if resp.clicked() {
+                    add_plugin_clip_preset(session, &plugin_id, &preset_id);
                 }
             }
         });

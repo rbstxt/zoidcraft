@@ -1,0 +1,13 @@
+{
+  "type": 0,
+  "properties": { "name": "Starter Look" },
+  "objects": [
+    {
+      "type": "boxblur",
+      "properties": {
+        "name": "Starter Blur",
+        "delta": { "animated": false, "keyframes": [{ "frame": 0, "value": 4.0, "tween": 1 }] }
+      }
+    }
+  ]
+}

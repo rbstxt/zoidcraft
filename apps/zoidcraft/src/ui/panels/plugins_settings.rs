@@ -1601,6 +1601,45 @@ pub(super) fn show_plugins_tab(
                                                     .color(TEXT_MUTED),
                                             );
                                         }
+                                        let pickerless: Vec<String> = loaded
+                                            .map(|plugin| {
+                                                plugin
+                                                    .presets
+                                                    .iter()
+                                                    .filter(|preset| {
+                                                        !matches!(
+                                                            preset.kind,
+                                                            zc_plugin::manifest::PresetKind::Clip
+                                                                | zc_plugin::manifest::PresetKind::Effects
+                                                        )
+                                                    })
+                                                    .map(|preset| {
+                                                        format!(
+                                                            "{} ({} preset: no {} preset picker in ZoidCraft yet)",
+                                                            preset.name,
+                                                            preset.kind.as_str(),
+                                                            preset.kind.as_str()
+                                                        )
+                                                    })
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        if !pickerless.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{} preset(s) inactive",
+                                                    pickerless.len()
+                                                ))
+                                                .font(theme.font(FONT_COMPACT))
+                                                .color(Color32::from_rgb(0xf2, 0xd1, 0x8b)),
+                                            )
+                                            .on_hover_text(format!(
+                                                "These presets are not loaded because their kind has no picker yet:
+{}",
+                                                pickerless.join("
+")
+                                            ));
+                                        }
                                         if skipped_count > 0 {
                                             let tip = if skipped_entries.is_empty() {
                                                 format!(

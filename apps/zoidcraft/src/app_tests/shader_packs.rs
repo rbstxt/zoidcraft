@@ -1,6 +1,7 @@
 use super::*;
 use crate::ui::panels::{
-    build_effect_picker_items, cached_effect_picker_items, decode_pack_thumbnail_rgba,
+    add_plugin_clip_preset, build_effect_picker_items, cached_effect_picker_items,
+    decode_pack_thumbnail_rgba, plugin_clip_preset_entries,
     resolve_effect_picker_thumbnail_budgeted,
 };
 
@@ -578,6 +579,10 @@ fn starter_plugin_imports_runs_and_is_removed() {
             "rename_project_steps.json",
             include_bytes!("../../../../examples/plugins/starter/rename_project_steps.json"),
         ),
+        (
+            "starter_look.json",
+            include_bytes!("../../../../examples/plugins/starter/starter_look.json"),
+        ),
     ];
     let tmp = unique_test_dir("starter_plugin");
     let mut app = make_headless_app_for_test();
@@ -594,7 +599,7 @@ fn starter_plugin_imports_runs_and_is_removed() {
         .api_plugin("zoidcraft.starter")
         .expect("plugin installed");
     assert!(plugin.manifest.contributes.skipped.is_empty());
-    assert_eq!(plugin.manifest.contributes.valid_count(), 6);
+    assert_eq!(plugin.manifest.contributes.valid_count(), 7);
     assert!(
         app.shader_packs
             .plugins_dir
@@ -643,5 +648,158 @@ fn starter_plugin_imports_runs_and_is_removed() {
             .join("zoidcraft.starter")
             .exists()
     );
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn starter_plugin_presets_are_visible_and_apply_in_one_undo_step() {
+    const FILES: &[(&str, &[u8])] = &[
+        (
+            "plugin.json",
+            include_bytes!("../../../../examples/plugins/starter/plugin.json"),
+        ),
+        (
+            "soft_gain.glsl",
+            include_bytes!("../../../../examples/plugins/starter/soft_gain.glsl"),
+        ),
+        (
+            "lower_third.json",
+            include_bytes!("../../../../examples/plugins/starter/lower_third.json"),
+        ),
+        (
+            "starter_dusk.json",
+            include_bytes!("../../../../examples/plugins/starter/starter_dusk.json"),
+        ),
+        (
+            "rename_project_steps.json",
+            include_bytes!("../../../../examples/plugins/starter/rename_project_steps.json"),
+        ),
+        (
+            "starter_look.json",
+            include_bytes!("../../../../examples/plugins/starter/starter_look.json"),
+        ),
+    ];
+    let tmp = unique_test_dir("starter_plugin_presets");
+    let mut app = make_headless_app_for_test();
+    app.shader_packs.plugins_dir = tmp.join("plugins");
+    app.import_api_plugin_from_zip_bytes(
+        &zc_plugin::write_zip_entries(FILES, true),
+        "starter.zcplugin",
+    );
+    assert_eq!(app.workspace.panels.plugin_notice, None);
+
+    // Clip preset: visible in the media library entries and applied with its properties in
+    // exactly one undo step.
+    let entries = plugin_clip_preset_entries(&app.session, "");
+    assert!(
+        entries
+            .iter()
+            .any(|(plugin_id, preset_id, name, plugin_name)| {
+                plugin_id == "zoidcraft.starter"
+                    && preset_id == "starter-lower-third"
+                    && name == "Starter Lower Third"
+                    && plugin_name == "Starter Plugin"
+            }),
+        "clip preset must be listed next to the built-in media presets: {entries:?}"
+    );
+    let clips_before = app.session.document().video_tracks[0].clips.len();
+    let undo_before = app.session.history.undo_len();
+    let clip_id =
+        add_plugin_clip_preset(&mut app.session, "zoidcraft.starter", "starter-lower-third")
+            .expect("clip preset creates a clip");
+    assert_eq!(
+        app.session.document().video_tracks[0].clips.len(),
+        clips_before + 1
+    );
+    assert_eq!(
+        app.session.history.undo_len(),
+        undo_before + 1,
+        "clip preset creation including its properties must be one undo step"
+    );
+    let clip_kind = app
+        .session
+        .document()
+        .video_tracks
+        .iter()
+        .flat_map(|track| track.clips.iter())
+        .find(|clip| clip.id == clip_id)
+        .map(|clip| clip.kind.clone())
+        .expect("clip");
+    assert_eq!(clip_kind, "text_2d");
+    let text_value = app
+        .session
+        .document()
+        .video_tracks
+        .iter()
+        .flat_map(|track| track.clips.iter())
+        .find(|clip| clip.id == clip_id)
+        .and_then(|clip| clip.properties.get("text"))
+        .and_then(|prop| prop.keyframes.first())
+        .and_then(|key| key.value.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(text_value, "STARTER PLUGIN");
+    app.session.execute(Command::Undo).expect("undo");
+    assert_eq!(
+        app.session.document().video_tracks[0].clips.len(),
+        clips_before,
+        "one undo removes the preset clip again"
+    );
+    app.session.execute(Command::Redo).expect("redo");
+
+    // Effects preset: visible in the effect picker, marked with the plugin name, and applied
+    // through the same effect-group hydration path as user shader pack presets.
+    let picker_items = build_effect_picker_items(&app.session);
+    let item = picker_items
+        .iter()
+        .find(|item| item.id == "zoidcraft:zoidcraft.starter/preset/starter-look")
+        .expect("effects preset must be visible in the effect picker");
+    assert!(
+        item.category.contains("Starter Plugin"),
+        "picker entry must be marked with the plugin name: {}",
+        item.category
+    );
+    let undo_before = app.session.history.undo_len();
+    let result = app.session.execute(Command::AddEffect {
+        clip_id: clip_id.clone(),
+        kind: "zoidcraft:zoidcraft.starter/preset/starter-look".to_owned(),
+        name: None,
+    });
+    assert!(result.is_ok(), "effects preset applies: {result:?}");
+    assert_eq!(app.session.history.undo_len(), undo_before + 1);
+    let grp_id = result
+        .as_ref()
+        .ok()
+        .and_then(|res| res.get("effect_id"))
+        .and_then(Value::as_str)
+        .expect("effect id")
+        .to_owned();
+    let group = app
+        .session
+        .document()
+        .find_effect(&grp_id)
+        .expect("effect group from the preset");
+    assert_eq!(group.name, "Starter Look");
+    let children = app
+        .session
+        .document()
+        .effect_group_children
+        .get(&grp_id)
+        .expect("preset hydrates its child effects");
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].kind, "boxblur");
+
+    // Disabling the plugin hides both presets at once.
+    app.session
+        .plugins
+        .disable("zoidcraft.starter")
+        .expect("disable");
+    assert!(plugin_clip_preset_entries(&app.session, "").is_empty());
+    assert!(
+        !build_effect_picker_items(&app.session)
+            .iter()
+            .any(|item| item.id == "zoidcraft:zoidcraft.starter/preset/starter-look")
+    );
+
     let _ = fs::remove_dir_all(tmp);
 }

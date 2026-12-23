@@ -175,6 +175,20 @@ pub(crate) fn build_effect_picker_items(session: &Session) -> Vec<FuzzyItem> {
         });
     }
 
+    // API-1 plugin effect presets, applied through the same Effect Group hydration path as
+    // user-imported shader pack groups.
+    for (plugin, preset) in session
+        .plugins
+        .enabled_api_presets(zc_plugin::manifest::PresetKind::Effects)
+    {
+        items.push(FuzzyItem {
+            id: format!("zoidcraft:{}/preset/{}", plugin.manifest.id, preset.id),
+            category: format!("Plugin: {}", plugin.manifest.name),
+            name: preset.name.clone(),
+            desc: format!("Effect preset from {}", plugin.manifest.name),
+        });
+    }
+
     items
 }
 

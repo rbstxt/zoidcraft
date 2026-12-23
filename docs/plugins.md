@@ -57,7 +57,12 @@ Values outside the range are clamped, wrong types fall back to the default.
 
 ## Data contributions
 
-- **presets**: `kind` is `clip`, `effects`, `shape`, `text`, `particles`, `material`, `easing` or `export`. They appear in the picker of that kind.
+- **presets**: `kind` is `clip`, `effects`, `shape`, `text`, `particles`, `material`, `easing` or `export`. They appear in the picker of that kind,
+  marked with the plugin name. Today only `clip` (the media library, next to the built-in starter presets) and `effects` (the effect picker,
+  applied as an editable effect stack in one undo step) have a picker; the file of an `effects` preset is effect preset JSON in the same shape
+  shader pack group presets use, the file of a `clip` preset is `{ "kind": "<clip kind>", "name": "...", "properties": { ... } }` with clip
+  property values. The other six kinds have no picker in ZoidCraft yet, so they stay inactive and the plugin's card says why instead of
+  loading them silently.
 - **functions**: written in the normal expression language, available to every expression as `name(...)`. They can call built-in
   functions and functions of the same plugin that appear before them, so recursion cannot be written.
 - **commands** can also be a macro: `"run": { "steps": "steps.json" }`, an array of editor commands in the JSON form that

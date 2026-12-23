@@ -100,6 +100,8 @@ pub use state::{
 use self::edit_tab::show_edit_tab;
 use self::effects_tab::show_effects_tab;
 use self::export_tab::show_export_tab;
+#[cfg(test)]
+pub(crate) use self::media_tab::{add_plugin_clip_preset, plugin_clip_preset_entries};
 use self::media_tab::{show_assets_tab, show_media_tab};
 use self::objects_tab::show_objects_tab;
 pub use self::plugins_settings::apply_editor_layout_preset;
