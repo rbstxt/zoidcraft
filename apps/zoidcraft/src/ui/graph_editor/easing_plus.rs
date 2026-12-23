@@ -600,30 +600,6 @@ pub fn toggle_bezier_on_selected(
     }
 }
 
-pub fn sync_handles_from_tracks(
-    handles: &mut BTreeMap<GraphKeyId, BezierHandlePair>,
-    tracks: &[CurveTrack],
-) {
-    for track in tracks {
-        for kf in &track.keyframes {
-            let kid = GraphKeyId::new(
-                &track.target_id,
-                &track.property,
-                track.channel_index,
-                kf.local_frame,
-            );
-            handles.insert(
-                kid,
-                BezierHandlePair {
-                    in_tangent: kf.control_points[0],
-                    out_tangent: kf.control_points[1],
-                    continuous: kf.continuous_tangent,
-                },
-            );
-        }
-    }
-}
-
 fn control_points_approx_eq(a: ([[f64; 2]; 2], bool), b: ([[f64; 2]; 2], bool)) -> bool {
     a.1 == b.1
         && (a.0[0][0] - b.0[0][0]).abs() < 1e-6

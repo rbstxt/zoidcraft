@@ -18,20 +18,6 @@ pub struct AudioMeterState {
 }
 
 impl AudioMeterState {
-    /// Updates meter with latest `(rms, max_sample)` applying Spec 01 §1.7 nonlinear decay:
-    /// `peak_{t+1} = max(max_sample, peak_t - 0.01 / exp(peak_t))`.
-    pub fn update(&mut self, rms: f32, max_sample: f32) {
-        let r = rms.clamp(0.0, 1.0);
-        let m = max_sample.clamp(0.0, 1.0);
-        self.rms = r;
-        self.rms_l = r;
-        self.rms_r = r;
-        let decayed = (self.peak_hold - 0.01 / self.peak_hold.exp()).max(0.0);
-        self.peak_hold = m.max(decayed);
-        self.peak_hold_l = self.peak_hold;
-        self.peak_hold_r = self.peak_hold;
-    }
-
     /// Updates stereo L/R audio level meter with `dt`-scaled nonlinear peak-hold decay.
     pub fn update_stereo(&mut self, rms_l: f32, rms_r: f32, dt: f32) {
         let l = rms_l.clamp(0.0, 1.0);

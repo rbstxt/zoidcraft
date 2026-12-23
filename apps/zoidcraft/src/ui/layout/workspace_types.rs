@@ -372,8 +372,6 @@ pub struct Cm3Workspace {
     pub root_split: SplitPanelState,
     /// Right workspace vertical split: Viewport (65%) / Playback + Timeline (35%).
     pub right_split: SplitPanelState,
-    /// Bottom-right horizontal split: Timeline | Audio Meter (45px fixed strip).
-    pub timeline_meter_split: SplitPanelState,
     /// Left (`[0]`) and right (`[1]`) sidebar rail and active-tab state.
     pub bars: [SidebarState; 2],
     /// Zoidium editor layout (Settings → Editor layout).

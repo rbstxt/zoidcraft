@@ -537,6 +537,7 @@ save (ctrl-s)"
     /// Computes the ordered sidebar tabs visible for the current plugin state (hiding `Assets`
     /// when `asset-manager` is disabled, e.g. in Core Mode).
     #[must_use]
+    #[cfg(test)]
     pub fn visible_side_tabs(assets_enabled: bool) -> Vec<SideTab> {
         SideTab::ALL
             .iter()

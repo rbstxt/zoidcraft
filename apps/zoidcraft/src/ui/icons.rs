@@ -55,12 +55,10 @@ pub enum Cm3Icon {
     Reset,
     Code,
     Eyedropper,
-    Error,
     // Floating Window & Misc
     Close,
     Maximize,
     Collapse,
-    PopOut,
     Eye,
     Lock,
     InterpStandard,
@@ -69,8 +67,6 @@ pub enum Cm3Icon {
     ChevronRight,
     // List rows & overflow menus
     More,
-    ArrowUp,
-    ArrowDown,
     ConvertToPath,
     Solo,
     // Shape+ item kinds (Zoidium `plugins/shape-plus/editor-icons.js`, MIT)
@@ -1330,13 +1326,6 @@ pub fn paint_cm3_icon(painter: &Painter, rect: Rect, icon: Cm3Icon, color: Color
             painter.line_segment([pt(r, 0.48, 0.22), pt(r, 0.76, 0.50)], barrel_stroke);
             painter.circle_filled(pt(r, 0.74, 0.26), side * 0.15, color);
         }
-        Cm3Icon::Error => {
-            // Warning triangle with exclamation
-            let tri = vec![pt(r, 0.50, 0.14), pt(r, 0.88, 0.84), pt(r, 0.12, 0.84)];
-            painter.add(Shape::closed_line(tri, stroke));
-            painter.line_segment([pt(r, 0.50, 0.38), pt(r, 0.50, 0.62)], stroke);
-            painter.circle_filled(pt(r, 0.50, 0.73), side * 0.05, color);
-        }
         Cm3Icon::Close => {
             painter.line_segment([pt(r, 0.20, 0.20), pt(r, 0.80, 0.80)], stroke);
             painter.line_segment([pt(r, 0.80, 0.20), pt(r, 0.20, 0.80)], stroke);
@@ -1348,13 +1337,6 @@ pub fn paint_cm3_icon(painter: &Painter, rect: Rect, icon: Cm3Icon, color: Color
         }
         Cm3Icon::Collapse => {
             painter.line_segment([pt(r, 0.18, 0.54), pt(r, 0.82, 0.54)], stroke);
-        }
-        Cm3Icon::PopOut => {
-            let box_rect = Rect::from_min_max(pt(r, 0.16, 0.32), pt(r, 0.68, 0.84));
-            painter.rect_stroke(box_rect, CornerRadius::ZERO, thin, StrokeKind::Inside);
-            painter.line_segment([pt(r, 0.46, 0.54), pt(r, 0.84, 0.16)], stroke);
-            painter.line_segment([pt(r, 0.56, 0.16), pt(r, 0.84, 0.16)], stroke);
-            painter.line_segment([pt(r, 0.84, 0.16), pt(r, 0.84, 0.44)], stroke);
         }
         Cm3Icon::Eye => {
             let top = vec![
@@ -1394,20 +1376,6 @@ pub fn paint_cm3_icon(painter: &Painter, rect: Rect, icon: Cm3Icon, color: Color
             painter.circle_stroke(pt(r, 0.24, 0.50), side * 0.10, stroke);
             painter.circle_filled(pt(r, 0.50, 0.50), side * 0.14, color);
             painter.circle_stroke(pt(r, 0.76, 0.50), side * 0.10, stroke);
-        }
-        Cm3Icon::ArrowUp => {
-            painter.line_segment([pt(r, 0.50, 0.78), pt(r, 0.50, 0.20)], stroke);
-            painter.add(Shape::line(
-                vec![pt(r, 0.26, 0.46), pt(r, 0.50, 0.20), pt(r, 0.74, 0.46)],
-                stroke,
-            ));
-        }
-        Cm3Icon::ArrowDown => {
-            painter.line_segment([pt(r, 0.50, 0.22), pt(r, 0.50, 0.80)], stroke);
-            painter.add(Shape::line(
-                vec![pt(r, 0.26, 0.54), pt(r, 0.50, 0.80), pt(r, 0.74, 0.54)],
-                stroke,
-            ));
         }
         Cm3Icon::ChevronDown => {
             painter.add(Shape::line(

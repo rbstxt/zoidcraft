@@ -230,17 +230,6 @@ impl CurveNormRange {
         }
     }
 
-    /// Inverse of `normalize`: maps a normalized display value back to raw curve units.
-    #[must_use]
-    pub fn denormalize(&self, norm_v: f64) -> f64 {
-        let span = self.span();
-        if span <= 1e-9 {
-            self.min_v + (norm_v - 0.5)
-        } else {
-            self.min_v + norm_v * span
-        }
-    }
-
     /// Scales a raw value delta into normalized display units.
     #[must_use]
     pub fn normalize_delta(&self, raw_dv: f64) -> f64 {
@@ -421,19 +410,6 @@ impl GraphEditorState {
             tracks: Arc::clone(&tracks),
         });
         tracks
-    }
-
-    /// Frame bits of the selected keyframes on `track`, for lookups while painting it.
-    pub(crate) fn selected_frames(&self, track: &CurveTrack) -> BTreeSet<u64> {
-        self.selected_keys
-            .iter()
-            .filter(|k| {
-                k.channel_index == track.channel_index
-                    && k.target_id == track.target_id
-                    && k.property == track.property
-            })
-            .map(|k| k.frame_bits)
-            .collect()
     }
 
     /// Cancels any active drag or open popup. Returns `true` if something was cancelled.

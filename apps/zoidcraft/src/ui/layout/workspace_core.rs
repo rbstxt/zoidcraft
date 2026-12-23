@@ -1,20 +1,5 @@
 use super::*;
 
-/// Computes the exact centered aspect-fit canvas rect inside `viewport_rect` (Spec 01 §1.5).
-#[must_use]
-pub fn compute_viewport_canvas_rect(viewport_rect: Rect, resolution: [u32; 2]) -> Rect {
-    let w = f32::from(resolution[0].max(1) as u16).max(1.0);
-    let h = f32::from(resolution[1].max(1) as u16).max(1.0);
-    let vw = viewport_rect.width().max(1.0);
-    let vh = viewport_rect.height().max(1.0);
-    let s = (vw / w).min(vh / h);
-    let cw = (w * s).round().max(1.0);
-    let ch = (h * s).round().max(1.0);
-    let left = viewport_rect.left() + (vw - cw) * 0.5;
-    let top = viewport_rect.top() + (vh - ch) * 0.5;
-    Rect::from_min_size(Pos2::new(left, top), Vec2::new(cw, ch))
-}
-
 impl Cm3Workspace {
     /// Creates a new CM3 workspace initialized with roomy, responsive split ratios.
     #[must_use]
@@ -22,12 +7,6 @@ impl Cm3Workspace {
         Self {
             root_split: SplitPanelState::new(0.31, SplitOrientation::Horizontal, 270.0, 420.0),
             right_split: SplitPanelState::new(0.65, SplitOrientation::Vertical, 120.0, 120.0),
-            timeline_meter_split: SplitPanelState::new(
-                1.0,
-                SplitOrientation::Horizontal,
-                240.0,
-                44.0,
-            ),
             bars: [
                 SidebarState::new(SideTab::Media),
                 SidebarState::new(SideTab::Objects),
