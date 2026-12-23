@@ -36,8 +36,8 @@ pub use mixer::{
     try_offline_total_samples,
 };
 pub use plugin_audio::{
-    FlattenedPluginAudioEffect, PLUGIN_AUDIO_BLOCK_FRAMES, PluginAudioError, PluginAudioMix,
-    PluginAudioProvider,
+    FlattenedPluginAudioEffect, PLUGIN_AUDIO_BLOCK_FRAMES, PluginAudioContext, PluginAudioError,
+    PluginAudioMix, PluginAudioProvider,
 };
 pub use waveform::{DEFAULT_POINTS_PER_SEC, WaveformColumn, WaveformPeaks};
 

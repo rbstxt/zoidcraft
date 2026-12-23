@@ -2159,6 +2159,48 @@ pub fn compute_audio_band_energy(
     analyze_audio_spectrum(samples, sample_rate, time_sec, fft_size).bands
 }
 
+/// Evaluates plugin audio effect properties at one clip-local frame: number tracks evaluate
+/// their keyframes, every other type takes its static (first keyframe or default) value.
+pub(super) fn evaluate_plugin_effect_properties(
+    params: &BTreeMap<String, PropertyTrack>,
+    frame: f64,
+) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    for (key, track) in params {
+        out.insert(key.clone(), evaluate_plugin_track_value(track, frame));
+    }
+    serde_json::Value::Object(out)
+}
+
+fn evaluate_plugin_track_value(track: &PropertyTrack, frame: f64) -> serde_json::Value {
+    use zc_project::PropertyValue;
+    let is_number = matches!(track.value, PropertyValue::Number(_))
+        || track
+            .keyframes
+            .first()
+            .is_some_and(|kf| matches!(kf.value, PropertyValue::Number(_)));
+    if is_number {
+        let v = ScalarTrack::from_property_track(track, f64::NAN).evaluate(frame);
+        if v.is_finite() {
+            return serde_json::Value::from(v);
+        }
+    }
+    let value = track
+        .keyframes
+        .first()
+        .map(|kf| &kf.value)
+        .unwrap_or(&track.value);
+    match value {
+        PropertyValue::Number(n) => serde_json::Value::from(*n),
+        PropertyValue::Bool(b) => serde_json::Value::from(*b),
+        other => serde_json::to_value(other).unwrap_or(serde_json::Value::Null),
+    }
+}
+
+pub(super) fn evaluate_plugin_effect_enabled(track: &PropertyTrack, frame: f64) -> bool {
+    ScalarTrack::from_property_track(track, 1.0).evaluate(frame) != 0.0
+}
+
 #[cfg(test)]
 mod dsp_tests {
     use super::*;
@@ -2458,46 +2500,4 @@ mod dsp_tests {
             "expected sub_bass > 0.8, got {sub_bands:?}"
         );
     }
-}
-
-/// Evaluates plugin audio effect properties at one clip-local frame: number tracks evaluate
-/// their keyframes, every other type takes its static (first keyframe or default) value.
-pub(super) fn evaluate_plugin_effect_properties(
-    params: &BTreeMap<String, PropertyTrack>,
-    frame: f64,
-) -> serde_json::Value {
-    let mut out = serde_json::Map::new();
-    for (key, track) in params {
-        out.insert(key.clone(), evaluate_plugin_track_value(track, frame));
-    }
-    serde_json::Value::Object(out)
-}
-
-fn evaluate_plugin_track_value(track: &PropertyTrack, frame: f64) -> serde_json::Value {
-    use zc_project::PropertyValue;
-    let is_number = matches!(track.value, PropertyValue::Number(_))
-        || track
-            .keyframes
-            .first()
-            .is_some_and(|kf| matches!(kf.value, PropertyValue::Number(_)));
-    if is_number {
-        let v = ScalarTrack::from_property_track(track, f64::NAN).evaluate(frame);
-        if v.is_finite() {
-            return serde_json::Value::from(v);
-        }
-    }
-    let value = track
-        .keyframes
-        .first()
-        .map(|kf| &kf.value)
-        .unwrap_or(&track.value);
-    match value {
-        PropertyValue::Number(n) => serde_json::Value::from(*n),
-        PropertyValue::Bool(b) => serde_json::Value::from(*b),
-        other => serde_json::to_value(other).unwrap_or(serde_json::Value::Null),
-    }
-}
-
-pub(super) fn evaluate_plugin_effect_enabled(track: &PropertyTrack, frame: f64) -> bool {
-    ScalarTrack::from_property_track(track, 1.0).evaluate(frame) != 0.0
 }
