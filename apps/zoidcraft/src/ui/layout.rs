@@ -12,6 +12,7 @@ use egui::{
 };
 use zc_session::{Command, Session};
 
+use super::controls::{FuzzyItem, FuzzyPickerEvent, FuzzyPickerState, cm3_fuzzy_picker};
 use super::panels::{
     ExportSettings, PanelAction, PanelsState, SideTab, WorkspaceRequest,
     apply_editor_layout_preset, begin_side_panels, finish_side_panels, show_side_panel_content,
@@ -894,6 +895,10 @@ pub enum UiAction {
     ShowApiPluginInFinder(String),
     #[cfg(not(target_arch = "wasm32"))]
     ReloadApiPlugin(String),
+    RunApiPluginCommand {
+        plugin_id: String,
+        command_id: String,
+    },
     OpenPluginsTab,
     SaveProject {
         include_assets: bool,
@@ -1035,6 +1040,29 @@ impl LayoutLeaf {
     }
 }
 
+/// Builds the plugin-command search entries shown by the workspace command palette.
+/// Categories are the contributing plugin names, as API-1 specifies.
+pub(crate) fn plugin_command_palette_items(session: &Session) -> Vec<FuzzyItem> {
+    let mut items = Vec::new();
+    for plugin in session.plugins.enabled_api_plugins() {
+        let plugin_id = plugin.manifest.id.clone();
+        let plugin_name = plugin.manifest.name.clone();
+        for command in &plugin.manifest.contributes.commands {
+            let runtime = match &command.run {
+                zc_plugin::ContributionRun::Macro { .. } => "macro",
+                zc_plugin::ContributionRun::Module(_) => "module runtime pending",
+            };
+            items.push(FuzzyItem {
+                id: format!("{plugin_id}/{}", command.id),
+                category: plugin_name.clone(),
+                name: command.name.clone(),
+                desc: format!("{plugin_id}/{} · {runtime}", command.id),
+            });
+        }
+    }
+    items
+}
+
 /// Maps a side-panel action to the host-level [`UiAction`].
 fn map_panel_action(act: PanelAction) -> UiAction {
     match act {
@@ -1053,6 +1081,13 @@ fn map_panel_action(act: PanelAction) -> UiAction {
         PanelAction::ShowApiPluginInFinder(id) => UiAction::ShowApiPluginInFinder(id),
         #[cfg(not(target_arch = "wasm32"))]
         PanelAction::ReloadApiPlugin(id) => UiAction::ReloadApiPlugin(id),
+        PanelAction::RunApiPluginCommand {
+            plugin_id,
+            command_id,
+        } => UiAction::RunApiPluginCommand {
+            plugin_id,
+            command_id,
+        },
         PanelAction::OpenPluginsTab => UiAction::OpenPluginsTab,
         PanelAction::ImportMedia => UiAction::ImportMedia,
         #[cfg(target_arch = "wasm32")]
@@ -1178,6 +1213,10 @@ pub struct Cm3Workspace {
     pub panels: PanelsState,
     /// When `true` (e.g. a modal confirmation dialog is open), suppresses workspace shortcuts.
     pub suppress_shortcuts: bool,
+    /// Whether the Ctrl/Cmd+K plugin-command palette is open.
+    pub command_palette_open: bool,
+    /// Persistent query/selection state of the plugin-command palette.
+    pub command_palette_state: FuzzyPickerState,
     /// When `true`, the host shell already ran `shortcuts::dispatch_shortcuts_with_focus`, so
     /// `handle_global_shortcuts` only processes workspace-exclusive keys (`Backtick` maximize).
     pub external_shortcuts_dispatched: bool,
@@ -1234,8 +1273,91 @@ impl Cm3Workspace {
             speed_menu_open: false,
             panels: PanelsState::default(),
             suppress_shortcuts: false,
+            command_palette_open: false,
+            command_palette_state: FuzzyPickerState::default(),
             external_shortcuts_dispatched: false,
             cached_paused_label_widths: None,
+        }
+    }
+
+    /// Draws the Ctrl/Cmd+K command palette for commands contributed by enabled API-1 plugins.
+    fn show_plugin_command_palette(
+        &mut self,
+        ctx: &egui::Context,
+        session: &Session,
+        theme: &Cm3Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        if !self.command_palette_open {
+            return;
+        }
+        egui::Area::new(egui::Id::unique("zc_plugin_command_palette_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::Pos2::ZERO)
+            .show(ctx, |ui| {
+                let screen = ctx.input(|i| i.viewport_rect());
+                let _ = ui.allocate_rect(screen, egui::Sense::click());
+                ui.painter().rect_filled(
+                    screen,
+                    egui::CornerRadius::ZERO,
+                    egui::Color32::from_black_alpha(110),
+                );
+            });
+
+        let items = plugin_command_palette_items(session);
+        let mut selected = None;
+        let mut close = false;
+        egui::Window::new("Commands")
+            .id(egui::Id::unique("zc_plugin_command_palette"))
+            .order(egui::Order::Tooltip)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::new(0.0, -80.0))
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_PANEL)
+                    .stroke(egui::Stroke::new(1.0, theme.accent()))
+                    .inner_margin(egui::Margin::same(8)),
+            )
+            .show(ctx, |ui| {
+                if items.is_empty() {
+                    ui.allocate_ui(Vec2::new(360.0, 64.0), |ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(
+                                egui::RichText::new("no enabled plugin commands")
+                                    .font(theme.font(FONT_SMALL))
+                                    .color(TEXT_MUTED),
+                            );
+                        });
+                    });
+                } else {
+                    ui.allocate_ui(Vec2::new(440.0, 420.0), |ui| {
+                        match cm3_fuzzy_picker(
+                            ui,
+                            egui::Id::unique("zc_plugin_command_palette_picker"),
+                            &items,
+                            &mut self.command_palette_state,
+                            theme,
+                        ) {
+                            FuzzyPickerEvent::Selected(id) => selected = Some(id),
+                            FuzzyPickerEvent::Cancelled => close = true,
+                            FuzzyPickerEvent::None => {}
+                        }
+                    });
+                }
+            });
+        if close {
+            self.command_palette_open = false;
+            return;
+        }
+        if let Some(id) = selected {
+            self.command_palette_open = false;
+            if let Some((plugin_id, command_id)) = id.split_once('/') {
+                actions.push(UiAction::RunApiPluginCommand {
+                    plugin_id: plugin_id.to_owned(),
+                    command_id: command_id.to_owned(),
+                });
+            }
         }
     }
 
@@ -1401,6 +1523,7 @@ impl Cm3Workspace {
 
         // Global shortcuts (strictly guarded against active text inputs & floating windows)
         self.handle_global_shortcuts(ui.ctx(), session, &mut actions);
+        self.show_plugin_command_palette(ui.ctx(), session, theme, &mut actions);
 
         // Maximized leaf panel mode (CM3 Backquote `` ` `` shortcut, Spec 01 §6.2)
         if let Some(max_panel) = self.maximized_panel {

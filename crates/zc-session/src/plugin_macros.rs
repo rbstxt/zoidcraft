@@ -289,7 +289,7 @@ mod tests {
 
     const GLSL: &str = "void main(){gl_FragColor=vec4(1.0);}";
 
-    fn install_macro_plugin(session: &mut Session) {
+    fn install_macro_plugin_steps(session: &mut Session, steps: &'static [u8]) {
         let manifest = json!({
             "format":"zoidcraft-plugin","api":1,"id":"acme.macro","name":"Macro","version":"1.0.0","author":"A",
             "contributes":{
@@ -303,12 +303,7 @@ mod tests {
                 Arc::from(serde_json::to_vec(&manifest).unwrap()),
             ),
             ("fx.glsl".to_owned(), Arc::from(GLSL.as_bytes())),
-            (
-                "steps.json".to_owned(),
-                Arc::from(
-                    br#"[{"command":"project.set_name","params":{"name":"${name}"}}]"#.as_slice(),
-                ),
-            ),
+            ("steps.json".to_owned(), Arc::from(steps)),
         ]);
         let hooks = PluginValidationHooks::new(&|_| Ok(()));
         let prepared = parse_api_plugin_files(files, &hooks).expect("parse plugin");
@@ -317,6 +312,13 @@ mod tests {
             .install_api_plugin(prepared.plugin, true)
             .expect("install plugin");
         let _ = session.plugins.enable("acme.macro");
+    }
+
+    fn install_macro_plugin(session: &mut Session) {
+        install_macro_plugin_steps(
+            session,
+            br#"[{"command":"project.set_name","params":{"name":"${name}"}}]"#,
+        );
     }
 
     #[test]
@@ -361,5 +363,87 @@ mod tests {
             .expect_err("unknown property must fail before mutation");
         assert!(err.to_string().contains("unknown macro property"));
         assert_eq!(session.document().project_name, original);
+    }
+    #[test]
+    fn session_execute_wraps_macro_in_exactly_one_history_entry() {
+        let mut session = Session::new();
+        install_macro_plugin(&mut session);
+        let before_undo = session.history.undo_len();
+        session
+            .execute(Command::RunPluginCommand {
+                plugin_id: "acme.macro".to_owned(),
+                command_id: "rename".to_owned(),
+                properties: BTreeMap::new(),
+            })
+            .expect("macro through execute should run");
+        assert_eq!(session.document().project_name, "Macro Project");
+        assert_eq!(
+            session.history.undo_len(),
+            before_undo + 1,
+            "Session::execute must not add a second history entry around the macro transaction"
+        );
+    }
+
+    #[test]
+    fn failed_second_of_three_steps_rolls_back_everything() {
+        let mut session = Session::new();
+        install_macro_plugin_steps(
+            session,
+            br#"[
+                {"command":"project.set_name","params":{"name":"step one"}},
+                {"command":"property.set_value","params":{"target_id":"missing","property":"opacity","value":0.5}},
+                {"command":"project.set_name","params":{"name":"step three"}}
+            ]"#,
+        );
+        let original = session.document().project_name.clone();
+        let before_undo = session.history.undo_len();
+        let err = session
+            .execute(Command::RunPluginCommand {
+                plugin_id: "acme.macro".to_owned(),
+                command_id: "rename".to_owned(),
+                properties: BTreeMap::new(),
+            })
+            .expect_err("step two must fail during execution");
+        assert!(err.to_string().contains("rolled back"));
+        assert_eq!(session.document().project_name, original);
+        assert_eq!(session.history.undo_len(), before_undo);
+    }
+
+    #[test]
+    fn undo_restores_every_step_of_a_successful_macro() {
+        let mut session = Session::new();
+        install_macro_plugin_steps(
+            session,
+            br#"[
+                {"command":"project.set_name","params":{"name":"step one"}},
+                {"command":"timeline.add_marker","params":{"frame":4.0,"name":"macro marker"}},
+                {"command":"project.set_name","params":{"name":"step three"}}
+            ]"#,
+        );
+        let original = session.document().project_name.clone();
+        session
+            .execute(Command::RunPluginCommand {
+                plugin_id: "acme.macro".to_owned(),
+                command_id: "rename".to_owned(),
+                properties: BTreeMap::new(),
+            })
+            .expect("macro should run");
+        assert_eq!(session.document().project_name, "step three");
+        assert!(
+            session
+                .document()
+                .markers
+                .iter()
+                .any(|marker| marker.label == "macro marker")
+        );
+        session.execute(Command::Undo).expect("undo macro");
+        assert_eq!(session.document().project_name, original);
+        assert!(
+            !session
+                .document()
+                .markers
+                .iter()
+                .any(|marker| marker.label == "macro marker")
+        );
     }
 }

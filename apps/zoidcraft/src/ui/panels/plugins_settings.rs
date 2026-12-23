@@ -1539,6 +1539,47 @@ pub(super) fn show_plugins_tab(
                                         {
                                             actions.push(PanelAction::ImportApiPluginFolder);
                                         }
+                                        let command_entries: Vec<(String, String, bool)> = loaded
+                                            .map(|plugin| {
+                                                plugin
+                                                    .manifest
+                                                    .contributes
+                                                    .commands
+                                                    .iter()
+                                                    .map(|command| {
+                                                        (
+                                                            command.id.clone(),
+                                                            command.name.clone(),
+                                                            command.run.needs_module_runtime(),
+                                                        )
+                                                    })
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        if !command_entries.is_empty() {
+                                            ui.menu_button("Commands", |ui| {
+                                                for (command_id, command_name, needs_runtime) in
+                                                    &command_entries
+                                                {
+                                                    let label = if *needs_runtime {
+                                                        format!(
+                                                            "{command_name} (module runtime pending)"
+                                                        )
+                                                    } else {
+                                                        command_name.clone()
+                                                    };
+                                                    if ui.button(label).clicked() {
+                                                        actions.push(
+                                                            PanelAction::RunApiPluginCommand {
+                                                                plugin_id: desc.id.clone(),
+                                                                command_id: command_id.clone(),
+                                                            },
+                                                        );
+                                                        ui.close();
+                                                    }
+                                                }
+                                            });
+                                        }
                                         if cm3_prop_button(
                                             ui,
                                             "Remove",
@@ -3423,6 +3464,7 @@ pub(super) fn show_about_tab(
                         ("C / T", "Editing Camera / 2D Transform"),
                         ("Cmd+Z / Cmd+Y", "Undo / Redo"),
                         ("Cmd+G", "Open Graph Editor"),
+                        ("Cmd+K", "Search plugin commands"),
                         ("Backquote (`)", "Maximize / restore focused panel"),
                     ];
                     #[cfg(not(target_os = "macos"))]
@@ -3435,6 +3477,7 @@ pub(super) fn show_about_tab(
                         ("C / T", "Editing Camera / 2D Transform"),
                         ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
                         ("Ctrl+G", "Open Graph Editor"),
+                        ("Ctrl+K", "Search plugin commands"),
                         ("Backquote (`)", "Maximize / restore focused panel"),
                     ];
                     let avail_w = ui.available_width();

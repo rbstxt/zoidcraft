@@ -556,6 +556,10 @@ pub enum PanelAction {
     ShowApiPluginInFinder(String),
     #[cfg(not(target_arch = "wasm32"))]
     ReloadApiPlugin(String),
+    RunApiPluginCommand {
+        plugin_id: String,
+        command_id: String,
+    },
     OpenPluginsTab,
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),

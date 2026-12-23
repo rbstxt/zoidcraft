@@ -18,6 +18,7 @@ mod media_clipboard;
 mod media_import;
 #[cfg(not(target_arch = "wasm32"))]
 mod media_sequence;
+mod plugin_commands;
 mod preferences;
 mod preview_cache;
 mod preview_worker;
@@ -44,6 +45,7 @@ use ffmpeg_setup::*;
 use media_import::*;
 #[cfg(not(target_arch = "wasm32"))]
 use media_sequence::*;
+use plugin_commands::PluginCommandDialogState;
 use preferences::{
     UserPreferences, apply_default_project_fps, default_preferences_path, preferences_fingerprint,
 };
@@ -294,6 +296,10 @@ struct ZoidCraftApp {
     pending_unsaved_dialog: Option<PendingUnsavedAction>,
     /// API-1 plugin removal waiting for confirmation because the open project uses it.
     pending_remove_api_plugin: Option<String>,
+    /// Property dialog for an API-1 plugin command.
+    pending_plugin_command_dialog: Option<PluginCommandDialogState>,
+    /// Session-scoped remembered inputs keyed by `(plugin id, command id)`.
+    plugin_command_memory: HashMap<(String, String), BTreeMap<String, Value>>,
     allow_close_now: bool,
     last_canvas_rect: Option<Rect>,
     last_viewport_rect: Option<Rect>,
@@ -403,6 +409,7 @@ impl eframe::App for ZoidCraftApp {
         }
         self.workspace.suppress_shortcuts = self.pending_unsaved_dialog.is_some()
             || self.pending_remove_api_plugin.is_some()
+            || self.pending_plugin_command_dialog.is_some()
             || self.whats_new.dialog_open;
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -477,6 +484,24 @@ impl eframe::App for ZoidCraftApp {
             && !self.workspace.panels.floating_windows.is_open(fid)
         {
             self.workspace.panels.floating_windows.clear_focus();
+        }
+        if !self.workspace.suppress_shortcuts
+            && !ctx.egui_wants_keyboard_input()
+            && !ctx.text_edit_focused()
+        {
+            let open_palette = ctx.input_mut(|i| {
+                i.consume_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND,
+                    Key::K,
+                )) || i
+                    .consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::CTRL, Key::K))
+            });
+            if open_palette {
+                self.workspace.command_palette_open = true;
+                self.workspace.command_palette_state.query.clear();
+                self.workspace.command_palette_state.active_index = 0;
+                self.workspace.command_palette_state.just_opened = true;
+            }
         }
         let transient_popover_owns_esc = ui::controls::is_transient_popover_open(&ctx)
             || ui::controls::transient_popover_consumed_escape(&ctx);
@@ -780,6 +805,10 @@ impl eframe::App for ZoidCraftApp {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 UiAction::ReloadApiPlugin(plugin_id) => self.handle_reload_api_plugin(&plugin_id),
+                UiAction::RunApiPluginCommand {
+                    plugin_id,
+                    command_id,
+                } => self.handle_run_api_plugin_command(&plugin_id, &command_id),
                 UiAction::OpenPluginsTab => self.workspace.open_tab(SideTab::Plugins),
                 UiAction::SaveProject { include_assets } => {
                     let _ = self.handle_save_project(include_assets);
@@ -969,6 +998,7 @@ impl eframe::App for ZoidCraftApp {
         // `self.viewport.show_fps_overlay`.)
         self.show_unsaved_changes_modal(&ctx);
         self.show_remove_api_plugin_modal(&ctx);
+        self.show_plugin_command_dialog(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.show_restore_point_backup_modals(&ctx);
@@ -1308,6 +1338,8 @@ impl ZoidCraftApp {
             eyedropper_swallow_pointer: false,
             pending_unsaved_dialog: None,
             pending_remove_api_plugin: None,
+            pending_plugin_command_dialog: None,
+            plugin_command_memory: HashMap::new(),
             allow_close_now: false,
             last_canvas_rect: None,
             last_viewport_rect: None,

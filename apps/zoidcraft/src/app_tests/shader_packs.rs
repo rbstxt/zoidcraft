@@ -602,14 +602,38 @@ fn starter_plugin_imports_runs_and_is_removed() {
             .is_dir()
     );
 
-    app.session
-        .execute(Command::RunPluginCommand {
-            plugin_id: "zoidcraft.starter".to_owned(),
-            command_id: "rename-project".to_owned(),
-            properties: Default::default(),
-        })
-        .expect("plugin command runs");
+    let palette_items = crate::ui::layout::plugin_command_palette_items(&app.session);
+    let palette_entry = palette_items
+        .iter()
+        .find(|item| item.id == "zoidcraft.starter/rename-project")
+        .expect("installed plugin command must be visible in the command palette");
+    assert_eq!(palette_entry.category, "Starter Plugin");
+    assert_eq!(palette_entry.name, "Rename Project from Plugin");
+
+    let before_undo = app.session.history.undo_len();
+    app.handle_run_api_plugin_command("zoidcraft.starter", "rename-project");
+    let dialog = app
+        .pending_plugin_command_dialog
+        .as_ref()
+        .expect("command with properties opens its generated dialog");
+    assert_eq!(
+        dialog.values.get("name").and_then(Value::as_str),
+        Some("Starter Plugin Project")
+    );
+    let properties = dialog.values.clone();
+    app.execute_api_plugin_command(
+        "zoidcraft.starter",
+        "rename-project",
+        properties.clone(),
+        Some("Rename Project from Plugin"),
+    );
     assert_eq!(app.session.project.name, "Starter Plugin Project");
+    assert_eq!(app.session.history.undo_len(), before_undo + 1);
+    assert_eq!(
+        app.plugin_command_memory
+            .get(&("zoidcraft.starter".to_owned(), "rename-project".to_owned())),
+        Some(&properties)
+    );
 
     app.perform_remove_api_plugin("zoidcraft.starter");
     assert!(!app.session.plugins.is_api_plugin("zoidcraft.starter"));
