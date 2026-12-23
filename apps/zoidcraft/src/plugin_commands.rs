@@ -4,6 +4,8 @@ use super::*;
 
 use zc_plugin::PluginPropertyType;
 
+use crate::ui::theme::TEXT_MUTED;
+
 #[derive(Debug, Clone)]
 pub(crate) struct PluginCommandDialogState {
     pub(crate) plugin_id: String,

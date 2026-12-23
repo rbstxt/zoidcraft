@@ -388,7 +388,7 @@ mod tests {
     fn failed_second_of_three_steps_rolls_back_everything() {
         let mut session = Session::new();
         install_macro_plugin_steps(
-            session,
+            &mut session,
             br#"[
                 {"command":"project.set_name","params":{"name":"step one"}},
                 {"command":"property.set_value","params":{"target_id":"missing","property":"opacity","value":0.5}},
@@ -413,7 +413,7 @@ mod tests {
     fn undo_restores_every_step_of_a_successful_macro() {
         let mut session = Session::new();
         install_macro_plugin_steps(
-            session,
+            &mut session,
             br#"[
                 {"command":"project.set_name","params":{"name":"step one"}},
                 {"command":"timeline.add_marker","params":{"frame":4.0,"name":"macro marker"}},
@@ -431,7 +431,7 @@ mod tests {
         assert_eq!(session.document().project_name, "step three");
         assert!(
             session
-                .document()
+                .active_sequence()
                 .markers
                 .iter()
                 .any(|marker| marker.label == "macro marker")
@@ -440,7 +440,7 @@ mod tests {
         assert_eq!(session.document().project_name, original);
         assert!(
             !session
-                .document()
+                .active_sequence()
                 .markers
                 .iter()
                 .any(|marker| marker.label == "macro marker")
