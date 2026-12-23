@@ -4,7 +4,6 @@ use egui::{
     Align2, Color32, CornerRadius, CursorIcon, FontId, PointerButton, Pos2, Rect, ScrollArea,
     Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
-use std::collections::BTreeMap;
 use zc_anim::{
     BezierSegment, EASING_PLUS_PRESETS, EasingKind, InterpolationMode, curve_from_segment,
     eval_cubic_bezier, handles_from_curve,

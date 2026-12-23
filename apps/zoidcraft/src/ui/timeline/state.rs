@@ -856,6 +856,16 @@ pub fn resolve_non_overlapping_start_within_range(
     Some(best)
 }
 
+#[cfg(test)]
+pub fn resolve_non_overlapping_start(
+    track: &SessionTrack,
+    proposed_start: f64,
+    length: f64,
+    exclude_ids: &BTreeSet<String>,
+) -> Option<f64> {
+    resolve_non_overlapping_start_within_range(track, proposed_start, length, exclude_ids, None)
+}
+
 /// Extracts the target child composition UUID from a Precomp clip (`PrecompRef` or
 /// `zoidium:precomp-plus/precomp` plugin layer), verifying that the composition exists in `session`.
 #[must_use]
@@ -915,6 +925,18 @@ pub fn precomp_target_composition_id(
     }
 
     None
+}
+
+#[cfg(test)]
+pub(crate) fn default_video_audio_split_y(
+    tracks_height: f32,
+    video_track_height: f32,
+    audio_track_height: f32,
+) -> f32 {
+    let total_unit = (video_track_height + audio_track_height).max(1.0);
+    let desired_v =
+        (tracks_height * (video_track_height / total_unit) - DIVIDER_HEIGHT * 0.5).floor();
+    desired_v.clamp(0.0, (tracks_height - DIVIDER_HEIGHT).max(0.0))
 }
 
 pub(crate) fn clip_display_name(clip: &SessionClip) -> &str {

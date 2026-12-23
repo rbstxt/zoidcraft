@@ -138,7 +138,6 @@ pub(super) fn dispatch(
                     timeline.drag_state = TimelineDragState::InlineRenamingClip {
                         clip_id: clip.id.clone(),
                         buffer: name.clone(),
-                        original_name: name,
                         just_opened: true,
                     };
                     timeline.reveal_rename = true;

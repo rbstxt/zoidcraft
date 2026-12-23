@@ -287,6 +287,7 @@ fn vector2_text_edit_commit_scales_linked_axis_proportionally() {
                     initial_display: 2.0,
                     start_value: 2.0,
                     just_entered: false,
+                    alt_at_start: false,
                 },
             },
         );

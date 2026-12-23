@@ -1359,8 +1359,7 @@ fn collect_effect_group_rows(
         collapsed: &BTreeSet<String>,
         out: &mut Vec<EffectGroupChildRow>,
     ) {
-        let count = children.len();
-        for (i, child) in children.iter().enumerate() {
+        for child in children.iter() {
             let cid = child.id.to_string();
             let sub_children = match &child.kind {
                 EffectKind::EffectGroup { children, .. } => children.as_slice(),

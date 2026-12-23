@@ -3,13 +3,11 @@
 //! The row owns presentation and pointer plumbing only: callers keep their document model,
 //! apply selection in visible order, and turn [`ListRowOutcome`] events into session commands.
 
-use std::borrow::Cow;
-use std::sync::Arc;
-
 use egui::{
     Button, Color32, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Response, Role, Sense, Stroke,
     StrokeKind, TextEdit, Ui, Vec2, WidgetInfo,
 };
+use std::borrow::Cow;
 
 use crate::ui::theme::{
     BG_HOVER, BORDER_ROW_SOFT, Cm3Icon, Cm3Theme, FONT_COMPACT, FONT_SMALL, TEXT_BRIGHT,

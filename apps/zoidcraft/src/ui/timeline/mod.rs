@@ -8,8 +8,8 @@ use super::gestures::{
 };
 use super::theme::{Cm3Icon, MARKER_GREEN, TEXT_MUTED, TEXT_PRIMARY, paint_cm3_icon};
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontId, Mesh, PointerButton, Pos2, Rect, Sense,
-    Shape, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontId, PointerButton, Pos2, Rect, Sense, Shape,
+    Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +33,7 @@ mod state;
 mod tests;
 mod tracks;
 
-pub use clips::*;
+pub(crate) use clips::*;
 pub(crate) use drop::*;
 pub(crate) use keyframes::*;
 pub use ruler::*;
