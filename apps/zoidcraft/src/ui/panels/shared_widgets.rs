@@ -1686,11 +1686,11 @@ pub(super) fn property_header_with_actions(
     // Auto-sized crisp "Copy" / "Paste" buttons (+10px horizontal padding, 4px gap) matching Material header
     let copy_w = 20.0;
     let paste_w = 20.0;
-    let btn_y = (hdr_rect.center().y - 9.0).round();
+    let btn_y = (hdr_rect.center().y - 10.0).round();
     let paste_x = (reset_x - 5.0 - paste_w).round();
     let copy_x = (paste_x - 4.0 - copy_w).round();
-    let copy_rect = Rect::from_min_size(Pos2::new(copy_x, btn_y), Vec2::new(copy_w, 18.0));
-    let paste_rect = Rect::from_min_size(Pos2::new(paste_x, btn_y), Vec2::new(paste_w, 18.0));
+    let copy_rect = Rect::from_min_size(Pos2::new(copy_x, btn_y), Vec2::new(copy_w, 20.0));
+    let paste_rect = Rect::from_min_size(Pos2::new(paste_x, btn_y), Vec2::new(paste_w, 20.0));
 
     let (copy_clicked, copy_hovered) = interact_list_icon_button(
         ui,

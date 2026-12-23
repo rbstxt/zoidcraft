@@ -2,7 +2,7 @@
 
 use crate::ui::controls::{
     ButtonVariant, FloatingWindowManager, FloatingWindowSpec, ListRow, ListRowAction,
-    ListRowMenuItem, cm3_floating_window, cm3_prop_button, list_icon_button,
+    ListRowMenuItem, cm3_floating_window, cm3_prop_button, cm3_toolbar_button, list_icon_button,
     visibility_list_action,
 };
 use crate::ui::theme::{
@@ -476,7 +476,7 @@ pub fn show_looks_editor_window(
         // --- Top Bar: Presets + Add Tool + Actions ---
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if cm3_prop_button(
+            if cm3_toolbar_button(
                 ui,
                 if state.picker_open {
                     "Hide Tool Browser"
@@ -512,7 +512,8 @@ pub fn show_looks_editor_window(
                 });
 
             if !state.chain.is_empty()
-                && cm3_prop_button(ui, "Clear All", ButtonVariant::Danger, false, theme).clicked()
+                && cm3_toolbar_button(ui, "Clear All", ButtonVariant::Danger, false, theme)
+                    .clicked()
             {
                 state.chain.clear();
                 state.selected_index = None;
@@ -523,7 +524,7 @@ pub fn show_looks_editor_window(
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if cm3_prop_button(ui, "Close", ButtonVariant::Normal, false, theme).clicked() {
+                if cm3_toolbar_button(ui, "Close", ButtonVariant::Normal, false, theme).clicked() {
                     close_requested = true;
                 }
                 let apply_label = if cfg!(target_os = "macos") {
@@ -537,7 +538,8 @@ pub fn show_looks_editor_window(
                 } else {
                     "Apply (Ctrl+Enter)"
                 };
-                if cm3_prop_button(ui, apply_label, ButtonVariant::Primary, false, theme).clicked()
+                if cm3_toolbar_button(ui, apply_label, ButtonVariant::Primary, false, theme)
+                    .clicked()
                 {
                     should_commit = true;
                 }

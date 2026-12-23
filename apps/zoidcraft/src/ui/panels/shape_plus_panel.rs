@@ -130,9 +130,11 @@ pub(super) fn show_shape_plus_objects_tab(
                         };
                     }
                 }
-                ui.menu_button(
-                    egui::RichText::new("⋯").font(theme.font(FONT_TITLE)),
-                    |ui| {
+                let more_button = egui::Button::new("")
+                    .frame(false)
+                    .min_size(Vec2::splat(20.0));
+                let (more_resp, _) = egui::containers::menu::MenuButton::from_button(more_button)
+                    .ui(ui, |ui| {
                         #[cfg(target_arch = "wasm32")]
                         if ui.button("Import SVG...").clicked() {
                             actions.push(PanelAction::ImportWebSvg(cid));
@@ -189,6 +191,21 @@ pub(super) fn show_shape_plus_objects_tab(
                                 payload = updated;
                             }
                         }
+                    });
+                more_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Shape+ actions")
+                });
+                let more_resp = more_resp
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("Shape+ actions");
+                paint_cm3_icon(
+                    ui.painter(),
+                    Rect::from_center_size(more_resp.rect.center(), Vec2::splat(17.0)),
+                    Cm3Icon::More,
+                    if more_resp.hovered() {
+                        TEXT_BRIGHT
+                    } else {
+                        TEXT_PRIMARY
                     },
                 );
             });

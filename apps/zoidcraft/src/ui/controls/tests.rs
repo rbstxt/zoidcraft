@@ -1,7 +1,7 @@
 //! Unit tests for CM3 property widgets and floating windows.
 
 use super::*;
-use crate::ui::theme::Cm3Theme;
+use crate::ui::theme::{Cm3Icon, Cm3Theme};
 use egui::{Frame, Id, Key, Pos2, Rect, Ui, Vec2};
 use zc_color::{Rgb, Rgba};
 use zc_project::GradientStop;

@@ -1005,14 +1005,14 @@ pub(super) fn show_objects_tab(
                 Pos2::new(hdr_rect.right() - 24.0, (hdr_rect.center().y - 8.0).round()),
                 Vec2::splat(15.0),
             );
-            let add_rect = add_icon_rect.expand(3.0);
+            let add_rect = Rect::from_center_size(add_icon_rect.center(), Vec2::splat(20.0));
             let paste_w = 20.0;
             let paste_rect = Rect::from_min_size(
                 Pos2::new(
                     (add_rect.left() - paste_w - 4.0).max(hdr_rect.left() + 80.0),
-                    (hdr_rect.center().y - 9.0).round(),
+                    (hdr_rect.center().y - 10.0).round(),
                 ),
-                Vec2::new(paste_w, 18.0),
+                Vec2::new(paste_w, 20.0),
             );
             let (paste_clicked, paste_hovered) = interact_list_icon_button(
                 ui,

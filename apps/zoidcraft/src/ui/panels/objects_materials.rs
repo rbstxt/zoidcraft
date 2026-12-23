@@ -56,16 +56,16 @@ pub(super) fn show_material_slot_inspector(
     let mut action_hovered = false;
     let mut title_right = hdr_rect.right() - 4.0;
     if prefix == "material" {
-        let btn_y = (hdr_rect.center().y - 9.0).round();
+        let btn_y = (hdr_rect.center().y - 10.0).round();
         let copy_w = 20.0;
         let paste_w = 20.0;
         let paste_rect = Rect::from_min_size(
             Pos2::new((hdr_rect.right() - paste_w - 6.0).round(), btn_y),
-            Vec2::new(paste_w, 18.0),
+            Vec2::new(paste_w, 20.0),
         );
         let copy_rect = Rect::from_min_size(
             Pos2::new((paste_rect.left() - copy_w - 4.0).round(), btn_y),
-            Vec2::new(copy_w, 18.0),
+            Vec2::new(copy_w, 20.0),
         );
         let (copy_clicked, copy_hov) = interact_list_icon_button(
             ui,
