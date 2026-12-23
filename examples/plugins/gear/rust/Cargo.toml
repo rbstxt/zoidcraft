@@ -1,0 +1,18 @@
+[package]
+name = "zc-plugin-gear"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "ZoidCraft example plugin: gear mesh, gain audio effect, one command, one importer."
+
+# This crate is intentionally outside the ZoidCraft workspace: a plugin must build
+# with a plain stable toolchain and zero crates.io dependencies.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"

@@ -68,6 +68,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --locked --target wasm32-unknown-unknown --lib -p zoidcraft
+        # The gear example plugin is one tiny no-dependency crate; building it here reuses
+        # the wasm toolchain this job already installs and stays well under a minute.
+      - name: Build the gear example plugin
+        run: cargo build --release --target wasm32-unknown-unknown --manifest-path examples/plugins/gear/rust/Cargo.toml
 
   web-runtime:
     name: Web runtime tests
