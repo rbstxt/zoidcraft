@@ -632,13 +632,6 @@ pub(super) struct ActiveKeyframeProp {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct TreeDragState {
-    pub(super) dragging_id: String,
-    pub(super) start_y: f32,
-    pub(super) active: bool,
-}
-
-#[derive(Debug, Clone)]
 pub(super) struct InlineRenameState {
     pub(super) target_id: String,
     pub(super) buffer: String,
@@ -728,8 +721,6 @@ pub struct PanelsState {
     pub effect_setup_editor: EffectSetupState,
     pub lens_flare_options: LensFlareOptionsState,
     pub particle_designer: ParticleDesignerState,
-    pub(super) object_drag: Option<TreeDragState>,
-    pub(super) effect_drag: Option<TreeDragState>,
     pub(super) effect_bypass_drag: Option<EffectBypassDragState>,
     pub(super) rename_state: Option<InlineRenameState>,
     pub(super) shader_editor: Option<ShaderEditorTarget>,
@@ -858,8 +849,6 @@ impl Default for PanelsState {
             effect_setup_editor: EffectSetupState::default(),
             lens_flare_options: LensFlareOptionsState::default(),
             particle_designer: ParticleDesignerState::default(),
-            object_drag: None,
-            effect_drag: None,
             effect_bypass_drag: None,
             rename_state: None,
             shader_editor: None,

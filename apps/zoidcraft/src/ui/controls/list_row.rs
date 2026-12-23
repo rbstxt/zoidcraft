@@ -613,10 +613,17 @@ impl<'a> ListRow<'a> {
 
         let mut drop = None;
         if self.draggable {
-            row_resp.dnd_set_drag_payload(ListRowDragPayload {
-                list_id: self.list_id,
-                item_id: self.item_id.to_owned(),
-            });
+            // Action columns are for clicking or column-specific drag gestures. A press that
+            // starts there must never become a row reorder drag when the pointer leaves the row.
+            let drag_from_action_column = ui
+                .input(|i| i.pointer.press_origin())
+                .is_some_and(|pos| pos.x >= actions_left && row_rect.contains(pos));
+            if !drag_from_action_column {
+                row_resp.dnd_set_drag_payload(ListRowDragPayload {
+                    list_id: self.list_id,
+                    item_id: self.item_id.to_owned(),
+                });
+            }
             let hover_payload =
                 row_resp
                     .dnd_hover_payload::<ListRowDragPayload>()

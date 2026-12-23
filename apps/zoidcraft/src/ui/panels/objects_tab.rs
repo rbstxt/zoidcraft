@@ -1147,8 +1147,10 @@ pub(super) fn show_objects_tab(
                             ),
                             ListRowAction::new("delete", Cm3Icon::Remove, "Delete (Delete)"),
                         ];
-                        let move_up_target = object_sibling_move_target(clip, &obj.id, true);
-                        let move_down_target = object_sibling_move_target(clip, &obj.id, false);
+                        let move_up_target =
+                            object_sibling_move_target(clip.as_ref(), &obj.id, true);
+                        let move_down_target =
+                            object_sibling_move_target(clip.as_ref(), &obj.id, false);
                         let menu_items = [
                             ListRowMenuItem::new("rename", "Rename").shortcut("F2 / Enter"),
                             ListRowMenuItem::new("copy_json", "Copy JSON").shortcut("Cmd+C"),

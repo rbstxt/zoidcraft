@@ -2,8 +2,6 @@ use super::effects_inspector::{
     collect_shader_image_asset_choices, oversized_text_summary, show_effect_inspector,
     summarize_complex_json_value,
 };
-use super::media_tab::layout_single_line_ellipsized;
-use super::objects_2d::paint_visibility_eye_button_response;
 use super::objects_tab::show_panel_fuzzy_picker_with_plugins_and_thumbs;
 use super::property_rows::{
     eval_prop_u32, find_clip_cached, panel_property_row, with_docked_keyframe_bar,
@@ -13,15 +11,26 @@ use super::shared_widgets::{
     property_header_with_actions,
 };
 use super::state::{
-    EffectBypassDragState, InlineRenameState, TreeDragState, commit_inspector_tx_if_open,
+    EffectBypassDragState, InlineRenameState, commit_inspector_tx_if_open,
     copy_pz_json_to_clipboard, paste_pz_json_from_clipboard,
 };
 use super::*;
-use crate::ui::controls::interact_list_icon_button;
+use crate::ui::controls::{
+    ListDropMode, ListRow, ListRowAction, ListRowMenuItem, ListRowRename,
+    interact_list_icon_button, list_action_column_x,
+};
 
 // ---------------------------------------------------------------------------
 // Tab 5: Effects (fx) — 40/60 Auto-Split Effect Stack + Dynamic Inspector
 // ---------------------------------------------------------------------------
+
+fn effect_kind_icon(kind: &str) -> Cm3Icon {
+    if is_effect_group_kind(kind) {
+        Cm3Icon::ShapeGroup
+    } else {
+        Cm3Icon::Fx
+    }
+}
 
 const fn effect_category_label(cat: EffectCategory) -> &'static str {
     match cat {
@@ -675,7 +684,6 @@ pub(super) fn show_effects_tab(
                         return;
                     }
 
-                    let mut reorder_req: Option<(String, usize)> = None;
                     let local_frame = session.playback.current_frame - clip.start;
                     let anchor_key = Id::unique(("effects_list_selection_anchor", &clip_id));
 
@@ -719,203 +727,127 @@ pub(super) fn show_effects_tab(
                             .collect()
                     };
 
-                    let selected_row_fg = theme.contrast_fg(theme.accent());
                     for (idx, fx) in clip.effects.iter().enumerate() {
-                        let row_w = ui.available_width();
-                        let (row_rect, row_resp) =
-                            ui.allocate_exact_size(Vec2::new(row_w, 27.0), Sense::click_and_drag());
-
-                        // Rows outside the scroll viewport only reserve their fixed height. Text
-                        // layout, interaction wiring and group child rows are visible-row work.
                         let group_children = &group_children_per_fx[idx];
                         let has_group_children =
                             !session.document().effect_children(&fx.id).is_empty();
                         let group_expanded =
                             has_group_children && !state.collapsed_effect_groups.contains(&fx.id);
-                        let child_rows = if group_expanded {
-                            group_children.len()
-                        } else {
-                            0
-                        };
-                        let group_block = Rect::from_min_max(
-                            row_rect.left_top(),
-                            Pos2::new(
-                                row_rect.right(),
-                                row_rect.bottom() + child_rows as f32 * 24.0,
-                            ),
-                        );
-                        if !group_block.intersects(ui.clip_rect()) {
-                            for _ in 0..child_rows {
-                                ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::click());
-                            }
-                            continue;
-                        }
-
                         let selected = session.selection.effect_ids.contains(&fx.id);
                         let enabled =
                             eval_prop_u32(fx.properties.get("enabled"), local_frame, 1) != 0;
                         let bypassed = effect_is_bypassed(session, &fx.id);
-                        let pointer_in_row = ui
-                            .input(|i| i.pointer.hover_pos().is_some_and(|p| row_rect.contains(p)));
+                        let is_group = is_effect_group_kind(&fx.kind);
 
-                        if selected {
-                            ui.painter()
-                                .rect_filled(row_rect, CornerRadius::ZERO, theme.accent());
-                        } else if row_resp.hovered() || pointer_in_row {
-                            ui.painter()
-                                .rect_filled(row_rect, CornerRadius::ZERO, BG_HOVER);
-                        }
-                        ui.painter().line_segment(
-                            [
-                                Pos2::new(row_rect.left(), row_rect.bottom() - 0.5),
-                                Pos2::new(row_rect.right(), row_rect.bottom() - 0.5),
-                            ],
-                            Stroke::new(1.0, BORDER_ROW_SOFT),
-                        );
-
-                        // If this top-level effect is an EffectGroup with children, draw expand/collapse tree box.
-                        let mut toggled_group_expand = false;
-                        if has_group_children {
-                            let tri_center =
-                                Pos2::new(row_rect.left() + 18.0, row_rect.center().y + 1.0);
-                            let tri_rect = Rect::from_center_size(tri_center, Vec2::splat(15.0));
-                            let tri_resp = ui
-                                .interact(
-                                    tri_rect,
-                                    Id::unique(("fx_grp_toggle", &fx.id)),
-                                    Sense::click(),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            paint_cm3_tree_box(
-                                ui.painter(),
-                                tri_center,
-                                group_expanded,
-                                if selected {
-                                    selected_row_fg
-                                } else if tri_resp.hovered() {
-                                    TEXT_BRIGHT
+                        let row_actions = [
+                            ListRowAction::new(
+                                "visibility",
+                                Cm3Icon::Eye,
+                                if bypassed {
+                                    "Enable Effect"
                                 } else {
-                                    TEXT_MUTED
+                                    "Bypass Effect"
                                 },
-                            );
-                            if tri_resp.clicked() {
-                                toggled_group_expand = true;
-                                if group_expanded {
-                                    state.collapsed_effect_groups.insert(fx.id.clone());
+                            )
+                            .dimmed(bypassed),
+                            ListRowAction::new(
+                                "duplicate",
+                                Cm3Icon::Duplicate,
+                                "Duplicate (Cmd+D)",
+                            ),
+                            ListRowAction::new("delete", Cm3Icon::Remove, "Delete (Delete)"),
+                        ];
+                        let mut menu_items = vec![
+                            ListRowMenuItem::new(
+                                "toggle_bypass",
+                                if bypassed {
+                                    "Enable Effect"
                                 } else {
-                                    state.collapsed_effect_groups.remove(&fx.id);
-                                }
-                            }
+                                    "Bypass Effect"
+                                },
+                            ),
+                            ListRowMenuItem::new("rename", "Rename").shortcut("F2 / Enter"),
+                            ListRowMenuItem::new("copy_json", "Copy JSON").shortcut("Cmd+C"),
+                            ListRowMenuItem::new("paste_json", "Paste JSON").shortcut("Cmd+V"),
+                            ListRowMenuItem::new("move_up", "Move Up")
+                                .shortcut("Alt+↑")
+                                .enabled(idx > 0)
+                                .separator_before(),
+                            ListRowMenuItem::new("move_down", "Move Down")
+                                .shortcut("Alt+↓")
+                                .enabled(idx + 1 < clip.effects.len()),
+                            ListRowMenuItem::new("duplicate", "Duplicate")
+                                .shortcut("Cmd+D")
+                                .separator_before(),
+                            ListRowMenuItem::new("delete", "Delete").shortcut("Delete"),
+                        ];
+                        if is_group {
+                            menu_items.insert(
+                                1,
+                                ListRowMenuItem::new("add_to_group", "Add Effect to Group"),
+                            );
                         }
-
-                        // Rightmost persistent bypass eye. Dragging down this column applies the
-                        // same bypass state to every effect row it crosses as one undo transaction.
-                        let eye_rect = Rect::from_min_size(
-                            Pos2::new(row_rect.right() - 24.0, (row_rect.center().y - 9.0).round()),
-                            Vec2::splat(18.0),
-                        );
-                        let mut eye_ui = ui.new_child(egui::UiBuilder::new().max_rect(eye_rect));
-                        let eye_resp = paint_visibility_eye_button_response(
-                            &mut eye_ui,
-                            Id::unique(("fx_bypass", &fx.id)),
-                            !bypassed,
-                            theme,
-                        );
-                        let mut eye_interacted = false;
-                        if eye_resp.drag_started() {
-                            eye_interacted = true;
-                            begin_effect_bypass_drag(session, state, &clip_id, &fx.id, !bypassed);
-                        } else if eye_resp.clicked() {
-                            eye_interacted = true;
-                            commit_inspector_tx_if_open(session, state);
-                            execute_effect_bypass(session, &clip_id, &fx.id, !bypassed);
-                        }
-                        if apply_effect_bypass_drag_hit(
-                            ui, session, state, &clip_id, &fx.id, row_rect,
-                        ) {
-                            eye_interacted = true;
-                        }
-
-                        // Label or Inline Rename input (35px left indent; Reset/Dup/Remove live in Inspector header)
-                        let label_left = row_rect.left() + 35.0;
-                        let label_right = (eye_rect.left() - 4.0).max(label_left);
-                        let label_rect = Rect::from_min_max(
-                            Pos2::new(label_left, row_rect.top()),
-                            Pos2::new(label_right, row_rect.bottom()),
-                        );
 
                         let is_renaming = state
                             .rename_state
                             .as_ref()
                             .is_some_and(|r| r.target_id == fx.id);
-                        if is_renaming {
-                            if let Some(rename) = state.rename_state.as_mut() {
-                                let edit_id = Id::unique(("fx_rename", &fx.id));
-                                let mut commit = false;
-                                let mut cancel = false;
-                                ui.input(|i| {
-                                    if i.key_pressed(Key::Enter) {
-                                        commit = true;
-                                    } else if i.key_pressed(Key::Escape) {
-                                        cancel = true;
-                                    }
-                                });
-                                let mut rename_ui =
-                                    ui.new_child(egui::UiBuilder::new().max_rect(label_rect));
-                                let resp = Frame::NONE
-                                    .fill(BG_INPUT)
-                                    .stroke(Stroke::new(1.0, theme.accent()))
-                                    .inner_margin(egui::Margin::symmetric(3, 1))
-                                    .show(&mut rename_ui, |ui| {
-                                        ui.add(
-                                            TextEdit::singleline(&mut rename.buffer)
-                                                .id(edit_id)
-                                                .frame(Frame::NONE)
-                                                .font(theme.font(FONT_BODY))
-                                                .text_color(theme.value())
-                                                .desired_width(label_rect.width()),
-                                        )
-                                    })
-                                    .inner;
-                                if rename.just_started {
-                                    resp.request_focus();
-                                    rename.just_started = false;
-                                }
-                                if cancel {
-                                    state.rename_state = None;
-                                } else if commit || resp.lost_focus() {
-                                    let trimmed = rename.buffer.trim().to_owned();
-                                    if !trimmed.is_empty() && trimmed != fx.name {
-                                        let _ = session.execute(Command::SetPropertyValue {
-                                            target_id: fx.id.clone(),
-                                            property: "name".to_owned(),
-                                            value: json!(trimmed),
-                                        });
-                                    }
-                                    state.rename_state = None;
+                        let rename_just_started = is_renaming
+                            && state.rename_state.as_ref().is_some_and(|r| r.just_started);
+                        let rename_buffer = if is_renaming {
+                            state.rename_state.as_mut().map(|rename| &mut rename.buffer)
+                        } else {
+                            None
+                        };
+                        let outcome = ListRow::new(
+                            Id::unique(("effects_row", &fx.id)),
+                            Id::unique(("effects_list", &clip_id)),
+                            &fx.id,
+                            &fx.name,
+                        )
+                        .selected(selected)
+                        .enabled(enabled && !bypassed)
+                        .expandable(has_group_children, group_expanded)
+                        .kind_icon(Some(effect_kind_icon(&fx.kind)))
+                        .actions(&row_actions)
+                        .menu_items(&menu_items)
+                        .renaming(rename_buffer, rename_just_started)
+                        .drop_inside(false)
+                        .show(ui, theme);
+
+                        let row_rect = outcome.response.rect;
+                        if outcome.response.drag_started() && state.effect_bypass_drag.is_none() {
+                            let press = ui.input(|i| {
+                                i.pointer
+                                    .press_origin()
+                                    .or_else(|| i.pointer.interact_pos())
+                            });
+                            if let Some(pos) = press {
+                                let eye_x = list_action_column_x(row_rect, row_actions.len(), 0);
+                                let eye_hit = Rect::from_center_size(
+                                    Pos2::new(eye_x + 10.5, row_rect.center().y),
+                                    Vec2::splat(21.0),
+                                );
+                                if eye_hit.contains(pos) {
+                                    begin_effect_bypass_drag(
+                                        session, state, &clip_id, &fx.id, !bypassed,
+                                    );
                                 }
                             }
-                        } else {
-                            ui.painter().with_clip_rect(label_rect).text(
-                                Pos2::new(label_rect.left(), label_rect.center().y),
-                                Align2::LEFT_CENTER,
-                                &fx.name,
-                                theme.font(FONT_BODY),
-                                if !enabled || bypassed {
-                                    TEXT_DISABLED
-                                } else if selected {
-                                    selected_row_fg
-                                } else {
-                                    TEXT_PRIMARY
-                                },
-                            );
                         }
+                        apply_effect_bypass_drag_hit(
+                            ui, session, state, &clip_id, &fx.id, row_rect,
+                        );
 
-                        if row_resp.clicked() && !toggled_group_expand && !eye_interacted {
+                        if outcome.expander_clicked {
+                            if group_expanded {
+                                state.collapsed_effect_groups.insert(fx.id.clone());
+                            } else {
+                                state.collapsed_effect_groups.remove(&fx.id);
+                            }
+                        }
+                        if let Some(click) = outcome.selection_click {
                             commit_inspector_tx_if_open(session, state);
-                            let (shift, ctrl_cmd) = ui.input(|i| {
-                                (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command)
-                            });
                             let visible_effects =
                                 visible_effect_order(clip.as_ref(), &group_children_per_fx);
                             apply_effect_list_click(
@@ -925,281 +857,253 @@ pub(super) fn show_effects_tab(
                                 anchor_key,
                                 &fx.id,
                                 &fx.kind,
-                                shift,
-                                ctrl_cmd,
+                                click.shift,
+                                click.ctrl_or_cmd,
                             );
                         }
 
-                        // Right-click context menu (Rename, Copy/Paste PZ JSON, Duplicate, Remove)
-                        let ctx_fx_id = fx.id.clone();
-                        let ctx_fx_name = fx.name.clone();
-                        let ctx_bypassed = bypassed;
-                        let ctx_is_group = is_effect_group_kind(&fx.kind);
-                        row_resp.context_menu(|ui| {
-                            if ui
-                                .button(if ctx_bypassed {
-                                    "Enable Effect"
-                                } else {
-                                    "Bypass Effect"
-                                })
-                                .clicked()
-                            {
-                                commit_inspector_tx_if_open(session, state);
-                                execute_effect_bypass(session, &clip_id, &ctx_fx_id, !ctx_bypassed);
-                                ui.close();
+                        let mut copy_json = false;
+                        let mut paste_json = false;
+                        let mut duplicate = false;
+                        let mut delete = false;
+                        let mut move_delta: Option<isize> = None;
+                        if let Some(action_id) = outcome.action.as_deref() {
+                            match action_id {
+                                "visibility" => {
+                                    commit_inspector_tx_if_open(session, state);
+                                    execute_effect_bypass(session, &clip_id, &fx.id, !bypassed);
+                                }
+                                "duplicate" => duplicate = true,
+                                "delete" => delete = true,
+                                _ => {}
                             }
-                            if ctx_is_group && ui.button("Add Effect to Group").clicked() {
-                                open_add_effect_picker(state, Some(ctx_fx_id.clone()));
-                                ui.close();
+                        }
+                        if let Some(menu_action) = outcome.menu_action.as_deref() {
+                            match menu_action {
+                                "toggle_bypass" => {
+                                    commit_inspector_tx_if_open(session, state);
+                                    execute_effect_bypass(session, &clip_id, &fx.id, !bypassed);
+                                }
+                                "add_to_group" => {
+                                    open_add_effect_picker(state, Some(fx.id.clone()));
+                                }
+                                "rename" => {
+                                    state.rename_state = Some(InlineRenameState {
+                                        target_id: fx.id.clone(),
+                                        buffer: fx.name.clone(),
+                                        just_started: true,
+                                    });
+                                }
+                                "copy_json" => copy_json = true,
+                                "paste_json" => paste_json = true,
+                                "move_up" => move_delta = Some(-1),
+                                "move_down" => move_delta = Some(1),
+                                "duplicate" => duplicate = true,
+                                "delete" => delete = true,
+                                _ => {}
                             }
-                            if ui.button("Rename").clicked() {
-                                state.rename_state = Some(InlineRenameState {
-                                    target_id: ctx_fx_id.clone(),
-                                    buffer: ctx_fx_name.clone(),
-                                    just_started: true,
-                                });
-                                ui.close();
-                            }
-                            if ui.button("Copy JSON").clicked() {
-                                let ids = if selected && session.selection.effect_ids.len() > 1 {
-                                    session.selection.effect_ids.clone()
-                                } else {
-                                    vec![ctx_fx_id.clone()]
-                                };
-                                let count = ids.len();
-                                let res = session.copy_effects_as_pz_json(&clip_id, &ids);
-                                copy_pz_json_to_clipboard(
-                                    ui.ctx(),
-                                    res,
-                                    &format!(
-                                        "Copied {count} effect{} JSON to clipboard",
-                                        if count == 1 { "" } else { "s" }
-                                    ),
-                                    actions,
-                                );
-                                ui.close();
-                            }
-                            if ui.button("Paste JSON").clicked() {
-                                paste_pz_json_from_clipboard(
-                                    session,
-                                    state,
-                                    actions,
-                                    "effects",
-                                    Some(clip_id.clone()),
-                                    None,
-                                    None,
-                                    None,
-                                    "effect JSON or GLSL",
-                                );
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Duplicate").clicked() {
-                                let _ = session.execute(Command::DuplicateEffect {
+                        }
+                        if copy_json {
+                            let ids = if selected && session.selection.effect_ids.len() > 1 {
+                                session.selection.effect_ids.clone()
+                            } else {
+                                vec![fx.id.clone()]
+                            };
+                            let count = ids.len();
+                            let res = session.copy_effects_as_pz_json(&clip_id, &ids);
+                            copy_pz_json_to_clipboard(
+                                ui.ctx(),
+                                res,
+                                &format!(
+                                    "Copied {count} effect{} JSON to clipboard",
+                                    if count == 1 { "" } else { "s" }
+                                ),
+                                actions,
+                            );
+                        }
+                        if paste_json {
+                            paste_pz_json_from_clipboard(
+                                session,
+                                state,
+                                actions,
+                                "effects",
+                                Some(clip_id.clone()),
+                                None,
+                                None,
+                                None,
+                                "effect JSON or GLSL",
+                            );
+                        }
+                        if let Some(delta) = move_delta {
+                            let target = idx as isize + delta;
+                            if target >= 0 && (target as usize) < clip.effects.len() {
+                                let _ = session.execute(Command::ReorderEffect {
                                     clip_id: clip_id.clone(),
-                                    effect_id: ctx_fx_id.clone(),
+                                    effect_id: fx.id.clone(),
+                                    index: target as usize,
                                 });
-                                ui.close();
                             }
-                            if ui.button("Remove").clicked() {
-                                commit_inspector_tx_if_open(session, state);
-                                delete_effect_and_select_adjacent(session, &clip_id, &ctx_fx_id);
-                                ui.close();
-                            }
-                        });
-
-                        // Drag-to-reorder effect stack (5px vertical threshold)
-                        if row_resp.drag_started()
-                            && state.effect_bypass_drag.is_none()
-                            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-                        {
-                            state.effect_drag = Some(TreeDragState {
-                                dragging_id: fx.id.clone(),
-                                start_y: pos.y,
-                                active: false,
+                        }
+                        if duplicate {
+                            let _ = session.execute(Command::DuplicateEffect {
+                                clip_id: clip_id.clone(),
+                                effect_id: fx.id.clone(),
                             });
                         }
-                        if let Some(drag) = state.effect_drag.as_mut()
-                            && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
-                        {
-                            if !drag.active && (pos.y - drag.start_y).abs() >= 5.0 {
-                                drag.active = true;
-                            }
-                            if drag.active && drag.dragging_id != fx.id && row_rect.contains(pos) {
-                                let before = pos.y < row_rect.center().y;
-                                let bar_y = if before {
-                                    row_rect.top()
-                                } else {
-                                    row_rect.bottom() - 3.0
-                                };
-                                ui.painter().rect_filled(
-                                    Rect::from_min_size(
-                                        Pos2::new(row_rect.left(), bar_y),
-                                        Vec2::new(row_rect.width(), 3.0),
-                                    ),
-                                    CornerRadius::ZERO,
-                                    Color32::from_white_alpha(64),
-                                );
-                                if !ui.input(|i| i.pointer.primary_down()) {
-                                    let target_idx = if before { idx } else { idx + 1 };
-                                    reorder_req = Some((drag.dragging_id.clone(), target_idx));
-                                }
-                            }
+                        if delete {
+                            commit_inspector_tx_if_open(session, state);
+                            delete_effect_and_select_adjacent(session, &clip_id, &fx.id);
                         }
 
-                        // Render expanded EffectGroup nested child rows underneath parent
+                        if let Some(rename) = outcome.rename {
+                            match rename {
+                                ListRowRename::Start => {
+                                    state.rename_state = Some(InlineRenameState {
+                                        target_id: fx.id.clone(),
+                                        buffer: fx.name.clone(),
+                                        just_started: true,
+                                    });
+                                }
+                                ListRowRename::Commit(name) => {
+                                    if !name.is_empty() && name != fx.name {
+                                        let _ = session.execute(Command::SetPropertyValue {
+                                            target_id: fx.id.clone(),
+                                            property: "name".to_owned(),
+                                            value: json!(name),
+                                        });
+                                    }
+                                    state.rename_state = None;
+                                }
+                                ListRowRename::Cancel => {
+                                    state.rename_state = None;
+                                }
+                            }
+                        } else if is_renaming && let Some(rename) = state.rename_state.as_mut() {
+                            rename.just_started = false;
+                        }
+
+                        if let Some(drop) = outcome.drop {
+                            let mut target_idx = match drop.mode {
+                                ListDropMode::Before => idx,
+                                ListDropMode::After | ListDropMode::Inside => idx + 1,
+                            };
+                            if let Some(src_idx) = clip
+                                .effects
+                                .iter()
+                                .position(|effect| effect.id == drop.source_id)
+                                && src_idx < target_idx
+                            {
+                                target_idx -= 1;
+                            }
+                            let _ = session.execute(Command::ReorderEffect {
+                                clip_id: clip_id.clone(),
+                                effect_id: drop.source_id,
+                                index: target_idx,
+                            });
+                        }
+
+                        // Render expanded EffectGroup nested child rows underneath parent.
                         if group_expanded {
-                            let mut pending_toggle_child: Option<String> = None;
-                            let mut pending_delete_child: Option<String> = None;
                             for child in group_children {
                                 let child_selected =
                                     session.selection.effect_ids.contains(&child.id);
                                 let child_bypassed = effect_is_bypassed(session, &child.id);
-                                let (c_rect, c_resp) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width(), 24.0),
-                                    Sense::click(),
-                                );
-                                if !c_rect.intersects(ui.clip_rect()) {
-                                    continue;
-                                }
-                                let c_ptr_in = ui.input(|i| {
-                                    i.pointer.hover_pos().is_some_and(|p| c_rect.contains(p))
-                                });
-                                if child_selected {
-                                    ui.painter().rect_filled(
-                                        c_rect,
-                                        CornerRadius::ZERO,
-                                        theme.accent(),
-                                    );
-                                } else if c_resp.hovered() || c_ptr_in {
-                                    ui.painter()
-                                        .rect_filled(c_rect, CornerRadius::ZERO, BG_HOVER);
-                                }
-                                ui.painter().line_segment(
-                                    [
-                                        Pos2::new(c_rect.left(), c_rect.bottom() - 0.5),
-                                        Pos2::new(c_rect.right(), c_rect.bottom() - 0.5),
-                                    ],
-                                    Stroke::new(1.0, BORDER_ROW_SOFT),
-                                );
-
-                                // Right-aligned persistent bypass eye; effect-group children are
-                                // bypassed recursively by the renderer/session data model.
-                                let eye_rect = Rect::from_min_size(
-                                    Pos2::new(
-                                        c_rect.right() - 24.0,
-                                        (c_rect.center().y - 9.0).round(),
-                                    ),
-                                    Vec2::splat(18.0),
-                                );
-                                let mut eye_ui =
-                                    ui.new_child(egui::UiBuilder::new().max_rect(eye_rect));
-                                let eye_resp = paint_visibility_eye_button_response(
-                                    &mut eye_ui,
-                                    Id::unique(("fx_grp_child_bypass", &child.id)),
-                                    !child_bypassed,
-                                    theme,
-                                );
-                                let mut eye_interacted = false;
-                                if eye_resp.drag_started() {
-                                    eye_interacted = true;
-                                    begin_effect_bypass_drag(
-                                        session,
-                                        state,
-                                        &clip_id,
-                                        &child.id,
-                                        !child_bypassed,
-                                    );
-                                } else if eye_resp.clicked() {
-                                    eye_interacted = true;
-                                    commit_inspector_tx_if_open(session, state);
-                                    execute_effect_bypass(
-                                        session,
-                                        &clip_id,
-                                        &child.id,
-                                        !child_bypassed,
-                                    );
-                                }
-                                if apply_effect_bypass_drag_hit(
-                                    ui, session, state, &clip_id, &child.id, c_rect,
-                                ) {
-                                    eye_interacted = true;
-                                }
-
-                                let indent = 35.0 + (child.depth as f32) * 14.0;
-                                let mut child_toggled_expand = false;
-                                if child.has_children {
-                                    let tri_c = Pos2::new(
-                                        c_rect.left() + indent - 12.0,
-                                        c_rect.center().y + 1.0,
-                                    );
-                                    let tri_r = Rect::from_center_size(tri_c, Vec2::splat(14.0));
-                                    let tri_resp = ui
-                                        .interact(
-                                            tri_r,
-                                            Id::unique(("fx_grp_sub_toggle", &child.id)),
-                                            Sense::click(),
-                                        )
-                                        .on_hover_cursor(CursorIcon::PointingHand);
-                                    paint_cm3_tree_box(
-                                        ui.painter(),
-                                        tri_c,
-                                        !state.collapsed_effect_groups.contains(&child.id),
-                                        if child_selected {
-                                            selected_row_fg
-                                        } else if tri_resp.hovered() {
-                                            TEXT_BRIGHT
+                                let child_expanded =
+                                    !state.collapsed_effect_groups.contains(&child.id);
+                                let child_actions = [
+                                    ListRowAction::new(
+                                        "visibility",
+                                        Cm3Icon::Eye,
+                                        if child_bypassed {
+                                            "Enable Effect"
                                         } else {
-                                            TEXT_MUTED
+                                            "Bypass Effect"
                                         },
-                                    );
-                                    if tri_resp.clicked() {
-                                        child_toggled_expand = true;
-                                        if state.collapsed_effect_groups.contains(&child.id) {
-                                            state.collapsed_effect_groups.remove(&child.id);
+                                    )
+                                    .dimmed(child_bypassed),
+                                    ListRowAction::new(
+                                        "duplicate",
+                                        Cm3Icon::Duplicate,
+                                        "Duplicate",
+                                    ),
+                                    ListRowAction::new("delete", Cm3Icon::Remove, "Delete"),
+                                ];
+                                let child_menu_items = [
+                                    ListRowMenuItem::new(
+                                        "toggle_bypass",
+                                        if child_bypassed {
+                                            "Enable Effect"
                                         } else {
-                                            state.collapsed_effect_groups.insert(child.id.clone());
+                                            "Bypass Effect"
+                                        },
+                                    ),
+                                    ListRowMenuItem::new(
+                                        "toggle_enabled",
+                                        if child.enabled { "Disable" } else { "Enable" },
+                                    ),
+                                    ListRowMenuItem::new("reset", "Reset"),
+                                    ListRowMenuItem::new("copy_json", "Copy JSON")
+                                        .shortcut("Cmd+C"),
+                                    ListRowMenuItem::new("duplicate", "Duplicate")
+                                        .separator_before(),
+                                    ListRowMenuItem::new("delete", "Delete"),
+                                ];
+                                let child_outcome = ListRow::new(
+                                    Id::unique(("effects_group_child_row", &child.id)),
+                                    Id::unique(("effects_group_children", &clip_id)),
+                                    &child.id,
+                                    &child.name,
+                                )
+                                .depth(child.depth)
+                                .selected(child_selected)
+                                .enabled(child.enabled && !child_bypassed)
+                                .expandable(child.has_children, child_expanded)
+                                .kind_icon(Some(effect_kind_icon(&child.kind_id)))
+                                .actions(&child_actions)
+                                .menu_items(&child_menu_items)
+                                .draggable(false)
+                                .show(ui, theme);
+
+                                let c_rect = child_outcome.response.rect;
+                                if child_outcome.response.drag_started()
+                                    && state.effect_bypass_drag.is_none()
+                                {
+                                    let press = ui.input(|i| {
+                                        i.pointer
+                                            .press_origin()
+                                            .or_else(|| i.pointer.interact_pos())
+                                    });
+                                    if let Some(pos) = press {
+                                        let eye_x =
+                                            list_action_column_x(c_rect, child_actions.len(), 0);
+                                        let eye_hit = Rect::from_center_size(
+                                            Pos2::new(eye_x + 10.5, c_rect.center().y),
+                                            Vec2::splat(21.0),
+                                        );
+                                        if eye_hit.contains(pos) {
+                                            begin_effect_bypass_drag(
+                                                session,
+                                                state,
+                                                &clip_id,
+                                                &child.id,
+                                                !child_bypassed,
+                                            );
                                         }
                                     }
                                 }
-
-                                let branch = if child.is_last { "└─ " } else { "├─ " };
-                                let child_label = format!("{branch}{}", child.name);
-                                let c_label_left = c_rect.left() + indent;
-                                let c_label_right =
-                                    (eye_rect.left() - 4.0).max(c_label_left + 12.0);
-                                let c_label_rect = Rect::from_min_max(
-                                    Pos2::new(c_label_left, c_rect.top()),
-                                    Pos2::new(c_label_right, c_rect.bottom()),
-                                );
-                                let c_color = if !child.enabled || child_bypassed {
-                                    TEXT_DISABLED
-                                } else if child_selected {
-                                    selected_row_fg
-                                } else {
-                                    TEXT_PRIMARY
-                                };
-                                let c_galley = layout_single_line_ellipsized(
-                                    ui.painter(),
-                                    &child_label,
-                                    theme.font(FONT_SMALL),
-                                    c_color,
-                                    c_label_rect.width(),
-                                );
-                                ui.painter().with_clip_rect(c_label_rect).galley(
-                                    Pos2::new(
-                                        c_label_rect.left(),
-                                        c_label_rect.center().y - c_galley.size().y * 0.5,
-                                    ),
-                                    c_galley,
-                                    c_color,
+                                apply_effect_bypass_drag_hit(
+                                    ui, session, state, &clip_id, &child.id, c_rect,
                                 );
 
-                                if c_resp.clicked() && !eye_interacted && !child_toggled_expand {
+                                if child_outcome.expander_clicked {
+                                    if child_expanded {
+                                        state.collapsed_effect_groups.insert(child.id.clone());
+                                    } else {
+                                        state.collapsed_effect_groups.remove(&child.id);
+                                    }
+                                }
+                                if let Some(click) = child_outcome.selection_click {
                                     commit_inspector_tx_if_open(session, state);
-                                    let (shift, ctrl_cmd) = ui.input(|i| {
-                                        (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command)
-                                    });
                                     let visible_effects =
                                         visible_effect_order(clip.as_ref(), &group_children_per_fx);
                                     apply_effect_list_click(
@@ -1209,106 +1113,93 @@ pub(super) fn show_effects_tab(
                                         anchor_key,
                                         &child.id,
                                         &child.kind_id,
-                                        shift,
-                                        ctrl_cmd,
+                                        click.shift,
+                                        click.ctrl_or_cmd,
                                     );
                                 }
 
-                                let ctx_cid = child.id.clone();
-                                let ctx_enabled = child.enabled;
-                                let ctx_child_bypassed = child_bypassed;
-                                c_resp.context_menu(|ui| {
-                                    if ui
-                                        .button(if ctx_child_bypassed {
-                                            "Enable Effect"
-                                        } else {
-                                            "Bypass Effect"
-                                        })
-                                        .clicked()
-                                    {
-                                        commit_inspector_tx_if_open(session, state);
-                                        execute_effect_bypass(
-                                            session,
-                                            &clip_id,
-                                            &ctx_cid,
-                                            !ctx_child_bypassed,
-                                        );
-                                        ui.close();
-                                    }
-                                    if ui
-                                        .button(if ctx_enabled { "Disable" } else { "Enable" })
-                                        .clicked()
-                                    {
-                                        pending_toggle_child = Some(ctx_cid.clone());
-                                        ui.close();
-                                    }
-                                    if ui.button("Reset").clicked() {
-                                        commit_inspector_tx_if_open(session, state);
-                                        reset_effect_group_child(session, &clip_id, &ctx_cid);
-                                        ui.close();
-                                    }
-                                    if ui.button("Duplicate").clicked() {
-                                        commit_inspector_tx_if_open(session, state);
-                                        duplicate_effect_group_child(session, &clip_id, &ctx_cid);
-                                        ui.close();
-                                    }
-                                    if ui.button("Copy JSON").clicked() {
-                                        let res = session.copy_effects_as_pz_json(
-                                            &clip_id,
-                                            std::slice::from_ref(&ctx_cid),
-                                        );
-                                        copy_pz_json_to_clipboard(
-                                            ui.ctx(),
-                                            res,
-                                            "Copied effect JSON to clipboard",
-                                            actions,
-                                        );
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    if ui.button("Remove").clicked() {
-                                        pending_delete_child = Some(ctx_cid.clone());
-                                        ui.close();
-                                    }
-                                });
-                            }
-                            if let Some(cid) = pending_toggle_child {
-                                mutate_effect_group_child(
-                                    session,
-                                    &clip_id,
-                                    &cid,
-                                    "toggle grouped effect",
-                                    |eff| {
-                                        let cur = effect_track_bool(&eff.enabled, true);
-                                        let next = if cur { 0 } else { 1 };
-                                        eff.enabled.value = PropertyValue::Option(next);
-                                        if let Some(kf) = eff.enabled.keyframes.first_mut() {
-                                            kf.value = PropertyValue::Option(next);
+                                let mut toggle_enabled = false;
+                                let mut reset_child = false;
+                                let mut duplicate_child = false;
+                                let mut copy_child = false;
+                                let mut delete_child = false;
+                                if let Some(action_id) = child_outcome.action.as_deref() {
+                                    match action_id {
+                                        "visibility" => {
+                                            commit_inspector_tx_if_open(session, state);
+                                            execute_effect_bypass(
+                                                session,
+                                                &clip_id,
+                                                &child.id,
+                                                !child_bypassed,
+                                            );
                                         }
-                                    },
-                                );
-                            }
-                            if let Some(cid) = pending_delete_child {
-                                commit_inspector_tx_if_open(session, state);
-                                delete_effect_group_child(session, &clip_id, &cid);
+                                        "duplicate" => duplicate_child = true,
+                                        "delete" => delete_child = true,
+                                        _ => {}
+                                    }
+                                }
+                                if let Some(menu_action) = child_outcome.menu_action.as_deref() {
+                                    match menu_action {
+                                        "toggle_bypass" => {
+                                            commit_inspector_tx_if_open(session, state);
+                                            execute_effect_bypass(
+                                                session,
+                                                &clip_id,
+                                                &child.id,
+                                                !child_bypassed,
+                                            );
+                                        }
+                                        "toggle_enabled" => toggle_enabled = true,
+                                        "reset" => reset_child = true,
+                                        "copy_json" => copy_child = true,
+                                        "duplicate" => duplicate_child = true,
+                                        "delete" => delete_child = true,
+                                        _ => {}
+                                    }
+                                }
+                                if toggle_enabled {
+                                    mutate_effect_group_child(
+                                        session,
+                                        &clip_id,
+                                        &child.id,
+                                        "toggle grouped effect",
+                                        |eff| {
+                                            let cur = effect_track_bool(&eff.enabled, true);
+                                            let next = if cur { 0 } else { 1 };
+                                            eff.enabled.value = PropertyValue::Option(next);
+                                            if let Some(kf) = eff.enabled.keyframes.first_mut() {
+                                                kf.value = PropertyValue::Option(next);
+                                            }
+                                        },
+                                    );
+                                }
+                                if reset_child {
+                                    commit_inspector_tx_if_open(session, state);
+                                    reset_effect_group_child(session, &clip_id, &child.id);
+                                }
+                                if copy_child {
+                                    let res = session.copy_effects_as_pz_json(
+                                        &clip_id,
+                                        std::slice::from_ref(&child.id),
+                                    );
+                                    copy_pz_json_to_clipboard(
+                                        ui.ctx(),
+                                        res,
+                                        "Copied effect JSON to clipboard",
+                                        actions,
+                                    );
+                                }
+                                if duplicate_child {
+                                    commit_inspector_tx_if_open(session, state);
+                                    duplicate_effect_group_child(session, &clip_id, &child.id);
+                                }
+                                if delete_child {
+                                    commit_inspector_tx_if_open(session, state);
+                                    delete_effect_group_child(session, &clip_id, &child.id);
+                                }
                             }
                         }
-                    }
-
-                    if !ui.input(|i| i.pointer.primary_down()) {
-                        if let Some((fx_id, mut target_idx)) = reorder_req {
-                            if let Some(src_idx) = clip.effects.iter().position(|e| e.id == fx_id)
-                                && src_idx < target_idx
-                            {
-                                target_idx -= 1;
-                            }
-                            let _ = session.execute(Command::ReorderEffect {
-                                clip_id: clip_id.clone(),
-                                effect_id: fx_id,
-                                index: target_idx,
-                            });
-                        }
-                        state.effect_drag = None;
                     }
                 });
         },
