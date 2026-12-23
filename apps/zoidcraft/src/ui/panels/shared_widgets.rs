@@ -2181,10 +2181,11 @@ fn evaluate_session_expression_raw_with_state(
     } else {
         zc_expr::ExprMode::VanillaCm3
     };
+    let source = session.plugins.with_expression_functions(trimmed);
     let compiled = if let Some(st) = state.as_deref_mut() {
-        compile_expr_cached(st, trimmed, mode)?
+        compile_expr_cached(st, &source, mode)?
     } else {
-        std::sync::Arc::new(zc_expr::compile(trimmed, mode).map_err(|e| e.to_string())?)
+        std::sync::Arc::new(zc_expr::compile(&source, mode).map_err(|e| e.to_string())?)
     };
     let fps = session.document().fps.max(1.0);
     let frame = session.playback.current_frame;

@@ -75,7 +75,9 @@ fn io_err(msg: impl Into<String>) -> ApiPluginError {
 }
 
 pub type ShaderValidationHook<'a> = &'a dyn Fn(&str) -> Result<(), String>;
-pub type FunctionValidationHook<'a> = &'a dyn Fn(&FunctionContribution) -> Result<(), String>;
+/// Gets a function and the valid functions that stand before it, which it may call.
+pub type FunctionValidationHook<'a> =
+    &'a dyn Fn(&FunctionContribution, &[FunctionContribution]) -> Result<(), String>;
 
 /// Validation callbacks supplied by higher layers so `zc-plugin` stays execution-free
 /// and does not depend on the shader or expression crates.
@@ -290,7 +292,7 @@ fn uses_function(source: &str, name: &str) -> bool {
 /// Adds the definitions of the functions that `expression` needs, and of no others: expressions
 /// are evaluated for every property on every frame, and an existing expression may use the name of
 /// a plugin function for a variable of its own. The first plugin that has a function wins.
-pub(crate) fn add_expression_functions<'a, 'f>(
+pub fn add_expression_functions<'a, 'f>(
     expression: &'a str,
     plugins: impl Iterator<Item = &'f [FunctionContribution]>,
 ) -> Cow<'a, str> {
@@ -843,7 +845,7 @@ pub fn parse_api_plugin_files(
         let mut valid_functions = Vec::new();
         let function_contributions = manifest.contributes.functions.clone();
         for function in &function_contributions {
-            match validate_function(function) {
+            match validate_function(function, &valid_functions) {
                 Ok(()) => valid_functions.push(function.clone()),
                 Err(reason) => manifest.contributes.skipped.push(SkippedContribution {
                     kind: "functions".to_owned(),

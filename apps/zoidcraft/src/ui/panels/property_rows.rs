@@ -875,9 +875,8 @@ fn show_expression_inline_chip(
         } else {
             zc_expr::ExprMode::VanillaCm3
         };
-        let compile_err = zc_expr::compile(expr.trim(), mode)
-            .err()
-            .map(|e| e.to_string());
+        let source = session.plugins.with_expression_functions(expr.trim());
+        let compile_err = zc_expr::compile(&source, mode).err().map(|e| e.to_string());
         let is_err = compile_err.is_some();
         let icon_color = if is_err { DANGER_TEXT } else { theme.value() };
         let label_color = if is_err { DANGER_TEXT } else { TEXT_MUTED };

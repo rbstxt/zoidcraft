@@ -16,10 +16,10 @@ pub mod trapcode;
 pub use api::{
     ApiPluginError, InstalledPlugin, InstalledPluginData, InstalledPluginSummary, LoadedApiPlugin,
     LoadedFont, LoadedPreset, LoadedTemplate, LoadedTheme, PLUGIN_SUMMARY_FILENAME,
-    PluginValidationHooks, PreparedApiPluginImport, import_api_plugin_from_path,
-    import_api_plugin_from_zip_bytes, load_installed_plugin_from_dir, parse_api_plugin_files,
-    persist_plugin_to_dir, read_plugin_folder_files, remove_installed_plugin_dir,
-    scan_installed_plugin_summaries,
+    PluginValidationHooks, PreparedApiPluginImport, add_expression_functions,
+    import_api_plugin_from_path, import_api_plugin_from_zip_bytes, load_installed_plugin_from_dir,
+    parse_api_plugin_files, persist_plugin_to_dir, read_plugin_folder_files,
+    remove_installed_plugin_dir, scan_installed_plugin_summaries,
 };
 pub use catalog::{EXPERIMENTAL_WARNING, builtin_plugins};
 pub use descriptor::{PluginCategory, PluginDescriptor, PluginKind};
