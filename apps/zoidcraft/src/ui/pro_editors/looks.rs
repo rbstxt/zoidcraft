@@ -582,7 +582,13 @@ pub fn show_looks_editor_window(
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("+").clicked() {
+                                        if list_icon_button(
+                                            ui,
+                                            Id::unique(("looks_add_stage_tool", stage.label())),
+                                            Cm3Icon::Add,
+                                            "Add tool to stage",
+                                            true,
+                                        ) {
                                             state.picker_open = true;
                                             state.picker_stage_filter = Some(stage);
                                         }

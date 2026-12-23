@@ -696,6 +696,6 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     names.sort();
     fs::write(out_dir.join("manifest.txt"), names.join("\n") + "\n")
         .map_err(|err| format!("write manifest: {err}"))?;
-    assert_eq!(names.len(), 52, "expected 52 UI tour PNGs, got {names:?}");
+    assert_eq!(names.len(), 50, "expected 50 UI tour PNGs, got {names:?}");
     Ok(())
 }

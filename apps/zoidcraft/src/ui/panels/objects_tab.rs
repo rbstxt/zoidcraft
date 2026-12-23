@@ -1123,11 +1123,14 @@ pub(super) fn show_objects_tab(
                         .collect();
                     let anchor_key = Id::unique(("objects_tree_selection_anchor", &clip_id));
                     let mut drop_request: Option<(String, String, TreeDropMode, bool)> = None;
+                    let local_frame = session.playback.current_frame - clip.start;
 
                     for &(obj_idx, depth, has_children) in &flat_tree {
                         let obj = &clip.objects_3d[obj_idx];
                         let selected = session.selection.object_3d_ids.contains(&obj.id);
                         let is_group = is_container_object(&obj.kind);
+                        let enabled =
+                            eval_prop_u32(obj.properties.get("enabled"), local_frame, 1) != 0;
                         let expanded = !state.collapsed_objects.contains(&obj.id);
                         let ctx_parent_group_id = if obj.kind.eq_ignore_ascii_case("group") {
                             Some(obj.id.clone())
@@ -1140,6 +1143,16 @@ pub(super) fn show_objects_tab(
                         };
 
                         let row_actions = [
+                            ListRowAction::new(
+                                "visibility",
+                                Cm3Icon::Eye,
+                                if enabled {
+                                    "Disable Object"
+                                } else {
+                                    "Enable Object"
+                                },
+                            )
+                            .dimmed(!enabled),
                             ListRowAction::new(
                                 "duplicate",
                                 Cm3Icon::Duplicate,
@@ -1155,6 +1168,10 @@ pub(super) fn show_objects_tab(
                             ListRowMenuItem::new("rename", "Rename").shortcut("F2 / Enter"),
                             ListRowMenuItem::new("copy_json", "Copy JSON").shortcut("Cmd+C"),
                             ListRowMenuItem::new("paste_json", "Paste JSON").shortcut("Cmd+V"),
+                            ListRowMenuItem::new(
+                                "toggle_enabled",
+                                if enabled { "Disable" } else { "Enable" },
+                            ),
                             ListRowMenuItem::new("move_up", "Move Up")
                                 .shortcut("Alt+↑")
                                 .enabled(move_up_target.is_some())
@@ -1187,6 +1204,7 @@ pub(super) fn show_objects_tab(
                         )
                         .depth(depth)
                         .selected(selected)
+                        .enabled(enabled)
                         .expandable(has_children || is_group, expanded)
                         .kind_icon(Some(object_kind_icon(&obj.kind)))
                         .actions(&row_actions)
@@ -1222,7 +1240,9 @@ pub(super) fn show_objects_tab(
                         let mut delete = false;
                         let mut move_up = false;
                         let mut move_down = false;
+                        let mut toggle_enabled = false;
                         match outcome.action.as_deref() {
+                            Some("visibility") => toggle_enabled = true,
                             Some("duplicate") => duplicate = true,
                             Some("delete") => delete = true,
                             _ => {}
@@ -1238,6 +1258,7 @@ pub(super) fn show_objects_tab(
                                 }
                                 "copy_json" => copy_json = true,
                                 "paste_json" => paste_json = true,
+                                "toggle_enabled" => toggle_enabled = true,
                                 "move_up" => move_up = true,
                                 "move_down" => move_down = true,
                                 "duplicate" => duplicate = true,
@@ -1275,6 +1296,13 @@ pub(super) fn show_objects_tab(
                                 None,
                                 "3D object JSON",
                             );
+                        }
+                        if toggle_enabled {
+                            let _ = session.execute(Command::SetPropertyValue {
+                                target_id: obj.id.clone(),
+                                property: "enabled".to_owned(),
+                                value: json!(if enabled { 0 } else { 1 }),
+                            });
                         }
                         if move_up && let Some(target) = move_up_target {
                             apply_object_drop(
