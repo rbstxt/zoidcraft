@@ -363,14 +363,19 @@ impl eframe::App for ZoidCraftApp {
             #[cfg(target_arch = "wasm32")]
             let restore_backup_busy = false;
             #[cfg(not(target_arch = "wasm32"))]
-            let saving = self.pending_project_save.is_some();
+            let saving = self.pending_project_save.is_some()
+                && !restore_backup_busy
+                && self.active_export.is_none();
             #[cfg(target_arch = "wasm32")]
             let saving = false;
-            if saving && !restore_backup_busy && self.active_export.is_none() {
+            if saving {
                 // Quitting now would drop the file that is being written.
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.pending_unsaved_dialog = None;
-                self.pending_post_save_action = Some(PendingUnsavedAction::CloseWindow);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.pending_post_save_action = Some(PendingUnsavedAction::CloseWindow);
+                }
             } else if restore_backup_busy || self.needs_confirmation_before_replace_or_close() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 #[cfg(not(target_arch = "wasm32"))]
@@ -398,9 +403,14 @@ impl eframe::App for ZoidCraftApp {
         }
         #[cfg(target_arch = "wasm32")]
         self.poll_web_tasks(&ctx);
-        self.poll_pending_media_imports(&ctx);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.poll_pending_image_sequence_imports(&ctx);
+        // An import ends the open undo step, which would cut a drag in two.
+        if self.session.history.is_in_transaction() && ctx.input(|i| i.pointer.any_down()) {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        } else {
+            self.poll_pending_media_imports(&ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.poll_pending_image_sequence_imports(&ctx);
+        }
         self.sync_timeline_audio_peaks();
         self.tick_playback_and_meter(&ctx);
         let was_playing = self.session.playback.is_playing();
