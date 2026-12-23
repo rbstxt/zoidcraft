@@ -63,6 +63,12 @@ Values outside the range are clamped, wrong types fall back to the default.
   shader pack group presets use, the file of a `clip` preset is `{ "kind": "<clip kind>", "name": "...", "properties": { ... } }` with clip
   property values. The other six kinds have no picker in ZoidCraft yet, so they stay inactive and the plugin's card says why instead of
   loading them silently.
+- **themes** appear in the Color profile dropdown of the settings next to the built-in profiles and "My themes". The file is a
+  Zoidium theme file (`{ "version": 1, "theme": { ... } }`). Selecting one works like selecting a user theme; disabling the plugin
+  removes it and falls back to a built-in profile. Themes are read-only mirrors — duplicating one in the Theme Editor copies it
+  into "My themes".
+- **templates** appear under "Plugin templates" in the Assets tab, marked with the plugin name. The file is a `.zcraft` project
+  archive; opening a template loads it as a new unsaved project after the usual unsaved-changes confirmation.
 - **functions**: written in the normal expression language, available to every expression as `name(...)`. They can call built-in
   functions and functions of the same plugin that appear before them, so recursion cannot be written.
 - **commands** can also be a macro: `"run": { "steps": "steps.json" }`, an array of editor commands in the JSON form that

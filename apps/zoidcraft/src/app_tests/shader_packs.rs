@@ -792,13 +792,131 @@ fn starter_plugin_presets_are_visible_and_apply_in_one_undo_step() {
     // Disabling the plugin hides both presets at once.
     app.session
         .plugins
-        .disable("zoidcraft.starter")
+        .disable("zoidcraft.starter", &BTreeSet::new())
         .expect("disable");
     assert!(plugin_clip_preset_entries(&app.session, "").is_empty());
     assert!(
         !build_effect_picker_items(&app.session)
             .iter()
             .any(|item| item.id == "zoidcraft:zoidcraft.starter/preset/starter-look")
+    );
+
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn starter_plugin_theme_and_template_integrate() {
+    // Template bytes are a real `.zcraft` archive synthesized here because the starter example
+    // carries no binary fixtures; the manifest is patched in-memory to declare it.
+    let mut template_project = zc_project::Project::new_cm3_default();
+    template_project.name = "Starter Template Project".to_owned();
+    let template_bytes =
+        zc_project::save_zcraft_to_bytes(&template_project).expect("save template");
+
+    let mut manifest: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/plugins/starter/plugin.json"
+    ))
+    .expect("manifest json");
+    manifest["contributes"]["templates"] = json!([{
+        "id": "starter-template",
+        "name": "Starter Template",
+        "file": "starter.zcraft"
+    }]);
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).expect("manifest bytes");
+
+    let soft_gain = include_bytes!("../../../../examples/plugins/starter/soft_gain.glsl");
+    let lower_third = include_bytes!("../../../../examples/plugins/starter/lower_third.json");
+    let starter_dusk = include_bytes!("../../../../examples/plugins/starter/starter_dusk.json");
+    let steps = include_bytes!("../../../../examples/plugins/starter/rename_project_steps.json");
+    let look = include_bytes!("../../../../examples/plugins/starter/starter_look.json");
+    let zip = zc_plugin::write_zip_entries(
+        &[
+            ("plugin.json", manifest_bytes.as_slice()),
+            ("soft_gain.glsl", soft_gain.as_slice()),
+            ("lower_third.json", lower_third.as_slice()),
+            ("starter_dusk.json", starter_dusk.as_slice()),
+            ("rename_project_steps.json", steps.as_slice()),
+            ("starter_look.json", look.as_slice()),
+            ("starter.zcraft", template_bytes.as_slice()),
+        ],
+        true,
+    );
+
+    let tmp = unique_test_dir("starter_plugin_theme_template");
+    let mut app = make_headless_app_for_test();
+    app.shader_packs.plugins_dir = tmp.join("plugins");
+    app.import_api_plugin_from_zip_bytes(&zip, "starter.zcplugin");
+    assert_eq!(app.workspace.panels.plugin_notice, None);
+    let plugin = app
+        .session
+        .plugins
+        .api_plugin("zoidcraft.starter")
+        .expect("plugin installed");
+    assert!(
+        plugin.manifest.contributes.skipped.is_empty(),
+        "nothing skipped: {:?}",
+        plugin.manifest.contributes.skipped
+    );
+
+    // Theme: mirrored into the settings theme list with a plugin-scoped id, selectable like a
+    // user theme, and its palette applies.
+    crate::ui::theme_library::sync_plugin_themes(&mut app.theme, &app.session.plugins);
+    let theme_id = "plugin:zoidcraft.starter/starter-dusk";
+    assert!(
+        app.theme
+            .user_themes
+            .iter()
+            .any(|t| t.id == theme_id && t.name == "Starter Dusk"),
+        "plugin theme must appear in the theme list: {:?}",
+        app.theme
+            .user_themes
+            .iter()
+            .map(|t| t.id.clone())
+            .collect::<Vec<_>>()
+    );
+    let builtin_palette = app.theme.builtin_palette();
+    app.theme.select_user_theme(theme_id);
+    assert_eq!(app.theme.selection_name(), "Starter Dusk");
+    assert_eq!(
+        app.theme.palette.focus.to_u8(),
+        zc_color::Rgb::from_hex("#536184").expect("hex").to_u8(),
+        "selecting the plugin theme applies its main color"
+    );
+    assert_ne!(app.theme.palette, builtin_palette);
+
+    // Disabling the plugin removes the theme from the list at once and resets the selection.
+    app.session
+        .plugins
+        .disable("zoidcraft.starter", &BTreeSet::new())
+        .expect("disable");
+    crate::ui::theme_library::sync_plugin_themes(&mut app.theme, &app.session.plugins);
+    assert!(
+        !app.theme.user_themes.iter().any(|t| t.id == theme_id),
+        "disabled plugin theme must disappear"
+    );
+    assert_eq!(app.theme.selected_user_theme, None);
+    app.session
+        .plugins
+        .enable("zoidcraft.starter")
+        .expect("re-enable");
+
+    // Template: opens as a new unsaved project through the normal open-project path.
+    app.perform_open_plugin_template("zoidcraft.starter", "starter-template");
+    assert_eq!(app.session.project.name, "Starter Template Project");
+    assert!(app.current_file.is_none(), "template opens unsaved");
+
+    // Missing or disabled plugin templates error as a toast instead of panicking.
+    app.session
+        .plugins
+        .disable("zoidcraft.starter", &BTreeSet::new())
+        .expect("disable");
+    app.perform_open_plugin_template("zoidcraft.starter", "starter-template");
+    assert!(
+        app.status_toast
+            .as_ref()
+            .is_some_and(|(message, _)| message.contains("not available")),
+        "unavailable template surfaces as a toast: {:?}",
+        app.status_toast
     );
 
     let _ = fs::remove_dir_all(tmp);

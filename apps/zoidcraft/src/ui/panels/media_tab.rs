@@ -4377,7 +4377,7 @@ pub(super) fn show_assets_tab(
                 );
                 let sub_galley = layout_single_line_ellipsized(
                     ui.painter(),
-                    format!("Clip preset · {plugin_name}"),
+                    format!("Clip preset · {plugin_name}").as_str(),
                     theme.font(FONT_COMPACT),
                     TEXT_OPTION_DESC,
                     max_text_w,
@@ -4389,6 +4389,118 @@ pub(super) fn show_assets_tab(
                 );
                 if resp.clicked() {
                     add_plugin_clip_preset(session, &plugin_id, &preset_id);
+                }
+            }
+
+            // API-1 plugin project templates, opened as a new unsaved project through the
+            // normal unsaved-changes confirmation.
+            let mut template_rows: Vec<(String, String, String, String)> = session
+                .plugins
+                .enabled_api_plugins()
+                .into_iter()
+                .flat_map(|plugin| {
+                    plugin.templates.iter().map(move |template| {
+                        (
+                            plugin.manifest.id.clone(),
+                            template.id.clone(),
+                            template.name.clone(),
+                            plugin.manifest.name.clone(),
+                        )
+                    })
+                })
+                .collect();
+            template_rows.retain(|(_, _, name, plugin_name)| {
+                q.is_empty()
+                    || name.to_ascii_lowercase().contains(&q)
+                    || plugin_name.to_ascii_lowercase().contains(&q)
+            });
+            template_rows.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.3.cmp(&b.3)));
+            if !template_rows.is_empty() {
+                let (hdr, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 27.0),
+                    Sense::hover(),
+                );
+                ui.painter().rect_filled(hdr, CornerRadius::ZERO, BG_TITLE);
+                ui.painter().line_segment(
+                    [hdr.left_bottom(), hdr.right_bottom()],
+                    Stroke::new(1.0, BORDER_ROW_SOFT),
+                );
+                ui.painter().text(
+                    Pos2::new(hdr.left() + 10.0, hdr.center().y),
+                    Align2::LEFT_CENTER,
+                    "Plugin templates",
+                    theme.font(FONT_SMALL),
+                    TEXT_STRONG,
+                );
+            }
+            for (plugin_id, template_id, name, plugin_name) in template_rows {
+                let (row_rect, resp) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 44.0),
+                    Sense::click(),
+                );
+                let resp = resp
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(format!(
+                        "{name} — project template from {plugin_name}; opens as a new project"
+                    ));
+                let row_bg = if resp.hovered() { BG_HOVER } else { BG_PANEL };
+                ui.painter()
+                    .rect_filled(row_rect, CornerRadius::ZERO, row_bg);
+                ui.painter().line_segment(
+                    [row_rect.left_bottom(), row_rect.right_bottom()],
+                    Stroke::new(1.0, BORDER_ROW_SOFT),
+                );
+                let icon_rect = Rect::from_min_size(
+                    Pos2::new(row_rect.left() + 10.0, row_rect.center().y - 11.0),
+                    Vec2::splat(22.0),
+                );
+                paint_media_card_icon(
+                    ui.painter(),
+                    icon_rect,
+                    MediaCardIcon::Composite,
+                    TEXT_PRIMARY,
+                    row_bg,
+                );
+                let tx = icon_rect.right() + 10.0;
+                let max_text_w = (row_rect.right() - tx - 8.0).max(24.0);
+                let text_clip = Rect::from_min_max(
+                    Pos2::new(tx, row_rect.top()),
+                    Pos2::new((row_rect.right() - 6.0).max(tx), row_rect.bottom()),
+                );
+                let title_col = if resp.hovered() {
+                    TEXT_BRIGHT
+                } else {
+                    TEXT_PRIMARY
+                };
+                let title_galley = layout_single_line_ellipsized(
+                    ui.painter(),
+                    &name,
+                    theme.font(FONT_SMALL),
+                    title_col,
+                    max_text_w,
+                );
+                ui.painter().with_clip_rect(text_clip).galley(
+                    Pos2::new(tx, row_rect.top() + 14.0 - title_galley.size().y * 0.5),
+                    title_galley,
+                    title_col,
+                );
+                let sub_galley = layout_single_line_ellipsized(
+                    ui.painter(),
+                    format!("Project template · {plugin_name}").as_str(),
+                    theme.font(FONT_COMPACT),
+                    TEXT_OPTION_DESC,
+                    max_text_w,
+                );
+                ui.painter().with_clip_rect(text_clip).galley(
+                    Pos2::new(tx, row_rect.top() + 31.0 - sub_galley.size().y * 0.5),
+                    sub_galley,
+                    TEXT_OPTION_DESC,
+                );
+                if resp.clicked() {
+                    actions.push(PanelAction::OpenPluginTemplate {
+                        plugin_id,
+                        template_id,
+                    });
                 }
             }
         });

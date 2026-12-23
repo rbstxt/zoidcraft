@@ -358,6 +358,7 @@ impl eframe::App for ZoidCraftApp {
         }
 
         // 1. Live theme & history-budget sync (only updates when values changed).
+        ui::theme_library::sync_plugin_themes(&mut self.theme, &self.session.plugins);
         if self.applied_theme.as_ref() != Some(&self.theme) {
             apply_cm3_style(&ctx, &self.theme);
             self.applied_theme = Some(self.theme.clone());
@@ -788,6 +789,10 @@ impl eframe::App for ZoidCraftApp {
         for action in ui_actions {
             match action {
                 UiAction::NewProject => self.handle_new_project(),
+                UiAction::OpenPluginTemplate {
+                    plugin_id,
+                    template_id,
+                } => self.handle_open_plugin_template(&plugin_id, &template_id),
                 UiAction::OpenProject => self.handle_open_project(),
                 UiAction::DisablePlugins(plugin_ids) => self.handle_disable_plugins(plugin_ids),
                 UiAction::DisableAllOptionalPlugins => self.handle_disable_all_optional_plugins(),

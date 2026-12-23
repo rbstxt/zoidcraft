@@ -290,6 +290,66 @@ pub fn parse_theme_file(text: &str) -> Result<UserTheme, String> {
     theme.ok_or_else(|| "This file is not a valid Zoidium theme version 1.".to_owned())
 }
 
+/// Id prefix of ephemeral themes mirrored from enabled API-1 plugins. Ids inside the
+/// plugin namespace can never collide with user themes (`user:<n>`).
+pub const PLUGIN_THEME_ID_PREFIX: &str = "plugin:";
+
+/// Mirrors the themes of every enabled API-1 plugin into `theme.user_themes` as ephemeral
+/// entries so the settings dropdown, palette derivation, clip colors and the Theme Editor work
+/// through the same code paths as user themes. Entries of disabled or removed plugins disappear
+/// here, which also resets the selection back to a built-in profile through
+/// [`crate::ui::theme::Cm3Theme::recompute_palette`]. Entries use the contribution name and are
+/// keyed `plugin:<plugin-id>/<theme-id>`; because they are re-mirrored every frame, edits to them
+/// in the Theme Editor do not stick — duplicating one copies it into a real user theme.
+pub fn sync_plugin_themes(
+    theme: &mut crate::ui::theme::Cm3Theme,
+    registry: &zc_plugin::PluginRegistry,
+) {
+    let mut entries: Vec<(String, UserTheme)> = Vec::new();
+    for plugin in registry.enabled_api_plugins() {
+        for loaded in &plugin.themes {
+            let Some(object) = loaded.json.get("theme") else {
+                continue;
+            };
+            let Some(mut parsed) = UserTheme::from_json(object) else {
+                continue;
+            };
+            parsed.id = format!(
+                "{PLUGIN_THEME_ID_PREFIX}{}/{}",
+                plugin.manifest.id, loaded.id
+            );
+            parsed.name = loaded.name.clone();
+            entries.push((parsed.id.clone(), parsed));
+        }
+    }
+    let before_len = theme.user_themes.len();
+    theme.user_themes.retain(|existing| {
+        !existing.id.starts_with(PLUGIN_THEME_ID_PREFIX)
+            || entries.iter().any(|(id, _)| id == &existing.id)
+    });
+    let mut changed = theme.user_themes.len() != before_len;
+    for (id, parsed) in entries {
+        match theme.user_themes.iter_mut().find(|t| t.id == id) {
+            Some(existing) => {
+                if *existing != parsed {
+                    *existing = parsed;
+                    changed = true;
+                }
+            }
+            None => {
+                theme.user_themes.push(parsed);
+                changed = true;
+            }
+        }
+    }
+    let had_stale_selection = theme.selected_user_theme.as_deref().is_some_and(|id| {
+        id.starts_with(PLUGIN_THEME_ID_PREFIX) && !theme.user_themes.iter().any(|t| t.id == id)
+    });
+    if changed || had_stale_selection {
+        theme.recompute_palette();
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Clip types
 // ---------------------------------------------------------------------------

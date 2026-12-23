@@ -560,6 +560,10 @@ pub enum PanelAction {
         plugin_id: String,
         command_id: String,
     },
+    OpenPluginTemplate {
+        plugin_id: String,
+        template_id: String,
+    },
     OpenPluginsTab,
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),

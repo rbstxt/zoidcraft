@@ -528,6 +528,7 @@ pub(crate) fn clear_web_autosave_snapshot() {
 pub(crate) enum PendingUnsavedAction {
     NewProject,
     OpenProject,
+    OpenPluginTemplate(String, String),
     #[cfg(not(target_arch = "wasm32"))]
     OpenDroppedProject(PathBuf),
     #[cfg(target_arch = "wasm32")]
@@ -1700,6 +1701,57 @@ impl ZoidCraftApp {
         self.show_toast("Created new default project");
     }
 
+    /// Opens a project template contributed by an enabled API-1 plugin. Goes through the same
+    /// unsaved-changes confirmation as opening any other project, then loads the template
+    /// bytes as a new unsaved project so the original plugin file is never modified.
+    pub(crate) fn handle_open_plugin_template(&mut self, plugin_id: &str, template_id: &str) {
+        if self.needs_confirmation_before_replace_or_close() {
+            self.pending_unsaved_dialog = Some(PendingUnsavedAction::OpenPluginTemplate(
+                plugin_id.to_owned(),
+                template_id.to_owned(),
+            ));
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.backup_before_unsaved_action(PendingUnsavedAction::OpenPluginTemplate(
+            plugin_id.to_owned(),
+            template_id.to_owned(),
+        )) {
+            return;
+        }
+        self.perform_open_plugin_template(plugin_id, template_id);
+    }
+
+    pub(crate) fn perform_open_plugin_template(&mut self, plugin_id: &str, template_id: &str) {
+        let found = self
+            .session
+            .plugins
+            .api_plugin(plugin_id)
+            .filter(|plugin| self.session.plugins.is_enabled(plugin_id))
+            .and_then(|plugin| {
+                plugin
+                    .templates
+                    .iter()
+                    .find(|template| template.id == template_id)
+                    .map(|template| (template.name.clone(), template.bytes.clone()))
+            });
+        let Some((template_name, bytes)) = found else {
+            self.show_toast(format!("Template '{template_id}' is not available"));
+            return;
+        };
+        match zc_project::load_zcraft_from_bytes(&bytes) {
+            Ok(project) => {
+                self.load_project_into_session(project, None);
+                self.show_toast(format!("Opened template '{template_name}'"));
+            }
+            Err(err) => {
+                self.show_toast(format!(
+                    "Template '{template_name}' could not be opened: {err}"
+                ));
+            }
+        }
+    }
+
     pub(crate) fn handle_open_project(&mut self) {
         if self.needs_confirmation_before_replace_or_close() {
             self.pending_unsaved_dialog = Some(PendingUnsavedAction::OpenProject);
@@ -2720,6 +2772,9 @@ impl ZoidCraftApp {
         match pending {
             PendingUnsavedAction::NewProject => self.perform_new_project(),
             PendingUnsavedAction::OpenProject => self.perform_open_project(),
+            PendingUnsavedAction::OpenPluginTemplate(plugin_id, template_id) => {
+                self.perform_open_plugin_template(&plugin_id, &template_id);
+            }
             #[cfg(not(target_arch = "wasm32"))]
             PendingUnsavedAction::OpenDroppedProject(path) => {
                 self.open_project_from_path(&path);
@@ -2745,6 +2800,7 @@ impl ZoidCraftApp {
         let action_label = match &pending {
             PendingUnsavedAction::NewProject => "creating a new project",
             PendingUnsavedAction::OpenProject => "opening another project",
+            PendingUnsavedAction::OpenPluginTemplate(_, _) => "opening a project template",
             #[cfg(not(target_arch = "wasm32"))]
             PendingUnsavedAction::OpenDroppedProject(_) => "opening another project",
             #[cfg(target_arch = "wasm32")]

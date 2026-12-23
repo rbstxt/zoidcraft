@@ -880,6 +880,10 @@ impl Default for PlayerPlusState {
 #[derive(Debug, Clone)]
 pub enum UiAction {
     NewProject,
+    OpenPluginTemplate {
+        plugin_id: String,
+        template_id: String,
+    },
     OpenProject,
     DisablePlugins(Vec<String>),
     DisableAllOptionalPlugins,
@@ -1067,6 +1071,13 @@ pub(crate) fn plugin_command_palette_items(session: &Session) -> Vec<FuzzyItem> 
 fn map_panel_action(act: PanelAction) -> UiAction {
     match act {
         PanelAction::NewProject => UiAction::NewProject,
+        PanelAction::OpenPluginTemplate {
+            plugin_id,
+            template_id,
+        } => UiAction::OpenPluginTemplate {
+            plugin_id,
+            template_id,
+        },
         PanelAction::DisablePlugins(ids) => UiAction::DisablePlugins(ids),
         PanelAction::DisableAllOptionalPlugins => UiAction::DisableAllOptionalPlugins,
         PanelAction::ImportEffectPackZip => UiAction::ImportEffectPackZip,
