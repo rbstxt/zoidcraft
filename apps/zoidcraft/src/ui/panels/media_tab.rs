@@ -290,6 +290,126 @@ fn paint_image_media_icon(painter: &Painter, rect: Rect, color: Color32, card_bg
     painter.add(Shape::convex_polygon(front_peak, color, Stroke::NONE));
 }
 
+fn paint_media_drag_ghost(ui: &Ui, theme: &Cm3Theme) {
+    let Some(payload) =
+        egui::DragAndDrop::payload::<crate::ui::timeline::MediaDragPayload>(ui.ctx())
+    else {
+        return;
+    };
+    let Some(pointer) = ui
+        .ctx()
+        .pointer_interact_pos()
+        .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+    else {
+        return;
+    };
+    let font = theme.font(FONT_SMALL);
+    let text_width = ui.ctx().fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(payload.title.clone(), font.clone(), TEXT_BRIGHT)
+            .size()
+            .x
+    });
+    let width = (text_width + 54.0).clamp(104.0, 220.0);
+    let rect = Rect::from_center_size(pointer + Vec2::new(18.0, 18.0), Vec2::new(width, 34.0));
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        Order::Tooltip,
+        Id::unique("media_tile_drag_ghost"),
+    ));
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(3),
+        Color32::from_rgba_unmultiplied(0x24, 0x24, 0x24, 228),
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(3),
+        Stroke::new(1.0, theme.accent()),
+        StrokeKind::Inside,
+    );
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 20.0, rect.center().y),
+        Vec2::splat(22.0),
+    );
+    match payload.kind.as_str() {
+        "audio" => paint_audio_media_icon(&painter, icon_rect, TEXT_BRIGHT),
+        "image" => paint_image_media_icon(&painter, icon_rect, TEXT_BRIGHT, BG_PANEL),
+        "text" | "text_2d" => paint_media_card_icon(
+            &painter,
+            icon_rect,
+            MediaCardIcon::Text,
+            TEXT_BRIGHT,
+            BG_PANEL,
+        ),
+        "scene" => paint_media_card_icon(
+            &painter,
+            icon_rect,
+            MediaCardIcon::Scene3D,
+            TEXT_BRIGHT,
+            BG_PANEL,
+        ),
+        "adjustment" => paint_media_card_icon(
+            &painter,
+            icon_rect,
+            MediaCardIcon::Adjustment,
+            TEXT_BRIGHT,
+            BG_PANEL,
+        ),
+        "preset_shape" => paint_media_card_icon(
+            &painter,
+            icon_rect,
+            MediaCardIcon::PresetShape,
+            TEXT_BRIGHT,
+            BG_PANEL,
+        ),
+        "shape" => paint_media_card_icon(
+            &painter,
+            icon_rect,
+            MediaCardIcon::VectorShape,
+            TEXT_BRIGHT,
+            BG_PANEL,
+        ),
+        "zoidium:shape-plus/shape-layer" => paint_media_card_icon(
+            &painter,
+            icon_rect,
+            MediaCardIcon::ShapePlus,
+            TEXT_BRIGHT,
+            BG_PANEL,
+        ),
+        "composite" => paint_media_card_icon(
+            &painter,
+            icon_rect,
+            MediaCardIcon::Composite,
+            TEXT_BRIGHT,
+            BG_PANEL,
+        ),
+        "zoidium:camera-plus/camera-layer" | "zoidium:camera-plus/camera" => paint_media_card_icon(
+            &painter,
+            icon_rect,
+            MediaCardIcon::Camera,
+            TEXT_BRIGHT,
+            BG_PANEL,
+        ),
+        _ => paint_cm3_icon(&painter, icon_rect, Cm3Icon::Sequence, TEXT_BRIGHT),
+    }
+    let text_clip = Rect::from_min_max(
+        Pos2::new(rect.left() + 40.0, rect.top()),
+        Pos2::new(rect.right() - 6.0, rect.bottom()),
+    );
+    let galley = layout_single_line_ellipsized(
+        &painter,
+        &payload.title,
+        font,
+        TEXT_BRIGHT,
+        text_clip.width().max(16.0),
+    );
+    painter.with_clip_rect(text_clip).galley(
+        Pos2::new(text_clip.left(), rect.center().y - galley.size().y * 0.5),
+        galley,
+        TEXT_BRIGHT,
+    );
+}
+
 pub(super) fn layout_single_line_ellipsized(
     painter: &Painter,
     text: &str,
@@ -2163,8 +2283,30 @@ pub(super) fn show_media_tab(
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = gap;
                             for item in chunk {
-                                let (rect, resp) = ui
-                                    .allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(card_w, card_h),
+                                    Sense::click_and_drag(),
+                                );
+                                let (drag_kind, drag_title, drag_asset_id) = match item {
+                                    MediaGridItem::Preset(preset) => {
+                                        (preset.kind, preset.title, None)
+                                    }
+                                    MediaGridItem::Imported(entry) => (
+                                        entry.clip_kind,
+                                        entry.name.as_str(),
+                                        entry.asset_id.as_deref(),
+                                    ),
+                                };
+                                if resp.drag_started() {
+                                    resp.dnd_set_drag_payload(
+                                        crate::ui::timeline::make_media_drag_payload(
+                                            session,
+                                            drag_kind,
+                                            drag_title,
+                                            drag_asset_id,
+                                        ),
+                                    );
+                                }
                                 let bg = if resp.hovered() {
                                     card_hover_bg
                                 } else {
@@ -2326,6 +2468,7 @@ pub(super) fn show_media_tab(
                     }
                 });
         });
+    paint_media_drag_ghost(ui, theme);
 }
 
 pub(super) fn add_preset_clip(session: &mut Session, kind: &str, title: &str) -> Option<String> {
@@ -2387,56 +2530,9 @@ fn add_clip_with_asset(
         }
     };
 
-    let mut created_clip_id: Option<String> = None;
-    if let Ok(res) = session.execute(Command::AddClip {
-        track_id,
-        kind: kind.to_owned(),
-        name: Some(title.to_owned()),
-        start,
-        length,
-    }) && let Some(cid) = res.get("clip_id").and_then(Value::as_str)
-    {
-        if let Some(aid) = asset_id {
-            let _ = session.execute(Command::SetPropertyValue {
-                target_id: cid.to_owned(),
-                property: "assetId".to_owned(),
-                value: json!(aid),
-            });
-        }
-
-        // Seed default Camera + Spot Light + 3D Text inside new 3D Scene clips so they
-        // are immediately visible in the viewport.
-        if kind == "scene" {
-            let _ = session.execute(Command::AddObject3D {
-                clip_id: cid.to_owned(),
-                parent_id: None,
-                kind: "camera".to_owned(),
-                name: Some("Camera".to_owned()),
-            });
-            if let Ok(light_res) = session.execute(Command::AddObject3D {
-                clip_id: cid.to_owned(),
-                parent_id: None,
-                kind: "spot_light".to_owned(),
-                name: Some("Spot Light".to_owned()),
-            }) && let Some(lid) = light_res.get("object_id").and_then(Value::as_str)
-            {
-                let _ = session.execute(Command::SetPropertyValue {
-                    target_id: lid.to_owned(),
-                    property: "position".to_owned(),
-                    value: json!([0.0, 10.0, 0.0]),
-                });
-            }
-            let _ = session.execute(Command::AddObject3D {
-                clip_id: cid.to_owned(),
-                parent_id: None,
-                kind: "text".to_owned(),
-                name: Some("Text".to_owned()),
-            });
-        }
-
-        let _ = session.selection.select_clip(cid, Some(kind), false);
-        created_clip_id = Some(cid.to_owned());
-    }
+    let created_clip_id = crate::ui::timeline::add_media_clip_on_track(
+        session, track_id, kind, title, asset_id, start, length,
+    );
 
     if started_tx && session.history.is_in_transaction() {
         let _ = session.commit_transaction(true);
@@ -3422,8 +3518,16 @@ pub(super) fn show_assets_tab(
                     let row_h = 44.0;
                     let (row_rect, resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), row_h),
-                        Sense::click(),
+                        Sense::click_and_drag(),
                     );
+                    if item.category.is_timeline_media() && resp.drag_started() {
+                        resp.dnd_set_drag_payload(crate::ui::timeline::make_media_drag_payload(
+                            session,
+                            clip_kind,
+                            fname,
+                            Some(aid),
+                        ));
+                    }
                     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                     if is_selected {
                         ui.painter()
@@ -4022,8 +4126,18 @@ pub(super) fn show_assets_tab(
                 })
                 .collect();
             for preset in filtered_presets {
-                let (row_rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+                let (row_rect, resp) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 44.0),
+                    Sense::click_and_drag(),
+                );
+                if resp.drag_started() {
+                    resp.dnd_set_drag_payload(crate::ui::timeline::make_media_drag_payload(
+                        session,
+                        preset.kind,
+                        preset.title,
+                        None,
+                    ));
+                }
                 let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                 let row_bg = if resp.hovered() { BG_HOVER } else { BG_PANEL };
                 ui.painter()
@@ -4083,6 +4197,7 @@ pub(super) fn show_assets_tab(
                 }
             }
         });
+    paint_media_drag_ghost(ui, theme);
 }
 
 #[cfg(test)]

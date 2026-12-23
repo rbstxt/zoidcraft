@@ -673,6 +673,10 @@ pub fn show_viewport(
         handle_2d_viewport_controls(ui, state, panel_rect, fit_rect, &panel_resp);
     }
 
+    if crate::ui::timeline::process_viewport_media_drop(ui, session, panel_rect, canvas_rect) {
+        action.force_refresh = true;
+    }
+
     // 6. Floating Viewport HUD Pills (3D Gizmo mode/space & Camera Switcher ONLY in Editing Camera mode).
     paint_and_interact_viewport_hud(
         ui,

@@ -588,6 +588,8 @@ pub struct TimelineViewState {
     pub(crate) clip_selection_anchor: Option<String>,
     pub(crate) last_video_lanes_height: Option<f32>,
     pub(crate) last_audio_lanes_height: Option<f32>,
+    pub(crate) last_video_lanes_rect: Option<Rect>,
+    pub(crate) last_audio_lanes_rect: Option<Rect>,
     pub(crate) status_toast: Option<(String, f64)>,
     /// Cached keyframe rows keyed by `(session.revision(), selection_hash)`.
     pub(crate) cached_kf_rows: Option<CachedKeyframeRows>,
@@ -657,6 +659,8 @@ impl TimelineViewState {
             clip_selection_anchor: None,
             last_video_lanes_height: None,
             last_audio_lanes_height: None,
+            last_video_lanes_rect: None,
+            last_audio_lanes_rect: None,
             status_toast: None,
             cached_kf_rows: None,
         }

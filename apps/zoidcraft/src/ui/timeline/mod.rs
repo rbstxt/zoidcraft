@@ -25,6 +25,7 @@ use zc_session::{
 // ---------------------------------------------------------------------------
 
 mod clips;
+mod drop;
 mod keyframes;
 mod ruler;
 mod state;
@@ -33,6 +34,7 @@ mod tests;
 mod tracks;
 
 pub use clips::*;
+pub(crate) use drop::*;
 pub(crate) use keyframes::*;
 pub use ruler::*;
 pub use state::*;
@@ -324,6 +326,8 @@ pub fn show_timeline(
         state.audio_track_height,
         audio_tracks_lanes_rect.height(),
     );
+    state.last_video_lanes_rect = Some(video_tracks_lanes_rect);
+    state.last_audio_lanes_rect = Some(audio_tracks_lanes_rect);
     let max_kf_scroll =
         (kf_rows.len() as f32 * KEYFRAME_ROW_HEIGHT - kf_lanes_rect.height()).max(0.0);
     let max_video_scroll = (video_track_count as f32 * state.video_track_height
@@ -600,6 +604,21 @@ pub fn show_timeline(
             &mut action,
         );
     }
+
+    process_timeline_media_drop(
+        ui,
+        session,
+        state,
+        palette,
+        video_tracks_lanes_rect,
+        audio_tracks_lanes_rect,
+        effective_audio_h,
+        max_video_scroll,
+        max_audio_scroll,
+        max_scroll_x,
+        fps,
+        &mut action,
+    );
 
     // 8. Slim 6 px overlay horizontal scrollbar (only shown when scrollable and hovered/needed).
     paint_and_interact_scrollbar(ui, state, scrollbar_rect, seq_px, max_scroll_x);

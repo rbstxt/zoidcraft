@@ -70,6 +70,18 @@ pub enum Command {
         #[serde(default)]
         name: Option<String>,
     },
+    #[serde(rename = "timeline.insert_video_track")]
+    InsertVideoTrack {
+        index: usize,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    #[serde(rename = "timeline.insert_audio_track")]
+    InsertAudioTrack {
+        index: usize,
+        #[serde(default)]
+        name: Option<String>,
+    },
     #[serde(rename = "timeline.remove_track")]
     RemoveTrack { track_id: String },
     #[serde(rename = "timeline.set_track_enabled")]
@@ -427,6 +439,8 @@ impl Command {
             Self::SetWorkAreaBoundary { .. } => "timeline.set_work_area_boundary",
             Self::AddVideoTrack { .. } => "timeline.add_video_track",
             Self::AddAudioTrack { .. } => "timeline.add_audio_track",
+            Self::InsertVideoTrack { .. } => "timeline.insert_video_track",
+            Self::InsertAudioTrack { .. } => "timeline.insert_audio_track",
             Self::RemoveTrack { .. } => "timeline.remove_track",
             Self::SetTrackEnabled { .. } => "timeline.set_track_enabled",
             Self::SetTrackSolo { .. } => "timeline.set_track_solo",
@@ -510,6 +524,8 @@ impl Command {
                 | Self::SetWorkAreaBoundary { .. }
                 | Self::AddVideoTrack { .. }
                 | Self::AddAudioTrack { .. }
+                | Self::InsertVideoTrack { .. }
+                | Self::InsertAudioTrack { .. }
                 | Self::RemoveTrack { .. }
                 | Self::SetTrackEnabled { .. }
                 | Self::SetTrackSolo { .. }
@@ -640,6 +656,8 @@ fn resolve_canonical_command_id(name: &str) -> Option<&'static str> {
         }
         "timeline.add_video_track" | "AddVideoTrack" => Some("timeline.add_video_track"),
         "timeline.add_audio_track" | "AddAudioTrack" => Some("timeline.add_audio_track"),
+        "timeline.insert_video_track" | "InsertVideoTrack" => Some("timeline.insert_video_track"),
+        "timeline.insert_audio_track" | "InsertAudioTrack" => Some("timeline.insert_audio_track"),
         "timeline.remove_track" | "RemoveTrack" => Some("timeline.remove_track"),
         "timeline.set_track_enabled" | "SetTrackEnabled" => Some("timeline.set_track_enabled"),
         "timeline.set_track_solo" | "SetTrackSolo" => Some("timeline.set_track_solo"),
@@ -974,6 +992,34 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             None,
             true,
             object_schema(json!({ "name": { "type": ["string", "null"] } }), &[]),
+        ),
+        CommandMeta::new(
+            "timeline.insert_video_track",
+            "Timeline/Tracks/Insert Video Track",
+            "Insert a new video track at a compositing stack index",
+            None,
+            true,
+            object_schema(
+                json!({
+                    "index": { "type": "integer", "minimum": 0 },
+                    "name": { "type": ["string", "null"] }
+                }),
+                &["index"],
+            ),
+        ),
+        CommandMeta::new(
+            "timeline.insert_audio_track",
+            "Timeline/Tracks/Insert Audio Track",
+            "Insert a new audio track at a track-stack index",
+            None,
+            true,
+            object_schema(
+                json!({
+                    "index": { "type": "integer", "minimum": 0 },
+                    "name": { "type": ["string", "null"] }
+                }),
+                &["index"],
+            ),
         ),
         CommandMeta::new(
             "timeline.remove_track",
