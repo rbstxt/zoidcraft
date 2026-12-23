@@ -1686,9 +1686,7 @@ impl ZoidCraftApp {
         self.audio_clock.set_frame(0.0);
         self.last_audio_epoch = self.session.playback.epoch_id;
         self.last_audio_frame = 0.0;
-        self.decoded_audio.clear();
-        self.asset_waveform_peaks.clear();
-        self.timeline.audio_peaks.clear();
+        self.clear_audio_caches();
         self.reset_ephemeral_ui_state();
         self.viewport.camera.reset();
         self.force_single_render = true;

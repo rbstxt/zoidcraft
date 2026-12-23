@@ -55,11 +55,10 @@ impl AudioOutputFailureLatch {
 
 pub(crate) type AudioMixHashCacheKey = (u64, usize, u64, u64, bool, Option<Uuid>);
 
+/// An asset whose samples are not in the cache yet.
 pub(crate) struct AudioMixRawAsset {
-    pub(crate) bytes: Option<Arc<[u8]>>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) disk_path: Option<PathBuf>,
-    pub(crate) ext: Option<String>,
+    pub(crate) source: AudioSource,
+    pub(crate) ext: String,
 }
 
 /// Resolves a local filesystem path from `AssetRecord::url` (supporting both plain OS paths
@@ -78,43 +77,6 @@ pub(crate) fn local_disk_path_from_asset_url(url: Option<&str>) -> Option<PathBu
         return None;
     }
     Some(PathBuf::from(raw))
-}
-
-/// Returns `true` when `rec` has readable audio/media bytes either embedded in memory
-/// (`bytes: Some`) or externalized on local disk (`url` pointing to an existing file).
-pub(crate) fn asset_has_readable_audio_source(rec: &AssetRecord) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        rec.bytes.is_some()
-            || local_disk_path_from_asset_url(rec.url.as_deref()).is_some_and(|p| p.is_file())
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        rec.bytes.is_some()
-    }
-}
-
-/// Loads raw asset bytes from memory (`rec.bytes`) or, when externalized (`bytes: None`),
-/// from the local filesystem path stored in `rec.url` on native targets.
-pub(crate) fn load_asset_audio_bytes(rec: &AssetRecord) -> Option<Vec<u8>> {
-    if let Some(bytes) = rec.bytes.as_deref() {
-        return Some(bytes.to_vec());
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(path) = local_disk_path_from_asset_url(rec.url.as_deref()) {
-        match fs::read(&path) {
-            Ok(data) if !data.is_empty() => return Some(data),
-            Ok(_) => {}
-            Err(err) => {
-                tracing::debug!(
-                    "failed to read externalized audio asset `{}` from `{}`: {err}",
-                    rec.id,
-                    path.display()
-                );
-            }
-        }
-    }
-    None
 }
 
 /// Collects flattened audible clips from `session.active_sequence()` (including active nested
@@ -303,42 +265,15 @@ pub(crate) fn collect_audio_mix_inputs(
                     continue;
                 }
                 buffers.insert(clip.asset_id.clone(), Arc::clone(cached));
-            } else if let Some(rec) = session.project.assets.get(&clip.asset_id) {
-                let ext = Path::new(&rec.filename)
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(str::to_owned);
-                if let Some(bytes) = &rec.bytes {
-                    raw_assets.insert(
-                        clip.asset_id.clone(),
-                        AudioMixRawAsset {
-                            bytes: Some(Arc::clone(bytes)),
-                            #[cfg(not(target_arch = "wasm32"))]
-                            disk_path: None,
-                            ext,
-                        },
-                    );
-                } else {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(path) =
-                        local_disk_path_from_asset_url(rec.url.as_deref()).filter(|p| p.is_file())
-                    {
-                        raw_assets.insert(
-                            clip.asset_id.clone(),
-                            AudioMixRawAsset {
-                                bytes: None,
-                                disk_path: Some(path),
-                                ext,
-                            },
-                        );
-                    } else {
-                        continue;
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    continue;
-                }
             } else {
-                continue;
+                let Some(rec) = session.project.assets.get(&clip.asset_id) else {
+                    continue;
+                };
+                let Some(source) = AudioSource::of(rec) else {
+                    continue;
+                };
+                let ext = asset_extension(rec);
+                raw_assets.insert(clip.asset_id.clone(), AudioMixRawAsset { source, ext });
             }
         }
         active_clips.push(clip);
@@ -357,57 +292,19 @@ pub(crate) fn execute_audio_mix_work(
     if clips.is_empty() {
         return Ok(None);
     }
-    let mut silent_assets: HashSet<String> = HashSet::new();
     for (asset_id, raw) in raw_assets {
-        let data = match raw.bytes {
-            Some(bytes) => bytes,
-            None => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let Some(path) = raw.disk_path else {
-                        silent_assets.insert(asset_id);
-                        continue;
-                    };
-                    match fs::read(&path) {
-                        Ok(bytes) if !bytes.is_empty() => bytes.into(),
-                        Ok(_) => {
-                            silent_assets.insert(asset_id);
-                            continue;
-                        }
-                        Err(err) => {
-                            return Err(format!(
-                                "failed to read externalized audio asset `{asset_id}` from `{}`: {err}",
-                                path.display()
-                            ));
-                        }
-                    }
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    silent_assets.insert(asset_id);
-                    continue;
-                }
+        match raw.source.decode(&raw.ext) {
+            Ok(decoded) if !decoded.is_empty() => {
+                buffers.insert(asset_id, Arc::new(decoded));
             }
-        };
-        match decode_audio_bytes(&data, raw.ext.as_deref()) {
-            Ok(decoded) => {
-                if decoded.is_empty() {
-                    silent_assets.insert(asset_id);
-                } else {
-                    buffers.insert(asset_id, Arc::new(decoded));
-                }
-            }
-            Err(AudioError::NoAudioTrack) => {
-                silent_assets.insert(asset_id);
-            }
-            Err(err) => {
-                return Err(format!("failed to decode audio asset `{asset_id}`: {err}"));
-            }
+            Ok(_) | Err(AudioError::NoAudioTrack) => {}
+            // One bad file must not silence the others. Opening the project already named it.
+            Err(err) => tracing::warn!("no sound from asset `{asset_id}`: {err}"),
         }
     }
     let active_clips: Vec<FlattenedAudioClip> = clips
         .into_iter()
-        .filter(|c| !silent_assets.contains(&c.asset_id) && buffers.contains_key(&c.asset_id))
+        .filter(|c| buffers.contains_key(&c.asset_id))
         .collect();
     if active_clips.is_empty() {
         return Ok(None);
@@ -491,7 +388,7 @@ pub(crate) fn compute_audio_mix_hash(
                 .project
                 .assets
                 .get(&clip.asset_id)
-                .is_some_and(asset_has_readable_audio_source);
+                .is_some_and(|rec| AudioSource::of(rec).is_some());
         if !has_audio {
             continue;
         }
@@ -593,13 +490,10 @@ pub(crate) fn mix_sequence_audio_stereo(
                 let Some(rec) = session.project.assets.get(&clip.asset_id) else {
                     continue;
                 };
-                let Some(bytes) = load_asset_audio_bytes(rec) else {
+                let Some(source) = AudioSource::of(rec) else {
                     continue;
                 };
-                let ext = Path::new(&rec.filename)
-                    .extension()
-                    .and_then(|e| e.to_str());
-                match decode_audio_bytes(&bytes, ext) {
+                match source.decode(&asset_extension(rec)) {
                     Ok(decoded) => {
                         if decoded.is_empty() {
                             silent_assets.insert(clip.asset_id.clone());
@@ -617,8 +511,8 @@ pub(crate) fn mix_sequence_audio_stereo(
                     }
                     Err(err) => {
                         return Err(format!(
-                            "failed to decode audio asset `{}`: {err}",
-                            clip.asset_id
+                            "could not read the audio of {}: {err}",
+                            rec.filename
                         ));
                     }
                 }
@@ -1352,133 +1246,25 @@ impl ZoidCraftApp {
         self.last_audio_frame = self.session.playback.current_frame;
     }
 
-    pub(crate) fn rebuild_audio_caches(&mut self) {
-        self.decoded_audio.clear();
-        self.asset_waveform_peaks.clear();
-        self.timeline.audio_peaks.clear();
-        self.cached_audio_mix_hash = None;
-        self.last_audio_peaks_sync_rev = None;
-        self.last_audio_peaks_asset_count = 0;
-
-        // Decode embedded and externalized local-disk audio assets (including those only present
-        // in Media/Assets so placing them later onto the timeline immediately has waveforms and
-        // audio playback, even after reload or autosave recovery).
-        let audio_asset_keys: Vec<String> = self
-            .session
-            .project
-            .assets
-            .iter()
-            .filter_map(|(k, rec)| {
-                let ext = Path::new(&rec.filename)
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(str::to_ascii_lowercase);
-                let is_audio_ext =
-                    matches!(ext.as_deref(), Some("wav" | "mp3" | "ogg" | "flac" | "aac"));
-                (is_audio_ext && asset_has_readable_audio_source(rec)).then(|| k.clone())
-            })
-            .collect();
-        for asset_key in audio_asset_keys {
-            if let Some(rec) = self.session.project.assets.get(&asset_key)
-                && let Some(bytes) = load_asset_audio_bytes(rec)
-            {
-                let ext = Path::new(&rec.filename)
-                    .extension()
-                    .and_then(|e| e.to_str());
-                if let Ok(buf) = decode_audio_bytes(&bytes, ext) {
-                    let peaks = WaveformPeaks::from_audio_buffer(&buf);
-                    self.asset_waveform_peaks.insert(
-                        asset_key.clone(),
-                        AudioWaveformPeaks {
-                            points_per_sec: f64::from(peaks.points_per_sec()),
-                            min_buf: peaks.min_peaks().to_vec(),
-                            max_buf: peaks.max_peaks().to_vec(),
-                        },
-                    );
-                    self.decoded_audio.insert(asset_key, Arc::new(buf));
-                }
-            }
-        }
-
-        let all_audio_tracks = self.session.project.sequence.audio_tracks.iter().chain(
-            self.session
-                .project
-                .compositions
-                .values()
-                .flat_map(|c| c.audio_tracks.iter()),
-        );
-        for at in all_audio_tracks {
-            for ac in &at.clips {
-                let Some(asset_key) = ac.media.as_deref() else {
-                    continue;
-                };
-                if !self.decoded_audio.contains_key(asset_key) {
-                    let Some(rec) = self.session.project.assets.get(asset_key) else {
-                        continue;
-                    };
-                    let Some(bytes) = load_asset_audio_bytes(rec) else {
-                        continue;
-                    };
-                    let ext = Path::new(&rec.filename)
-                        .extension()
-                        .and_then(|e| e.to_str());
-                    if let Ok(buf) = decode_audio_bytes(&bytes, ext) {
-                        let peaks = WaveformPeaks::from_audio_buffer(&buf);
-                        self.asset_waveform_peaks.insert(
-                            asset_key.to_owned(),
-                            AudioWaveformPeaks {
-                                points_per_sec: f64::from(peaks.points_per_sec()),
-                                min_buf: peaks.min_peaks().to_vec(),
-                                max_buf: peaks.max_peaks().to_vec(),
-                            },
-                        );
-                        self.decoded_audio
-                            .insert(asset_key.to_owned(), Arc::new(buf));
-                    }
-                }
-                if let Some(ui_peaks) = self.asset_waveform_peaks.get(asset_key) {
-                    self.timeline
-                        .audio_peaks
-                        .insert(ac.id.to_string(), ui_peaks.clone());
-                }
-            }
-        }
-    }
-
-    /// Ensures newly split, duplicated, or undone/redone audio clips (in both Main and nested
-    /// Precomp+ compositions) inherit waveform peaks from their shared content-addressed
-    /// `asset_id` without re-decoding audio bytes.
+    /// Gives every audio clip, also in nested compositions, the waveform of its current asset.
     pub(crate) fn sync_timeline_audio_peaks(&mut self) {
         let rev = self.session.revision();
         let asset_count = self.asset_waveform_peaks.len();
-        if asset_count == 0 {
-            self.last_audio_peaks_sync_rev = Some(rev);
-            self.last_audio_peaks_asset_count = 0;
-            return;
-        }
         if self.last_audio_peaks_sync_rev == Some(rev)
             && self.last_audio_peaks_asset_count == asset_count
         {
             return;
         }
-        let all_audio_tracks = self.session.project.sequence.audio_tracks.iter().chain(
-            self.session
-                .project
-                .compositions
-                .values()
-                .flat_map(|c| c.audio_tracks.iter()),
-        );
-        for at in all_audio_tracks {
-            for ac in &at.clips {
-                let cid = ac.id.to_string();
-                if !self.timeline.audio_peaks.contains_key(&cid)
-                    && let Some(asset_key) = ac.media.as_deref()
-                    && let Some(peaks) = self.asset_waveform_peaks.get(asset_key)
-                {
-                    self.timeline.audio_peaks.insert(cid, peaks.clone());
-                }
-            }
-        }
+        let project = &self.session.project;
+        self.timeline.audio_peaks = std::iter::once(&project.sequence.audio_tracks)
+            .chain(project.compositions.values().map(|c| &c.audio_tracks))
+            .flatten()
+            .flat_map(|track| &track.clips)
+            .filter_map(|clip| {
+                let peaks = self.asset_waveform_peaks.get(clip.media.as_deref()?)?;
+                Some((clip.id.to_string(), Arc::clone(peaks)))
+            })
+            .collect();
         self.last_audio_peaks_sync_rev = Some(rev);
         self.last_audio_peaks_asset_count = asset_count;
     }
@@ -1703,10 +1489,8 @@ mod cache_step_tests {
             size: wav_bytes.len() as u64,
             preserved: BTreeMap::new(),
         };
-        assert!(asset_has_readable_audio_source(&rec));
-        let loaded = load_asset_audio_bytes(&rec).expect("must read externalized bytes from url");
-        assert_eq!(loaded, wav_bytes);
-        let decoded = decode_audio_bytes(&loaded, Some("wav")).expect("must decode loaded wav");
+        let source = AudioSource::of(&rec).expect("must find the file from the url");
+        let decoded = source.decode("wav").expect("must decode the file");
         assert_eq!(decoded.sample_rate, 48_000);
         assert_eq!(decoded.frame_count(), 1200);
 

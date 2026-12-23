@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+mod asset_audio;
 mod audio_playback;
 mod export_worker;
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,6 +36,7 @@ mod app_tests;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+use asset_audio::*;
 use audio_playback::*;
 use export_worker::*;
 #[cfg(not(target_arch = "wasm32"))]
@@ -86,11 +88,15 @@ use serde_json::{Value, json};
 
 use zc_anim::{BezierSegment, InterpolationMode, eval_easing, eval_segment_bezier};
 
+#[cfg(test)]
+use zc_audio::decode_audio_bytes;
 use zc_audio::{
     AudioBuffer, AudioError, AudioMixWindow, AudioOutputHandle, FlattenedAudioClip,
     MasterPlaybackClock, STANDARD_SAMPLE_RATE, WaveformPeaks, apply_gain_and_pan,
-    collect_flattened_audio_clips_with_precomp, decode_audio_bytes, mix_flattened_audio_clips,
+    collect_flattened_audio_clips_with_precomp, decode_audio_shared, mix_flattened_audio_clips,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use zc_audio::{MAX_DECODED_AUDIO_SAMPLES, decode_audio_file};
 
 use zc_export::{
     AudioCodec, ExportContainer as CoreExportContainer, ExportProgress, ExportReport,
@@ -166,7 +172,10 @@ struct ZoidCraftApp {
     /// Decoded audio buffers keyed by project `asset_id` (shared zero-copy across split/duplicated clips and exports).
     decoded_audio: HashMap<String, Arc<AudioBuffer>>,
     /// Precomputed waveform peaks keyed by project `asset_id`.
-    asset_waveform_peaks: HashMap<String, AudioWaveformPeaks>,
+    asset_waveform_peaks: HashMap<String, Arc<AudioWaveformPeaks>>,
+    /// Audio of the opened project that is still being decoded.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_audio_decodes: Option<Receiver<DecodeResult>>,
     /// Sample-accurate playback clock driving live CPAL audio output when available.
     audio_clock: MasterPlaybackClock,
     /// Active OS audio output stream (kept alive while audio playback is active).
@@ -411,6 +420,8 @@ impl eframe::App for ZoidCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             self.poll_pending_image_sequence_imports(&ctx);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_audio_decodes(&ctx);
         self.sync_timeline_audio_peaks();
         self.tick_playback_and_meter(&ctx);
         let was_playing = self.session.playback.is_playing();
@@ -1177,6 +1188,8 @@ impl ZoidCraftApp {
             last_preferences_write,
             decoded_audio: HashMap::new(),
             asset_waveform_peaks: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_audio_decodes: None,
             audio_clock,
             audio_output: None,
             active_audio_window: None,

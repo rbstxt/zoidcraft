@@ -11,7 +11,7 @@ use super::*;
 
 pub(crate) const CODECS: &str = "__zcWebCodecs";
 const FILES: &str = "__zcFiles";
-const MEDIA_ACCEPT: &str = ".png,.jpg,.jpeg,.webp,.gif,.wav,.mp3,.ogg,.flac,.aac,.mp4,.mov,.webm,.mkv,.m4v,.avi,.obj,.gltf,.glb,.ttf,.otf,.cube";
+const MEDIA_ACCEPT: &str = ".png,.jpg,.jpeg,.webp,.gif,.wav,.mp3,.ogg,.flac,.aac,.m4a,.mp4,.mov,.webm,.mkv,.m4v,.avi,.obj,.gltf,.glb,.ttf,.otf,.cube";
 
 thread_local! {
     static RUNNER: eframe::WebRunner = eframe::WebRunner::new();
@@ -195,13 +195,11 @@ fn embedded_asset(filename: &str, bytes: Vec<u8>, kind: AssetKind, digest: Strin
     }
 }
 
-type DecodedAudio = Option<(Arc<AudioBuffer>, AudioWaveformPeaks)>;
-
 async fn register_video(
     hash: u64,
     filename: &str,
     bytes: Uint8Array,
-) -> Result<(zc_render::video::VideoMetadata, DecodedAudio), String> {
+) -> Result<(zc_render::video::VideoMetadata, Option<DecodedAudio>), String> {
     let result = call_async(
         CODECS,
         "importVideo",
@@ -232,15 +230,7 @@ async fn register_video(
             channels: 2,
             samples_interleaved_f32: samples.to_vec(),
         };
-        let peaks = WaveformPeaks::from_audio_buffer(&buf);
-        Some((
-            Arc::new(buf),
-            AudioWaveformPeaks {
-                points_per_sec: f64::from(peaks.points_per_sec()),
-                min_buf: peaks.min_peaks().to_vec(),
-                max_buf: peaks.max_peaks().to_vec(),
-            },
-        ))
+        Some(DecodedAudio::new(buf))
     } else {
         None
     };
@@ -427,7 +417,9 @@ impl ZoidCraftApp {
                         } => {
                             let id = record.id.clone();
                             app.assign_media_to_property(target_id, property, record, &ext);
-                            app.cache_web_video_audio(id, decoded_audio);
+                            if let Some(audio) = decoded_audio {
+                                app.store_decoded_audio(id, audio);
+                            }
                         }
                         _ => {
                             let payload = VideoImportPayload {
@@ -497,15 +489,6 @@ impl ZoidCraftApp {
         }
     }
 
-    fn cache_web_video_audio(&mut self, id: String, audio: DecodedAudio) {
-        if let Some((buffer, peaks)) = audio {
-            self.decoded_audio.insert(id.clone(), buffer);
-            self.asset_waveform_peaks.insert(id, peaks);
-            self.cached_audio_mix_hash = None;
-            self.last_audio_peaks_sync_rev = None;
-        }
-    }
-
     pub(crate) fn register_web_project_videos(&mut self) {
         for (id, record) in &self.session.project.assets {
             let (_, ext, _) = asset_filename_and_kind(Path::new(&record.filename));
@@ -523,7 +506,9 @@ impl ZoidCraftApp {
                     app.web.project_videos_pending -= 1;
                     match result {
                         Ok((_, audio)) => {
-                            app.cache_web_video_audio(id, audio);
+                            if let Some(audio) = audio {
+                                app.store_decoded_audio(id, audio);
+                            }
                             app.force_single_render = true;
                         }
                         Err(err) => {
