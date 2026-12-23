@@ -8,7 +8,7 @@ pub(super) const PLEXUS_MAX_LINK_POINTS: usize =
 pub(super) const PLEXUS_MAX_CONNECTIONS: u32 = zc_plugin::trapcode::TRAPCODE_PLEXUS_MAX_CONNECTIONS;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct PlexusEdge {
+pub(crate) struct PlexusEdge {
     pub a: usize,
     pub b: usize,
     pub distance_squared: f32,
@@ -17,7 +17,7 @@ pub(super) struct PlexusEdge {
 /// Geometry-source inputs for one Plexus evaluation. Asset references are used
 /// only when the cached source signature changes.
 #[derive(Clone, Copy)]
-pub(super) struct PlexusGeometrySpec<'a> {
+pub(crate) struct PlexusGeometrySpec<'a> {
     pub count: u32,
     /// `0 layers; 1 paths; 2 obj; 3 primitives; 4 instances; 5 slicer`.
     pub geometry_type: u32,
@@ -51,7 +51,7 @@ impl Default for PlexusGeometrySpec<'_> {
 /// The vectors only grow. Rebuilding another frame therefore does not allocate in
 /// the steady state, including when the animated noise moves every point.
 #[derive(Default)]
-pub(super) struct PlexusWorkspace {
+pub(crate) struct PlexusWorkspace {
     pub points: Vec<Vec3>,
     pub edges: Vec<PlexusEdge>,
     grid_head: Vec<i32>,

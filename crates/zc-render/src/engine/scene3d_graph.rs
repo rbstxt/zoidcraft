@@ -22,7 +22,7 @@ pub(super) struct EvalNode3D<'a> {
     pub(super) parent_props: BTreeMap<String, ExprValue>,
 }
 
-pub(super) struct EvaluatedSceneGraph3D<'a> {
+pub(crate) struct EvaluatedSceneGraph3D<'a> {
     pub(super) nodes: Vec<EvalNode3D<'a>>,
     pub(super) by_uuid: HashMap<Uuid, usize>,
 }

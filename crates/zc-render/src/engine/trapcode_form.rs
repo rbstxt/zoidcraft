@@ -166,7 +166,7 @@ fn form_base_point(
 
 /// Optional decoded-asset inputs for Form model and text/mask base types.
 #[derive(Clone, Copy)]
-pub(super) struct FormAssetSource<'a> {
+pub(crate) struct FormAssetSource<'a> {
     pub project: Option<&'a Project>,
     pub model_asset: Option<&'a str>,
     pub model_scale: f32,
@@ -186,7 +186,7 @@ impl Default for FormAssetSource<'_> {
 
 /// Cached static base lattice plus reusable deformed-position buffers.
 #[derive(Default)]
-pub(super) struct FormWorkspace {
+pub(crate) struct FormWorkspace {
     base_signature: Option<u64>,
     evaluation_signature: Option<u64>,
     base_positions: Vec<Vec3>,
@@ -529,7 +529,7 @@ impl FormWorkspace {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct FormDeformParams {
+pub(crate) struct FormDeformParams {
     pub size: [f32; 3],
     pub displace: f32,
     pub disperse: f32,
