@@ -1683,6 +1683,9 @@ pub(crate) fn has_magic_looks_chain(params: &EffectParams) -> bool {
 
 pub(crate) fn parse_hex_color(hex: &str) -> Option<[f32; 3]> {
     let s = hex.trim().trim_start_matches('#');
+    if !s.is_ascii() {
+        return None;
+    }
     if s.len() == 6 {
         let r = u8::from_str_radix(&s[0..2], 16).ok()?;
         let g = u8::from_str_radix(&s[2..4], 16).ok()?;

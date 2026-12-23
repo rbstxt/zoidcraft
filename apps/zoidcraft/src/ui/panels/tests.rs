@@ -2853,3 +2853,10 @@ fn add_text_preset_returns_and_selects_new_clip() {
     let cid = add_preset_clip(&mut session, "text_2d", "Text").expect("text clip id");
     assert_eq!(session.selection.clip_ids, vec![cid]);
 }
+
+#[test]
+fn shader_errors_inside_a_multi_byte_character_do_not_panic() {
+    let raw = r#"GLSL 450 parse error: [Error { kind: UnknownVariable("x"), meta: Span { start: 4, end: 5 } }]"#;
+    let formatted = format_shader_compile_error(raw, "// 色を変える\nvoid main() {}\n");
+    assert!(formatted.contains("Unknown variable `x`"), "{formatted}");
+}

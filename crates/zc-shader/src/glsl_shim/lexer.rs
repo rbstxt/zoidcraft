@@ -174,16 +174,13 @@ pub(super) fn tokenize(src: &str) -> Vec<Token> {
         }
 
         // Multi-character operators
-        if i + 2 < len {
-            let tri = &src[i..i + 3];
-            if tri == "<<=" || tri == ">>=" {
-                tokens.push(Token::Punct(tri.to_string()));
-                i += 3;
-                continue;
-            }
+        // `get` because the next characters can be longer than one byte.
+        if let Some(tri @ ("<<=" | ">>=")) = src.get(i..i + 3) {
+            tokens.push(Token::Punct(tri.to_string()));
+            i += 3;
+            continue;
         }
-        if i + 1 < len {
-            let pair = &src[i..i + 2];
+        if let Some(pair) = src.get(i..i + 2) {
             if matches!(
                 pair,
                 "<=" | ">="
