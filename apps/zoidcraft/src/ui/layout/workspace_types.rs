@@ -146,7 +146,7 @@ pub enum UiAction {
     },
     EditPath {
         clip_id: String,
-        source: super::viewport::PathContourSource,
+        source: crate::ui::viewport::PathContourSource,
     },
     OpenTextInspector {
         clip_id: String,

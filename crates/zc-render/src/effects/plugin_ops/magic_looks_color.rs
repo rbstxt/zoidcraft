@@ -1,5 +1,3 @@
-use super::*;
-
 pub(crate) fn srgb_to_linear_cpu(x: f32) -> f32 {
     let cx = x.clamp(0.0, 1.0);
     if cx <= 0.04045 {

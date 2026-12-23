@@ -10,7 +10,6 @@ mod vertex_modes;
 pub(crate) use drag_math::*;
 pub(crate) use path_interaction::*;
 pub(crate) use selection_box::*;
-pub(crate) use tests::*;
 pub(crate) use vertex_actions::*;
 pub(crate) use vertex_modes::*;
 

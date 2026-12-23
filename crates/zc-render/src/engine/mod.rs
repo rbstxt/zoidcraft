@@ -25,6 +25,7 @@ pub use engine_types::{
     RenderTimeMeasurement, RenderTimeReport,
 };
 pub(crate) use eval_env::*;
+#[cfg(test)]
 pub(crate) use selftest::*;
 
 use std::borrow::Cow;

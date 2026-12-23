@@ -10,7 +10,7 @@ pub(crate) enum TrackMatteMode {
 
 pub(crate) const TRACK_MATTE_FRAGMENT_WGSL: &str = r#"
 @fragment
-pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let fill = sample_diffuse(in_v.v_uv);
     let matte = sample_aux(in_v.v_uv);
     var factor: f32 = 1.0;

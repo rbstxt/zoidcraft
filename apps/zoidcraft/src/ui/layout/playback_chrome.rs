@@ -592,13 +592,15 @@ impl Cm3Workspace {
                 let delta = if shift { 5.0 } else { 1.0 };
                 let _ = session.execute(Command::StepFrame { delta });
             } else if !ctrl && !shift && !alt && i.key_pressed(Key::J) {
-                let speed = super::shortcuts::next_shuttle_reverse_speed(session.playback.speed);
+                let speed =
+                    crate::ui::shortcuts::next_shuttle_reverse_speed(session.playback.speed);
                 let _ = session.execute(Command::SetSpeed { speed });
             } else if !ctrl && !shift && !alt && i.key_pressed(Key::K) {
                 let _ = session.execute(Command::SetSpeed { speed: 0.0 });
                 session.playback.last_speed = 1.0;
             } else if !ctrl && !shift && !alt && i.key_pressed(Key::L) {
-                let speed = super::shortcuts::next_shuttle_forward_speed(session.playback.speed);
+                let speed =
+                    crate::ui::shortcuts::next_shuttle_forward_speed(session.playback.speed);
                 let _ = session.execute(Command::SetSpeed { speed });
             } else if !ctrl
                 && !shift

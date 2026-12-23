@@ -51,7 +51,7 @@ impl Default for PlexusGeometrySpec<'_> {
 /// The vectors only grow. Rebuilding another frame therefore does not allocate in
 /// the steady state, including when the animated noise moves every point.
 #[derive(Default)]
-pub(super) struct PlexusWorkspace {
+pub(crate) struct PlexusWorkspace {
     pub points: Vec<Vec3>,
     pub edges: Vec<PlexusEdge>,
     grid_head: Vec<i32>,

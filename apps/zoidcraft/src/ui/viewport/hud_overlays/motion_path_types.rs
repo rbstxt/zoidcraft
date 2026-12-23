@@ -52,7 +52,7 @@ pub(crate) struct SceneLayer2DTransform {
 }
 
 impl SceneLayer2DTransform {
-    const IDENTITY: Self = Self {
+    pub(crate) const IDENTITY: Self = Self {
         is_identity: true,
         position: GeomVec2::ZERO,
         scale: GeomVec2::ONE,

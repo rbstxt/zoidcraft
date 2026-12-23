@@ -71,13 +71,13 @@ pub(crate) const MAX_CUBE_LUT_1D_SIZE: usize = 65_536;
 /// at the `texture2D` boundary inside `zc-shader` so both procedural `vUv` math and `tDiffuse`
 /// lookups match CM3 upright.
 pub(crate) const CUSTOM_SHADER_VS_WGSL: &str = r#"
-pub(crate) struct CustomVsOut {
+struct CustomVsOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) v_uv: vec2<f32>,
     @location(1) v_uv_scaled: vec2<f32>,
 };
 
-pub(crate) struct CustomVsOutBg {
+struct CustomVsOutBg {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) v_uv: vec2<f32>,
     @location(1) v_uv_scaled: vec2<f32>,
@@ -85,7 +85,7 @@ pub(crate) struct CustomVsOutBg {
 };
 
 @vertex
-pub(crate) fn vs_main(@builtin(vertex_index) idx: u32) -> CustomVsOut {
+fn vs_main(@builtin(vertex_index) idx: u32) -> CustomVsOut {
     var pos = array<vec2<f32>, 3>(
         vec2<f32>(-1.0, -1.0),
         vec2<f32>(3.0, -1.0),
@@ -105,7 +105,7 @@ pub(crate) fn vs_main(@builtin(vertex_index) idx: u32) -> CustomVsOut {
 }
 
 @vertex
-pub(crate) fn vs_main_bg(@builtin(vertex_index) idx: u32) -> CustomVsOutBg {
+fn vs_main_bg(@builtin(vertex_index) idx: u32) -> CustomVsOutBg {
     var pos = array<vec2<f32>, 3>(
         vec2<f32>(-1.0, -1.0),
         vec2<f32>(3.0, -1.0),

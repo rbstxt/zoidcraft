@@ -20,14 +20,14 @@
 ///   bit 4=arrowEnable, bit 5=labelsEnable, bit 6=markerFilled, bit 7=detectEnable,
 ///   bit 8=dashEnable, bit 9=point1Enable, bit 10=point2Enable, bit 11=point3Enable.
 pub const SHADER_TRACERY: &str = r#"
-pub(crate) fn tr_seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+fn tr_seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     let e = b - a;
     let len_e = max(length(e), 1e-5);
     let t = clamp(dot(p - a, e) / max(dot(e, e), 1e-8), 0.0, 1.0);
     return vec2<f32>(length(p - (a + e * t)), t * len_e);
 }
 
-pub(crate) fn tr_marker_cov(p: vec2<f32>, center: vec2<f32>, sz: f32, shape: u32, rot: f32, sides: f32, filled: bool) -> f32 {
+fn tr_marker_cov(p: vec2<f32>, center: vec2<f32>, sz: f32, shape: u32, rot: f32, sides: f32, filled: bool) -> f32 {
     let dp = rot2(p - center, -rot);
     let r = max(sz * 0.5, 1.5);
     var cov: f32 = 0.0;
@@ -63,7 +63,7 @@ pub(crate) fn tr_marker_cov(p: vec2<f32>, center: vec2<f32>, sz: f32, shape: u32
     return cov;
 }
 
-pub(crate) fn tr_box_and_brackets(
+fn tr_box_and_brackets(
     p: vec2<f32>,
     center: vec2<f32>,
     half_sz: vec2<f32>,
@@ -111,7 +111,7 @@ pub(crate) fn tr_box_and_brackets(
     return vec2<f32>(border_cov, inside_cov);
 }
 
-pub(crate) fn tr_connection_cov(
+fn tr_connection_cov(
     p: vec2<f32>,
     a: vec2<f32>,
     b: vec2<f32>,
@@ -203,7 +203,7 @@ pub(crate) fn tr_connection_cov(
     return cov;
 }
 
-pub(crate) fn tr_arrow_cov(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, pos_t: f32, sz: f32) -> f32 {
+fn tr_arrow_cov(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, pos_t: f32, sz: f32) -> f32 {
     let dir_v = b - a;
     let len_v = length(dir_v);
     if (len_v < 2.0) {
@@ -219,7 +219,7 @@ pub(crate) fn tr_arrow_cov(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, pos_t: f32,
     return clamp(1.5 - min(d1, d2), 0.0, 1.0);
 }
 
-pub(crate) fn tr_digit_row(d: i32, gy: i32) -> u32 {
+fn tr_digit_row(d: i32, gy: i32) -> u32 {
     if (d == 0) { var b = array<u32, 5>(7u, 5u, 5u, 5u, 7u); return b[gy]; }
     if (d == 1) { var b = array<u32, 5>(2u, 6u, 2u, 2u, 7u); return b[gy]; }
     if (d == 2) { var b = array<u32, 5>(7u, 1u, 7u, 4u, 7u); return b[gy]; }
@@ -234,11 +234,11 @@ pub(crate) fn tr_digit_row(d: i32, gy: i32) -> u32 {
 }
 
 
-pub(crate) fn tr_data(x: i32, y: i32) -> vec4<f32> {
+fn tr_data(x: i32, y: i32) -> vec4<f32> {
     return textureLoad(t_aux2, vec2<i32>(x, y), 0);
 }
 
-pub(crate) fn tr_box_edge(center: vec2<f32>, dims: vec2<f32>, edge_pos: vec2<f32>) -> vec2<f32> {
+fn tr_box_edge(center: vec2<f32>, dims: vec2<f32>, edge_pos: vec2<f32>) -> vec2<f32> {
     let d = edge_pos - center;
     if (length(d) < 1e-4) {
         return center;
@@ -248,7 +248,7 @@ pub(crate) fn tr_box_edge(center: vec2<f32>, dims: vec2<f32>, edge_pos: vec2<f32
     return center + d * min(tx, ty);
 }
 
-pub(crate) fn tr_label_bit(point_row: i32, char_index: i32, glyph_col: i32, glyph_row: i32) -> bool {
+fn tr_label_bit(point_row: i32, char_index: i32, glyph_col: i32, glyph_row: i32) -> bool {
     let texel_x = 3 + char_index * 2 + select(0, 1, glyph_row >= 4);
     let packed4 = tr_data(texel_x, point_row);
     let component = glyph_row - (glyph_row / 4) * 4;
@@ -264,14 +264,14 @@ pub(crate) fn tr_label_bit(point_row: i32, char_index: i32, glyph_col: i32, glyp
     return ((bits >> u32(4 - glyph_col)) & 1u) != 0u;
 }
 
-pub(crate) fn tr_rect_border(p: vec2<f32>, center: vec2<f32>, dims: vec2<f32>, width: f32) -> f32 {
+fn tr_rect_border(p: vec2<f32>, center: vec2<f32>, dims: vec2<f32>, width: f32) -> f32 {
     let q = abs(p - center) - dims * 0.5;
     let d = max(q.x, q.y);
     return clamp(width + 0.5 - abs(d), 0.0, 1.0);
 }
 
 @fragment
-pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let res = max(u.resolution, vec2<f32>(1.0));
     let inv_res = vec2<f32>(1.0) / res;
 

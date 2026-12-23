@@ -20,8 +20,11 @@ pub use archive_safety::{
     ZcraftMeta,
 };
 pub use finite_float_validation::validate_finite_floats;
+#[cfg(test)]
+pub(crate) use load::*;
 pub use load::{load_zcraft, load_zcraft_from_bytes};
 pub(crate) use load_preprocessing::*;
+#[cfg(test)]
 pub(crate) use save::*;
 pub use save::{save_zcraft, save_zcraft_cancellable, save_zcraft_to_bytes, save_zcraft_to_writer};
 

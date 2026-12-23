@@ -19,7 +19,7 @@
 /// - `p7 = [jitterY, roll, rollSpeed, glitchSeed]`
 /// - `flags bit 0 = hasHistory (t_aux persistence tap)`
 pub const SHADER_VHS: &str = r#"
-pub(crate) fn vhs_vnoise(p: vec2<f32>) -> f32 {
+fn vhs_vnoise(p: vec2<f32>) -> f32 {
     let i = floor(p);
     var f = fract(p);
     f = f * f * (vec2<f32>(3.0) - 2.0 * f);
@@ -30,7 +30,7 @@ pub(crate) fn vhs_vnoise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-pub(crate) fn vhs_rgb2ycbcr(c: vec3<f32>) -> vec3<f32> {
+fn vhs_rgb2ycbcr(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(
         dot(c, vec3<f32>(0.299, 0.587, 0.114)),
         dot(c, vec3<f32>(-0.168736, -0.331264, 0.5)) + 0.5,
@@ -38,7 +38,7 @@ pub(crate) fn vhs_rgb2ycbcr(c: vec3<f32>) -> vec3<f32> {
     );
 }
 
-pub(crate) fn vhs_ycbcr2rgb(c: vec3<f32>) -> vec3<f32> {
+fn vhs_ycbcr2rgb(c: vec3<f32>) -> vec3<f32> {
     let ycc = c - vec3<f32>(0.0, 0.5, 0.5);
     return vec3<f32>(
         ycc.x + 1.402 * ycc.z,
@@ -47,7 +47,7 @@ pub(crate) fn vhs_ycbcr2rgb(c: vec3<f32>) -> vec3<f32> {
     );
 }
 
-pub(crate) fn vhs_osd_row(id: u32, row: u32) -> u32 {
+fn vhs_osd_row(id: u32, row: u32) -> u32 {
     let r = min(row, 6u);
     var out: u32 = 0u;
     switch (id) {
@@ -146,7 +146,7 @@ pub(crate) fn vhs_osd_row(id: u32, row: u32) -> u32 {
 }
 
 @fragment
-pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let res = max(u.resolution, vec2<f32>(1.0));
     let px = vec2<f32>(1.0) / res;
 

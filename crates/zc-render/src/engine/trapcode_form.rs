@@ -186,7 +186,7 @@ impl Default for FormAssetSource<'_> {
 
 /// Cached static base lattice plus reusable deformed-position buffers.
 #[derive(Default)]
-pub(super) struct FormWorkspace {
+pub(crate) struct FormWorkspace {
     base_signature: Option<u64>,
     evaluation_signature: Option<u64>,
     base_positions: Vec<Vec3>,

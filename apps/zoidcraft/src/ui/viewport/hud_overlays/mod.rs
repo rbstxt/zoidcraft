@@ -17,10 +17,10 @@ pub(crate) use motion_path_eval::*;
 pub(crate) use motion_path_interaction::*;
 pub use motion_path_state::layer_2d_to_screen;
 pub(crate) use motion_path_state::*;
-pub(crate) use motion_path_tests::*;
 pub(crate) use motion_path_types::*;
+#[cfg(test)]
+pub use safe_guides::compute_safe_guides;
 pub(crate) use safe_guides::*;
-pub use safe_guides::{SafeGuidesGeometry, compute_safe_guides};
 pub(crate) use transform_2d::*;
 pub(crate) use zoom_camera_controls::*;
 

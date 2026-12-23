@@ -14,6 +14,7 @@ pub use preset_models::build_preset_model;
 pub use shaped_extrusion::{apply_flat_normals, build_gear, build_rounded_box_ext, build_tube};
 pub(crate) use sweeps_splines::*;
 pub use sweeps_splines::{SplineCaps, SplineGradientSpace, build_helix, build_spline};
+#[cfg(test)]
 pub(crate) use uv_contours::*;
 pub use uv_contours::{apply_normalized_uv_layout, apply_normalized_uv_layout_with_reference};
 

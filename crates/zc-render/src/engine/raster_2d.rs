@@ -34,14 +34,14 @@ pub(super) struct PolySubPath {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct BezierVertex2D {
+pub(crate) struct BezierVertex2D {
     pub(super) point: [f32; 2],
     pub(super) in_h: [f32; 2],
     pub(super) out_h: [f32; 2],
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct EvaluatedZoidiumMask {
+pub(crate) struct EvaluatedZoidiumMask {
     pub(super) vertices: Vec<BezierVertex2D>,
     pub(super) closed: bool,
     pub(super) mode: String,
