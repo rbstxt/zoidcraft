@@ -271,13 +271,11 @@ pub struct DraggedClipInfo {
     pub orig_track_index: usize,
     pub orig_start: f64,
     pub length: f64,
-    pub name: String,
 }
 
 /// Live clip drag-move state.
 #[derive(Debug, Clone)]
 pub struct ClipDragState {
-    pub anchor_clip_id: String,
     pub anchor_kind: TrackKind,
     pub anchor_orig_track_index: usize,
     pub anchor_orig_start: f64,
@@ -402,7 +400,6 @@ pub enum TimelineDragState {
     InlineRenamingClip {
         clip_id: String,
         buffer: String,
-        original_name: String,
         just_opened: bool,
     },
     DraggingWorkArea {
@@ -1185,7 +1182,6 @@ pub(crate) fn collect_selected_clips_of_kind(
                     orig_track_index: ti,
                     orig_start: clip.start,
                     length: clip.length,
-                    name: clip.name.clone(),
                 });
             }
         }

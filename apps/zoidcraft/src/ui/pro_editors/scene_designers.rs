@@ -220,9 +220,7 @@ impl LensFlareOptionsState {
 
 #[derive(Clone, Copy)]
 pub struct LensFlarePreset {
-    pub id: &'static str,
     pub name: &'static str,
-    pub category: LensFlarePresetCategory,
     pub thumb_kind: u8,
     pub color: [f64; 3],
     pub brightness: f64,
@@ -236,9 +234,7 @@ pub struct LensFlarePreset {
 
 pub const LENS_FLARE_BASE_PRESETS: &[LensFlarePreset] = &[
     LensFlarePreset {
-        id: "default",
         name: "Default Flare",
-        category: LensFlarePresetCategory::Cinematic,
         thumb_kind: 0,
         color: [1.0, 0.92, 0.8],
         brightness: 1.0,
@@ -250,9 +246,7 @@ pub const LENS_FLARE_BASE_PRESETS: &[LensFlarePreset] = &[
         angle: 0.0,
     },
     LensFlarePreset {
-        id: "anamorphic",
         name: "Anamorphic Blue",
-        category: LensFlarePresetCategory::Cinematic,
         thumb_kind: 1,
         color: [0.35, 0.72, 1.0],
         brightness: 1.4,
@@ -264,9 +258,7 @@ pub const LENS_FLARE_BASE_PRESETS: &[LensFlarePreset] = &[
         angle: 0.0,
     },
     LensFlarePreset {
-        id: "scifi",
         name: "Sci-Fi Core",
-        category: LensFlarePresetCategory::Cinematic,
         thumb_kind: 2,
         color: [0.25, 0.95, 0.9],
         brightness: 1.55,
@@ -278,9 +270,7 @@ pub const LENS_FLARE_BASE_PRESETS: &[LensFlarePreset] = &[
         angle: 15.0,
     },
     LensFlarePreset {
-        id: "sparkle",
         name: "Sparkle Star",
-        category: LensFlarePresetCategory::Cinematic,
         thumb_kind: 3,
         color: [1.0, 0.96, 0.86],
         brightness: 1.35,
@@ -292,9 +282,7 @@ pub const LENS_FLARE_BASE_PRESETS: &[LensFlarePreset] = &[
         angle: 22.5,
     },
     LensFlarePreset {
-        id: "sunset",
         name: "Golden Hour",
-        category: LensFlarePresetCategory::Gold,
         thumb_kind: 0,
         color: [1.0, 0.65, 0.22],
         brightness: 1.6,
@@ -306,9 +294,7 @@ pub const LENS_FLARE_BASE_PRESETS: &[LensFlarePreset] = &[
         angle: -8.0,
     },
     LensFlarePreset {
-        id: "prism",
         name: "Prismatic Halo",
-        category: LensFlarePresetCategory::Rainbow,
         thumb_kind: 2,
         color: [0.88, 0.55, 1.0],
         brightness: 1.3,
@@ -759,9 +745,7 @@ pub fn read_optical_flare_stack(
         .max(0.0) as u32;
     let ring_intensity = read_obj_f64(obj, "ringIntensity", 0.4, local_frame);
     default_flare_stack_from_preset(&LensFlarePreset {
-        id: "current",
         name: "Current",
-        category: LensFlarePresetCategory::Cinematic,
         thumb_kind: 0,
         color,
         brightness,
@@ -815,9 +799,7 @@ fn lens_flare_category_presets(cat: LensFlarePresetCategory) -> Vec<LensFlarePre
             LENS_FLARE_BASE_PRESETS[2],
             LENS_FLARE_BASE_PRESETS[3],
             LensFlarePreset {
-                id: "cin_noir",
                 name: "Silver Noir",
-                category: cat,
                 thumb_kind: 1,
                 color: [0.85, 0.9, 1.0],
                 brightness: 1.15,
@@ -829,9 +811,7 @@ fn lens_flare_category_presets(cat: LensFlarePresetCategory) -> Vec<LensFlarePre
                 angle: 0.0,
             },
             LensFlarePreset {
-                id: "cin_amber",
                 name: "Tungsten Key",
-                category: cat,
                 thumb_kind: 0,
                 color: [1.0, 0.78, 0.48],
                 brightness: 1.3,
@@ -862,9 +842,7 @@ fn lens_flare_category_presets(cat: LensFlarePresetCategory) -> Vec<LensFlarePre
                     "Magenta Nova",
                 ];
                 LensFlarePreset {
-                    id: NAMES[i],
                     name: NAMES[i],
-                    category: cat,
                     thumb_kind: (i % 4) as u8,
                     color: [f64::from(rgb.r()), f64::from(rgb.g()), f64::from(rgb.b())],
                     brightness: 1.2 + (i % 3) as f64 * 0.2,
@@ -891,9 +869,7 @@ fn lens_flare_category_presets(cat: LensFlarePresetCategory) -> Vec<LensFlarePre
                 ];
                 let t = i as f64 / 7.0;
                 LensFlarePreset {
-                    id: NAMES[i],
                     name: NAMES[i],
-                    category: cat,
                     thumb_kind: (i % 4) as u8,
                     color: [1.0, 0.82 - t * 0.28, 0.45 - t * 0.25],
                     brightness: 1.15 + (i % 3) as f64 * 0.25,

@@ -1608,7 +1608,6 @@ pub(crate) fn show_timeline_context_menu(
                                 state.drag_state = TimelineDragState::InlineRenamingClip {
                                     clip_id: clip_id.clone(),
                                     buffer: clip_name.clone(),
-                                    original_name: clip_name.clone(),
                                     just_opened: true,
                                 };
                                 close_menu = true;

@@ -1431,7 +1431,6 @@ pub(crate) fn paint_and_interact_tracks(
                     let dragged_clips = collect_all_selected_clips(session);
                     if !dragged_clips.is_empty() {
                         state.drag_state = TimelineDragState::DraggingClips(ClipDragState {
-                            anchor_clip_id: clip.id.clone(),
                             anchor_kind: kind,
                             anchor_orig_track_index: track_idx,
                             anchor_orig_start: clip.start,

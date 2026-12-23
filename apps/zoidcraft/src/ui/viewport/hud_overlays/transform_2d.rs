@@ -289,7 +289,6 @@ pub(crate) fn handle_and_paint_transform_2d(
             && !(is_editing_camera_active(session) && is_primary_double_click)
             && session.begin_transaction("2D Layer Transform").is_ok()
         {
-            let start_angle = -(pos.y - pivot.y).atan2(pos.x - pivot.x);
             state.drag_state = ViewportDragState::Transform2D(Transform2DDrag {
                 clip_id: clip_tf.clip_id.clone(),
                 handle: h,
@@ -300,7 +299,6 @@ pub(crate) fn handle_and_paint_transform_2d(
                 init_scale: clip_tf.scale_2d,
                 init_anchor: clip_tf.anchor_2d,
                 init_rotation: clip_tf.rotation,
-                start_angle,
                 accum_rotation: 0.0,
                 changed: false,
             });

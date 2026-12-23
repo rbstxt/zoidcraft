@@ -234,22 +234,6 @@ impl EditorCameraState {
         let vp = self.projection_matrix(aspect) * self.view_matrix();
         project_point_with_vp(vp, world, canvas_rect)
     }
-
-    /// Converts a screen-space pixel drag delta into a 3D world-space translation parallel to
-    /// the camera plane at `world_point`'s depth.
-    #[must_use]
-    pub fn unproject_delta_at_depth(
-        &self,
-        screen_delta: Vec2,
-        world_point: Vec3,
-        canvas_rect: Rect,
-    ) -> Vec3 {
-        let (right, up, forward) = self.basis();
-        let depth = (world_point - self.position).dot(forward).max(0.5);
-        let world_h = 2.0 * depth * (0.5 * self.fov_deg.to_radians()).tan();
-        let units_per_px = world_h / canvas_rect.height().max(1.0);
-        right * (screen_delta.x * units_per_px) - up * (screen_delta.y * units_per_px)
-    }
 }
 
 /// Active 3D Viewport Transform Gizmo manipulation mode (`W` / `E` / `R`).
@@ -458,7 +442,6 @@ pub struct Transform2DDrag {
     pub init_scale: GeomVec2,
     pub init_anchor: GeomVec2,
     pub init_rotation: f32,
-    pub start_angle: f32,
     pub accum_rotation: f32,
     pub changed: bool,
 }
@@ -897,15 +880,6 @@ impl ViewportState {
             )]);
         }
         BTreeMap::new()
-    }
-
-    /// Total number of selected vertices across all contours of `clip_id`.
-    #[must_use]
-    pub(crate) fn total_selected_vertices(&self, clip_id: &str) -> usize {
-        self.active_bezier_selection_map(clip_id)
-            .values()
-            .map(BTreeSet::len)
-            .sum()
     }
 
     /// Cancels an active 2D/3D transform, motion-path, or Bezier edit drag and rolls back its undo transaction.

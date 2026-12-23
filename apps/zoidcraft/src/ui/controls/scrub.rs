@@ -105,7 +105,6 @@ pub enum ScrubMode {
         initial_display: f64,
         start_value: f64,
         accum_display: f64,
-        alt_at_start: bool,
     },
     TextEdit {
         buffer: String,
@@ -453,14 +452,12 @@ pub fn cm3_scrub_number_styled(
                     let init = *initial_display;
                     let sv = *start_value;
                     let accum = *accum_display;
-                    let alt = *alt_at_start;
                     *last_pos = pos;
                     mem.mode = ScrubMode::Scrubbing {
                         last_pos: pos,
                         initial_display: init,
                         start_value: sv,
                         accum_display: accum,
-                        alt_at_start: alt,
                     };
                 }
             }
