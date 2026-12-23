@@ -176,7 +176,7 @@ impl ProjectRenderEngine {
             for target in sample_targets {
                 self.targets.release(target);
             }
-            match run_res {
+            return match run_res {
                 Ok(()) => {
                     drop(encoder);
                     self.targets.release(source);
@@ -187,7 +187,7 @@ impl ProjectRenderEngine {
                     self.targets.release(source);
                     Err(RenderError::Effect(err.to_string()))
                 }
-            }
+            };
         }
 
         // Adjustment-layer fallback: use the explicitly supplied auxiliary input
@@ -211,7 +211,7 @@ impl ProjectRenderEngine {
                 reg_params,
                 &targets,
             );
-            match run_res {
+            return match run_res {
                 Ok(true) => {
                     drop(encoder);
                     self.targets.release(source);
@@ -226,7 +226,7 @@ impl ProjectRenderEngine {
                     self.targets.release(source);
                     Err(RenderError::Effect(err.to_string()))
                 }
-            }
+            };
         }
         Ok(source)
     }

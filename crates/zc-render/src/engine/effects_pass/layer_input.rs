@@ -8,7 +8,7 @@ impl ProjectRenderEngine {
         source_image_asset: &Option<String>,
         aux_tex: &Option<Arc<RenderTarget>>,
         env: &EvalEnv<'_>,
-        mut temporal_ctx: Option<&mut TemporalEffectContext<'_>>,
+        temporal_ctx: Option<&mut TemporalEffectContext<'_>>,
     ) -> Result<RenderTarget, RenderError> {
         let width = source.width;
         let height = source.height;
@@ -98,7 +98,7 @@ impl ProjectRenderEngine {
         source_image_asset: &Option<String>,
         aux_tex: &Option<Arc<RenderTarget>>,
         env: &EvalEnv<'_>,
-        mut temporal_ctx: Option<&mut TemporalEffectContext<'_>>,
+        temporal_ctx: Option<&mut TemporalEffectContext<'_>>,
     ) -> Result<RenderTarget, RenderError> {
         let width = source.width;
         let height = source.height;
