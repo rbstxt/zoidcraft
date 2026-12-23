@@ -703,15 +703,6 @@ impl ZoidCraftApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn spawn_video_import_with_placement(
-        &mut self,
-        path: PathBuf,
-        place_at_playhead: bool,
-    ) -> String {
-        self.spawn_video_import_with_drop_target_impl(path, place_at_playhead, None, false)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn spawn_video_import_with_drop_target(
         &mut self,
         path: PathBuf,
@@ -821,6 +812,11 @@ impl ZoidCraftApp {
             asset_record
                 .preserved
                 .insert("durationSecs".to_owned(), json!(secs));
+        }
+        if payload.decoded_audio.is_some() {
+            asset_record
+                .preserved
+                .insert("hasAudio".to_owned(), json!(true));
         }
         let asset_id = asset_record.id.clone();
         let is_external = asset_record.external;
@@ -1049,7 +1045,7 @@ impl ZoidCraftApp {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn import_media_from_path_with_placement(
         &mut self,
         path: &Path,
@@ -1518,11 +1514,6 @@ impl ZoidCraftApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn handle_dropped_files(&mut self, paths: Vec<PathBuf>) {
-        self.handle_dropped_files_with_target(paths, None);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn handle_dropped_files_with_target(
         &mut self,
         paths: Vec<PathBuf>,
@@ -1582,7 +1573,11 @@ impl ZoidCraftApp {
         }
 
         if !media_paths.is_empty() {
-            if !self.offer_image_sequence_import(media_paths.clone()) {
+            if !self.offer_image_sequence_import_with_drop_target(
+                media_paths.clone(),
+                true,
+                drop_target,
+            ) {
                 self.import_media_paths_best_effort_with_drop_target(
                     media_paths,
                     true,

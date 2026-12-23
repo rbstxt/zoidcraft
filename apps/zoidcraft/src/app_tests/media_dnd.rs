@@ -168,7 +168,8 @@ fn media_text_tile_drags_to_empty_boundary_occupied_and_viewport_with_single_und
     let base_clips = video_clip_count(&ui.app);
 
     // (a) Empty place on the existing empty track.
-    drag_text_tile_to(&mut ui, video_row_center(&ui.app, 1));
+    let target = video_row_center(&ui.app, 1);
+    drag_text_tile_to(&mut ui, target);
     assert_eq!(ui.app.session.document().video_tracks.len(), base_tracks);
     assert_eq!(video_clip_count(&ui.app), base_clips + 1);
     assert!(
@@ -185,7 +186,8 @@ fn media_text_tile_drags_to_empty_boundary_occupied_and_viewport_with_single_und
     assert_eq!(video_clip_count(&ui.app), base_clips);
 
     // (b) A track boundary creates a new track at that boundary.
-    drag_text_tile_to(&mut ui, video_row_boundary(&ui.app, 1));
+    let target = video_row_boundary(&ui.app, 1);
+    drag_text_tile_to(&mut ui, target);
     assert_eq!(
         ui.app.session.document().video_tracks.len(),
         base_tracks + 1,
@@ -203,7 +205,8 @@ fn media_text_tile_drags_to_empty_boundary_occupied_and_viewport_with_single_und
     assert_eq!(video_clip_count(&ui.app), base_clips);
 
     // (c) An occupied row never overwrites the default Scene clip: insertion escalates above it.
-    drag_text_tile_to(&mut ui, video_row_center(&ui.app, 0));
+    let target = video_row_center(&ui.app, 0);
+    drag_text_tile_to(&mut ui, target);
     assert_eq!(
         ui.app.session.document().video_tracks.len(),
         base_tracks + 1,

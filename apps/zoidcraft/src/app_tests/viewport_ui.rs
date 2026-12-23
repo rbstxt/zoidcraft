@@ -818,6 +818,8 @@ fn imported_still_and_video_of_equal_size_share_same_fit_resolution() {
         decoded_audio: None,
         desired_start: 0.0,
         place_at_playhead: true,
+        drop_target: None,
+        force_new_track_without_target: false,
     };
     app.finalize_video_import_payload(payload)
         .expect("import video payload");

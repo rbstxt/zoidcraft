@@ -150,17 +150,17 @@ pub(crate) fn plan_track_drop(
             return DropPlacement::Rejected;
         }
         if overlaps(index) {
+            let insertion_index = match direction {
+                DropStackDirection::BottomUp => index + 1,
+                DropStackDirection::TopDown => index,
+            };
             let boundary_y = candidates
                 .iter()
-                .find(|&&(boundary_index, _, _)| boundary_index == index + 1)
+                .find(|&&(boundary_index, _, _)| boundary_index == insertion_index)
                 .map(|&(_, y, _)| y)
-                .unwrap_or(if direction == DropStackDirection::BottomUp {
-                    row.top
-                } else {
-                    row.bottom
-                });
+                .unwrap_or(row.top);
             return DropPlacement::InsertTrack {
-                index: index + 1,
+                index: insertion_index,
                 frame,
                 line_y: boundary_y,
             };
@@ -560,6 +560,56 @@ pub(crate) fn placement_frame(placement: DropPlacement) -> f64 {
     }
 }
 
+fn imported_video_asset_has_audio(session: &Session, asset_id: Option<&str>) -> bool {
+    asset_id
+        .and_then(|aid| session.project.assets.get(aid))
+        .and_then(|asset| asset.preserved.get("hasAudio"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn add_linked_audio_companion(
+    session: &mut Session,
+    video_clip_id: &str,
+    title: &str,
+    asset_id: &str,
+    start: f64,
+    length: f64,
+) -> Option<String> {
+    let chosen_track_id = session
+        .document()
+        .audio_tracks
+        .iter()
+        .find(|track| {
+            !track.locked
+                && !track.clips.iter().any(|clip| {
+                    clip.start < start + length - 1e-6 && start < clip.start + clip.length - 1e-6
+                })
+        })
+        .map(|track| track.id.clone());
+    let track_id = chosen_track_id.or_else(|| {
+        session
+            .execute(Command::AddAudioTrack { name: None })
+            .ok()
+            .and_then(|res| {
+                res.get("track_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+    })?;
+    let audio_clip_id = add_media_clip_on_track(
+        session,
+        track_id,
+        "audio",
+        title,
+        Some(asset_id),
+        start,
+        length,
+    )?;
+    link_clip_pair(session, video_clip_id, &audio_clip_id);
+    Some(audio_clip_id)
+}
+
 /// Executes a tile drop as one undo step, including any track insertion.
 pub(crate) fn execute_media_payload_drop(
     session: &mut Session,
@@ -585,6 +635,23 @@ pub(crate) fn execute_media_payload_drop(
             payload.length,
         )
     });
+    if let Some(video_clip_id) = created.clone()
+        && payload.kind == "video"
+        && imported_video_asset_has_audio(session, payload.asset_id.as_deref())
+        && let Some(asset_id) = payload.asset_id.as_deref()
+    {
+        let _ = add_linked_audio_companion(
+            session,
+            &video_clip_id,
+            &payload.title,
+            asset_id,
+            placement_frame(placement),
+            payload.length,
+        );
+        let _ = session
+            .selection
+            .select_clip(&video_clip_id, Some("video"), false);
+    }
     if started_tx && session.history.is_in_transaction() {
         let _ = session.commit_transaction(created.is_some());
     }
@@ -709,6 +776,10 @@ pub(crate) fn process_timeline_media_drop(
         ui.ctx().request_repaint();
     }
 
+    let scroll_y = match track_kind {
+        TrackKind::Video => state.video_scroll_y,
+        TrackKind::Audio => state.audio_scroll_y,
+    };
     let lane = lane_geometry(lanes_rect, row_height, scroll_y, state, fps);
     let snap_enabled = state.snap_enabled && !ui.input(|i| i.modifiers.alt);
     let Some(planned) =
@@ -804,10 +875,7 @@ pub(crate) fn process_viewport_media_drop(
     let Some(payload) = DragAndDrop::payload::<MediaDragPayload>(ui.ctx()) else {
         return None;
     };
-    let Some(pointer) = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))
-    else {
-        return None;
-    };
+    let pointer = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))?;
     if !panel_rect.contains(pointer) {
         return None;
     }
@@ -857,6 +925,23 @@ pub(crate) fn process_viewport_media_drop(
                 property: "position".to_owned(),
                 value: json!([x, y]),
             });
+        }
+        if let Some(video_clip_id) = created.clone()
+            && payload.kind == "video"
+            && imported_video_asset_has_audio(session, payload.asset_id.as_deref())
+            && let Some(asset_id) = payload.asset_id.as_deref()
+        {
+            let _ = add_linked_audio_companion(
+                session,
+                &video_clip_id,
+                &payload.title,
+                asset_id,
+                start,
+                payload.length,
+            );
+            let _ = session
+                .selection
+                .select_clip(&video_clip_id, Some("video"), false);
         }
     }
     if started_tx && session.history.is_in_transaction() {
@@ -1063,6 +1148,31 @@ pub(crate) mod drop_tests {
             DropPlacement::InsertTrack {
                 index: 1,
                 frame: 0.0,
+                line_y: 150.0
+            }
+        );
+    }
+
+    #[test]
+    fn audio_overlap_inserts_visually_above_the_occupied_row() {
+        let rs = vec![
+            DropTrackRow {
+                top: 100.0,
+                bottom: 150.0,
+                locked: false,
+            },
+            DropTrackRow {
+                top: 150.0,
+                bottom: 200.0,
+                locked: false,
+            },
+        ];
+        assert_eq!(
+            plan_track_drop(&rs, DropStackDirection::TopDown, 175.0, 8.0, 20.0, |i| i
+                == 1),
+            DropPlacement::InsertTrack {
+                index: 1,
+                frame: 8.0,
                 line_y: 150.0
             }
         );

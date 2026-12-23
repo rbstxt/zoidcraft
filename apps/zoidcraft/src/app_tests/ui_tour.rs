@@ -193,7 +193,7 @@ impl UiTourHarness {
             <ZoidCraftApp as eframe::App>::ui(&mut self.app, ui, &mut self.frame);
         });
         let pixels_per_point = 1.0;
-        let paint_jobs = self.ctx.tessellate(output.shapes, pixels_per_point);
+        let paint_jobs = self.ctx.tessellate(output.shapes.clone(), pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [self.width, self.height],
             pixels_per_point,
