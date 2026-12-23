@@ -379,3 +379,15 @@ fn retime_key(key: &mut Value, scale: f64, shift: f64) {
         }
     }
 }
+
+// Leave room for conversion from seconds at the largest supported frame rate.
+pub(crate) fn validate_clip_span(start: f64, length: f64) -> Result<(), crate::SessionError> {
+    let end = start + length;
+    if start >= 0.0 && length > 0.0 && end > start && (end * 240.0).is_finite() {
+        Ok(())
+    } else {
+        Err(crate::SessionError::InvalidArgument(
+            "clip span is outside the supported timing range".to_owned(),
+        ))
+    }
+}

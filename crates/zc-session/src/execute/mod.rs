@@ -577,6 +577,7 @@ impl Session {
                         "clip length must be finite and >= 1".to_string(),
                     ));
                 }
+                crate::retime::validate_clip_span(start, length)?;
                 let (track_kind, track_idx) = if let Some(idx) = self
                     .document
                     .video_tracks
@@ -800,6 +801,7 @@ impl Session {
                     ));
                 }
 
+                crate::retime::validate_clip_span(start, src_track.clips[src_clip_idx].length)?;
                 let mut clip = match src_kind {
                     TrackKind::Video => self.document.video_tracks[src_track_idx]
                         .clips
@@ -951,6 +953,7 @@ impl Session {
                     }
                 }
                 let new_length = (old_length + clamped_delta).max(1.0);
+                crate::retime::validate_clip_span(clip.start, new_length)?;
                 let applied_delta = new_length - old_length;
                 let retime = if rate_stretch && old_length > 0.0 {
                     let scale = new_length / old_length;
@@ -1062,6 +1065,7 @@ impl Session {
                 }
 
                 let mut cloned = track.clips[clip_idx].clone();
+                crate::retime::validate_clip_span(cloned.start + cloned.length, cloned.length)?;
                 let new_clip_id = self.alloc_uuid_id();
                 let cloned_kind = cloned.kind.clone();
                 cloned.source_clip_id = cloned

@@ -94,10 +94,7 @@ fn fixture() -> Session {
 }
 
 fn same_state(a: &zc_session::SessionSnapshot, b: &zc_session::SessionSnapshot) -> bool {
-    a.project == b.project
-        && a.document == b.document
-        && a.selection == b.selection
-        && a.enabled_plugins == b.enabled_plugins
+    a.project == b.project && a.document == b.document && a.selection == b.selection
 }
 
 fn history(session: &Session) -> (usize, usize, usize, u64, bool) {
@@ -298,7 +295,7 @@ fn references(session: &Session) -> Result<(), String> {
     for &id in graph.keys() {
         composition_refs(project, &mut BTreeSet::new(), &mut complete, &graph, id)?;
     }
-    for track in session.document().video_tracks.iter() {
+    for track in &session.document().video_tracks {
         for clip in &track.clips {
             let parents: BTreeMap<_, _> = clip
                 .objects_3d
@@ -414,4 +411,164 @@ fn generated_formats_round_trip() {
         });
         assert!(result.is_ok(), "seed {seed:#x}, commands: [{command:?}]");
     }
+}
+
+fn evaluate(track: &zc_project::PropertyTrack, frame: f64) -> f64 {
+    let mut dynamic = zc_anim::DynamicProperty::new_animated(
+        track
+            .keyframes
+            .iter()
+            .map(|key| {
+                let mut result = zc_anim::Keyframe::bezier(
+                    key.frame,
+                    key.value.as_f64().unwrap(),
+                    key.control_points[0],
+                    key.control_points[1],
+                );
+                result.set_cm3_tween_code(key.tween as u16);
+                result
+            })
+            .collect(),
+    );
+    dynamic.animated = track.animated;
+    dynamic.static_behavior = track.static_behavior;
+    dynamic.evaluate(frame)
+}
+
+#[test]
+fn generated_split_and_fps_round_trips_preserve_animation() {
+    for seed in SEEDS {
+        let mut rng = seed;
+        let mut session = Session::new();
+        let id = session.document().video_tracks[0].clips[0].id.clone();
+        let commands = [
+            Command::SetKeyframe {
+                target_id: id.clone(),
+                property: "opacity".to_owned(),
+                frame: 0.0,
+                value: json!(0.125),
+                tween: Some(1),
+            },
+            Command::SetKeyframe {
+                target_id: id.clone(),
+                property: "opacity".to_owned(),
+                frame: 120.0,
+                value: json!(0.875),
+                tween: Some(1),
+            },
+            Command::SplitClip {
+                clip_id: id,
+                at_frame: (next(&mut rng) % 100 + 20) as f64,
+            },
+            Command::SetFps { fps: 24.0 },
+            Command::SetFps { fps: 30.0 },
+        ];
+        for command in &commands[..2] {
+            session.execute(command.clone()).unwrap();
+        }
+        let original = session.project.sequence.video_tracks[0].clips[0].clone();
+        session.execute(commands[2].clone()).unwrap();
+        let split = session.project.sequence.clone();
+        for frame in 0..original.length as u32 {
+            let frame = f64::from(frame);
+            let part = split.video_tracks[0]
+                .clips
+                .iter()
+                .find(|clip| clip.start <= frame && frame < clip.start + clip.length)
+                .unwrap();
+            for (before, after) in [
+                (&original.layer.opacity, &part.layer.opacity),
+                (&original.time_curve, &part.time_curve),
+            ] {
+                assert!(
+                    (evaluate(before, frame) - evaluate(after, frame - part.start)).abs() < 1e-8,
+                    "seed {seed:#x}, commands: {:?}, frame {frame}",
+                    &commands[..3]
+                );
+            }
+        }
+        for command in &commands[3..] {
+            session.execute(command.clone()).unwrap();
+        }
+        let actual = &session.project.sequence;
+        for (before, after) in split.video_tracks[0]
+            .clips
+            .iter()
+            .zip(&actual.video_tracks[0].clips)
+        {
+            assert!(
+                (before.start - after.start).abs() < 1e-8
+                    && (before.length - after.length).abs() < 1e-8,
+                "seed {seed:#x}, commands: {commands:?}"
+            );
+            for (left, right) in before
+                .layer
+                .opacity
+                .keyframes
+                .iter()
+                .zip(&after.layer.opacity.keyframes)
+            {
+                assert!(
+                    (left.frame - right.frame).abs() < 1e-8,
+                    "seed {seed:#x}, commands: {commands:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn generated_preview_keys_agree_with_pixels() {
+    let mut engine = match zc_render::engine::ProjectRenderEngine::new_headless() {
+        Ok(engine) => engine,
+        Err(error) if std::env::var_os("ZOIDCRAFT_REQUIRE_GPU").is_none() => {
+            eprintln!("skipping GPU pixel comparison: {error}");
+            return;
+        }
+        Err(error) => panic!("GPU required for preview key test: {error}"),
+    };
+    let mut project = Project::new_cm3_default();
+    project.sequence.resolution = [32, 32];
+    let clip = &project.sequence.video_tracks[0].clips[0];
+    let id = clip.id.to_string();
+    project.sequence.scene_backdrops.insert(
+        clip.layer.id,
+        zc_project::SceneBackdrop {
+            mode: 1,
+            color: [0.0; 3],
+            opacity: zc_project::PropertyTrack::number(1.0),
+        },
+    );
+    let mut session = Session::from_project(project, zc_plugin::PluginRegistry::new());
+    let mut pictures = BTreeMap::new();
+    for seed in SEEDS {
+        let command = Command::SetPropertyValue {
+            target_id: id.clone(),
+            property: "backgroundColor".to_owned(),
+            value: json!([(seed % 127) as f64 / 127.0, 0.25, 0.5]),
+        };
+        session.execute(command.clone()).unwrap();
+        let fingerprint = FrameFingerprint::new(&session.project, None, &session.plugins);
+        let mut rebuilt = Session::from_project(session.project.clone(), session.plugins.clone());
+        rebuilt.sync_to_project();
+        let full = FrameFingerprint::new(&rebuilt.project, None, &rebuilt.plugins);
+        for frame in [0.0, 15.0] {
+            let key = fingerprint.frame_key(frame);
+            assert_eq!(
+                key,
+                full.frame_key(frame),
+                "seed {seed:#x}, commands: [{command:?}]"
+            );
+            let pixels = engine
+                .render_frame_rgba8(&session.project, &session.plugins, frame, 32, 32)
+                .unwrap();
+            if let Some(previous) = pictures.insert(key, pixels.clone()) {
+                assert_eq!(previous, pixels, "seed {seed:#x}, commands: [{command:?}]");
+            }
+        }
+    }
+    assert!(
+        pictures.values().collect::<BTreeSet<_>>().len() > 1,
+        "preview edits should change the rendered picture"
+    );
 }

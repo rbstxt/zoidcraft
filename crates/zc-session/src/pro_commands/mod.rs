@@ -26,6 +26,23 @@ use helpers::{
     sequence_references_composition, sync_marker_colors_vec, write_marker_colors_vec,
 };
 
+// Clipboard snapshots and typed command payloads can enter without going through
+// JSON. Check their wire representation before any edits: JSON encodes non-finite
+// floats as null, which either fails to decode or changes the value.
+fn validate_typed_payload<T>(value: &T, name: &str) -> Result<(), SessionError>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + PartialEq,
+{
+    let decoded = serde_json::to_value(value).and_then(serde_json::from_value::<T>);
+    if decoded.as_ref().is_ok_and(|decoded| decoded == value) {
+        Ok(())
+    } else {
+        Err(SessionError::InvalidArgument(format!(
+            "{name} contains invalid numbers or fields"
+        )))
+    }
+}
+
 fn validate_layer_mask_ranges(mask: &zc_project::LayerMask) -> Result<(), SessionError> {
     if !mask.feather.is_finite() || !(0.0..=500.0).contains(&mask.feather) {
         return Err(SessionError::InvalidArgument(
@@ -42,7 +59,7 @@ fn validate_layer_mask_ranges(mask: &zc_project::LayerMask) -> Result<(), Sessio
             "mask opacity must be between 0 and 1".to_owned(),
         ));
     }
-    Ok(())
+    validate_typed_payload(&mask.path, "mask path")
 }
 
 impl Session {
@@ -1364,6 +1381,7 @@ impl Session {
                 "maximum of 256 sequence controls reached".to_owned(),
             ));
         }
+        validate_typed_payload(&value, "sequence control value")?;
         let control_id = format!("ctl-{}", self.alloc_uuid_id());
         let mut preserved = BTreeMap::new();
         if let Some(v) = min.filter(|x| x.is_finite()) {
@@ -1418,6 +1436,7 @@ impl Session {
                 "sequence control name cannot be empty".to_owned(),
             ));
         }
+        validate_typed_payload(&value, "sequence control value")?;
         let ctl = self
             .active_sequence_mut()
             .controls
@@ -1526,18 +1545,16 @@ impl Session {
                 "clips cannot be empty".to_owned(),
             ));
         }
-        // Flush current document to active sequence so any existing clips/layers are intact.
-        self.sync_document_to_project();
-
         let min_start = clips
             .iter()
             .map(|c| c.clip.start)
             .fold(f64::INFINITY, f64::min);
-        let base_start = if min_start.is_finite() {
-            min_start
-        } else {
-            0.0
-        };
+        for snapshot in &clips {
+            validate_typed_payload(snapshot, "clipboard clip")?;
+            let start = target_frame + (snapshot.clip.start - min_start);
+            crate::retime::validate_clip_span(start, snapshot.clip.length)?;
+        }
+        self.sync_document_to_project();
 
         let mut pasted_ids = Vec::with_capacity(clips.len());
         let mut affected_tracks: BTreeMap<(u8, usize), BTreeSet<String>> = BTreeMap::new();
@@ -1545,7 +1562,7 @@ impl Session {
             Vec::new();
 
         for snap in clips {
-            let new_start = (target_frame + (snap.clip.start - base_start)).max(0.0);
+            let new_start = target_frame + (snap.clip.start - min_start);
             let track_idx = match snap.track_kind {
                 TrackKind::Video => {
                     let matched = snap.track_id.as_deref().and_then(|tid| {
