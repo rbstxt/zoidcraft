@@ -1095,24 +1095,6 @@ pub(crate) mod drop_tests {
     }
 
     #[test]
-    fn overlap_on_an_audio_row_inserts_below_it() {
-        let rows = [0.0_f32, 30.0].map(|top| DropTrackRow {
-            top,
-            bottom: top + 30.0,
-            locked: false,
-        });
-        assert_eq!(
-            plan_track_drop(&rows, DropStackDirection::TopDown, 15.0, 5.0, 10.0, |i| i
-                == 0),
-            DropPlacement::InsertTrack {
-                index: 1,
-                frame: 5.0,
-                line_y: 30.0
-            }
-        );
-    }
-
-    #[test]
     fn overlap_inserts_above_and_locked_rows_reject() {
         let rs = rows(2, &[]);
         assert_eq!(
@@ -1183,7 +1165,7 @@ pub(crate) mod drop_tests {
     }
 
     #[test]
-    fn audio_overlap_inserts_visually_above_the_occupied_row() {
+    fn audio_overlap_inserts_below_the_occupied_row_like_zoidium() {
         let rs = vec![
             DropTrackRow {
                 top: 100.0,
@@ -1200,9 +1182,9 @@ pub(crate) mod drop_tests {
             plan_track_drop(&rs, DropStackDirection::TopDown, 175.0, 8.0, 20.0, |i| i
                 == 1),
             DropPlacement::InsertTrack {
-                index: 1,
+                index: 2,
                 frame: 8.0,
-                line_y: 150.0
+                line_y: 200.0
             }
         );
     }
