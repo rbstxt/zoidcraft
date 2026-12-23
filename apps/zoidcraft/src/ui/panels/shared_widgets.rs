@@ -696,7 +696,7 @@ pub(super) fn show_font_selector_row(
             FontChoice::SystemFont(display, _, path) => {
                 // Embed the selected OS system font into `session.project.assets` so the
                 // project renders cleanly and stays portable across `.zcraft` / `.pz` export.
-                match std::fs::read(path) {
+                match std::fs::read(&path) {
                     Ok(bytes) if !bytes.is_empty() && bytes.len() <= 32 * 1024 * 1024 => {
                         let filename = path
                             .file_name()

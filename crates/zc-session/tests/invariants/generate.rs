@@ -208,6 +208,7 @@ pub fn command(session: &Session, step: Step) -> Command {
         RemoveProperty { .. } => RemoveProperty { target_id: target(), property: property() },
         ResetPropertyList { .. } => ResetPropertyList { target_id: target() },
         ResetProperty { .. } => ResetProperty { target_id: target(), property: property() },
+        RunPluginCommand { .. } => RunPluginCommand { plugin_id: "missing".to_owned(), command_id: "none".to_owned(), properties: Default::default() },
         EnablePlugin { .. } => EnablePlugin { plugin_id: if valid { "shape-plus" } else { "" }.to_owned() },
         DisablePlugin { .. } => DisablePlugin { plugin_id: if valid { "shape-plus" } else { "" }.to_owned() },
         DisableAllOptionalPlugins => DisableAllOptionalPlugins,
