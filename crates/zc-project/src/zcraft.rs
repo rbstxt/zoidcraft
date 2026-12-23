@@ -1705,9 +1705,20 @@ fn preprocess_clip_value(clip: &mut serde_json::Value, video: bool) {
             "media",
             "time_curve",
             if video { "layer" } else { "audio" },
+            "effects",
             "preserved",
         ],
     );
+    // Audio clips carry their plugin effect chain directly on the clip; the chain uses the
+    // same `EffectInstance` model (and the same damaged-on-load policy) as layer effects.
+    if let Some(effects) = obj
+        .get_mut("effects")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for effect in effects {
+            preprocess_effect_or_placeholder(effect);
+        }
+    }
     if video {
         if let Some(layer) = obj.get_mut("layer") {
             preprocess_layer_or_placeholder(layer);
