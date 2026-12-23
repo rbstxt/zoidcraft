@@ -554,3 +554,70 @@ fn effect_picker_items_cache_reuses_arc_until_plugin_revision_changes() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn starter_plugin_imports_runs_and_is_removed() {
+    const FILES: &[(&str, &[u8])] = &[
+        (
+            "plugin.json",
+            include_bytes!("../../../../examples/plugins/starter/plugin.json"),
+        ),
+        (
+            "soft_gain.glsl",
+            include_bytes!("../../../../examples/plugins/starter/soft_gain.glsl"),
+        ),
+        (
+            "lower_third.json",
+            include_bytes!("../../../../examples/plugins/starter/lower_third.json"),
+        ),
+        (
+            "starter_dusk.json",
+            include_bytes!("../../../../examples/plugins/starter/starter_dusk.json"),
+        ),
+        (
+            "rename_project_steps.json",
+            include_bytes!("../../../../examples/plugins/starter/rename_project_steps.json"),
+        ),
+    ];
+    let tmp = unique_test_dir("starter_plugin");
+    let mut app = make_headless_app_for_test();
+    app.shader_packs.plugins_dir = tmp.join("plugins");
+
+    app.import_api_plugin_from_zip_bytes(
+        &zc_plugin::write_zip_entries(FILES, true),
+        "starter.zcplugin",
+    );
+    assert_eq!(app.workspace.panels.plugin_notice, None);
+    let plugin = app
+        .session
+        .plugins
+        .api_plugin("zoidcraft.starter")
+        .expect("plugin installed");
+    assert!(plugin.manifest.contributes.skipped.is_empty());
+    assert_eq!(plugin.manifest.contributes.valid_count(), 5);
+    assert!(
+        app.shader_packs
+            .plugins_dir
+            .join("zoidcraft.starter")
+            .is_dir()
+    );
+
+    app.session
+        .execute(Command::RunPluginCommand {
+            plugin_id: "zoidcraft.starter".to_owned(),
+            command_id: "rename-project".to_owned(),
+            properties: Default::default(),
+        })
+        .expect("plugin command runs");
+    assert_eq!(app.session.project.name, "Starter Plugin Project");
+
+    app.perform_remove_api_plugin("zoidcraft.starter");
+    assert!(!app.session.plugins.is_api_plugin("zoidcraft.starter"));
+    assert!(
+        !app.shader_packs
+            .plugins_dir
+            .join("zoidcraft.starter")
+            .exists()
+    );
+    let _ = fs::remove_dir_all(tmp);
+}

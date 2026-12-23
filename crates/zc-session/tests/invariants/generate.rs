@@ -269,7 +269,7 @@ pub fn command(session: &Session, step: Step) -> Command {
     )
 }
 
-pub(super) const COMMAND_COUNT: usize = 83;
+pub(super) const COMMAND_COUNT: usize = 84;
 
 pub fn layer_mask(id: String, name: String, feather: f64, invert: bool) -> LayerMask {
     LayerMask {
