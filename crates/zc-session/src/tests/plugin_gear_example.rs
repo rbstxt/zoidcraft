@@ -317,9 +317,11 @@ fn gear_example_manifest_installs_and_every_contribution_runs() {
             30.0,
         )
         .expect("gear mesh builds");
-    // 4 teeth: 16 outline points, 2 centers -> 34 vertices, 16 * 12 = 192 indices.
-    assert_eq!(mesh.vertices.len(), 34);
+    // 4 teeth: 16 outline points -> 16 * 12 = 192 indices (64 triangles). The gear mesh
+    // carries no normals, so the flat-normal pass unrolls every triangle corner: the
+    // vertex count equals the index count.
     assert_eq!(mesh.indices.len(), 192);
+    assert_eq!(mesh.vertices.len(), 192);
     assert!(
         mesh.vertices
             .iter()
@@ -354,9 +356,10 @@ fn gear_example_manifest_installs_and_every_contribution_runs() {
         mixed[500][0]
     );
 
-    // Save/open: the whole project round-trips with the plugin installed and without it.
-    let saved = serde_json::to_string(&audio_session.project).expect("serialize");
-    let reopened: zc_project::Project = serde_json::from_str(&saved).expect("deserialize");
+    // Save/open: the whole project round-trips through the .zcraft archive codec (asset
+    // bytes never embed in JSON), with the plugin installed and without it.
+    let saved = zc_project::save_zcraft_to_bytes(&audio_session.project).expect("serialize");
+    let reopened = zc_project::load_zcraft_from_bytes(&saved).expect("deserialize");
     let with_plugin = Session::from_project(reopened.clone(), session.plugins.clone());
     let remixed = zc_audio::mix_project_audio_with_precomps_filtered(
         &with_plugin.project,

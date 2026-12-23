@@ -402,10 +402,11 @@ mod tests {
             1
         );
 
-        // 4. Save/open round trip: serialized project + fresh session keeps the effect working.
-        let saved = serde_json::to_string(&session.project).expect("serialize project");
-        let reopened_project: zc_project::Project =
-            serde_json::from_str(&saved).expect("project round-trips");
+        // 4. Save/open round trip: the .zcraft archive codec (asset bytes never embed in
+        // JSON) plus a fresh session keeps the effect working.
+        let saved = zc_project::save_zcraft_to_bytes(&session.project).expect("serialize project");
+        let reopened_project =
+            zc_project::load_zcraft_from_bytes(&saved).expect("project round-trips");
         let reopened = crate::Session::from_project(reopened_project.clone(), registry);
         let remixed = mix_session_audio(&reopened);
         assert!(
