@@ -65,7 +65,7 @@ impl Cm3Workspace {
     }
 
     /// Draws the Ctrl/Cmd+K command palette for commands contributed by enabled API-1 plugins.
-    fn show_plugin_command_palette(
+    pub(crate) fn show_plugin_command_palette(
         &mut self,
         ctx: &egui::Context,
         session: &Session,
