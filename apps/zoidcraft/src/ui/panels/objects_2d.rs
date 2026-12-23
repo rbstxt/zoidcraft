@@ -1,18 +1,11 @@
 use super::edit_tab::show_preset_shape_kind_row;
-use super::effects_inspector::oversized_text_summary;
 use super::property_rows::{
     lookup_session_prop_ref, show_session_color_prop, show_session_number_prop,
     show_session_option_prop_ex, show_session_text_prop_ex,
 };
-use super::shape_plus_panel::*;
-use super::shared_widgets::{
-    empty_panel_message, find_project_video_clip, humanize_prop_label, paint_crisp_panel_border,
-    panel_top_header, show_font_selector_row,
-};
-use super::state::{
-    WidgetTxTracker, apply_widget_tx_command, copy_pz_json_to_clipboard,
-    header_compact_action_button, paste_pz_json_from_clipboard,
-};
+pub(super) use super::shape_plus_panel::*;
+use super::shared_widgets::{find_project_video_clip, panel_top_header, show_font_selector_row};
+use super::state::{WidgetTxTracker, apply_widget_tx_command};
 use super::*;
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 use super::effects_inspector::oversized_text_summary;
-use super::objects_2d::show_clip_track_matte_rows;
+use super::objects_2d::{read_clip_track_matte_mode, show_clip_track_matte_rows};
 use super::shared_widgets::{
     empty_panel_message, find_project_video_clip, humanize_prop_label, paint_crisp_panel_border,
 };
@@ -391,13 +391,13 @@ pub(super) fn show_shape_plus_objects_tab(
                                     .separator_before(),
                             );
 
+                            let rename_just_started = rename_state
+                                .as_ref()
+                                .is_some_and(|(rid, _, just)| rid == &item.id && *just);
                             let rename_buffer = match rename_state.as_mut() {
                                 Some((rid, buffer, _)) if rid == &item.id => Some(buffer),
                                 _ => None,
                             };
-                            let rename_just_started = rename_state
-                                .as_ref()
-                                .is_some_and(|(rid, _, just)| rid == &item.id && *just);
                             let outcome = ListRow::new(
                                 Id::unique(("shape_plus_row", &item.id)),
                                 list_id,

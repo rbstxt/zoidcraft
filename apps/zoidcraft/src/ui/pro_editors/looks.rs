@@ -1,12 +1,13 @@
 //! Color Looks Setup editor state, UI and presets.
 
 use crate::ui::controls::{
-    ButtonVariant, FloatingWindowManager, FloatingWindowSpec, cm3_floating_window, cm3_prop_button,
+    ButtonVariant, FloatingWindowManager, FloatingWindowSpec, ListRow, ListRowAction,
+    ListRowMenuItem, cm3_floating_window, cm3_prop_button, visibility_list_action,
 };
 use crate::ui::theme::{
     BG_BUTTON, BG_HOVER, BG_INPUT, BG_PANEL, BG_SUNKEN, BG_TITLE, BORDER_CONTROL, BORDER_PANEL,
-    Cm3Theme, DANGER_TEXT, FONT_BODY, FONT_COMPACT, FONT_SMALL, FONT_TITLE, TEXT_FAINT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_STRONG, color32_with_alpha,
+    Cm3Icon, Cm3Theme, DANGER_TEXT, FONT_BODY, FONT_COMPACT, FONT_SMALL, FONT_TITLE, TEXT_FAINT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_STRONG, color32_with_alpha,
 };
 use egui::{
     Color32, CornerRadius, Id, Key, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, StrokeKind,
@@ -283,15 +284,18 @@ impl LooksEditorState {
         true
     }
 
-    /// Moves a tool one position earlier (`delta = -1`) or later (`delta = 1`).
+    /// Moves a tool by `delta` positions while preserving the order of the other tools.
     pub fn move_tool(&mut self, index: usize, delta: isize) -> bool {
-        let target = index as isize + delta;
-        if target < 0 || target as usize >= self.chain.len() {
+        if index >= self.chain.len() || delta == 0 {
             return false;
         }
-        let target = target as usize;
-        self.chain.swap(index, target);
-        self.selected_index = Some(target);
+        let target = (index as isize + delta).clamp(0, self.chain.len() as isize - 1) as usize;
+        if target == index {
+            return false;
+        }
+        let tool = self.chain.remove(index);
+        self.chain.insert(target.min(self.chain.len()), tool);
+        self.selected_index = Some(target.min(self.chain.len() - 1));
         self.dirty = true;
         true
     }
@@ -862,56 +866,102 @@ pub fn show_looks_chain_list_ui(
                     .map(|s| s.stage.badge_color())
                     .unwrap_or_else(|| theme.accent());
 
-                egui::Frame::NONE
-                    .fill(if selected { BG_HOVER } else { BG_INPUT })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if selected { stage_col } else { BORDER_CONTROL },
-                    ))
-                    .corner_radius(CornerRadius::same(3))
-                    .inner_margin(egui::Margin::symmetric(5, 3))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if ui.checkbox(&mut state.chain[idx].enabled, "").changed() {
-                                state.dirty = true;
-                                changed = true;
-                            }
-                            let label_resp = ui.selectable_label(
-                                selected,
-                                egui::RichText::new(label)
-                                    .font(theme.font(FONT_SMALL))
-                                    .color(if state.chain[idx].enabled {
-                                        TEXT_PRIMARY
-                                    } else {
-                                        TEXT_FAINT
-                                    }),
-                            );
-                            if label_resp.clicked() {
-                                state.selected_index = Some(idx);
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("×").on_hover_text("Delete").clicked() {
-                                        action = Some((idx, "del"));
-                                    }
-                                    if ui.small_button("D").on_hover_text("Duplicate").clicked() {
-                                        action = Some((idx, "dup"));
-                                    }
-                                    if idx + 1 < count
-                                        && ui.small_button("↓").on_hover_text("Move Down").clicked()
-                                    {
-                                        action = Some((idx, "down"));
-                                    }
-                                    if idx > 0
-                                        && ui.small_button("↑").on_hover_text("Move Up").clicked()
-                                    {
-                                        action = Some((idx, "up"));
-                                    }
-                                },
-                            );
-                        });
-                    });
+                let enabled = state.chain[idx].enabled;
+                let row_actions = [
+                    visibility_list_action(enabled),
+                    ListRowAction::new("duplicate", Cm3Icon::Duplicate, "Duplicate tool"),
+                    ListRowAction::new("delete", Cm3Icon::Remove, "Delete tool"),
+                ];
+                let menu_items = [
+                    ListRowMenuItem::new("duplicate", "Duplicate").shortcut("Cmd/Ctrl+D"),
+                    ListRowMenuItem::new(
+                        "toggle_enabled",
+                        if enabled { "Disable" } else { "Enable" },
+                    ),
+                    ListRowMenuItem::new("move_up", "Move Up")
+                        .shortcut("Alt+↑")
+                        .enabled(idx > 0)
+                        .separator_before(),
+                    ListRowMenuItem::new("move_down", "Move Down")
+                        .shortcut("Alt+↓")
+                        .enabled(idx + 1 < count),
+                    ListRowMenuItem::new("delete", "Delete")
+                        .shortcut("Delete")
+                        .separator_before(),
+                ];
+                let kind_icon = spec.map(|s| match s.stage {
+                    LooksStage::Subject => Cm3Icon::ShapeFill,
+                    LooksStage::Matte => Cm3Icon::ShapePath,
+                    LooksStage::Lens => Cm3Icon::Camera,
+                    LooksStage::Camera => Cm3Icon::Camera,
+                    LooksStage::Post => Cm3Icon::Fx,
+                });
+                let row_item_id = format!("{idx}:{tool_id}");
+                let outcome = ListRow::new(
+                    Id::unique(("looks_tool_row", idx, &tool_id)),
+                    Id::unique("looks_chain_list"),
+                    &row_item_id,
+                    label,
+                )
+                .selected(selected)
+                .enabled(enabled)
+                .kind_icon(kind_icon)
+                .swatch(Some(stage_col))
+                .actions(&row_actions)
+                .menu_items(&menu_items)
+                .drop_inside(false)
+                .show(ui, theme);
+                if outcome.selection_click.is_some() {
+                    state.selected_index = Some(idx);
+                }
+                if let Some(action_id) = outcome.action {
+                    match action_id.as_str() {
+                        "visibility" => {
+                            state.chain[idx].enabled = !state.chain[idx].enabled;
+                            state.dirty = true;
+                            changed = true;
+                        }
+                        "duplicate" => action = Some((idx, "dup")),
+                        "delete" => action = Some((idx, "del")),
+                        _ => {}
+                    }
+                }
+                if let Some(menu_action) = outcome.menu_action {
+                    match menu_action.as_str() {
+                        "duplicate" => action = Some((idx, "dup")),
+                        "toggle_enabled" => {
+                            state.chain[idx].enabled = !state.chain[idx].enabled;
+                            state.dirty = true;
+                            changed = true;
+                        }
+                        "move_up" => action = Some((idx, "up")),
+                        "move_down" => action = Some((idx, "down")),
+                        "delete" => action = Some((idx, "del")),
+                        _ => {}
+                    }
+                }
+                if let Some(drop) = outcome.drop {
+                    let source_idx = drop
+                        .source_id
+                        .split(':')
+                        .next()
+                        .and_then(|idx| idx.parse::<usize>().ok())
+                        .filter(|&source_idx| source_idx < state.chain.len());
+                    if let Some(source_idx) = source_idx {
+                        let mut insert_idx = match drop.mode {
+                            crate::ui::controls::ListDropMode::Before => idx,
+                            crate::ui::controls::ListDropMode::After
+                            | crate::ui::controls::ListDropMode::Inside => idx + 1,
+                        };
+                        if source_idx < insert_idx {
+                            insert_idx -= 1;
+                        }
+                        let delta = insert_idx as isize - source_idx as isize;
+                        if delta != 0 {
+                            changed |= state.move_tool(source_idx, delta);
+                        }
+                    }
+                }
                 ui.add_space(3.0);
             }
         });
