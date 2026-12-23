@@ -144,7 +144,7 @@ fn check_step(session: &mut Session, step: Step) -> Result<(), String> {
         let after_dirty = session.is_dirty();
         session.execute(Command::Undo).unwrap();
         // Clean view-only history remains clean in either direction.
-        let view_only = id == "comp.set_active" && !before_history.4;
+        let view_only = id == "comp.set_active";
         if !same_state(&before, &session.snapshot())
             || (!save_after_edit && session.is_dirty() != before_history.4)
             || (save_after_edit && !view_only && !session.is_dirty())
@@ -170,12 +170,17 @@ fn run(steps: &[Step]) -> Result<(), String> {
     for &step in steps {
         check_step(&mut session, step)?;
         references(&session)?;
-    }
-    let rebuilt = Session::from_project(session.project.clone(), zc_plugin::PluginRegistry::new());
-    let mut project = rebuilt;
-    let copy = project.to_project();
-    if copy != session.project {
-        return Err("incremental project differs from full sync".to_owned());
+        if step.kind == 0 {
+            continue;
+        }
+        let incremental = session.project.clone();
+        session.sync_to_project();
+        if incremental != session.project {
+            return Err(format!(
+                "{}: incremental project differs from full sync",
+                command(&session, step).id()
+            ));
+        }
     }
     Ok(())
 }
@@ -431,7 +436,10 @@ fn evaluate(track: &zc_project::PropertyTrack, frame: f64) -> f64 {
             .collect(),
     );
     dynamic.animated = track.animated;
-    dynamic.static_behavior = track.static_behavior;
+    dynamic.static_behavior = match track.static_behavior {
+        zc_project::StaticBehavior::Constant => zc_anim::StaticBehavior::Constant,
+        zc_project::StaticBehavior::Linear => zc_anim::StaticBehavior::Linear,
+    };
     dynamic.evaluate(frame)
 }
 

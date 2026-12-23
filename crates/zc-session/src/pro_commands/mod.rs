@@ -863,13 +863,13 @@ impl Session {
         &mut self,
         comp_id: Option<Uuid>,
     ) -> Result<Value, SessionError> {
-        // Flush any edits in the currently active composition before switching.
-        self.sync_document_to_project();
         if let Some(id) = comp_id
             && !self.project.compositions.contains_key(&id)
         {
             return Err(SessionError::NotFound(format!("composition '{id}'")));
         }
+        // Flush pending edits only after validating the requested composition.
+        self.sync_document_to_project();
         if comp_id.is_some() {
             self.enable_plugin_requirement("precomp-plus");
         }
