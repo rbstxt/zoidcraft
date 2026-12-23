@@ -20,6 +20,7 @@ pub(crate) fn make_headless_app_for_test() -> ZoidCraftApp {
     let init_epoch = session.playback.epoch_id;
     let init_loop = session.playback.looping;
     ZoidCraftApp {
+        plugin_geometry_provider: Arc::new(zc_session::PluginModuleGeometryProvider::new()),
         session,
         theme: Cm3Theme::default(),
         applied_theme: None,

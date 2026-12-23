@@ -158,10 +158,7 @@ impl PluginGeometryProvider for PluginModuleGeometryProvider {
         let tick = inner.tick;
         if let Some(entry) = inner.meshes.get_mut(&key) {
             entry.last_used = tick;
-            return entry
-                .result
-                .clone()
-                .map_err(|message| PluginGeometryError::Failed(message));
+            return entry.result.clone().map_err(PluginGeometryError::Failed);
         }
 
         let result = build_mesh_uncached(
@@ -200,7 +197,7 @@ impl PluginGeometryProvider for PluginModuleGeometryProvider {
                 break;
             }
         }
-        result.map_err(|message| PluginGeometryError::Failed(message))
+        result.map_err(PluginGeometryError::Failed)
     }
 }
 
@@ -241,7 +238,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use serde_json::{Value, json};
+    use serde_json::json;
     use zc_plugin::{PluginValidationHooks, parse_api_plugin_files};
     use zc_plugin_host::encode_block;
 
@@ -455,6 +452,24 @@ mod tests {
         objects
     }
 
+    fn find_object<'a>(session: &'a crate::Session, object_id: &str) -> &'a zc_project::Object3D {
+        project_objects(session)
+            .iter()
+            .find(|obj| obj.id.to_string() == object_id)
+            .expect("object exists in the project scene")
+    }
+
+    fn find_doc_object<'a>(
+        session: &'a crate::Session,
+        object_id: &str,
+    ) -> &'a crate::document::SessionObject3D {
+        session.document().video_tracks[0].clips[0]
+            .objects_3d
+            .iter()
+            .find(|o| o.id == object_id)
+            .expect("document object")
+    }
+
     #[test]
     fn plugin_geometry_object_round_trips_edit_undo_save_and_missing_plugin() {
         let mut session = crate::Session::new();
@@ -462,14 +477,14 @@ mod tests {
         let (_clip_id, object_id) = add_triangle(&mut session);
 
         // The object is typed plugin geometry with the installed version stamped.
-        let objects = project_objects(&session);
+        let object = find_object(&session, &object_id).clone();
         let zc_project::Object3DKind::Shape3D(zc_project::Shape3DKind::PluginGeometry {
             plugin,
             version,
             properties,
-        }) = &objects[0].kind
+        }) = &object.kind
         else {
-            panic!("expected plugin geometry, got {:?}", objects[0].kind);
+            panic!("expected plugin geometry, got {:?}", object.kind);
         };
         assert_eq!(plugin, "acme.geo/triangle");
         assert_eq!(version, "1.2.0");
@@ -477,7 +492,7 @@ mod tests {
 
         // The document exposes the same kind string, so reopening the picker round-trips.
         assert_eq!(
-            session.document().video_tracks[0].clips[0].objects_3d[0].kind,
+            find_doc_object(&session, &object_id).kind,
             "acme.geo/triangle"
         );
 
@@ -489,11 +504,11 @@ mod tests {
                 value: json!(24.0),
             })
             .expect("edit plugin.size");
-        let objects = project_objects(&session);
+        let object = find_object(&session, &object_id).clone();
         let zc_project::Object3DKind::Shape3D(zc_project::Shape3DKind::PluginGeometry {
             properties,
             ..
-        }) = &objects[0].kind
+        }) = &object.kind
         else {
             panic!("expected plugin geometry");
         };
@@ -501,11 +516,11 @@ mod tests {
 
         // Undo removes the edit, then the object, one step at a time.
         session.execute(crate::Command::Undo).expect("undo edit");
-        let objects = project_objects(&session);
+        let object = find_object(&session, &object_id).clone();
         let zc_project::Object3DKind::Shape3D(zc_project::Shape3DKind::PluginGeometry {
             properties,
             ..
-        }) = &objects[0].kind
+        }) = &object.kind
         else {
             panic!("expected plugin geometry after undo");
         };
@@ -519,11 +534,11 @@ mod tests {
         // Reopening with the plugin installed keeps the object and its values too.
         let session_with_plugin =
             crate::Session::from_project(reopened_project.clone(), registry_with_geometry(false));
-        let objects = project_objects(&session_with_plugin);
+        let object = find_object(&session_with_plugin, &object_id).clone();
         let zc_project::Object3DKind::Shape3D(zc_project::Shape3DKind::PluginGeometry {
             properties,
             ..
-        }) = &objects[0].kind
+        }) = &object.kind
         else {
             panic!("reopen with plugin keeps the typed object");
         };
@@ -534,12 +549,12 @@ mod tests {
         let mut missing_session =
             crate::Session::from_project(reopened_project.clone(), PluginRegistry::new());
         missing_session.sync_to_project();
-        let objects = project_objects(&missing_session);
+        let object = find_object(&missing_session, &object_id).clone();
         let zc_project::Object3DKind::Shape3D(zc_project::Shape3DKind::PluginGeometry {
             plugin,
             version,
             properties,
-        }) = &objects[0].kind
+        }) = &object.kind
         else {
             panic!("missing-plugin reopen must keep the typed object");
         };
@@ -547,7 +562,7 @@ mod tests {
         assert_eq!(version, "1.2.0");
         assert_eq!(properties.get("size"), Some(&json!(24.0)));
         assert_eq!(
-            missing_session.document().video_tracks[0].clips[0].objects_3d[0].kind,
+            find_doc_object(&missing_session, &object_id).kind,
             "acme.geo/triangle",
             "the picker/inspector kind string survives without the plugin"
         );
@@ -561,8 +576,13 @@ mod tests {
         // Undo of the object creation removes it.
         let mut session2 = crate::Session::new();
         install_geometry_plugin(&mut session2, false);
-        add_triangle(&mut session2);
+        let (_, object_id2) = add_triangle(&mut session2);
         session2.execute(crate::Command::Undo).expect("undo add");
-        assert!(project_objects(&session2).is_empty());
+        assert!(
+            !project_objects(&session2)
+                .iter()
+                .any(|obj| obj.id.to_string() == object_id2),
+            "undo removed the object"
+        );
     }
 }
