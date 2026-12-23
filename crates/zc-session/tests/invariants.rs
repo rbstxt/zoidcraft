@@ -19,7 +19,13 @@ use zc_project::{Layer, LayerKind, Project, Sequence, Uuid};
 use zc_render::cache::FrameFingerprint;
 use zc_session::{Command, Session};
 
-const SEEDS: [u64; 3] = [0x53a9_149d, 0x63db_5c11, 0x78be_0453];
+const SEEDS: [u64; 5] = [
+    0x53a9_149d,
+    0x63db_5c11,
+    0x78be_0453,
+    0x1ee7_bace,
+    0x87d3_8493,
+];
 
 fn fixture() -> Session {
     let mut session = Session::new();
@@ -456,9 +462,8 @@ fn generated_command_sequences_obey_document_contracts() {
                 .iter()
                 .map(|&step| {
                     let command = command(&session, step);
-                    let id = command.id();
                     let _ = check_step(&mut session, step);
-                    id
+                    command
                 })
                 .collect();
             panic!("seed {seed:#x}: {failure}\ncommands: {commands:?}\nrecipes: {steps:?}");
@@ -678,5 +683,139 @@ fn generated_preview_keys_agree_with_pixels() {
     assert!(
         pictures.values().collect::<BTreeSet<_>>().len() > 1,
         "preview edits should change the rendered picture"
+    );
+}
+
+#[test]
+fn undo_restores_the_deleted_active_composition() {
+    let mut session = Session::new();
+    let create = Command::CreateComposition {
+        name: "Child".to_owned(),
+        resolution: [32, 32],
+        fps: 30,
+        length_frames: 24,
+    };
+    session.execute(create).unwrap();
+    let id = *session.project.compositions.keys().next().unwrap();
+    session
+        .execute(Command::SetActiveComposition { comp_id: Some(id) })
+        .unwrap();
+    session.mark_saved();
+    let before = session.snapshot();
+    session
+        .execute(Command::DeleteComposition { comp_id: id })
+        .unwrap();
+    assert_eq!(session.document().active_composition_id, None);
+    session.execute(Command::Undo).unwrap();
+    assert!(same_state(&before, &session.snapshot()));
+    assert!(!session.is_dirty());
+    session.execute(Command::Redo).unwrap();
+    assert_eq!(session.document().active_composition_id, None);
+    assert!(session.is_dirty());
+}
+
+#[test]
+fn nonfinite_clipboard_and_mask_values_fail_atomically() {
+    let mut session = fixture();
+    let clip = Uuid::parse_str(&session.document().video_tracks[0].clips[1].id).unwrap();
+    let mut snapshots = session.copy_clips(&[clip]).unwrap();
+    snapshots[0]
+        .clip
+        .properties
+        .get_mut("time")
+        .unwrap()
+        .keyframes[0]
+        .frame = f64::NAN;
+    let mut mask = generate::layer_mask("broken".to_owned(), "Broken".to_owned(), 0.0, false);
+    mask.path
+        .keyframes
+        .push(zc_project::PropertyKeyframe::linear(
+            f64::INFINITY,
+            zc_project::PropertyValue::Number(0.0),
+        ));
+    let commands = [
+        Command::PasteClips {
+            clips: snapshots,
+            target_frame: 20.0,
+        },
+        Command::AddLayerMask {
+            clip_id: clip,
+            mask,
+        },
+        Command::AddClip {
+            track_id: session.document().video_tracks[0].id.clone(),
+            kind: "scene".to_owned(),
+            name: None,
+            start: f64::MAX,
+            length: f64::MAX,
+        },
+    ];
+    let before = session.snapshot();
+    let before_history = history(&session);
+    for command in commands {
+        let id = command.id();
+        assert!(
+            session.execute(command).is_err(),
+            "{id} accepted an invalid value"
+        );
+        assert!(
+            same_state(&before, &session.snapshot()),
+            "{id} changed state"
+        );
+        assert_eq!(before_history, history(&session), "{id} changed history");
+    }
+}
+
+#[test]
+fn removing_matte_tracks_preserves_and_clears_explicit_references() {
+    let mut session = Session::new();
+    for name in ["Middle", "Matte"] {
+        session
+            .execute(Command::AddVideoTrack {
+                name: Some(name.to_owned()),
+            })
+            .unwrap();
+    }
+    let mut project = session.to_project();
+    let middle = project.sequence.video_tracks[1].id;
+    let matte = project.sequence.video_tracks[2].id;
+    project
+        .sequence
+        .track_layer_input_ids
+        .insert(matte, "matte-input".to_owned());
+    let first = &mut project.sequence.video_tracks[0];
+    first.preserved.insert("trackMatte".to_owned(), json!(1));
+    first
+        .preserved
+        .insert("matteTrackIndex".to_owned(), json!({"value": 2}));
+    let mut session = Session::from_project(project, zc_plugin::PluginRegistry::new());
+    session
+        .execute(Command::RemoveTrack {
+            track_id: middle.to_string(),
+        })
+        .unwrap();
+    assert_eq!(
+        session.project.sequence.video_tracks[0].preserved["matteTrackIndex"],
+        json!({"value": 1})
+    );
+    session
+        .execute(Command::RemoveTrack {
+            track_id: matte.to_string(),
+        })
+        .unwrap();
+    let preserved = &session.project.sequence.video_tracks[0].preserved;
+    assert!(!preserved.contains_key("matteTrackIndex"));
+    assert_eq!(preserved["trackMatte"], json!(0));
+    assert!(
+        !session
+            .project
+            .sequence
+            .track_layer_input_ids
+            .contains_key(&matte)
+    );
+    session.execute(Command::Undo).unwrap();
+    assert_eq!(
+        session.project.sequence.video_tracks[0].preserved["matteTrackIndex"],
+        json!({"value": 1})
     );
 }

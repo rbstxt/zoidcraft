@@ -1,5 +1,6 @@
 mod objects_effects;
 mod properties;
+mod track_matte;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -301,6 +302,8 @@ impl Session {
                     }
                 }
                 self.playback.bump_epoch();
+                // The rebuilt document normalizes linear clip time keys. Flush it
+                // through the usual sync path before rendering or saving.
                 Ok(json!({ "fps": self.document.fps }))
             }
             Command::SetSequenceLength { frames } => {
@@ -334,7 +337,11 @@ impl Session {
                 let current = self.capture_history_snapshot();
                 match self.history.undo(current) {
                     Some((label, prev)) => {
-                        let restore_comp = label == SWITCH_COMPOSITION;
+                        let restore_comp = label == SWITCH_COMPOSITION
+                            || (label == "comp.delete"
+                                && prev.document.active_composition_id.is_some_and(|id| {
+                                    !self.project.compositions.contains_key(&id)
+                                }));
                         self.keep_clean_after_view_change(&label, was_dirty);
                         self.restore_snapshot(prev, restore_comp);
                         self.gc_asset_blobs();
@@ -514,7 +521,9 @@ impl Session {
                     if t.locked {
                         return Err(track_locked_error(&t.name, &t.id));
                     }
-                    self.document.video_tracks.remove(idx)
+                    let removed = self.document.video_tracks.remove(idx);
+                    self.remove_matte_track_references(&removed.id);
+                    removed
                 } else if let Some(idx) = self
                     .document
                     .audio_tracks
