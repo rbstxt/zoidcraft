@@ -289,6 +289,7 @@ fn object_3d_kind_to_str(kind: &zc_project::Object3DKind) -> String {
             zc_project::Shape3DKind::Gear { .. } => "zoidium:geometry-plus/gear".to_string(),
             zc_project::Shape3DKind::Helix { .. } => "zoidium:geometry-plus/helix".to_string(),
             zc_project::Shape3DKind::Spline { .. } => "zoidium:geometry-plus/spline".to_string(),
+            zc_project::Shape3DKind::PluginGeometry { plugin, .. } => plugin.clone(),
         },
         zc_project::Object3DKind::Light(_) => "light".to_string(),
         zc_project::Object3DKind::Camera(_) => "camera".to_string(),
@@ -1542,6 +1543,19 @@ fn flatten_objects_3d(
                             SessionValueKind::Option,
                         ),
                     );
+                }
+                zc_project::Shape3DKind::PluginGeometry {
+                    properties: plugin_props,
+                    ..
+                } => {
+                    // Authored plugin values surface as flat static `plugin.<id>` properties;
+                    // unknown plugins still round-trip every value.
+                    for (key, value) in plugin_props {
+                        properties.insert(
+                            format!("plugin.{key}"),
+                            SessionProperty::static_value(value.clone()),
+                        );
+                    }
                 }
             },
             zc_project::Object3DKind::Model(m) => {

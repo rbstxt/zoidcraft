@@ -169,6 +169,8 @@ struct ZoidCraftApp {
     graph_editor: GraphEditorState,
     viewport: ViewportState,
     renderer: Option<ViewportGpuPresenter>,
+    /// Shared sandboxed plugin geometry runtime for the preview and export render workers.
+    plugin_geometry_provider: Arc<zc_session::PluginModuleGeometryProvider>,
     current_file: Option<PathBuf>,
     preferences_path: Option<PathBuf>,
     /// Fingerprint and success status of the last preference write, or the startup baseline.
@@ -367,6 +369,10 @@ impl eframe::App for ZoidCraftApp {
         {
             self.session.history.set_limits(undo_entries, undo_bytes);
         }
+
+        // Plugin geometry module failures surface on the object inspector.
+        self.workspace.panels.plugin_geometry_errors =
+            self.plugin_geometry_provider.errors_snapshot();
 
         // 2. Real-time playback tick, audio peak sync, close guard, drag-drop, and export worker polling.
         #[cfg(not(target_arch = "wasm32"))]
@@ -1190,11 +1196,14 @@ impl ZoidCraftApp {
         let audio_clock = MasterPlaybackClock::new(init_fps, init_seq_len);
         audio_clock.set_loop(session.playback.looping);
 
+        let plugin_geometry_provider = Arc::new(zc_session::PluginModuleGeometryProvider::new());
         let renderer = match cc.wgpu_render_state.clone() {
-            Some(render_state) => Some(ViewportGpuPresenter::from_eframe(
-                render_state,
-                &cc.egui_ctx,
-            )),
+            Some(render_state) => {
+                let presenter = ViewportGpuPresenter::from_eframe(render_state, &cc.egui_ctx);
+                presenter.set_plugin_geometry_provider(Arc::clone(&plugin_geometry_provider)
+                    as Arc<dyn zc_render::PluginGeometryProvider>);
+                Some(presenter)
+            }
             None => {
                 tracing::warn!("eframe started without wgpu_render_state; viewport GPU disabled");
                 None
@@ -1231,6 +1240,7 @@ impl ZoidCraftApp {
             graph_editor: GraphEditorState::new(),
             viewport,
             renderer,
+            plugin_geometry_provider,
             current_file: None,
             preferences_path: Some(preferences_path),
             last_preferences_write,

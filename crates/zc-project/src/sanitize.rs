@@ -341,6 +341,7 @@ fn sanitize_shape3d(shape: &mut Shape3DKind) {
             finite(thickness, 1.0);
         }
         Shape3DKind::CustomGeometry { .. } => {}
+        Shape3DKind::PluginGeometry { .. } => {}
         Shape3DKind::Cone {
             radius,
             height,

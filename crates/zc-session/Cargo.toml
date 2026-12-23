@@ -15,6 +15,7 @@ zc-plugin = { workspace = true }
 zc-plugin-host = { workspace = true }
 zc-project = { workspace = true }
 zc-render = { workspace = true }
+zc-scene = { workspace = true }
 zc-shader = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

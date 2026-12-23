@@ -157,6 +157,7 @@ impl ProjectRenderEngine {
                 has_vertex_colors,
                 material_slots: slots.clone(),
                 last_used: tick,
+                is_plugin_geometry: false,
             },
         );
         CachedMeshHandle {

@@ -90,6 +90,7 @@ pub(crate) struct BrowserExport {
     pub(crate) aspect_mode: usize,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) events: Sender<ExportWorkerEvent>,
+    pub(crate) plugin_geometry_provider: Arc<dyn zc_render::PluginGeometryProvider>,
 }
 
 pub(crate) fn launch_export(
@@ -515,6 +516,7 @@ async fn run_export(
         aspect_mode,
         cancel,
         events,
+        plugin_geometry_provider,
     } = job;
     let mut settings = settings;
     if settings.audio_codec == AudioCodec::Opus {
@@ -590,6 +592,7 @@ async fn run_export(
             let mut engine = ProjectRenderEngine::from_device_queue(device, queue)
                 .map_err(|err| err.to_string())?;
             engine.set_transparent_background(settings.transparent_alpha);
+            engine.set_plugin_geometry_provider(Some(plugin_geometry_provider));
             Some(engine)
         }
         None => None,

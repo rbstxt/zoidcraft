@@ -122,6 +122,19 @@ pub(crate) fn uses_preserved_plugin_properties(kind: &str) -> bool {
 /// For Geometry+ polyhedron sub-aliases (`tetrahedron`, `octahedron`, `icosahedron`, `dodecahedron`),
 /// returns `(canonical_kind, Some(shape_index))` where `0=tetra, 1=octa, 2=icosa, 3=dodeca`.
 #[must_use]
+/// True when a 3D object kind string names an API-1 plugin geometry contribution
+/// (`plugin-id/contribution-id`). Zoidium built-ins always carry a `:` namespace prefix,
+/// so they can never collide with this rule.
+pub(crate) fn is_plugin_geometry_object_kind(kind: &str) -> bool {
+    if kind.contains(':') {
+        return false;
+    }
+    let Some((ns, sub)) = kind.split_once('/') else {
+        return false;
+    };
+    zc_plugin::is_valid_plugin_id(ns) && zc_plugin::is_valid_contribution_id(sub)
+}
+
 pub(crate) fn canonicalize_object_3d_kind(raw: &str) -> (String, Option<u32>) {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();

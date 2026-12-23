@@ -12,6 +12,11 @@ impl SessionDocument {
         fn inspect_kind(kind: &str, deps: &mut BTreeSet<String>) {
             if let Some(plugin_id) = extract_namespaced_plugin_id(kind) {
                 deps.insert(plugin_id.to_string());
+            } else if crate::plugin_defaults::is_plugin_geometry_object_kind(kind)
+                && let Some((plugin_id, _)) = kind.split_once('/')
+            {
+                // API-1 plugin geometry object ids are `plugin-id/contribution-id`.
+                deps.insert(plugin_id.to_string());
             }
         }
 
@@ -365,6 +370,11 @@ fn collect_plugin_deps_from_objects(objects: &[zc_project::Object3D], deps: &mut
                         | zc_project::Shape3DKind::Spline { .. }
                 ) {
                     deps.insert("geometry-plus".to_string());
+                }
+                if let zc_project::Shape3DKind::PluginGeometry { plugin, .. } = shape
+                    && let Some((plugin_id, _)) = plugin.split_once('/')
+                {
+                    deps.insert(plugin_id.to_string());
                 }
             }
             zc_project::Object3DKind::Light(l) => {

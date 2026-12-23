@@ -154,6 +154,7 @@ struct Shared {
     wake: Condvar,
     gpu: GpuContext,
     ui: egui::Context,
+    plugin_geometry_provider: Mutex<Option<Arc<dyn zc_render::PluginGeometryProvider>>>,
 }
 
 impl Shared {
@@ -178,6 +179,7 @@ impl PreviewWorker {
             wake: Condvar::new(),
             gpu,
             ui,
+            plugin_geometry_provider: Mutex::default(),
         });
         let runner = Runner {
             shared: Arc::clone(&shared),
@@ -236,6 +238,16 @@ impl PreviewWorker {
         state.outcomes.clear();
         state.epoch += 1;
         state.reset_engine = true;
+    }
+
+    /// Installs the application plugin geometry provider on every engine the worker creates.
+    pub(crate) fn set_plugin_geometry_provider(
+        &self,
+        provider: Arc<dyn zc_render::PluginGeometryProvider>,
+    ) {
+        if let Ok(mut slot) = self.shared.plugin_geometry_provider.lock() {
+            *slot = Some(provider);
+        }
     }
 
     /// Runs `task` before any further preview frame. It is dropped unrun if the engine cannot be
@@ -382,6 +394,11 @@ impl Runner {
         if self.engine.is_none() {
             let mut engine = ProjectRenderEngine::from_context(self.shared.gpu.clone())?;
             engine.set_interactive();
+            if let Ok(slot) = self.shared.plugin_geometry_provider.lock()
+                && let Some(provider) = slot.as_ref()
+            {
+                engine.set_plugin_geometry_provider(Some(Arc::clone(provider)));
+            }
             self.engine = Some(engine);
         }
         Ok(self.engine.as_mut().expect("engine was just created"))

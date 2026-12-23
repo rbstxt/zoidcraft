@@ -8,6 +8,7 @@ pub mod history;
 pub mod path_model;
 mod plugin_defaults;
 mod plugin_deps;
+mod plugin_geometry_provider;
 mod plugin_macros;
 mod plugin_modules;
 mod pro_commands;
@@ -40,7 +41,8 @@ pub use history::{
     ByteSized, DEFAULT_MAX_BYTES, DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryError, UndoStack,
 };
 pub use path_model::PathTarget;
-pub use plugin_modules::{ModuleRuntime, PreparedModuleCall};
+pub use plugin_geometry_provider::PluginModuleGeometryProvider;
+pub use plugin_modules::{ModuleRuntime, PreparedModuleCall, coerce_plugin_properties};
 pub use selection::{
     KeyframeRef, PlaybackState, SelectionDomain, SelectionError, SelectionState,
     TIME_FORMAT_FRAME_NUMBER, TIME_FORMAT_TIMECODE_FRAMES, TIME_FORMAT_TIMECODE_MS,

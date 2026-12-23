@@ -692,6 +692,9 @@ pub struct PanelsState {
     pub fx_prop_label_ratio: Option<f32>,
     pub add_object_open: bool,
     pub add_object_picker: FuzzyPickerState,
+    /// Most recent API-1 plugin geometry module failure per contribution id, refreshed
+    /// from the shared provider each frame. Display-only.
+    pub plugin_geometry_errors: std::collections::BTreeMap<String, String>,
     pub add_effect_open: bool,
     pub add_effect_picker: FuzzyPickerState,
     pub(super) add_effect_target_group: Option<String>,
@@ -826,6 +829,7 @@ impl Default for PanelsState {
             fx_prop_label_ratio: None,
             add_object_open: false,
             add_object_picker: FuzzyPickerState::default(),
+            plugin_geometry_errors: std::collections::BTreeMap::new(),
             add_effect_open: false,
             add_effect_picker: FuzzyPickerState::default(),
             add_effect_target_group: None,

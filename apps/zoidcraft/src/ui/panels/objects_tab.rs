@@ -205,6 +205,18 @@ pub(super) fn build_object_picker_items(session: &Session) -> Vec<FuzzyItem> {
         });
     }
 
+    // API-1 plugin geometry contributions appear under their plugin's name.
+    for plugin in session.plugins.enabled_api_plugins() {
+        for geometry in &plugin.manifest.contributes.geometry {
+            items.push(FuzzyItem {
+                id: format!("{}/{}", plugin.manifest.id, geometry.id),
+                category: plugin.manifest.name.clone(),
+                name: geometry.name.clone(),
+                desc: format!("{} geometry", plugin.manifest.name),
+            });
+        }
+    }
+
     if session.plugins.is_enabled("repeater") {
         for (id, name, desc) in [
             (

@@ -993,9 +993,15 @@ impl ZoidCraftApp {
                     let _ = tx.send(export(engine));
                 });
             } else {
+                let provider = Arc::clone(&self.plugin_geometry_provider)
+                    as Arc<dyn zc_render::PluginGeometryProvider>;
                 thread::spawn(move || {
                     let result = ProjectRenderEngine::new_headless()
                         .map_err(|err| err.to_string())
+                        .map(|mut engine| {
+                            engine.set_plugin_geometry_provider(Some(provider));
+                            engine
+                        })
                         .and_then(|mut engine| export(&mut engine));
                     let _ = tx.send(result);
                 });
@@ -1390,6 +1396,8 @@ impl ZoidCraftApp {
                 aspect_mode: self.workspace.panels.export_aspect_mode,
                 cancel: cancel_worker,
                 events: tx,
+                plugin_geometry_provider: Arc::clone(&self.plugin_geometry_provider)
+                    as Arc<dyn zc_render::PluginGeometryProvider>,
             },
         )?;
 
@@ -1423,6 +1431,8 @@ impl ZoidCraftApp {
             cuts
         };
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let plugin_geometry_provider = Arc::clone(&self.plugin_geometry_provider);
         #[cfg(not(target_arch = "wasm32"))]
         let handle = thread::Builder::new()
             .name("zc-export-worker".to_owned())
@@ -1468,6 +1478,10 @@ impl ZoidCraftApp {
                 let result = ProjectRenderEngine::new_headless()
                     .map_err(|err| ExportError::Render(err.to_string()))
                     .and_then(|mut export_engine| {
+                        export_engine.set_plugin_geometry_provider(Some(
+                            Arc::clone(&plugin_geometry_provider)
+                                as Arc<dyn zc_render::PluginGeometryProvider>,
+                        ));
                         export_engine.set_transparent_background(core_settings.transparent_alpha);
                         let w = core_settings.width;
                         let h = core_settings.height;

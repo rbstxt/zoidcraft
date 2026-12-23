@@ -116,6 +116,33 @@ pub(super) fn show_object_inspector(
             }
             state.inspector_root_indent = true;
 
+            // API-1 plugin geometry: surface module failures (and missing plugins) on the object.
+            if obj.kind.contains('/') && !obj.kind.contains(':') {
+                if let Some(error) = state.plugin_geometry_errors.get(&obj.kind).cloned() {
+                    ui.add_space(2.0);
+                    ui.colored_label(
+                        DANGER_TEXT,
+                        egui::RichText::new(format!("{error}")).font(theme.font(FONT_COMPACT)),
+                    );
+                    ui.add_space(2.0);
+                } else if obj
+                    .kind
+                    .split_once('/')
+                    .is_some_and(|(plugin_id, _)| !session.plugins.is_enabled(plugin_id))
+                {
+                    ui.add_space(2.0);
+                    ui.colored_label(
+                        TEXT_MUTED,
+                        egui::RichText::new(format!(
+                            "The plugin '{}' is not installed; the object draws nothing.",
+                            obj.kind.split_once('/').map_or("", |(id, _)| id)
+                        ))
+                        .font(theme.font(FONT_COMPACT)),
+                    );
+                    ui.add_space(2.0);
+                }
+            }
+
             let is_camera = obj.kind.contains("camera");
             let is_light = obj.kind.contains("light");
             let is_text = obj.kind == "text" || obj.kind == "text_3d";
@@ -2519,6 +2546,11 @@ pub(super) fn is_standard_3d_object_property(obj_kind: &str, key: &str) -> bool 
 
     if obj_kind == "particles" {
         return key.starts_with("particles.");
+    }
+
+    // API-1 plugin geometry values only exist on plugin geometry objects.
+    if key.starts_with("plugin.") {
+        return true;
     }
 
     let kind_norm = obj_kind.replace('_', "-");

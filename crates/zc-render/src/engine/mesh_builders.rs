@@ -1614,6 +1614,9 @@ pub(super) fn build_shape_mesh_cpu(shape: &Shape3DKind, env: &EvalEnv<'_>) -> Me
             .as_deref()
             .and_then(|id| load_obj_from_project(env.project, id))
             .unwrap_or_else(|| build_box(10.0, 10.0, 10.0)),
+        // Plugin geometry is built through the engine's provider (see `plugin_geometry.rs`);
+        // this provider-free fallback only serves paths that cannot draw it anyway.
+        Shape3DKind::PluginGeometry { .. } => MeshData::empty(),
     }
 }
 

@@ -26,6 +26,7 @@ struct ClipSyncContext<'a> {
     existing_camera_layer_objects: &'a BTreeMap<zc_project::Uuid, Vec<zc_project::Object3D>>,
     effect_group_children: &'a BTreeMap<String, Vec<SessionEffect>>,
     property_metadata: &'a BTreeMap<String, BTreeMap<String, BTreeMap<String, Value>>>,
+    plugins: &'a zc_plugin::PluginRegistry,
 }
 
 #[derive(Default)]
@@ -229,6 +230,7 @@ impl Session {
                 existing_camera_layer_objects: &target_seq.camera_layer_objects,
                 effect_group_children: &self.document.effect_group_children,
                 property_metadata: &self.document.property_metadata,
+                plugins: &self.plugins,
             };
             let track_matte_map = &self.document.track_matte;
             for strack in &mut self.document.video_tracks {
@@ -617,6 +619,7 @@ impl Session {
                     existing_camera_layer_objects: &seq.camera_layer_objects,
                     effect_group_children: &self.document.effect_group_children,
                     property_metadata: &self.document.property_metadata,
+                    plugins: &self.plugins,
                 };
                 let mut side_updates = ClipSideTableUpdates::default();
                 let next_id = &mut self.next_id;
@@ -1005,8 +1008,21 @@ fn post_process_synced_objects_3d(
     objects: &mut [zc_project::Object3D],
     sobj_map: &BTreeMap<String, &SessionObject3D>,
     prop_meta: &BTreeMap<String, BTreeMap<String, BTreeMap<String, Value>>>,
+    plugins: &zc_plugin::PluginRegistry,
 ) {
     for obj in objects.iter_mut() {
+        // Stamp the authoring plugin version on newly created plugin geometry objects.
+        if let zc_project::Object3DKind::Shape3D(zc_project::Shape3DKind::PluginGeometry {
+            plugin,
+            version,
+            ..
+        }) = &mut obj.kind
+            && version.is_empty()
+            && let Some((plugin_id, _)) = plugin.split_once('/')
+            && let Some(installed) = plugins.api_plugin(plugin_id)
+        {
+            *version = installed.manifest.version.clone();
+        }
         let obj_id = obj.id.to_string();
         if let Some(sobj) = sobj_map.get(&obj_id) {
             // Sync `zoidium_shadow_mode` (`zoidiumShadowMode` / `shadowMode`).
@@ -1077,7 +1093,7 @@ fn post_process_synced_objects_3d(
             }
         }
         if let zc_project::Object3DKind::Group { children, .. } = &mut obj.kind {
-            post_process_synced_objects_3d(children, sobj_map, prop_meta);
+            post_process_synced_objects_3d(children, sobj_map, prop_meta, plugins);
         }
     }
 }
@@ -1676,7 +1692,7 @@ fn sync_video_clip_from_session(
                 .iter()
                 .map(|sobj| (sobj.id.clone(), sobj))
                 .collect();
-            post_process_synced_objects_3d(objects, &sobj_map, ctx.property_metadata);
+            post_process_synced_objects_3d(objects, &sobj_map, ctx.property_metadata, ctx.plugins);
             for sobj in &mut sclip.objects_3d {
                 sobj.source_id = None;
             }
@@ -1705,7 +1721,12 @@ fn sync_video_clip_from_session(
                     .iter()
                     .map(|sobj| (sobj.id.clone(), sobj))
                     .collect();
-                post_process_synced_objects_3d(&mut rebuilt, &sobj_map, ctx.property_metadata);
+                post_process_synced_objects_3d(
+                    &mut rebuilt,
+                    &sobj_map,
+                    ctx.property_metadata,
+                    ctx.plugins,
+                );
                 if let Some(cam_obj) = find_primary_camera_object_mut(&mut rebuilt) {
                     if let Some(pos_prop) = sclip.properties.get("cameraPosition")
                         && !property_track_matches_session(&cam_obj.position, pos_prop)

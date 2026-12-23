@@ -921,6 +921,10 @@ fn cmd_render(
 
     let mut engine = ProjectRenderEngine::new_headless()
         .map_err(|e| format!("failed to initialize headless GPU renderer: {e}"))?;
+    engine.set_plugin_geometry_provider(Some(std::sync::Arc::new(
+        zc_session::PluginModuleGeometryProvider::new(),
+    )
+        as std::sync::Arc<dyn zc_render::PluginGeometryProvider>));
     engine.set_transparent_background(transparent);
     let premul_rgba = engine
         .render_frame_rgba8(&project, &plugins, frame, width, height)
@@ -1354,6 +1358,10 @@ fn cmd_export(args: ExportCliArgs<'_>) -> Result<(), String> {
 
     let mut engine = ProjectRenderEngine::new_headless()
         .map_err(|e| format!("failed to initialize headless GPU renderer: {e}"))?;
+    engine.set_plugin_geometry_provider(Some(std::sync::Arc::new(
+        zc_session::PluginModuleGeometryProvider::new(),
+    )
+        as std::sync::Arc<dyn zc_render::PluginGeometryProvider>));
     engine.set_transparent_background(args.transparent);
     let start_seq_frame = args.start_frame;
     let frame_format = settings.preferred_frame_format();
@@ -1675,6 +1683,10 @@ fn apply_selftest_non_identity_params(
 fn cmd_selftest_effects(width: u32, height: u32) -> Result<(), String> {
     let mut engine = ProjectRenderEngine::new_headless()
         .map_err(|e| format!("failed to initialize headless GPU renderer: {e}"))?;
+    engine.set_plugin_geometry_provider(Some(std::sync::Arc::new(
+        zc_session::PluginModuleGeometryProvider::new(),
+    )
+        as std::sync::Arc<dyn zc_render::PluginGeometryProvider>));
     let report = engine
         .selftest_all_effects(width, height)
         .map_err(|e| format!("selftest failed: {e}"))?;

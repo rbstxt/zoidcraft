@@ -116,6 +116,14 @@ pub(crate) struct ViewportGpuPresenter {
 }
 
 impl ViewportGpuPresenter {
+    /// Forwards the application plugin geometry provider to the preview worker.
+    pub(crate) fn set_plugin_geometry_provider(
+        &self,
+        provider: Arc<dyn zc_render::PluginGeometryProvider>,
+    ) {
+        self.worker.set_plugin_geometry_provider(provider);
+    }
+
     /// Creates a presenter that shares `eframe`'s `wgpu::Device` and `wgpu::Queue`.
     pub(crate) fn from_eframe(render_state: egui_wgpu::RenderState, ctx: &egui::Context) -> Self {
         let gpu = GpuContext::from_shared(

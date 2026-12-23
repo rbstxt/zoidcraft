@@ -107,6 +107,7 @@ mod expresstext;
 mod layer_pass;
 mod materials;
 mod mesh_builders;
+mod plugin_geometry;
 mod raster_2d;
 mod scene3d_graph;
 mod scene3d_pass;
@@ -127,6 +128,10 @@ use expresstext::*;
 pub(crate) use layer_pass::uses_track_matte;
 pub use mesh_builders::text3d_letter_positions;
 use mesh_builders::*;
+use plugin_geometry::*;
+pub use plugin_geometry::{
+    PluginGeometryError, PluginGeometryProvider, mesh_data_from_plugin_geometry,
+};
 use raster_2d::*;
 use scene3d_graph::*;
 use scene3d_pass::*;
@@ -358,6 +363,8 @@ struct CachedGpuMesh {
     has_vertex_colors: bool,
     material_slots: Vec<u32>,
     last_used: u64,
+    /// Plugin geometry meshes are dropped when the provider changes (plugin update/disable).
+    is_plugin_geometry: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -679,6 +686,8 @@ pub struct ProjectRenderEngine {
     timestamp_capacity: u32,
     timestamp_next: u32,
     timestamp_spans: Vec<RenderTimestampSpan>,
+    plugin_geometry_provider: Option<Arc<dyn PluginGeometryProvider>>,
+    plugin_geometry_errors: BTreeMap<Uuid, String>,
 }
 
 impl ProjectRenderEngine {
@@ -783,6 +792,8 @@ impl ProjectRenderEngine {
             timestamp_capacity: 0,
             timestamp_next: 0,
             timestamp_spans: Vec::new(),
+            plugin_geometry_provider: None,
+            plugin_geometry_errors: BTreeMap::new(),
         })
     }
 

@@ -7,8 +7,8 @@ use crate::plugin_defaults::{
     PBR_PLUS_SURFACE_KEYS, canonicalize_object_3d_kind, default_particles_data,
     is_3d_camera_plus_kind, is_3d_container_kind, is_3d_expresstext_plus_kind,
     is_3d_light_plus_kind, is_3d_optical_flare_kind, is_3d_repeater_kind, is_3d_text_plus_kind,
-    is_3d_trapcode_kind, is_core_object_3d_property, plugin_light_kind,
-    session_property_to_preserved_value, uses_preserved_plugin_properties,
+    is_3d_trapcode_kind, is_core_object_3d_property, is_plugin_geometry_object_kind,
+    plugin_light_kind, session_property_to_preserved_value, uses_preserved_plugin_properties,
 };
 use crate::property_conv::{
     euler_order_from_value, parse_preserved_bool_u64, prop_f64_static, prop_str_or_index_static,
@@ -836,6 +836,14 @@ fn build_object_3d_from_session(
                     shading: 0,
                 })
             }
+            k if is_plugin_geometry_object_kind(k) => {
+                default_material = Some(zc_project::MaterialSpec::CustomPbr(Box::default()));
+                zc_project::Object3DKind::Shape3D(zc_project::Shape3DKind::PluginGeometry {
+                    plugin: k.to_owned(),
+                    version: String::new(),
+                    properties: BTreeMap::new(),
+                })
+            }
             k if is_3d_optical_flare_kind(k)
                 || is_3d_trapcode_kind(k)
                 || k.starts_with("zoidium:")
@@ -1470,6 +1478,29 @@ fn build_object_3d_from_session(
                 if let Some(v) = prop_f64_static(&sobj.properties, "spline.shading") {
                     *shading = v.round().clamp(0.0, 1.0) as u32;
                 }
+            }
+            zc_project::Shape3DKind::PluginGeometry {
+                properties: plugin_props,
+                ..
+            } => {
+                // `plugin.<id>` session properties are the authored values. Keys absent from
+                // the document keep no entry: the schema fills defaults at build time.
+                let mut next = BTreeMap::new();
+                for (key, prop) in &sobj.properties {
+                    let Some(rest) = key.strip_prefix("plugin.") else {
+                        continue;
+                    };
+                    if rest.is_empty() {
+                        continue;
+                    }
+                    let value = prop
+                        .keyframes
+                        .first()
+                        .map(|k| k.value.clone())
+                        .unwrap_or_else(|| prop.default_value.clone());
+                    next.insert(rest.to_owned(), value);
+                }
+                *plugin_props = next;
             }
         },
         zc_project::Object3DKind::Model(m) => {

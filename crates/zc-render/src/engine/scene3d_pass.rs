@@ -1297,19 +1297,37 @@ impl ProjectRenderEngine {
                         let has_voronoi = effector_chain.iter().any(|&i| {
                             effector_kinds[i] == Some(SceneEffectorKind::VoronoiFracture)
                         });
+                        let is_plugin_geometry =
+                            matches!(shape, Shape3DKind::PluginGeometry { .. });
                         if effector_chain.is_empty() {
-                            if let Some(cached) = self.ensure_shape_mesh(obj, shape, &node_env) {
+                            let cached = if is_plugin_geometry {
+                                self.ensure_plugin_geometry_mesh(obj, shape, &node_env)
+                            } else {
+                                self.ensure_shape_mesh(obj, shape, &node_env)
+                            };
+                            if let Some(cached) = cached {
                                 push_prepared_mesh_3d(
                                     out, obj.id, &cached, world, &mat_eval, &slot_mats, cast_sh,
                                     recv_sh, false,
                                 );
                             }
                         } else {
-                            let mut base_mesh = apply_object_effectors(
-                                build_shape_mesh_cpu(shape, &node_env),
-                                obj,
-                                &node_env,
-                            );
+                            let plugin_base = if is_plugin_geometry {
+                                match shape {
+                                    Shape3DKind::PluginGeometry {
+                                        plugin, properties, ..
+                                    } => self.plugin_geometry_base_mesh(
+                                        obj.id, plugin, properties, &node_env,
+                                    ),
+                                    _ => None,
+                                }
+                            } else {
+                                Some(build_shape_mesh_cpu(shape, &node_env))
+                            };
+                            let Some(plugin_base) = plugin_base else {
+                                break 'node;
+                            };
+                            let mut base_mesh = apply_object_effectors(plugin_base, obj, &node_env);
                             if object_uses_normalized_uv(obj) {
                                 apply_normalized_uv_layout(&mut base_mesh);
                             }

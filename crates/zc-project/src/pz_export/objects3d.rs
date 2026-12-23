@@ -941,6 +941,21 @@ pub(super) fn serialize_shape3d(
             props.insert("capStyle".to_owned(), Value::String(cap_style.clone()));
             insert_shape_prop_preserving_animated(props, "shading", json!(*shading));
         }
+        Shape3DKind::PluginGeometry {
+            plugin,
+            version,
+            properties,
+        } => {
+            // API-1 plugin geometry has no CM3 equivalent: keep the full contribution id,
+            // plugin version and authored values so the lossy export still identifies it.
+            out.insert("type".to_owned(), Value::String(plugin.clone()));
+            if !version.is_empty() {
+                props.insert("pluginVersion".to_owned(), json!(version));
+            }
+            if !properties.is_empty() {
+                props.insert("pluginProperties".to_owned(), json!(properties));
+            }
+        }
     }
 }
 
