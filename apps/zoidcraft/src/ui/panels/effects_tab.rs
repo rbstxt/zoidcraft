@@ -548,15 +548,6 @@ pub(super) fn show_effects_tab(
         panel_rect,
         &mut state.effects_split,
     );
-    ui.input(|i| {
-        if (i.pointer.primary_pressed() || i.pointer.secondary_pressed())
-            && let Some(pos) = i.pointer.interact_pos()
-        {
-            if top_rect.contains(pos) {
-            } else if bot_rect.contains(pos) {
-            }
-        }
-    });
     let top_inner = top_rect.shrink(1.0);
     let bot_inner = bot_rect.shrink(1.0);
     ui.painter()
