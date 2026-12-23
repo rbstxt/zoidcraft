@@ -1,0 +1,9 @@
+{
+  "kind": "text_2d",
+  "name": "Starter Lower Third",
+  "properties": {
+    "text": "STARTER PLUGIN",
+    "fontSize": 42,
+    "opacity": 0.92
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "theme": {
+    "id": "user:starter-dusk",
+    "name": "Starter Dusk",
+    "main": "#536184",
+    "overrides": {},
+    "clips": {}
+  }
+}

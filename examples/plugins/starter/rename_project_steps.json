@@ -1,0 +1,8 @@
+[
+  {
+    "command": "project.set_name",
+    "params": {
+      "name": "${name}"
+    }
+  }
+]

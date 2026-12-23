@@ -519,7 +519,7 @@ fn parse_property(value: &Value, path: &str) -> Result<PluginPropertySchema, Str
         None | Some(Value::Null) => None,
         Some(v) => Some(
             v.as_f64()
-                .filter(f64::is_finite)
+                .filter(|n| n.is_finite())
                 .ok_or_else(|| format!("{path}.min must be a finite number"))?,
         ),
     };
@@ -527,7 +527,7 @@ fn parse_property(value: &Value, path: &str) -> Result<PluginPropertySchema, Str
         None | Some(Value::Null) => None,
         Some(v) => Some(
             v.as_f64()
-                .filter(f64::is_finite)
+                .filter(|n| n.is_finite())
                 .ok_or_else(|| format!("{path}.max must be a finite number"))?,
         ),
     };
