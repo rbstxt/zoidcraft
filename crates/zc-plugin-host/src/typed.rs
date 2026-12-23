@@ -165,7 +165,7 @@ pub fn encode_audio_input(input: AudioInput<'_>) -> Result<Vec<u8>, HostError> {
             input.channels
         )));
     }
-    if input.samples.len() % input.channels as usize != 0 {
+    if !input.samples.len().is_multiple_of(input.channels as usize) {
         return Err(HostError::InvalidInput(format!(
             "sample count {} is not divisible by channel count {}",
             input.samples.len(),
