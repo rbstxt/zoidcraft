@@ -74,6 +74,7 @@ mod objects_tab;
 mod plugins_settings;
 mod property_rows;
 mod sequence_tab;
+mod shape_plus_panel;
 mod shared_widgets;
 mod state;
 #[cfg(test)]

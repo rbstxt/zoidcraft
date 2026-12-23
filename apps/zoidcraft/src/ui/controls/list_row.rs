@@ -7,12 +7,12 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use egui::{
-    Align2, Button, Color32, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Response, Role, Sense,
-    Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo,
+    Button, Color32, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Response, Role, Sense, Stroke,
+    StrokeKind, TextEdit, Ui, Vec2, WidgetInfo,
 };
 
 use crate::ui::theme::{
-    BG_HOVER, BG_PANEL, BORDER_ROW_SOFT, Cm3Icon, Cm3Theme, FONT_COMPACT, FONT_SMALL, TEXT_BRIGHT,
+    BG_HOVER, BORDER_ROW_SOFT, Cm3Icon, Cm3Theme, FONT_COMPACT, FONT_SMALL, TEXT_BRIGHT,
     TEXT_DISABLED, TEXT_MUTED, TEXT_PRIMARY, color32_with_alpha, paint_cm3_icon,
 };
 
@@ -115,7 +115,7 @@ impl<'a> ListRowAction<'a> {
 /// One worded context-menu entry. `shortcut` is shown as shortcut text, not as an icon.
 #[derive(Debug, Clone)]
 pub struct ListRowMenuItem<'a> {
-    pub id: &'a str,
+    pub id: Cow<'a, str>,
     pub label: Cow<'a, str>,
     pub shortcut: Option<Cow<'a, str>>,
     pub enabled: bool,
@@ -123,9 +123,9 @@ pub struct ListRowMenuItem<'a> {
 }
 
 impl<'a> ListRowMenuItem<'a> {
-    pub fn new(id: &'a str, label: impl Into<Cow<'a, str>>) -> Self {
+    pub fn new(id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>) -> Self {
         Self {
-            id,
+            id: id.into(),
             label: label.into(),
             shortcut: None,
             enabled: true,
@@ -433,7 +433,8 @@ impl<'a> ListRow<'a> {
         );
 
         let mut rename_event = None;
-        let mut rename_just_started = self.rename_just_started;
+        let has_rename_buffer = self.rename_buffer.is_some();
+        let rename_just_started = self.rename_just_started;
         if let Some(buffer) = self.rename_buffer {
             let edit_rect = label_rect.shrink2(Vec2::new(0.0, 2.0));
             let mut edit_ui = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
@@ -446,7 +447,6 @@ impl<'a> ListRow<'a> {
             );
             if rename_just_started {
                 resp.request_focus();
-                rename_just_started = false;
             }
             let escape = ui.input(|i| i.key_pressed(Key::Escape));
             let enter = ui.input(|i| i.key_pressed(Key::Enter));
@@ -545,7 +545,7 @@ impl<'a> ListRow<'a> {
         }
         if row_resp.double_clicked() {
             rename_event = Some(ListRowRename::Start);
-        } else if self.selected && self.rename_buffer.is_none() {
+        } else if self.selected && !has_rename_buffer {
             let focus_free = ui.ctx().memory(|m| m.focused().is_none());
             let rename_key = ui.input(|i| {
                 (i.key_pressed(Key::F2) || i.key_pressed(Key::Enter)) && !i.modifiers.any()
@@ -555,7 +555,44 @@ impl<'a> ListRow<'a> {
             }
         }
 
+        if self.selected && clicked_action.is_none() {
+            let focus_free = ui.ctx().memory(|m| m.focused().is_none());
+            if focus_free {
+                let duplicate_key = ui
+                    .input(|i| i.key_pressed(Key::D) && (i.modifiers.command || i.modifiers.ctrl));
+                if duplicate_key
+                    && self
+                        .actions
+                        .iter()
+                        .any(|a| a.id == "duplicate" && a.visible && a.enabled)
+                {
+                    clicked_action = Some("duplicate".to_owned());
+                }
+            }
+        }
+
         let mut menu_action = None;
+        if self.selected && focus_menu_shortcut_available(ui) {
+            let delete_key = ui.input(|i| {
+                (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+            });
+            let up_key = ui.input(|i| i.key_pressed(Key::ArrowUp) && i.modifiers.alt);
+            let down_key = ui.input(|i| i.key_pressed(Key::ArrowDown) && i.modifiers.alt);
+            let menu_enabled = |id: &str| {
+                self.menu_items
+                    .iter()
+                    .any(|item| item.id.as_ref() == id && item.enabled)
+            };
+            if delete_key && menu_enabled("delete") {
+                menu_action = Some("delete".to_owned());
+            } else if up_key && menu_enabled("move_up") {
+                menu_action = Some("move_up".to_owned());
+            } else if down_key && menu_enabled("move_down") {
+                menu_action = Some("move_down".to_owned());
+            }
+        }
         if !self.menu_items.is_empty() {
             row_resp.context_menu(|ui| {
                 for item in self.menu_items {
@@ -567,7 +604,7 @@ impl<'a> ListRow<'a> {
                         button = button.shortcut_text(shortcut.as_ref());
                     }
                     if ui.add_enabled(item.enabled, button).clicked() {
-                        menu_action = Some(item.id.to_owned());
+                        menu_action = Some(item.id.clone().into_owned());
                         ui.close();
                     }
                 }
@@ -618,6 +655,10 @@ impl<'a> ListRow<'a> {
     }
 }
 
+fn focus_menu_shortcut_available(ui: &Ui) -> bool {
+    ui.ctx().memory(|m| m.focused().is_none())
+}
+
 fn drop_mode_for_position(row_rect: Rect, pos: Pos2, can_drop_inside: bool) -> ListDropMode {
     let n = ((pos.y - row_rect.top()) / row_rect.height().max(1.0)).clamp(0.0, 1.0);
     if can_drop_inside {
@@ -638,25 +679,31 @@ fn drop_mode_for_position(row_rect: Rect, pos: Pos2, can_drop_inside: bool) -> L
 fn paint_drop_indicator(ui: &Ui, row_rect: Rect, mode: ListDropMode, theme: &Cm3Theme) {
     let color = theme.accent();
     match mode {
-        ListDropMode::Before => ui.painter().rect_filled(
-            Rect::from_min_size(row_rect.left_top(), Vec2::new(row_rect.width(), 2.0)),
-            CornerRadius::ZERO,
-            color,
-        ),
-        ListDropMode::After => ui.painter().rect_filled(
-            Rect::from_min_size(
-                Pos2::new(row_rect.left(), row_rect.bottom() - 2.0),
-                Vec2::new(row_rect.width(), 2.0),
-            ),
-            CornerRadius::ZERO,
-            color,
-        ),
-        ListDropMode::Inside => ui.painter().rect_stroke(
-            row_rect.shrink(1.0),
-            CornerRadius::ZERO,
-            Stroke::new(2.0, color),
-            StrokeKind::Inside,
-        ),
+        ListDropMode::Before => {
+            ui.painter().rect_filled(
+                Rect::from_min_size(row_rect.left_top(), Vec2::new(row_rect.width(), 2.0)),
+                CornerRadius::ZERO,
+                color,
+            );
+        }
+        ListDropMode::After => {
+            ui.painter().rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(row_rect.left(), row_rect.bottom() - 2.0),
+                    Vec2::new(row_rect.width(), 2.0),
+                ),
+                CornerRadius::ZERO,
+                color,
+            );
+        }
+        ListDropMode::Inside => {
+            ui.painter().rect_stroke(
+                row_rect.shrink(1.0),
+                CornerRadius::ZERO,
+                Stroke::new(2.0, color),
+                StrokeKind::Inside,
+            );
+        }
     }
 }
 
@@ -677,7 +724,7 @@ pub fn list_icon_button(ui: &mut Ui, id: Id, icon: Cm3Icon, tooltip: &str, enabl
 /// Borderless icon button inside an already reserved rectangle.
 pub fn list_icon_button_in_rect(
     ui: &mut Ui,
-    id: Id,
+    _id: Id,
     rect: Rect,
     icon: Cm3Icon,
     tooltip: &str,
