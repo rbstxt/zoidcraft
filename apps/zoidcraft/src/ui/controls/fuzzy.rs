@@ -95,17 +95,6 @@ pub fn fuzzy_score(query: &str, name: &str, desc: &str) -> f32 {
     (0.6 * name_s + 0.4 * desc_s).max(name_s * 0.85)
 }
 
-/// Exact Spec 01 §4.7 3-row inline Add Object / Add Effect fuzzy picker.
-pub fn cm3_fuzzy_picker(
-    ui: &mut Ui,
-    id: Id,
-    items: &[FuzzyItem],
-    state: &mut FuzzyPickerState,
-    theme: &Cm3Theme,
-) -> FuzzyPickerEvent {
-    cm3_fuzzy_picker_with_icon_lookup(ui, id, items, state, theme, &|_| None)
-}
-
 /// [`cm3_fuzzy_picker`] with an optional kind icon before every item.
 pub fn cm3_fuzzy_picker_with_icon_lookup(
     ui: &mut Ui,

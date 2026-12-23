@@ -154,6 +154,7 @@ pub struct ListRowOutcome {
     pub response: Response,
     /// Left x position of every fixed action column in left-to-right order, including
     /// columns whose action is unavailable in this row. Tests use this to verify alignment.
+    #[cfg(test)]
     pub action_columns: Vec<(String, f32)>,
     pub action: Option<String>,
     pub action_drag_started: Option<String>,
@@ -328,9 +329,11 @@ impl<'a> ListRow<'a> {
         let mut clicked_action = None;
         let mut action_drag_started = None;
         let mut action_hovered = false;
+        #[cfg(test)]
         let mut action_columns = Vec::with_capacity(action_count);
         for (column, action) in self.actions.iter().enumerate() {
             let x = list_action_column_x(row_rect, action_count, column);
+            #[cfg(test)]
             action_columns.push((action.id.to_owned(), x));
             if !action.visible {
                 continue;
@@ -662,6 +665,7 @@ impl<'a> ListRow<'a> {
 
         ListRowOutcome {
             response: row_resp,
+            #[cfg(test)]
             action_columns,
             action: clicked_action,
             action_drag_started,
@@ -802,10 +806,4 @@ pub fn visibility_list_action(enabled_now: bool) -> ListRowAction<'static> {
         },
     )
     .dimmed(!enabled_now)
-}
-
-/// Type-erased payload check useful in tests and drag integration assertions.
-#[must_use]
-pub fn payload_matches_list(payload: &Arc<ListRowDragPayload>, list_id: Id) -> bool {
-    payload.list_id == list_id
 }

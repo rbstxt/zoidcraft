@@ -114,8 +114,6 @@ pub fn transient_popover_consumed_escape(ctx: &egui::Context) -> bool {
 pub enum CascadeOrigin {
     #[default]
     Right,
-    Left,
-    Center,
 }
 
 /// Static configuration for one floating window.
@@ -201,14 +199,6 @@ impl FloatingWindowManager {
                 viewport.right() - size.x - 380.0 - 36.0 * step,
                 viewport.top() + 70.0 + 36.0 * step,
             ),
-            CascadeOrigin::Left => Pos2::new(
-                viewport.left() + 70.0 + 36.0 * step,
-                viewport.top() + 70.0 + 36.0 * step,
-            ),
-            CascadeOrigin::Center => Pos2::new(
-                viewport.center().x - size.x * 0.5 + 24.0 * step,
-                viewport.center().y - size.y * 0.5 + 24.0 * step,
-            ),
         };
         let clamped = clamp_window_pos(pos, size, viewport);
         self.windows.insert(
@@ -262,12 +252,6 @@ impl FloatingWindowManager {
     #[must_use]
     pub fn is_open(&self, id: &str) -> bool {
         self.windows.get(id).is_some_and(|w| w.open)
-    }
-
-    /// Returns `true` if any floating window is currently open.
-    #[must_use]
-    pub fn has_any_open(&self) -> bool {
-        self.windows.values().any(|w| w.open)
     }
 }
 

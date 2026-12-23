@@ -127,14 +127,6 @@ pub fn request_eyedropper_sampler(ctx: &egui::Context, picker_id: Id) {
     });
 }
 
-/// Marks that an external caller (e.g. viewport pixel eyedropper) already took ownership of the
-/// eyedropper interaction for `picker_id` so the built-in fallback popover stays closed.
-pub fn dismiss_eyedropper_sampler(ctx: &egui::Context, picker_id: Id) {
-    ctx.data_mut(|d| {
-        d.insert_temp(picker_id.with("eyedropper_sampler_open"), false);
-    });
-}
-
 pub fn format_picker_css(c: Rgba, has_alpha: bool) -> String {
     let [r, g, b, _] = c.to_u8();
     if has_alpha {

@@ -132,6 +132,7 @@ impl EditorFontChoice {
 
     /// Whether the typeface is monospaced (and can therefore also serve code editors).
     #[must_use]
+    #[cfg(test)]
     pub const fn is_monospace(self) -> bool {
         !matches!(
             self,
@@ -159,6 +160,7 @@ impl EditorFontChoice {
 
     /// Bundled font file name inside `apps/zoidcraft/assets/fonts/` (`None` for the system font).
     #[must_use]
+    #[cfg(target_arch = "wasm32")]
     pub const fn file_name(self) -> Option<&'static str> {
         Some(match self {
             Self::SourceCodePro => "SourceCodePro-Regular.ttf",
