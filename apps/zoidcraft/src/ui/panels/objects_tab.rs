@@ -1,6 +1,6 @@
 use super::objects_2d::show_non_scene_objects_tab;
 use super::objects_inspector::show_object_inspector;
-use super::property_rows::{find_clip_cached, with_docked_keyframe_bar};
+use super::property_rows::{eval_prop_u32, find_clip_cached, with_docked_keyframe_bar};
 use super::shared_widgets::{empty_panel_message, paint_crisp_panel_border};
 use super::state::{
     InlineRenameState, TreeDropMode, commit_inspector_tx_if_open, copy_pz_json_to_clipboard,
