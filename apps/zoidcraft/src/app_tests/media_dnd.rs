@@ -89,8 +89,7 @@ fn find_media_text_tile(output: &egui::FullOutput) -> Pos2 {
     }
     positions
         .into_iter()
-        .filter(|pos| pos.x < 390.0 && pos.y > 40.0)
-        .next()
+        .find(|pos| pos.x < 390.0 && pos.y > 40.0)
         .expect("the Media tab Text tile label must be painted in the left sidebar")
 }
 
@@ -220,12 +219,13 @@ fn media_text_tile_drags_to_empty_boundary_occupied_and_viewport_with_single_und
         .last_video_lanes_rect
         .expect("timeline lane geometry");
     let scene = ui.app.session.document().video_tracks[0].clips[0].clone();
-    target.x = lanes.left()
-        + (crate::ui::timeline::frame_to_px(
-            scene.start + scene.length * 0.5,
-            ui.app.session.document().fps,
-            ui.app.timeline.zoom,
-        ) - ui.app.timeline.scroll_x) as f32;
+    // The middle of the visible part of the clip, which starts at the left edge.
+    let clip_px = crate::ui::timeline::frame_to_px(
+        scene.start + scene.length,
+        ui.app.session.document().fps,
+        ui.app.timeline.zoom,
+    ) - ui.app.timeline.scroll_x;
+    target.x = lanes.left() + lanes.width().min(clip_px as f32) * 0.5;
     drag_text_tile_to(&mut ui, target);
     assert_eq!(
         ui.app.session.document().video_tracks.len(),
