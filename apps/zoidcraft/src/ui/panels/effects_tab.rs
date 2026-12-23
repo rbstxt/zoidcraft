@@ -16,8 +16,7 @@ use super::state::{
 };
 use super::*;
 use crate::ui::controls::{
-    ListDropMode, ListRow, ListRowAction, ListRowMenuItem, ListRowRename,
-    interact_list_icon_button, list_action_column_x,
+    ListDropMode, ListRow, ListRowAction, ListRowMenuItem, ListRowRename, interact_list_icon_button,
 };
 
 // ---------------------------------------------------------------------------
@@ -816,24 +815,10 @@ pub(super) fn show_effects_tab(
                         .show(ui, theme);
 
                         let row_rect = outcome.response.rect;
-                        if outcome.response.drag_started() && state.effect_bypass_drag.is_none() {
-                            let press = ui.input(|i| {
-                                i.pointer
-                                    .press_origin()
-                                    .or_else(|| i.pointer.interact_pos())
-                            });
-                            if let Some(pos) = press {
-                                let eye_x = list_action_column_x(row_rect, row_actions.len(), 0);
-                                let eye_hit = Rect::from_center_size(
-                                    Pos2::new(eye_x + 10.5, row_rect.center().y),
-                                    Vec2::splat(21.0),
-                                );
-                                if eye_hit.contains(pos) {
-                                    begin_effect_bypass_drag(
-                                        session, state, &clip_id, &fx.id, !bypassed,
-                                    );
-                                }
-                            }
+                        if outcome.action_drag_started.as_deref() == Some("visibility")
+                            && state.effect_bypass_drag.is_none()
+                        {
+                            begin_effect_bypass_drag(session, state, &clip_id, &fx.id, !bypassed);
                         }
                         apply_effect_bypass_drag_hit(
                             ui, session, state, &clip_id, &fx.id, row_rect,
@@ -1065,31 +1050,17 @@ pub(super) fn show_effects_tab(
                                 .show(ui, theme);
 
                                 let c_rect = child_outcome.response.rect;
-                                if child_outcome.response.drag_started()
+                                if child_outcome.action_drag_started.as_deref()
+                                    == Some("visibility")
                                     && state.effect_bypass_drag.is_none()
                                 {
-                                    let press = ui.input(|i| {
-                                        i.pointer
-                                            .press_origin()
-                                            .or_else(|| i.pointer.interact_pos())
-                                    });
-                                    if let Some(pos) = press {
-                                        let eye_x =
-                                            list_action_column_x(c_rect, child_actions.len(), 0);
-                                        let eye_hit = Rect::from_center_size(
-                                            Pos2::new(eye_x + 10.5, c_rect.center().y),
-                                            Vec2::splat(21.0),
-                                        );
-                                        if eye_hit.contains(pos) {
-                                            begin_effect_bypass_drag(
-                                                session,
-                                                state,
-                                                &clip_id,
-                                                &child.id,
-                                                !child_bypassed,
-                                            );
-                                        }
-                                    }
+                                    begin_effect_bypass_drag(
+                                        session,
+                                        state,
+                                        &clip_id,
+                                        &child.id,
+                                        !child_bypassed,
+                                    );
                                 }
                                 apply_effect_bypass_drag_hit(
                                     ui, session, state, &clip_id, &child.id, c_rect,

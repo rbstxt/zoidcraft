@@ -671,6 +671,23 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     tour.select_clip(&ids.shape_plus_clip_id, "zoidium:shape-plus/shape-layer");
     tour.capture_both("24-shape-contents", 2)?;
 
+    // The floating Color Looks editor uses the same shared rows for its tool chain. Keep
+    // auto-apply off: this capture exercises layout and interaction only, not the bloom effect.
+    tour.clear_transient_ui();
+    tour.open_tab(SideTab::Effects);
+    tour.select_clip(&ids.scene_clip_id, "scene");
+    tour.app.workspace.panels.looks_editor.open_for_effect(
+        ids.bloom_effect_id.clone(),
+        "Color Looks",
+        Some(&json!([
+            {"toolId": "warm-cool", "enabled": true, "params": {"warmCool": 0.35, "exposure": 0.08}},
+            {"toolId": "curves", "enabled": true, "params": {}},
+            {"toolId": "vignette", "enabled": false, "params": {"amount": 0.25}}
+        ])),
+    );
+    tour.app.workspace.panels.looks_editor.auto_apply = false;
+    tour.capture_both("25-color-looks-rows", 8)?;
+
     let mut names = fs::read_dir(&out_dir)
         .map_err(|err| format!("read {}: {err}", out_dir.display()))?
         .filter_map(std::result::Result::ok)
@@ -679,6 +696,6 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     names.sort();
     fs::write(out_dir.join("manifest.txt"), names.join("\n") + "\n")
         .map_err(|err| format!("write manifest: {err}"))?;
-    assert_eq!(names.len(), 48, "expected 48 UI tour PNGs, got {names:?}");
+    assert_eq!(names.len(), 52, "expected 52 UI tour PNGs, got {names:?}");
     Ok(())
 }

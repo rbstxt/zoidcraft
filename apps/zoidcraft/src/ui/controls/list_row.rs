@@ -152,7 +152,11 @@ impl<'a> ListRowMenuItem<'a> {
 /// Interaction result from one rendered [`ListRow`].
 pub struct ListRowOutcome {
     pub response: Response,
+    /// Left x position of every fixed action column in left-to-right order, including
+    /// columns whose action is unavailable in this row. Tests use this to verify alignment.
+    pub action_columns: Vec<(String, f32)>,
     pub action: Option<String>,
+    pub action_drag_started: Option<String>,
     pub menu_action: Option<String>,
     pub selection_click: Option<ListSelectionClick>,
     pub rename: Option<ListRowRename>,
@@ -322,9 +326,12 @@ impl<'a> ListRow<'a> {
         // actions consume their column exactly like available actions.
         let action_count = self.actions.len();
         let mut clicked_action = None;
+        let mut action_drag_started = None;
         let mut action_hovered = false;
+        let mut action_columns = Vec::with_capacity(action_count);
         for (column, action) in self.actions.iter().enumerate() {
             let x = list_action_column_x(row_rect, action_count, column);
+            action_columns.push((action.id.to_owned(), x));
             if !action.visible {
                 continue;
             }
@@ -337,7 +344,7 @@ impl<'a> ListRow<'a> {
             );
             let hit_rect = Rect::from_center_size(icon_rect.center(), Vec2::splat(20.0));
             let sense = if action.enabled {
-                Sense::click()
+                Sense::click_and_drag()
             } else {
                 Sense::hover()
             };
@@ -360,6 +367,9 @@ impl<'a> ListRow<'a> {
                 color = TEXT_BRIGHT;
             }
             paint_cm3_icon(ui.painter(), icon_rect, action.icon, color);
+            if action.enabled && resp.drag_started() {
+                action_drag_started = Some(action.id.to_owned());
+            }
             if action.enabled && resp.clicked() {
                 clicked_action = Some(action.id.to_owned());
             }
@@ -652,7 +662,9 @@ impl<'a> ListRow<'a> {
 
         ListRowOutcome {
             response: row_resp,
+            action_columns,
             action: clicked_action,
+            action_drag_started,
             menu_action,
             selection_click,
             rename: rename_event,
