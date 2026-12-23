@@ -1490,14 +1490,6 @@ pub(super) fn show_plugins_tab(
                                     .installed_plugin_summary(&desc.id)
                                     .map_or(0, |s| s.skipped_count)
                             };
-                            let needs_runtime = if let Some(plugin) = loaded {
-                                plugin.needs_geometry_audio_runtime()
-                            } else {
-                                session
-                                    .plugins
-                                    .installed_plugin_summary(&desc.id)
-                                    .is_some_and(|s| s.geometry_count + s.audio_count > 0)
-                            };
                             let action_resp = Frame::NONE
                                 .fill(BG_PANEL)
                                 .inner_margin(egui::Margin {
@@ -1552,13 +1544,6 @@ pub(super) fn show_plugins_tab(
                                             actions.push(PanelAction::RemoveApiPlugin(
                                                 desc.id.clone(),
                                             ));
-                                        }
-                                        if needs_runtime {
-                                            ui.label(
-                                                egui::RichText::new("geometry/audio runtime pending")
-                                                    .font(theme.font(FONT_COMPACT))
-                                                    .color(TEXT_MUTED),
-                                            );
                                         }
                                         if skipped_count > 0 {
                                             let tip = if skipped_entries.is_empty() {

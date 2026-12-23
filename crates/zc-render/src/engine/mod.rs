@@ -133,6 +133,7 @@ mod expresstext;
 mod layer_pass;
 mod materials;
 mod mesh_builders;
+mod plugin_geometry;
 mod raster_2d;
 mod scene3d_graph;
 mod scene3d_pass;
