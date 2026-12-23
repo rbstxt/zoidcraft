@@ -797,7 +797,7 @@ fn starter_plugin_presets_are_visible_and_apply_in_one_undo_step() {
 fn starter_plugin_theme_and_template_integrate() {
     // The starter example ships the template as a real `.zcraft` archive; opening it must
     // produce a project equal to a default project with the template's name.
-    let zip = zc_plugin::write_zip_entries(&STARTER_PLUGIN_FILES, true);
+    let zip = zc_plugin::write_zip_entries(STARTER_PLUGIN_FILES, true);
 
     let tmp = unique_test_dir("starter_plugin_theme_template");
     let mut app = make_headless_app_for_test();
@@ -943,7 +943,7 @@ fn starter_plugin_contributions_update_live_without_restart() {
             .video_tracks
             .iter()
             .flat_map(|track| track.clips.iter())
-            .any(|clip| clip.id.to_string() == clip_id),
+            .any(|clip| clip.id == clip_id),
         "disabling the plugin must not remove project content"
     );
 
@@ -1003,7 +1003,7 @@ fn starter_plugin_contributions_update_live_without_restart() {
             .video_tracks
             .iter()
             .flat_map(|track| track.clips.iter())
-            .any(|clip| clip.id.to_string() == clip_id),
+            .any(|clip| clip.id == clip_id),
         "removing the plugin must not remove project content"
     );
     let _ = fs::remove_dir_all(tmp);

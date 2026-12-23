@@ -1024,6 +1024,8 @@ impl PluginRegistry {
     /// Applies persisted [`PluginSettingsState`] while preserving `always_enabled` plugins
     /// and ignoring unknown plugin IDs gracefully.
     pub fn apply_settings(&mut self, settings: &PluginSettingsState) {
+        let prev_enabled = self.enabled.clone();
+        let prev_configs = self.configs.clone();
         self.enabled.clear();
         self.enabled_builtins = 0;
         self.optional_enabled_count = 0;
@@ -1034,7 +1036,18 @@ impl PluginRegistry {
             .map(|desc| (desc.id.clone(), desc.always_enabled))
             .collect();
         for (id, always_enabled) in to_enable {
-            self.insert_enabled(id, always_enabled);
+            // Not `insert_enabled`: that bumps the revision per plugin, while applying
+            // settings is one change (or none at all when a snapshot restore re-applies
+            // identical settings).
+            let bit = builtin_plugin_bit(&id);
+            if self.enabled.insert(id) {
+                if let Some(mask) = bit {
+                    self.enabled_builtins |= mask;
+                }
+                if !always_enabled {
+                    self.optional_enabled_count += 1;
+                }
+            }
         }
         self.configs = settings
             .plugin_configs
@@ -1042,7 +1055,11 @@ impl PluginRegistry {
             .filter(|(id, _)| self.descriptors.contains_key(*id))
             .map(|(id, val)| (id.clone(), val.clone()))
             .collect();
-        self.bump_revision();
+        // Restoring an undo snapshot reapplies identical settings; only a real change
+        // invalidates what depends on the registry.
+        if self.enabled != prev_enabled || self.configs != prev_configs {
+            self.bump_revision();
+        }
     }
 }
 
