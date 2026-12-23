@@ -8,7 +8,7 @@ use egui::{
 use std::collections::BTreeMap;
 use zc_anim::{EasingKind, eval_easing};
 
-use zc_color::{Hsl, Rgb, Rgba, ThemePalette, ThemeProfile};
+use zc_color::{Rgb, Rgba, ThemePalette, ThemeProfile};
 
 pub use super::theme_library::UserTheme;
 use super::theme_library::{
@@ -28,30 +28,19 @@ pub const BG_PANEL: Color32 = Color32::from_rgb(0x2a, 0x2a, 0x2a);
 pub const BG_DROPDOWN_HOVER: Color32 = Color32::from_rgb(0x2c, 0x2c, 0x2c);
 pub const BG_OPTION_HOVER: Color32 = Color32::from_rgb(0x2f, 0x2f, 0x2f);
 pub const BG_HOVER: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
-pub const KF_ROW_EVEN: Color32 = Color32::from_rgb(0x34, 0x34, 0x34);
-pub const KF_ROW_ODD: Color32 = Color32::from_rgb(0x3f, 0x3f, 0x3f);
-pub const KF_LABEL_EVEN: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x2e);
-pub const KF_LABEL_ODD: Color32 = Color32::from_rgb(0x3b, 0x3b, 0x3b);
 pub const BG_OPTION_ACTIVE: Color32 = Color32::from_rgb(0x3f, 0x3f, 0x3f);
 pub const BG_BUTTON: Color32 = Color32::from_rgb(0x43, 0x43, 0x43);
 pub const BG_BUTTON_PRESSED: Color32 = Color32::from_rgb(0x44, 0x44, 0x44);
 pub const BG_BACK_BUTTON: Color32 = Color32::from_rgb(0x47, 0x47, 0x47);
-pub const SCROLLBAR_THUMB: Color32 = Color32::from_rgb(0x55, 0x55, 0x55);
-pub const SCROLLBAR_THUMB_ZOIDIUM: Color32 = Color32::from_rgb(0x6d, 0x6d, 0x6d);
 
 // ---------------------------------------------------------------------------
 // Borders & Dividers (Spec 01 §2.2)
 // ---------------------------------------------------------------------------
 
 pub const BORDER_CONTROL: Color32 = Color32::from_rgb(0x1b, 0x1b, 0x1b);
-pub const BORDER_TRACK_SPLIT: Color32 = Color32::from_rgb(0x21, 0x21, 0x21);
-pub const BORDER_CLIP_RIGHT: Color32 = Color32::from_rgb(0x23, 0x23, 0x23);
-pub const BORDER_CLIP_LEFT: Color32 = Color32::from_rgb(0x83, 0x83, 0x83);
 pub const BORDER_ROW_SOFT: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
 pub const BORDER_PANEL: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
 pub const BORDER_FILTER: Color32 = Color32::from_rgb(0x36, 0x36, 0x36);
-pub const BORDER_RULER_MAJOR: Color32 = Color32::from_rgb(0x55, 0x55, 0x55);
-pub const BORDER_RULER_MINOR: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
 pub const BORDER_BUTTON_HOVER: Color32 = Color32::from_rgb(0x54, 0x54, 0x54);
 pub const BORDER_OPTION_ACTIVE: Color32 = Color32::from_rgb(0x67, 0x67, 0x67);
 pub const BORDER_RAIL_FOCUS: Color32 = Color32::from_rgb(0x71, 0x71, 0x71);
@@ -64,14 +53,11 @@ pub const TEXT_BRIGHT: Color32 = Color32::from_rgb(0xe4, 0xe4, 0xe4);
 pub const TEXT_STRONG: Color32 = Color32::from_rgb(0xda, 0xda, 0xda);
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xcc, 0xcc, 0xcc);
 pub const TEXT_BUTTON: Color32 = Color32::from_rgb(0xcb, 0xcb, 0xcb);
-pub const TEXT_TRACK_LABEL: Color32 = Color32::from_rgb(0xbd, 0xbd, 0xbd);
 pub const TEXT_DISABLED: Color32 = Color32::from_rgb(0x99, 0x99, 0x99);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x9a, 0x9a, 0x9a);
 pub const TEXT_OPTION_DESC: Color32 = Color32::from_rgb(0x96, 0x96, 0x96);
 pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x6d, 0x6d, 0x6d);
 pub const TEXT_EMPTY: Color32 = Color32::from_rgb(0x66, 0x66, 0x66);
-pub const TEXT_RULER: Color32 = Color32::from_rgb(0x65, 0x65, 0x65);
-pub const TEXT_INACTIVE_TAB: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
 
 // ---------------------------------------------------------------------------
 // Fixed Semantic & Status Colors (Unthemed, Spec 01 §2.4)
@@ -79,23 +65,11 @@ pub const TEXT_INACTIVE_TAB: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
 
 pub const TOGGLE_ACTIVE: Color32 = Color32::from_rgb(0x8a, 0x28, 0x28);
 pub const TOOLBAR_ICON_INACTIVE: Color32 = Color32::from_rgb(0xac, 0xac, 0xac);
-pub const ICON_ACTIVE_ALERT: Color32 = Color32::from_rgb(0xa9, 0x24, 0x24);
-pub const PLAYHEAD_RED: Color32 = Color32::from_rgb(0xb7, 0x1e, 0x1e);
-pub const TRIM_HANDLE_RED: Color32 = Color32::from_rgb(0x98, 0x2b, 0x2b);
 pub const DANGER_TEXT: Color32 = Color32::from_rgb(0xdf, 0x9b, 0x9b);
 pub const WARNING_BAR: Color32 = Color32::from_rgb(0xa9, 0x4b, 0x4b);
 pub const WARNING_SURFACE: Color32 = Color32::from_rgba_premultiplied(22, 6, 6, 46);
 pub const AUDIO_PEAK_YELLOW: Color32 = Color32::from_rgb(0xce, 0xce, 0x62);
 pub const MARKER_GREEN: Color32 = Color32::from_rgb(0x70, 0xc2, 0x9d);
-pub const WAVEFORM_FILL: Color32 = Color32::from_rgb(0x24, 0x2d, 0x42);
-pub const KF_SELECTED_FILL: Color32 = Color32::from_rgb(0x29, 0x29, 0x29);
-
-// Canonical Classic 5-color accent constants (Spec 01 §2.5)
-pub const CLASSIC_ACCENT: Color32 = Color32::from_rgb(0x38, 0x46, 0x68);
-pub const CLASSIC_VALUE: Color32 = Color32::from_rgb(0x7e, 0x8f, 0xb9);
-pub const CLASSIC_CLIP: Color32 = Color32::from_rgb(0x52, 0x61, 0x83);
-pub const CLASSIC_CLIP_SELECTED: Color32 = Color32::from_rgb(0x7f, 0x94, 0xc7);
-pub const CLASSIC_CLIP_SELECTION: Color32 = Color32::from_rgb(0x27, 0x34, 0x65);
 
 // ---------------------------------------------------------------------------
 // Exact CM3 Typography Scale (Spec 01 §3)
@@ -112,7 +86,6 @@ pub const FONT_BANNER: f32 = 15.0;
 /// Secondary text, ruler labels, subtitles, descriptions (`14 px`).
 pub const FONT_SMALL: f32 = 14.0;
 /// Context & anchored menu items (`13 px`).
-pub const FONT_MENU: f32 = 13.0;
 /// Collapse carets, menu section headings, compact headers (`12 px`).
 pub const FONT_COMPACT: f32 = 12.0;
 /// Easing button label text, fallback font label (`11 px`).
@@ -137,12 +110,6 @@ pub fn rgb_to_color32(rgb: Rgb) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// Converts [`egui::Color32`] to [`zc_color::Rgb`].
-#[must_use]
-pub fn color32_to_rgb(c: Color32) -> Rgb {
-    Rgb::from_u8(c.r(), c.g(), c.b())
-}
-
 /// Converts straight [`zc_color::Rgba`] to [`egui::Color32`].
 #[must_use]
 pub fn rgba_to_color32(rgba: Rgba) -> Color32 {
@@ -154,49 +121,6 @@ pub fn rgba_to_color32(rgba: Rgba) -> Color32 {
 #[must_use]
 pub fn color32_with_alpha(color: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
-}
-
-/// Deterministic 32-bit string hash matching CM3's stopwatch & keyframe hue mapping.
-#[must_use]
-pub fn cm3_string_hash(name: &str) -> u32 {
-    let mut hash: i32 = 0;
-    for byte in name.bytes() {
-        hash = hash
-            .wrapping_shl(5)
-            .wrapping_sub(hash)
-            .wrapping_add(i32::from(byte));
-    }
-    hash.unsigned_abs()
-}
-
-/// Animated stopwatch color: `hsl((40 * stringHash(name)) % 360, 60%, 45%)` (Spec 01 §2.4).
-#[must_use]
-pub fn stopwatch_active_color(name: &str) -> Color32 {
-    let deg = ((cm3_string_hash(name) % 360) * 40) % 360;
-    let rgb = Rgb::from_hsl(Hsl {
-        h: deg as f32 / 360.0,
-        s: 0.60,
-        l: 0.45,
-    });
-    rgb_to_color32(rgb)
-}
-
-/// Keyframe diamond `(fill, border)` colors: `hsl(H, 40%, 45%)` and `hsl(H, 40%, 60%)` (Spec 02 §1.5).
-#[must_use]
-pub fn keyframe_track_color(name: &str) -> (Color32, Color32) {
-    let deg = ((cm3_string_hash(name) % 360) * 40) % 360;
-    let h = deg as f32 / 360.0;
-    let fill = rgb_to_color32(Rgb::from_hsl(Hsl {
-        h,
-        s: 0.40,
-        l: 0.45,
-    }));
-    let border = rgb_to_color32(Rgb::from_hsl(Hsl {
-        h,
-        s: 0.40,
-        l: 0.60,
-    }));
-    (fill, border)
 }
 
 // ---------------------------------------------------------------------------
@@ -329,17 +253,6 @@ pub struct ThemeSnapshot {
 }
 
 impl Cm3Theme {
-    /// Creates a theme initialized to a built-in profile.
-    #[must_use]
-    pub fn from_profile(profile: ThemeProfileChoice) -> Self {
-        let mut theme = Self {
-            profile,
-            ..Self::default()
-        };
-        theme.recompute_palette();
-        theme
-    }
-
     /// Selects a built-in profile and recomputes the palette.
     pub fn set_profile(&mut self, profile: ThemeProfileChoice) {
         self.profile = profile;
@@ -526,12 +439,6 @@ impl Cm3Theme {
         (theme_file_name(&theme.name), export_theme_file(&theme))
     }
 
-    /// Custom clip fill for clips of `kind` in the selected user theme.
-    #[must_use]
-    pub fn clip_color_for_kind(&self, kind: &str) -> Option<Rgb> {
-        self.selected_user()?.clip_color(kind)
-    }
-
     /// Clip colors of the selected user theme keyed by [`clip_type_key`].
     #[must_use]
     pub fn clip_type_colors(&self) -> BTreeMap<String, Rgb> {
@@ -574,24 +481,6 @@ impl Cm3Theme {
         rgb_to_color32(self.palette.link)
     }
 
-    /// Unselected timeline clip fill (`#526183` in Classic).
-    #[must_use]
-    pub fn clip(&self) -> Color32 {
-        rgb_to_color32(self.palette.clip)
-    }
-
-    /// Selected timeline clip fill (`#7f94c7` in Classic).
-    #[must_use]
-    pub fn clip_selected(&self) -> Color32 {
-        rgb_to_color32(self.palette.clip_selected)
-    }
-
-    /// Active clip selection highlight (`#273465` in Classic).
-    #[must_use]
-    pub fn clip_selection(&self) -> Color32 {
-        rgb_to_color32(self.palette.clip_selection)
-    }
-
     /// `--zui-accent-strong`: 70% accent + 30% `#ffffff`.
     #[must_use]
     pub fn accent_strong(&self) -> Color32 {
@@ -614,12 +503,6 @@ impl Cm3Theme {
     #[must_use]
     pub fn menu_active(&self) -> Color32 {
         rgb_to_color32(self.palette.menu_active())
-    }
-
-    /// Whether custom focus lightness exceeds 60% (light extension chrome hint).
-    #[must_use]
-    pub fn is_light_chrome(&self) -> bool {
-        self.selected_user().is_some() && self.palette.is_light_chrome()
     }
 
     /// Returns scaled monospace font size clamped to legible bounds.
