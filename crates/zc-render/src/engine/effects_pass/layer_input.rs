@@ -8,10 +8,10 @@ impl ProjectRenderEngine {
         source_image_asset: &Option<String>,
         aux_tex: &Option<Arc<RenderTarget>>,
         env: &EvalEnv<'_>,
-        width: u32,
-        height: u32,
         mut temporal_ctx: Option<&mut TemporalEffectContext<'_>>,
     ) -> Result<RenderTarget, RenderError> {
+        let width = source.width;
+        let height = source.height;
         let track_ref = match reg_params
             .values
             .get("source")
@@ -60,7 +60,7 @@ impl ProjectRenderEngine {
             }
             return Ok(source);
         }
-        if let Some(tctx) = temporal_ctx.as_deref_mut()
+        if let Some(tctx) = temporal_ctx
             && let Some(captured) = self.render_track_source(
                 &track_ref,
                 stage,
@@ -88,7 +88,7 @@ impl ProjectRenderEngine {
             self.targets.release(source);
             return Ok(dst);
         }
-        return Ok(source);
+        Ok(source)
     }
 
     pub(super) fn apply_layer_input_displacement_effect(
@@ -98,10 +98,10 @@ impl ProjectRenderEngine {
         source_image_asset: &Option<String>,
         aux_tex: &Option<Arc<RenderTarget>>,
         env: &EvalEnv<'_>,
-        width: u32,
-        height: u32,
         mut temporal_ctx: Option<&mut TemporalEffectContext<'_>>,
     ) -> Result<RenderTarget, RenderError> {
+        let width = source.width;
+        let height = source.height;
         let track_ref = match reg_params
             .values
             .get("source")
@@ -124,7 +124,7 @@ impl ProjectRenderEngine {
                 .and_then(|id| self.ensure_image_asset_texture(env.project, id, false))
                 .or_else(|| aux_tex.clone());
         } else if !track_ref.is_empty()
-            && let Some(tctx) = temporal_ctx.as_deref_mut()
+            && let Some(tctx) = temporal_ctx
         {
             owned_disp_target = self.render_track_source(
                 &track_ref,
@@ -158,13 +158,13 @@ impl ProjectRenderEngine {
             &self.ctx.queue,
             &mut encoder,
             "layerinputdisplacement",
-            &reg_params,
+            reg_params,
             &targets,
         );
         if let Some(ot) = owned_disp_target {
             self.targets.release(ot);
         }
-        return match run_res {
+        match run_res {
             Ok(true) => {
                 drop(encoder);
                 self.targets.release(source);
@@ -179,6 +179,6 @@ impl ProjectRenderEngine {
                 self.targets.release(source);
                 Err(RenderError::Effect(err.to_string()))
             }
-        };
+        }
     }
 }

@@ -8,10 +8,10 @@ impl ProjectRenderEngine {
         source_image_asset: &Option<String>,
         aux_tex: &Option<Arc<RenderTarget>>,
         env: &EvalEnv<'_>,
-        width: u32,
-        height: u32,
         tctx: &mut TemporalEffectContext<'_>,
     ) -> Result<RenderTarget, RenderError> {
+        let width = source.width;
+        let height = source.height;
         let max_disp = f64::from(if reg_params.values.contains_key("maxTime") {
             reg_params.float_or("maxTime", 1.0)
         } else {
@@ -104,7 +104,7 @@ impl ProjectRenderEngine {
                 slice_view,
                 map_view,
                 &acc_out.view,
-                &reg_params,
+                reg_params,
                 slice_idx,
                 num_slices,
             );
@@ -131,7 +131,7 @@ impl ProjectRenderEngine {
         }
         self.targets.release(acc_out);
         self.targets.release(source);
-        return Ok(acc_in);
+        Ok(acc_in)
     }
 
     pub(super) fn apply_cc_wide_time_effect(
@@ -139,10 +139,10 @@ impl ProjectRenderEngine {
         source: RenderTarget,
         reg_params: &RegEffectParams,
         env: &EvalEnv<'_>,
-        width: u32,
-        height: u32,
         tctx: &mut TemporalEffectContext<'_>,
     ) -> Result<RenderTarget, RenderError> {
+        let width = source.width;
+        let height = source.height;
         let fwd = reg_params.int_or("forwardSteps", 2).clamp(0, 45);
         let bwd = reg_params.int_or("backwardSteps", 2).clamp(0, 45);
         let _native_mb = reg_params.bool_or("nativeMotionBlur", false);
@@ -224,7 +224,7 @@ impl ProjectRenderEngine {
         self.targets.release(acc_in);
         self.targets.release(acc_out);
         self.targets.release(source);
-        return Ok(final_dst);
+        Ok(final_dst)
     }
 
     pub(super) fn apply_time_difference_effect(
@@ -232,10 +232,10 @@ impl ProjectRenderEngine {
         source: RenderTarget,
         reg_params: &RegEffectParams,
         env: &EvalEnv<'_>,
-        width: u32,
-        height: u32,
         tctx: &mut TemporalEffectContext<'_>,
     ) -> Result<RenderTarget, RenderError> {
+        let width = source.width;
+        let height = source.height;
         let offset_sec = f64::from(reg_params.float_or("offset", 0.04));
         let offset_frames = offset_sec * env.fps.max(1.0);
         let offset_target = if offset_frames.is_finite() && offset_frames.abs() > 1e-6 {
@@ -258,13 +258,13 @@ impl ProjectRenderEngine {
             &self.ctx.queue,
             &mut encoder,
             "timedifference",
-            &reg_params,
+            reg_params,
             &targets,
         );
         if let Some(ot) = offset_target {
             self.targets.release(ot);
         }
-        return match run_res {
+        match run_res {
             Ok(true) => {
                 drop(encoder);
                 self.targets.release(source);
@@ -279,6 +279,6 @@ impl ProjectRenderEngine {
                 self.targets.release(source);
                 Err(RenderError::Effect(err.to_string()))
             }
-        };
+        }
     }
 }

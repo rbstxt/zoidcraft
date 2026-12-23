@@ -6,10 +6,10 @@ impl ProjectRenderEngine {
         source: RenderTarget,
         reg_params: &RegEffectParams,
         env: &EvalEnv<'_>,
-        width: u32,
-        height: u32,
         tctx: &mut TemporalEffectContext<'_>,
     ) -> Result<RenderTarget, RenderError> {
+        let width = source.width;
+        let height = source.height;
         let raw_offset = f64::from(reg_params.float_or("offset", 0.0));
         let is_seconds = reg_params.int_or("units", 0) == 1
             || reg_params.string("units").is_some_and(|s| {
@@ -23,7 +23,7 @@ impl ProjectRenderEngine {
         if offset_frames.abs() < 1e-6 || !offset_frames.is_finite() {
             return Ok(source);
         }
-        return match self.render_temporal_layer_sample(tctx, env, offset_frames, width, height) {
+        match self.render_temporal_layer_sample(tctx, env, offset_frames, width, height) {
             Ok(Some(t)) => {
                 self.targets.release(source);
                 Ok(t)
@@ -33,7 +33,7 @@ impl ProjectRenderEngine {
                 self.targets.release(source);
                 Err(err)
             }
-        };
+        }
     }
 
     pub(super) fn apply_posterize_time_effect(
@@ -41,10 +41,10 @@ impl ProjectRenderEngine {
         source: RenderTarget,
         reg_params: &RegEffectParams,
         env: &EvalEnv<'_>,
-        width: u32,
-        height: u32,
         tctx: &mut TemporalEffectContext<'_>,
     ) -> Result<RenderTarget, RenderError> {
+        let width = source.width;
+        let height = source.height;
         let target_fps = f64::from(if reg_params.values.contains_key("fps") {
             reg_params.float_or("fps", 12.0)
         } else {
@@ -60,7 +60,7 @@ impl ProjectRenderEngine {
         if delta.abs() < 1e-6 {
             return Ok(source);
         }
-        return match self.render_temporal_layer_sample(tctx, env, delta, width, height) {
+        match self.render_temporal_layer_sample(tctx, env, delta, width, height) {
             Ok(Some(t)) => {
                 self.targets.release(source);
                 Ok(t)
@@ -70,7 +70,7 @@ impl ProjectRenderEngine {
                 self.targets.release(source);
                 Err(err)
             }
-        };
+        }
     }
 
     pub(super) fn apply_time_remap_effect(
@@ -79,10 +79,10 @@ impl ProjectRenderEngine {
         param_tracks: &BTreeMap<String, PropertyTrack>,
         reg_params: &RegEffectParams,
         env: &EvalEnv<'_>,
-        width: u32,
-        height: u32,
         tctx: &mut TemporalEffectContext<'_>,
     ) -> Result<RenderTarget, RenderError> {
+        let width = source.width;
+        let height = source.height;
         let fps = env.fps.max(1.0);
         let mode = reg_params.int_or("mode", 0);
         let remap_is_float = matches!(
@@ -213,7 +213,7 @@ impl ProjectRenderEngine {
                 }
             }
         }
-        return match self.render_temporal_layer_sample(tctx, env, delta, width, height) {
+        match self.render_temporal_layer_sample(tctx, env, delta, width, height) {
             Ok(Some(t)) => {
                 self.targets.release(source);
                 Ok(t)
@@ -223,6 +223,6 @@ impl ProjectRenderEngine {
                 self.targets.release(source);
                 Err(err)
             }
-        };
+        }
     }
 }

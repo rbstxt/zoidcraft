@@ -70,13 +70,13 @@ impl ProjectRenderEngine {
                 metadata: BTreeMap::new(),
             });
         }
-        return self.apply_custom_glsl_shader(
+        self.apply_custom_glsl_shader(
             source,
             &compiled.glsl_source,
             &node_props,
             env,
             temporal_ctx,
             None,
-        );
+        )
     }
 }

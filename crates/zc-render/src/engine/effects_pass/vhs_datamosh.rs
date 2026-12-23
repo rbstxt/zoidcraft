@@ -7,10 +7,10 @@ impl ProjectRenderEngine {
         effect_id: &str,
         reg_params: &RegEffectParams,
         env: &EvalEnv<'_>,
-        width: u32,
-        height: u32,
         tctx: &mut TemporalEffectContext<'_>,
     ) -> Result<RenderTarget, RenderError> {
+        let width = source.width;
+        let height = source.height;
         let pers = reg_params.float_or("persistence", 0.35).clamp(0.0, 1.0);
         let max_taps = ((2.0 + (pers * 8.0).round()) as u32)
             .clamp(1, 10)
@@ -78,13 +78,13 @@ impl ProjectRenderEngine {
             &self.ctx.queue,
             &mut encoder,
             effect_id,
-            &reg_params,
+            reg_params,
             &targets,
         );
         if let Some(pt) = prev_target {
             self.targets.release(pt);
         }
-        return match run_res {
+        match run_res {
             Ok(true) => {
                 drop(encoder);
                 self.targets.release(source);
@@ -99,7 +99,7 @@ impl ProjectRenderEngine {
                 self.targets.release(source);
                 Err(RenderError::Effect(err.to_string()))
             }
-        };
+        }
     }
 
     pub(super) fn apply_datamosh_effect(
@@ -109,10 +109,10 @@ impl ProjectRenderEngine {
         reg_params: &RegEffectParams,
         aux_tex: &Option<Arc<RenderTarget>>,
         env: &EvalEnv<'_>,
-        width: u32,
-        height: u32,
         tctx: &mut TemporalEffectContext<'_>,
     ) -> Result<RenderTarget, RenderError> {
+        let width = source.width;
+        let height = source.height;
         let clock = env.clock_frame().floor().max(0.0);
         let (steps, stride) = datamosh_sample_plan(
             clock,
@@ -167,7 +167,7 @@ impl ProjectRenderEngine {
             let run_res = self.effects.run_datamosh_with_samples(
                 &self.ctx.device,
                 &mut encoder,
-                &reg_params,
+                reg_params,
                 &targets,
                 width,
                 height,
@@ -176,7 +176,7 @@ impl ProjectRenderEngine {
             for target in sample_targets {
                 self.targets.release(target);
             }
-            return match run_res {
+            match run_res {
                 Ok(()) => {
                     drop(encoder);
                     self.targets.release(source);
@@ -187,7 +187,7 @@ impl ProjectRenderEngine {
                     self.targets.release(source);
                     Err(RenderError::Effect(err.to_string()))
                 }
-            };
+            }
         }
 
         // Adjustment-layer fallback: use the explicitly supplied auxiliary input
@@ -208,10 +208,10 @@ impl ProjectRenderEngine {
                 &self.ctx.queue,
                 &mut encoder,
                 effect_id,
-                &reg_params,
+                reg_params,
                 &targets,
             );
-            return match run_res {
+            match run_res {
                 Ok(true) => {
                     drop(encoder);
                     self.targets.release(source);
@@ -226,8 +226,8 @@ impl ProjectRenderEngine {
                     self.targets.release(source);
                     Err(RenderError::Effect(err.to_string()))
                 }
-            };
+            }
         }
-        return Ok(source);
+        Ok(source)
     }
 }

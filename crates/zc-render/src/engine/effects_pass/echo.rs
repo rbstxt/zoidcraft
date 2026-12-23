@@ -7,10 +7,10 @@ impl ProjectRenderEngine {
         effect_id: &str,
         reg_params: &RegEffectParams,
         env: &EvalEnv<'_>,
-        width: u32,
-        height: u32,
         tctx: &mut TemporalEffectContext<'_>,
     ) -> Result<RenderTarget, RenderError> {
+        let width = source.width;
+        let height = source.height;
         const MAX_ECHO_TAPS: u32 = 32;
         let is_legacy = effect_id == "echo-legacy"
             || reg_params.bool_or("legacyMode", false)
@@ -603,6 +603,6 @@ impl ProjectRenderEngine {
                 }
             }
         }
-        return Ok(accum);
+        Ok(accum)
     }
 }

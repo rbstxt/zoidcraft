@@ -8,11 +8,11 @@ impl ProjectRenderEngine {
         canonical_id: &str,
         reg_params: &RegEffectParams,
         env: &EvalEnv<'_>,
-        width: u32,
-        height: u32,
         tctx: &mut TemporalEffectContext<'_>,
     ) -> Result<RenderTarget, RenderError> {
-        if crate::effects::should_bypass(canonical_id, &reg_params) {
+        let width = source.width;
+        let height = source.height;
+        if crate::effects::should_bypass(canonical_id, reg_params) {
             return Ok(source);
         }
         // Zoidium `smart-motion-blur/math.js:38`: 0=Automatic (Shutter on Scene3D, Flow otherwise),
@@ -199,10 +199,10 @@ impl ProjectRenderEngine {
             &self.ctx.queue,
             &mut encoder,
             effect_id,
-            &reg_params,
+            reg_params,
             &targets,
         );
-        return match run_res {
+        match run_res {
             Ok(true) => {
                 drop(encoder);
                 if let Some(prev) = prev_target {
@@ -235,6 +235,6 @@ impl ProjectRenderEngine {
                 self.targets.release(source);
                 Err(RenderError::Effect(err.to_string()))
             }
-        };
+        }
     }
 }

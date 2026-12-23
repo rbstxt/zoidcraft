@@ -261,8 +261,6 @@ impl ProjectRenderEngine {
                 &source_image_asset,
                 &aux_tex,
                 env,
-                width,
-                height,
                 temporal_ctx,
             );
         }
@@ -275,8 +273,6 @@ impl ProjectRenderEngine {
                 &source_image_asset,
                 &aux_tex,
                 env,
-                width,
-                height,
                 temporal_ctx,
             );
         }
@@ -291,8 +287,6 @@ impl ProjectRenderEngine {
                 &source_image_asset,
                 &aux_tex,
                 env,
-                width,
-                height,
                 tctx,
             );
         }
@@ -303,21 +297,14 @@ impl ProjectRenderEngine {
         if canonical_id == "ccwidetime"
             && let Some(tctx) = temporal_ctx.as_deref_mut()
         {
-            return self.apply_cc_wide_time_effect(source, &reg_params, env, width, height, tctx);
+            return self.apply_cc_wide_time_effect(source, &reg_params, env, tctx);
         }
 
         // Wave 2D B3: `timedifference` renders offset frame as `aux` into `timedifference` shader!
         if canonical_id == "timedifference"
             && let Some(tctx) = temporal_ctx.as_deref_mut()
         {
-            return self.apply_time_difference_effect(
-                source,
-                &reg_params,
-                env,
-                width,
-                height,
-                tctx,
-            );
+            return self.apply_time_difference_effect(source, &reg_params, env, tctx);
         }
 
         // Wave 2D B4: `vhs` multi-frame exponential persistence trail (`2 + round(persistence * 8)` taps, decay 0.6).
@@ -326,7 +313,7 @@ impl ProjectRenderEngine {
             && reg_params.float_or("persistence", 0.35) > 0.0
             && env.clock_frame() >= 1.0
         {
-            return self.apply_vhs_effect(source, effect_id, &reg_params, env, width, height, tctx);
+            return self.apply_vhs_effect(source, effect_id, &reg_params, env, tctx);
         }
 
         // Zoidium Datamosh samples `-d, -2d, ...` inside the current I-frame
@@ -335,30 +322,21 @@ impl ProjectRenderEngine {
         if canonical_id == "datamosh"
             && let Some(tctx) = temporal_ctx.as_deref_mut()
         {
-            return self.apply_datamosh_effect(
-                source,
-                effect_id,
-                &reg_params,
-                &aux_tex,
-                env,
-                width,
-                height,
-                tctx,
-            );
+            return self.apply_datamosh_effect(source, effect_id, &reg_params, &aux_tex, env, tctx);
         }
 
         // P4 P0-2 + Wave 2D B4: Temporal `timeoffset` effect honoring `units` (`0 = frames`, `1 = seconds`).
         if effect_id == "timeoffset"
             && let Some(tctx) = temporal_ctx.as_deref_mut()
         {
-            return self.apply_time_offset_effect(source, &reg_params, env, width, height, tctx);
+            return self.apply_time_offset_effect(source, &reg_params, env, tctx);
         }
 
         // P4 P0-2 + P7 P0: Temporal `posterizetime` / `posterizetime-legacy` effect.
         if matches!(effect_id, "posterizetime" | "posterizetime-legacy")
             && let Some(tctx) = temporal_ctx.as_deref_mut()
         {
-            return self.apply_posterize_time_effect(source, &reg_params, env, width, height, tctx);
+            return self.apply_posterize_time_effect(source, &reg_params, env, tctx);
         }
 
         // Wave 2D B4: Temporal `timeremap` honoring both Zoidium (`remap`, `mode`, `sourceTime`, `speed`, `blend`)
@@ -367,15 +345,7 @@ impl ProjectRenderEngine {
         if matches!(effect_id, "timeremap" | "time-remap")
             && let Some(tctx) = temporal_ctx.as_deref_mut()
         {
-            return self.apply_time_remap_effect(
-                source,
-                param_tracks,
-                &reg_params,
-                env,
-                width,
-                height,
-                tctx,
-            );
+            return self.apply_time_remap_effect(source, param_tracks, &reg_params, env, tctx);
         }
 
         // Wave 2D B4: `echo` & `echo-legacy` (newest-on-top oldest->newest loop for CompositeInFront/over,
@@ -383,15 +353,7 @@ impl ProjectRenderEngine {
         if canonical_id == "echo"
             && let Some(tctx) = temporal_ctx.as_deref_mut()
         {
-            return self.apply_echo_effect(
-                source,
-                effect_id,
-                &reg_params,
-                env,
-                width,
-                height,
-                tctx,
-            );
+            return self.apply_echo_effect(source, effect_id, &reg_params, env, tctx);
         }
 
         // Wave 2D B4: `smartmotionblur` & `smart-motion-blur-lite` honoring `reconstruction`
@@ -405,8 +367,6 @@ impl ProjectRenderEngine {
                 canonical_id,
                 &reg_params,
                 env,
-                width,
-                height,
                 tctx,
             );
         }
