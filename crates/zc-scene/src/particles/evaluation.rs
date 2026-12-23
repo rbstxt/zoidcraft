@@ -1,5 +1,9 @@
 use super::*;
 
+/// Exact CM3 deterministic 2D hash PRNG:
+/// `R(a, b) = fract(sin(12.9898 * a + 4.1414 * b) * 43758.5453) in [0, 1)`.
+#[must_use]
+#[allow(clippy::excessive_precision)]
 pub fn particle_hash(a: f32, b: f32) -> f32 {
     let raw = (12.9898_f32 * a + 4.1414_f32 * b).sin() * 43758.5453_f32;
     let f = raw - raw.floor();
