@@ -603,7 +603,7 @@ pub(super) struct FreezeExprState<'a> {
     pub(super) abs_frame: f64,
     pub(super) fps: f64,
     pub(super) config: &'a zc_expr::EvalConfig,
-    pub(super) expression_prelude: &'a str,
+    pub(super) plugins: &'a zc_plugin::PluginRegistry,
     pub(super) control_cache: RefCell<HashMap<String, zc_expr::Value>>,
     pub(super) active_stack: RefCell<HashSet<String>>,
 }
@@ -760,14 +760,8 @@ impl<'a> FreezeExprState<'a> {
                 active_object_id: scope.object_id,
                 active_effect_id: scope.effect_id,
             };
-            let owned_expr;
-            let expr_src = if self.expression_prelude.is_empty() {
-                expr_src
-            } else {
-                owned_expr = format!("{}\n;{expr_src}", self.expression_prelude);
-                owned_expr.as_str()
-            };
-            let outcome = zc_expr::eval_with_fallback(expr_src, &ctx, self.config);
+            let source = self.plugins.with_expression_functions(expr_src);
+            let outcome = zc_expr::eval_with_fallback(&source, &ctx, self.config);
             if let Some(err) = outcome.error {
                 if matches!(err, zc_expr::ExprError::CycleDetected(_)) {
                     return Err(err);

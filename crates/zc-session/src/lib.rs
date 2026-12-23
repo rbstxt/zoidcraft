@@ -58,6 +58,12 @@ pub fn validate_pack_shader_glsl(source: &str) -> Result<(), String> {
 pub fn validate_api_plugin_function(
     function: &zc_plugin::FunctionContribution,
 ) -> Result<(), String> {
+    // On its own first: text such as `0); } function other() { return (0` must not get out of the body.
+    zc_expr::compile(
+        &format!("(\n{}\n)", function.body),
+        zc_expr::ExprMode::ExpressionsPlus,
+    )
+    .map_err(|err| err.to_string())?;
     let source = format!(
         "function {}({}){{\nreturn (\n{}\n);\n}}\n;0",
         function.name,

@@ -4,6 +4,7 @@
 //! opaque module inputs and never instantiated here. Every folder/archive is treated as
 //! hostile input and constrained by the same file-count and byte limits as shader packs.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
@@ -154,11 +155,6 @@ impl LoadedApiPlugin {
     }
 
     #[must_use]
-    pub fn expression_prelude(&self) -> String {
-        expression_prelude(&self.manifest.contributes.functions)
-    }
-
-    #[must_use]
     pub fn summary(&self) -> InstalledPluginSummary {
         InstalledPluginSummary {
             descriptor: self.descriptor(),
@@ -269,21 +265,66 @@ impl InstalledPlugin {
     }
 }
 
-/// Builds JavaScript function declarations for plugin expression functions.
-/// Same-plugin ordering is enforced at manifest validation time, so recursion cannot be written.
-#[must_use]
-pub fn expression_prelude(functions: &[FunctionContribution]) -> String {
-    let mut out = String::new();
-    for function in functions {
-        out.push_str("function ");
-        out.push_str(&function.name);
-        out.push('(');
-        out.push_str(&function.params.join(","));
-        out.push_str("){\nreturn (\n");
-        out.push_str(&function.body);
-        out.push_str("\n);\n}\n");
+/// Whether `source` refers to a function called `name` that it does not define itself.
+fn uses_function(source: &str, name: &str) -> bool {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut used = false;
+    for (start, _) in source.match_indices(name) {
+        let (before, after) = (&source[..start], &source[start + name.len()..]);
+        if before.ends_with(is_ident) || after.starts_with(is_ident) {
+            continue;
+        }
+        let before = before.trim_end();
+        let word = before
+            .rsplit(|c: char| !is_ident(c))
+            .next()
+            .unwrap_or_default();
+        if matches!(word, "function" | "let" | "const" | "var") {
+            return false;
+        }
+        used |= !before.ends_with('.');
     }
-    out
+    used
+}
+
+/// Adds the definitions of the functions that `expression` needs, and of no others: expressions
+/// are evaluated for every property on every frame, and an existing expression may use the name of
+/// a plugin function for a variable of its own. The first plugin that has a function wins.
+pub(crate) fn add_expression_functions<'a, 'f>(
+    expression: &'a str,
+    plugins: impl Iterator<Item = &'f [FunctionContribution]>,
+) -> Cow<'a, str> {
+    let mut needed: Vec<&FunctionContribution> = Vec::new();
+    for functions in plugins {
+        let first = needed.len();
+        // A function can only use the ones that stand before it.
+        for function in functions.iter().rev() {
+            if needed.iter().all(|other| other.name != function.name)
+                && (uses_function(expression, &function.name)
+                    || needed[first..]
+                        .iter()
+                        .any(|later| uses_function(&later.body, &function.name)))
+            {
+                needed.push(function);
+            }
+        }
+        needed[first..].reverse();
+    }
+    if needed.is_empty() {
+        return Cow::Borrowed(expression);
+    }
+    let mut out = String::new();
+    for function in needed {
+        out.push_str(&format!(
+            "function {}({}){{\nreturn (\n{}\n);\n}}\n",
+            function.name,
+            function.params.join(","),
+            function.body
+        ));
+    }
+    out.push(';');
+    out.push_str(expression);
+    Cow::Owned(out)
 }
 
 fn descriptor_for_manifest(manifest: &PluginManifest) -> PluginDescriptor {
@@ -1078,6 +1119,37 @@ mod tests {
                 ),
             ),
         ])
+    }
+
+    #[test]
+    fn expressions_get_only_the_functions_that_they_use() {
+        let function = |name: &str, body: &str| FunctionContribution {
+            name: name.to_owned(),
+            params: vec!["t".to_owned()],
+            body: body.to_owned(),
+        };
+        let first = [
+            function("half", "t / 2"),
+            function("unused", "t"),
+            function("soft", "half(t) + 1"),
+        ];
+        let second = [function("half", "0"), function("other", "t")];
+        let add = |expression: &'static str| {
+            add_expression_functions(expression, [&first[..], &second[..]].into_iter())
+        };
+        for own in [
+            "time * 2",
+            "const soft = 1; soft + 1",
+            "function soft(a) { return a } soft(1)",
+            "softer(1) + layer.soft",
+        ] {
+            assert!(matches!(add(own), Cow::Borrowed(_)), "{own}");
+        }
+        let text = add("soft(time)").into_owned();
+        assert!(text.find("function half").unwrap() < text.find("function soft").unwrap());
+        assert_eq!(text.matches("function ").count(), 2);
+        assert!(text.ends_with(";soft(time)"));
+        assert!(add("half(1) + other(2)").contains("t / 2"));
     }
 
     #[test]
