@@ -2,7 +2,7 @@ use super::*;
 
 /// Evaluates the clip-local temporal environment for a frame offset, including
 /// the source clip's time curve. Shared by temporal inputs and Shader+ feedback.
-pub(super) fn temporal_sample_env<'a>(
+pub(crate) fn temporal_sample_env<'a>(
     tctx: &TemporalEffectContext<'_>,
     env: &EvalEnv<'a>,
     frame_offset: f64,
