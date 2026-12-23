@@ -153,6 +153,13 @@ impl LoadedApiPlugin {
         !self.module_bytes.is_empty() || self.manifest.contributes.module_requiring_count() > 0
     }
 
+    /// Geometry and audio contributions are the remaining kinds without a wired runtime.
+    #[must_use]
+    pub fn needs_geometry_audio_runtime(&self) -> bool {
+        !self.manifest.contributes.geometry.is_empty()
+            || !self.manifest.contributes.audio.is_empty()
+    }
+
     #[must_use]
     pub fn expression_prelude(&self) -> String {
         expression_prelude(&self.manifest.contributes.functions)
@@ -338,8 +345,10 @@ fn descriptor_for_manifest(manifest: &PluginManifest) -> PluginDescriptor {
         default_enabled: false,
         always_enabled: false,
         visible: true,
-        warning: if manifest.contributes.module_requiring_count() > 0 {
-            Some("contains contributions that need the module runtime".to_owned())
+        warning: if !manifest.contributes.geometry.is_empty()
+            || !manifest.contributes.audio.is_empty()
+        {
+            Some("contains geometry or audio contributions that need the module runtime".to_owned())
         } else {
             None
         },

@@ -9,6 +9,7 @@ pub mod path_model;
 mod plugin_defaults;
 mod plugin_deps;
 mod plugin_macros;
+mod plugin_modules;
 mod pro_commands;
 mod property_conv;
 mod pz_clipboard;
@@ -38,6 +39,7 @@ pub use history::{
     ByteSized, DEFAULT_MAX_BYTES, DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryError, UndoStack,
 };
 pub use path_model::PathTarget;
+pub use plugin_modules::{ModuleRuntime, PreparedModuleCall};
 pub use selection::{
     KeyframeRef, PlaybackState, SelectionDomain, SelectionError, SelectionState,
     TIME_FORMAT_FRAME_NUMBER, TIME_FORMAT_TIMECODE_FRAMES, TIME_FORMAT_TIMECODE_MS,
@@ -248,6 +250,8 @@ pub struct Session {
     pub(crate) next_id: u64,
     /// Clips converted from `document` into `project` (see [`Self::synced_clip_count`]).
     pub(crate) synced_clips: u64,
+    /// Compiled WebAssembly plugin modules shared by commands, importers, geometry and audio.
+    pub module_runtime: ModuleRuntime,
 }
 
 impl Default for Session {
@@ -301,6 +305,7 @@ impl Session {
             doc_already_synced_with_project: false,
             next_id,
             synced_clips: 0,
+            module_runtime: ModuleRuntime::new(),
         }
     }
 

@@ -519,11 +519,14 @@ impl ZoidCraftApp {
                 let plugin_name = plugin.manifest.name.clone();
                 let contribution_count = plugin.manifest.contributes.valid_count();
                 let skipped = plugin.manifest.contributes.skipped.clone();
-                let needs_runtime = plugin.needs_module_runtime();
+                let needs_runtime = plugin.needs_geometry_audio_runtime();
                 #[cfg(not(target_arch = "wasm32"))]
                 self.shader_packs.failed_api_lazy_loads.remove(&plugin_id);
                 match self.session.plugins.install_api_plugin(plugin, true) {
                     Ok(replaced) => {
+                        if replaced {
+                            self.session.module_runtime.drop_plugin(&plugin_id);
+                        }
                         self.dismissed_missing_plugins.remove(&plugin_id);
                         self.cached_missing_plugins_revision = None;
                         if !skipped.is_empty() {
@@ -536,7 +539,7 @@ impl ZoidCraftApp {
                         let mut summary =
                             format!("{verb} {plugin_name} ({contribution_count} contributions)");
                         if needs_runtime {
-                            summary.push_str("; some contributions need the module runtime");
+                            summary.push_str("; geometry/audio need the module runtime");
                         }
                         if !skipped.is_empty() {
                             summary.push_str(&format!("; skipped {} broken", skipped.len()));
@@ -823,6 +826,7 @@ impl ZoidCraftApp {
         }
         match self.session.plugins.remove_installed_api_plugin(plugin_id) {
             Ok(true) => {
+                self.session.module_runtime.drop_plugin(plugin_id);
                 self.cached_missing_plugins_revision = None;
                 self.workspace.panels.plugin_notice = None;
                 self.force_single_render = true;

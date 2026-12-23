@@ -966,23 +966,50 @@ impl ZoidCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn handle_import_media(&mut self) {
         self.pause_playback_for_modal_dialog();
+        let mut extensions: Vec<String> = [
+            "png", "apng", "jpg", "jpeg", "webp", "gif", "wav", "mp3", "ogg", "flac", "aac", "m4a",
+            "opus", "mp4", "mov", "mkv", "webm", "m4v", "avi", "obj", "gltf", "glb", "ttf", "otf",
+            "cube",
+        ]
+        .iter()
+        .map(|e| (*e).to_owned())
+        .collect();
+        // Plugin importer extensions are pickable too; built-in formats keep winning because
+        // routing checks the plugin only for files the built-in pipeline does not claim.
+        for plugin in self.session.plugins.enabled_api_plugins() {
+            for importer in &plugin.manifest.contributes.importers {
+                for ext in &importer.extensions {
+                    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+                    if !ext.is_empty() && !extensions.iter().any(|e| *e == ext) {
+                        extensions.push(ext);
+                    }
+                }
+            }
+        }
+        let extension_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
         let chosen = rfd::FileDialog::new()
-            .add_filter(
-                "Media & Assets",
-                &[
-                    "png", "apng", "jpg", "jpeg", "webp", "gif", "wav", "mp3", "ogg", "flac",
-                    "aac", "m4a", "opus", "mp4", "mov", "mkv", "webm", "m4v", "avi", "obj", "gltf",
-                    "glb", "ttf", "otf", "cube",
-                ],
-            )
+            .add_filter("Media & Assets", &extension_refs)
             .pick_files();
         self.last_tick = Instant::now();
         let Some(paths) = chosen else {
             return;
         };
 
-        if !self.offer_image_sequence_import(paths.clone()) {
-            self.import_media_paths_best_effort(paths);
+        let mut media_paths = Vec::new();
+        for path in paths {
+            // Built-in formats always win over a plugin claiming the same extension.
+            if classify_dropped_path(&path) == DroppedFileKind::Unsupported
+                && let Some((plugin_id, importer_id, importer_name)) =
+                    plugin_importer_for_path(&self.session, &path)
+            {
+                self.spawn_plugin_importer_path(path, plugin_id, importer_id, importer_name);
+            } else {
+                media_paths.push(path);
+            }
+        }
+
+        if !media_paths.is_empty() && !self.offer_image_sequence_import(media_paths.clone()) {
+            self.import_media_paths_best_effort(media_paths);
         }
     }
 
@@ -1454,6 +1481,7 @@ impl ZoidCraftApp {
         let mut pack_paths: Vec<PathBuf> = Vec::new();
         let mut api_plugin_paths: Vec<PathBuf> = Vec::new();
         let mut media_paths: Vec<PathBuf> = Vec::new();
+        let mut plugin_imports: Vec<(PathBuf, String, String, String)> = Vec::new();
         let mut unsupported_names: Vec<String> = Vec::new();
 
         for path in paths {
@@ -1467,12 +1495,20 @@ impl ZoidCraftApp {
                 DroppedFileKind::ApiPlugin => api_plugin_paths.push(path),
                 DroppedFileKind::Media => media_paths.push(path),
                 DroppedFileKind::Unsupported => {
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("file")
-                        .to_owned();
-                    unsupported_names.push(name);
+                    // Built-in formats always win because the classifier claims them above;
+                    // only then may an enabled plugin importer take the extension.
+                    if let Some((plugin_id, importer_id, importer_name)) =
+                        plugin_importer_for_path(&self.session, &path)
+                    {
+                        plugin_imports.push((path, plugin_id, importer_id, importer_name));
+                    } else {
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file")
+                            .to_owned();
+                        unsupported_names.push(name);
+                    }
                 }
             }
         }
@@ -1508,6 +1544,15 @@ impl ZoidCraftApp {
             }
         } else if had_api_plugin_paths && media_paths.is_empty() {
             return;
+        }
+
+        if !plugin_imports.is_empty() {
+            for (path, plugin_id, importer_id, importer_name) in plugin_imports {
+                self.spawn_plugin_importer_path(path, plugin_id, importer_id, importer_name);
+            }
+            if media_paths.is_empty() {
+                return;
+            }
         }
 
         if !media_paths.is_empty() {

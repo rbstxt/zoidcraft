@@ -1491,12 +1491,12 @@ pub(super) fn show_plugins_tab(
                                     .map_or(0, |s| s.skipped_count)
                             };
                             let needs_runtime = if let Some(plugin) = loaded {
-                                plugin.needs_module_runtime()
+                                plugin.needs_geometry_audio_runtime()
                             } else {
                                 session
                                     .plugins
                                     .installed_plugin_summary(&desc.id)
-                                    .is_some_and(|s| s.needs_module_runtime)
+                                    .is_some_and(|s| s.geometry_count + s.audio_count > 0)
                             };
                             let action_resp = Frame::NONE
                                 .fill(BG_PANEL)
@@ -1555,7 +1555,7 @@ pub(super) fn show_plugins_tab(
                                         }
                                         if needs_runtime {
                                             ui.label(
-                                                egui::RichText::new("module runtime pending")
+                                                egui::RichText::new("geometry/audio runtime pending")
                                                     .font(theme.font(FONT_COMPACT))
                                                     .color(TEXT_MUTED),
                                             );

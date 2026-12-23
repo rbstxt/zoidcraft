@@ -12,6 +12,7 @@ workspace = true
 zc-anim = { workspace = true }
 zc-expr = { workspace = true }
 zc-plugin = { workspace = true }
+zc-plugin-host = { workspace = true }
 zc-project = { workspace = true }
 zc-render = { workspace = true }
 zc-shader = { workspace = true }
@@ -21,3 +22,4 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 zc-plugin = { workspace = true, features = ["test-support"] }
+wat = { version = "=1.228.0", default-features = false }

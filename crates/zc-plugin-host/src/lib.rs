@@ -13,7 +13,7 @@ mod typed;
 pub use block::{decode_block, encode_block, plugin_error};
 pub use runtime::{Limits, Module, Output};
 pub use typed::{
-    AudioInput, CommandOutput, GeometryMesh, ImporterOutput, MAX_GEOMETRY_VERTICES,
+    AudioInput, CommandOutput, GeometryMesh, ImporterAsset, ImporterOutput, MAX_GEOMETRY_VERTICES,
     decode_audio_output, decode_command_output, decode_geometry_output, decode_importer_output,
     encode_audio_input, encode_command_input, encode_geometry_input, encode_importer_input,
 };

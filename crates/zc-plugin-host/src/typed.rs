@@ -35,12 +35,21 @@ pub struct GeometryMesh {
     pub indices: Vec<u32>,
 }
 
+/// One asset byte range returned by an importer contribution. `name` and `kind` are optional
+/// hints the application uses when registering the bytes as a project asset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImporterAsset {
+    pub bytes: Vec<u8>,
+    pub name: Option<String>,
+    pub kind: Option<String>,
+}
+
 /// Validated importer output. `assets[i]` corresponds to the byte range described by
 /// `header.assets[i]` in the plugin output.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImporterOutput {
     pub commands: Vec<Value>,
-    pub assets: Vec<Vec<u8>>,
+    pub assets: Vec<ImporterAsset>,
 }
 
 fn validate_frame_fps(frame: f64, fps: f64) -> Result<(), HostError> {
@@ -441,23 +450,75 @@ pub fn decode_geometry_output(output: &Output) -> Result<GeometryMesh, HostError
     })
 }
 
+/// Validates one importer asset table entry. Entries are either a plain byte length or an
+/// object `{ "length": N, "name": "file.png", "kind": "image" }` with optional metadata.
+fn importer_asset_entry(
+    value: &Value,
+) -> Result<(usize, Option<String>, Option<String>), HostError> {
+    if let Some(len_u64) = value.as_u64() {
+        let len = usize::try_from(len_u64)
+            .map_err(|_| validation("importer asset length does not fit usize".to_owned()))?;
+        return Ok((len, None, None));
+    }
+    let object = value.as_object().ok_or_else(|| {
+        validation("importer asset entries must be lengths or objects".to_owned())
+    })?;
+    let len_u64 = object
+        .get("length")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            validation("importer asset entry `length` must be a non-negative integer".to_owned())
+        })?;
+    let len = usize::try_from(len_u64)
+        .map_err(|_| validation("importer asset length does not fit usize".to_owned()))?;
+    let name = match object.get("name") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.len() <= 1024 => Some(s.clone()),
+        Some(_) => {
+            return Err(validation(
+                "importer asset entry `name` must be a string of at most 1024 bytes".to_owned(),
+            ));
+        }
+    };
+    let kind = match object.get("kind") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s))
+            if matches!(
+                s.as_str(),
+                "image" | "font" | "geometry" | "av" | "shader" | "misc"
+            ) =>
+        {
+            Some(s.clone())
+        }
+        Some(_) => {
+            return Err(validation(
+                "importer asset entry `kind` must be image, font, geometry, av, shader or misc"
+                    .to_owned(),
+            ));
+        }
+    };
+    Ok((len, name, kind))
+}
+
 /// Validates and decodes an importer output block.
 pub fn decode_importer_output(output: &Output) -> Result<ImporterOutput, HostError> {
     let object = output_header(output, "importer")?;
     let commands = required_array(object, "commands", "importer")?.to_vec();
-    let asset_lengths = required_array(object, "assets", "importer")?;
-    let mut lengths = Vec::with_capacity(asset_lengths.len());
+    let asset_entries = required_array(object, "assets", "importer")?;
+    if asset_entries.len() > 1024 {
+        return Err(validation(format!(
+            "importer returned {} assets, above the 1024 asset limit",
+            asset_entries.len()
+        )));
+    }
+    let mut entries = Vec::with_capacity(asset_entries.len());
     let mut total = 0usize;
-    for value in asset_lengths {
-        let len_u64 = value.as_u64().ok_or_else(|| {
-            validation("importer asset lengths must be non-negative integers".to_owned())
-        })?;
-        let len = usize::try_from(len_u64)
-            .map_err(|_| validation("importer asset length does not fit usize".to_owned()))?;
+    for value in asset_entries {
+        let entry = importer_asset_entry(value)?;
         total = total
-            .checked_add(len)
+            .checked_add(entry.0)
             .ok_or_else(|| validation("importer asset byte count overflows usize"))?;
-        lengths.push(len);
+        entries.push(entry);
     }
     if total != output.data.len() {
         return Err(validation(format!(
@@ -465,11 +526,15 @@ pub fn decode_importer_output(output: &Output) -> Result<ImporterOutput, HostErr
             output.data.len()
         )));
     }
-    let mut assets = Vec::with_capacity(lengths.len());
+    let mut assets = Vec::with_capacity(entries.len());
     let mut offset = 0usize;
-    for len in lengths {
+    for (len, name, kind) in entries {
         let end = offset + len;
-        assets.push(output.data[offset..end].to_vec());
+        assets.push(ImporterAsset {
+            bytes: output.data[offset..end].to_vec(),
+            name,
+            kind,
+        });
         offset = end;
     }
     Ok(ImporterOutput { commands, assets })

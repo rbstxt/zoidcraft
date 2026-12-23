@@ -357,7 +357,16 @@ impl ZoidCraftApp {
         if matches!(action, FileAction::Drop)
             && classify_dropped_path(path) == DroppedFileKind::Unsupported
         {
-            self.show_toast(format!("Unsupported file: {}", file.name));
+            // Built-in formats always win because the classifier claims them first; only
+            // then may an enabled plugin importer take the extension. On the web the
+            // sandboxed module runs directly on this thread.
+            if let Some((plugin_id, importer_id, _name)) =
+                plugin_importer_for_filename(&self.session, &file.name)
+            {
+                self.run_plugin_importer_bytes(&file.name, &file.bytes, &plugin_id, &importer_id);
+            } else {
+                self.show_toast(format!("Unsupported file: {}", file.name));
+            }
             return;
         }
         let (filename, ext, kind) = asset_filename_and_kind(path);

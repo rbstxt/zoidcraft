@@ -546,8 +546,8 @@ fn cmd_plugin(command: PluginCommands) -> Result<(), String> {
                     summary.effect_count,
                     summary.command_count,
                     summary.skipped_count,
-                    if summary.needs_module_runtime {
-                        ", needs module runtime"
+                    if summary.geometry_count + summary.audio_count > 0 {
+                        ", geometry/audio need module runtime"
                     } else {
                         ""
                     }

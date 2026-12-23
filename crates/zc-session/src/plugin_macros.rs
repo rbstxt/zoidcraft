@@ -5,7 +5,7 @@
 //! mutation. Execution is wrapped in one session transaction, so the whole macro is
 //! either applied as exactly one undo step or rolled back with no project change.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use zc_plugin::ContributionRun;
@@ -13,6 +13,9 @@ use zc_plugin::ContributionRun;
 use crate::Session;
 use crate::commands::Command;
 use crate::document::SessionError;
+use crate::plugin_modules::{
+    coerce_plugin_properties, command_step_name_and_params, validate_plugin_command,
+};
 
 const MAX_MACRO_STEPS: usize = 128;
 const MAX_MACRO_DEPTH_JSON: usize = 64;
@@ -119,36 +122,6 @@ fn substitute_json(
     }
 }
 
-fn validate_macro_step_shape(step: &Value, index: usize) -> Result<(String, Value), SessionError> {
-    let obj = step.as_object().ok_or_else(|| {
-        SessionError::InvalidArgument(format!("macro step {index} must be an object"))
-    })?;
-    for key in obj.keys() {
-        if key != "command" && key != "params" {
-            return Err(SessionError::InvalidArgument(format!(
-                "macro step {index} has unknown key '{key}'"
-            )));
-        }
-    }
-    let command = obj
-        .get("command")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            SessionError::InvalidArgument(format!(
-                "macro step {index}.command must be a non-empty string"
-            ))
-        })?
-        .to_owned();
-    let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
-    if !params.is_object() && !params.is_null() {
-        return Err(SessionError::InvalidArgument(format!(
-            "macro step {index}.params must be an object"
-        )));
-    }
-    Ok((command, params))
-}
-
 impl Session {
     /// Validates macro steps without mutating the session. Returns the typed commands after
     /// placeholder substitution and command-schema validation.
@@ -167,41 +140,21 @@ impl Session {
             )));
         }
 
-        let schema_ids: BTreeSet<&str> = property_schemas.iter().map(|p| p.id.as_str()).collect();
-        for key in input_properties.keys() {
-            if !schema_ids.contains(key.as_str()) {
-                return Err(SessionError::InvalidArgument(format!(
-                    "unknown macro property '{key}'"
-                )));
-            }
-        }
-        let mut properties = BTreeMap::new();
-        for schema in property_schemas {
-            let authored = input_properties.get(&schema.id).unwrap_or(&schema.default);
-            properties.insert(schema.id.clone(), schema.coerce_value(authored));
-        }
+        let properties = coerce_plugin_properties(input_properties, property_schemas)?;
         let selection: Vec<String> = self.selection.clip_ids.to_vec();
 
         let mut commands = Vec::with_capacity(arr.len());
         for (index, raw_step) in arr.iter().enumerate() {
             let substituted = substitute_json(raw_step, &properties, &selection, 0)?;
-            let (name, params) = validate_macro_step_shape(&substituted, index)?;
-            let command = Command::from_name_and_params(&name, params).map_err(|e| {
-                SessionError::InvalidArgument(format!("macro step {index} is invalid: {e}"))
-            })?;
-            if !command.is_undoable() {
-                return Err(SessionError::InvalidOperation(format!(
-                    "macro step {index} command '{}' cannot be made part of one undo step",
-                    command.id()
-                )));
-            }
-            commands.push(command);
+            let (name, params) = command_step_name_and_params(&substituted, index)?;
+            commands.push(validate_plugin_command(&name, params, index)?);
         }
         Ok(commands)
     }
 
-    /// Runs an enabled API-1 plugin macro command atomically. Module-backed commands are
-    /// recognized but fail clearly until `zc-plugin-host` is wired into the application.
+    /// Runs an enabled API-1 plugin command atomically: macros through step substitution,
+    /// module-backed commands through the sandboxed module runtime. Both validate every step
+    /// before the first mutation and apply exactly one undo step.
     pub fn run_plugin_command(
         &mut self,
         plugin_id: &str,
@@ -218,6 +171,21 @@ impl Session {
                 "plugin '{plugin_id}' is not loaded; wait for plugin lazy loading and try again"
             )));
         };
+        let is_module = plugin
+            .manifest
+            .contributes
+            .commands
+            .iter()
+            .find(|c| c.id == command_id)
+            .map(|c| matches!(c.run, ContributionRun::Module(_)));
+        let Some(is_module) = is_module else {
+            return Err(SessionError::NotFound(format!(
+                "plugin command '{plugin_id}/{command_id}'"
+            )));
+        };
+        if is_module {
+            return self.run_module_plugin_command(plugin_id, command_id, input_properties);
+        }
         let Some(command) = plugin
             .manifest
             .contributes
@@ -229,48 +197,20 @@ impl Session {
                 "plugin command '{plugin_id}/{command_id}'"
             )));
         };
-        let steps = match &command.run {
-            ContributionRun::Module(call) => {
-                return Err(SessionError::InvalidOperation(format!(
-                    "plugin command '{plugin_id}/{command_id}' needs the module runtime (module '{}', function '{}')",
-                    call.module, call.function
-                )));
-            }
-            ContributionRun::Macro { .. } => {
-                plugin.macro_steps.get(&command.id).ok_or_else(|| {
-                    SessionError::Plugin(format!(
-                        "macro steps for '{plugin_id}/{command_id}' are missing"
-                    ))
-                })?
-            }
-        };
+        let steps = plugin.macro_steps.get(&command.id).ok_or_else(|| {
+            SessionError::Plugin(format!(
+                "macro steps for '{plugin_id}/{command_id}' are missing"
+            ))
+        })?;
         let commands =
             self.validate_plugin_macro_steps(steps, input_properties, &command.properties)?;
-        if self.history.is_in_transaction() {
-            return Err(SessionError::InvalidOperation(
-                "cannot run a plugin macro inside an open transaction".to_owned(),
-            ));
-        }
         let label = format!("plugin command {plugin_id}/{command_id}");
-        self.begin_transaction(label.clone())?;
-        let mut results = Vec::with_capacity(commands.len());
-        for command in commands {
-            match self.execute(command) {
-                Ok(value) => results.push(value),
-                Err(err) => {
-                    let _ = self.cancel_transaction();
-                    return Err(SessionError::InvalidOperation(format!(
-                        "plugin command '{plugin_id}/{command_id}' failed and was rolled back: {err}"
-                    )));
-                }
-            }
-        }
-        let committed = self.commit_transaction(true)?;
+        let results = self.apply_plugin_commands(&label, commands)?;
         Ok(json!({
             "plugin": plugin_id,
             "command": command_id,
             "steps": results.len(),
-            "undo_step": committed,
+            "undo_step": true,
             "results": results,
         }))
     }
@@ -344,7 +284,7 @@ mod tests {
         let err = session
             .run_plugin_command("acme.macro", "rename", &props)
             .expect_err("unknown property must fail before mutation");
-        assert!(err.to_string().contains("unknown macro property"));
+        assert!(err.to_string().contains("unknown plugin command property"));
         assert_eq!(session.document().project_name, original);
     }
 }

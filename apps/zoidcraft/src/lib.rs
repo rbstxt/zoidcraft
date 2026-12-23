@@ -18,6 +18,7 @@ mod media_clipboard;
 mod media_import;
 #[cfg(not(target_arch = "wasm32"))]
 mod media_sequence;
+mod plugin_imports;
 mod preferences;
 mod preview_cache;
 mod preview_worker;
@@ -44,6 +45,7 @@ use ffmpeg_setup::*;
 use media_import::*;
 #[cfg(not(target_arch = "wasm32"))]
 use media_sequence::*;
+use plugin_imports::*;
 use preferences::{
     UserPreferences, apply_default_project_fps, default_preferences_path, preferences_fingerprint,
 };
@@ -223,6 +225,9 @@ struct ZoidCraftApp {
     whats_new: WhatsNewState,
     /// In-flight background video imports processed off the UI thread.
     pending_media_imports: Vec<PendingMediaImport>,
+    /// In-flight background plugin importer runs processed off the UI thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_plugin_imports: Vec<PendingPluginImport>,
     /// Background shader pack startup scanner, lazy loader, and importer state.
     #[cfg(not(target_arch = "wasm32"))]
     shader_packs: ShaderPackWorkerState,
@@ -422,6 +427,8 @@ impl eframe::App for ZoidCraftApp {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else {
             self.poll_pending_media_imports(&ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.poll_pending_plugin_imports(&ctx);
             #[cfg(not(target_arch = "wasm32"))]
             self.poll_pending_image_sequence_imports(&ctx);
         }
@@ -957,6 +964,7 @@ impl eframe::App for ZoidCraftApp {
         if self.active_export.is_some()
             || !self.retired_exports.is_empty()
             || !self.pending_media_imports.is_empty()
+            || self.has_pending_plugin_imports()
         {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
@@ -1258,6 +1266,8 @@ impl ZoidCraftApp {
             update_check: UpdateCheckState::default(),
             whats_new,
             pending_media_imports: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_plugin_imports: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             shader_packs: ShaderPackWorkerState::new_idle(
                 default_shader_packs_dir(),

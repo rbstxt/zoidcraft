@@ -4,6 +4,7 @@ use super::*;
 
 mod audio;
 mod media_dnd;
+mod plugin_modules;
 mod practical_intro;
 mod preferences;
 mod preview;
@@ -59,6 +60,7 @@ pub(crate) fn make_headless_app_for_test() -> ZoidCraftApp {
         update_check: UpdateCheckState::default(),
         whats_new: WhatsNewState::default(),
         pending_media_imports: Vec::new(),
+        pending_plugin_imports: Vec::new(),
         shader_packs: ShaderPackWorkerState::new_idle(
             std::env::temp_dir().join("zoidcraft-test-shader-packs"),
             BTreeSet::new(),

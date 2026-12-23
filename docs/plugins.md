@@ -83,6 +83,13 @@ The header may be `{ "error": "message" }`, which is shown to the user.
 | audio | `properties`, `sampleRate`, `channels`, `frames`, `position` | interleaved `f32` | same layout | interleaved `f32` of the same length |
 
 - All commands of one call are validated first and then applied as a single undo step. If one fails, nothing changes.
+  Commands are written in the JSON form `zoidcraft-cli control` accepts. Commands that are not undoable, control the
+  application or the plugin system itself (`project.undo`, `plugins.*`, `control.*`, playback, ...) may not be run by a
+  plugin; in particular a plugin command cannot start another plugin command.
+- Importer asset entries in the output header are either a plain byte length or an object
+  `{ "length": N, "name": "file.png", "kind": "image" }` (`kind` is `image`, `font`, `geometry`, `av`, `shader` or `misc`).
+  The bytes are registered as project assets with content-addressed ids; inside importer commands the string
+  `"${asset0}"` (or `${asset1}`, ... anywhere in a string) references the id of the asset of that index.
 - Limits per call: a fuel budget, 256 MiB memory, 64 MiB output, 4 million vertices. Reaching one is an error of that contribution, never of the application.
 - Geometry is called again only if its property values change, or on every frame if it sets `"usesTime": true`.
 - An audio function gets blocks of a fixed length and must not depend on the block position, except through `position`.
