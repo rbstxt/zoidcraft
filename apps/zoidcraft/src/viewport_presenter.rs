@@ -779,7 +779,12 @@ impl ZoidCraftApp {
             frame = start;
         }
         PreviewTarget {
-            revision: self.session.revision(),
+            // Plugin operations (enable, disable, install, update, remove) do not touch the
+            // session revision, but frames rendered before them are stale afterwards.
+            revision: self
+                .session
+                .revision()
+                .wrapping_add(self.session.plugins.revision().rotate_left(32)),
             composition: document.active_composition_id,
             focus: Focus {
                 frame: frame.clamp(0, length - 1),

@@ -914,7 +914,9 @@ pub(super) fn show_objects_tab(
                 .plugins
                 .get(&pid)
                 .map_or_else(|| pid.clone(), |p| p.name.clone());
-            let _ = session.plugins.enable(&pid);
+            let _ = session.execute(Command::EnablePlugin {
+                plugin_id: pid.clone(),
+            });
             actions.push(PanelAction::StatusMessage(format!(
                 "Enabled plugin: {display_name}"
             )));

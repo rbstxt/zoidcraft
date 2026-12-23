@@ -72,6 +72,9 @@ pub fn plugin_registry_hash(plugins: &PluginRegistry) -> u64 {
         scan.add(id);
         scan.add(&plugins.plugin_config(id));
     }
+    // Installs, updates and removals replace what an enabled plugin contributes without
+    // changing its id or configuration, so the registry revision has to take part.
+    scan.add(&plugins.revision());
     scan.hash.0
 }
 

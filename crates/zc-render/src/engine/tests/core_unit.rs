@@ -1609,7 +1609,7 @@ fn plugin_fonts_resolve_for_rendering_by_name_id_and_file() {
         ),
         (
             "TestFont.ttf".to_owned(),
-            std::sync::Arc::from(&b"fake plugin font bytes"[..]),
+            std::sync::Arc::from(&b"\x00\x01\x00\x00fake plugin font bytes"[..]),
         ),
     ]);
     let hooks = PluginValidationHooks::new(&|_| Ok(()));
@@ -1631,7 +1631,9 @@ fn plugin_fonts_resolve_for_rendering_by_name_id_and_file() {
         let resolved =
             super::super::assets_cache::resolve_font_bytes(&project, &registry, Some(key));
         assert!(
-            resolved.is_some_and(|f| f.as_slice() == b"fake plugin font bytes".as_slice()),
+            resolved.is_some_and(
+                |f| f.as_slice() == b"\x00\x01\x00\x00fake plugin font bytes".as_slice()
+            ),
             "plugin font must resolve for rendering by '{key}'"
         );
     }

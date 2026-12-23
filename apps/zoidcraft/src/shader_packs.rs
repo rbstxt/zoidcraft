@@ -532,6 +532,11 @@ impl ZoidCraftApp {
                         } else {
                             self.workspace.panels.plugin_notice = None;
                         }
+                        self.invalidate_project_hash_caches();
+                        self.force_single_render = true;
+                        if let Some(renderer) = self.renderer.as_mut() {
+                            renderer.invalidate();
+                        }
                         let verb = if replaced { "Updated" } else { "Installed" };
                         let mut summary =
                             format!("{verb} {plugin_name} ({contribution_count} contributions)");

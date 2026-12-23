@@ -55,12 +55,17 @@
     "functions": [
       {
         "name": "starterBounce",
-        "params": ["t", "height"],
+        "params": [
+          "t",
+          "height"
+        ],
         "body": "abs(sin(t * PI)) * height"
       },
       {
         "name": "starterDoubleBounce",
-        "params": ["t"],
+        "params": [
+          "t"
+        ],
         "body": "starterBounce(t, 1) + starterBounce(t * 2, 0.5)"
       }
     ],
@@ -76,7 +81,23 @@
             "default": "Starter Plugin Project"
           }
         ],
-        "run": { "steps": "rename_project_steps.json" }
+        "run": {
+          "steps": "rename_project_steps.json"
+        }
+      }
+    ],
+    "fonts": [
+      {
+        "id": "starter-font",
+        "name": "Starter Font",
+        "file": "starter_font.ttf"
+      }
+    ],
+    "templates": [
+      {
+        "id": "starter-template",
+        "name": "Starter Template",
+        "file": "starter_template.zcraft"
       }
     ]
   }

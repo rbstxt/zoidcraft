@@ -32,6 +32,42 @@ fn unique_test_dir(label: &str) -> PathBuf {
     dir
 }
 
+/// Every file of `examples/plugins/starter` as it ships, for zip-import tests.
+const STARTER_PLUGIN_FILES: &[(&str, &[u8])] = &[
+    (
+        "plugin.json",
+        include_bytes!("../../../../examples/plugins/starter/plugin.json"),
+    ),
+    (
+        "soft_gain.glsl",
+        include_bytes!("../../../../examples/plugins/starter/soft_gain.glsl"),
+    ),
+    (
+        "lower_third.json",
+        include_bytes!("../../../../examples/plugins/starter/lower_third.json"),
+    ),
+    (
+        "starter_dusk.json",
+        include_bytes!("../../../../examples/plugins/starter/starter_dusk.json"),
+    ),
+    (
+        "rename_project_steps.json",
+        include_bytes!("../../../../examples/plugins/starter/rename_project_steps.json"),
+    ),
+    (
+        "starter_look.json",
+        include_bytes!("../../../../examples/plugins/starter/starter_look.json"),
+    ),
+    (
+        "starter_font.ttf",
+        include_bytes!("../../../../examples/plugins/starter/starter_font.ttf"),
+    ),
+    (
+        "starter_template.zcraft",
+        include_bytes!("../../../../examples/plugins/starter/starter_template.zcraft"),
+    ),
+];
+
 #[test]
 fn import_reimport_remove_and_broken_entry_skip_workflow() {
     let tmp = unique_test_dir("pack_lifecycle");
@@ -558,38 +594,12 @@ fn effect_picker_items_cache_reuses_arc_until_plugin_revision_changes() {
 
 #[test]
 fn starter_plugin_imports_runs_and_is_removed() {
-    const FILES: &[(&str, &[u8])] = &[
-        (
-            "plugin.json",
-            include_bytes!("../../../../examples/plugins/starter/plugin.json"),
-        ),
-        (
-            "soft_gain.glsl",
-            include_bytes!("../../../../examples/plugins/starter/soft_gain.glsl"),
-        ),
-        (
-            "lower_third.json",
-            include_bytes!("../../../../examples/plugins/starter/lower_third.json"),
-        ),
-        (
-            "starter_dusk.json",
-            include_bytes!("../../../../examples/plugins/starter/starter_dusk.json"),
-        ),
-        (
-            "rename_project_steps.json",
-            include_bytes!("../../../../examples/plugins/starter/rename_project_steps.json"),
-        ),
-        (
-            "starter_look.json",
-            include_bytes!("../../../../examples/plugins/starter/starter_look.json"),
-        ),
-    ];
     let tmp = unique_test_dir("starter_plugin");
     let mut app = make_headless_app_for_test();
     app.shader_packs.plugins_dir = tmp.join("plugins");
 
     app.import_api_plugin_from_zip_bytes(
-        &zc_plugin::write_zip_entries(FILES, true),
+        &zc_plugin::write_zip_entries(STARTER_PLUGIN_FILES, true),
         "starter.zcplugin",
     );
     assert_eq!(app.workspace.panels.plugin_notice, None);
@@ -599,7 +609,7 @@ fn starter_plugin_imports_runs_and_is_removed() {
         .api_plugin("zoidcraft.starter")
         .expect("plugin installed");
     assert!(plugin.manifest.contributes.skipped.is_empty());
-    assert_eq!(plugin.manifest.contributes.valid_count(), 7);
+    assert_eq!(plugin.manifest.contributes.valid_count(), 9);
     assert!(
         app.shader_packs
             .plugins_dir
@@ -653,37 +663,11 @@ fn starter_plugin_imports_runs_and_is_removed() {
 
 #[test]
 fn starter_plugin_presets_are_visible_and_apply_in_one_undo_step() {
-    const FILES: &[(&str, &[u8])] = &[
-        (
-            "plugin.json",
-            include_bytes!("../../../../examples/plugins/starter/plugin.json"),
-        ),
-        (
-            "soft_gain.glsl",
-            include_bytes!("../../../../examples/plugins/starter/soft_gain.glsl"),
-        ),
-        (
-            "lower_third.json",
-            include_bytes!("../../../../examples/plugins/starter/lower_third.json"),
-        ),
-        (
-            "starter_dusk.json",
-            include_bytes!("../../../../examples/plugins/starter/starter_dusk.json"),
-        ),
-        (
-            "rename_project_steps.json",
-            include_bytes!("../../../../examples/plugins/starter/rename_project_steps.json"),
-        ),
-        (
-            "starter_look.json",
-            include_bytes!("../../../../examples/plugins/starter/starter_look.json"),
-        ),
-    ];
     let tmp = unique_test_dir("starter_plugin_presets");
     let mut app = make_headless_app_for_test();
     app.shader_packs.plugins_dir = tmp.join("plugins");
     app.import_api_plugin_from_zip_bytes(
-        &zc_plugin::write_zip_entries(FILES, true),
+        &zc_plugin::write_zip_entries(STARTER_PLUGIN_FILES, true),
         "starter.zcplugin",
     );
     assert_eq!(app.workspace.panels.plugin_notice, None);
@@ -702,15 +686,20 @@ fn starter_plugin_presets_are_visible_and_apply_in_one_undo_step() {
             }),
         "clip preset must be listed next to the built-in media presets: {entries:?}"
     );
-    let clips_before = app.session.document().video_tracks[0].clips.len();
+    let total_clips = |app: &ZoidCraftApp| {
+        app.session
+            .document()
+            .video_tracks
+            .iter()
+            .map(|track| track.clips.len())
+            .sum::<usize>()
+    };
+    let clips_before = total_clips(&app);
     let undo_before = app.session.history.undo_len();
     let clip_id =
         add_plugin_clip_preset(&mut app.session, "zoidcraft.starter", "starter-lower-third")
             .expect("clip preset creates a clip");
-    assert_eq!(
-        app.session.document().video_tracks[0].clips.len(),
-        clips_before + 1
-    );
+    assert_eq!(total_clips(&app), clips_before + 1);
     assert_eq!(
         app.session.history.undo_len(),
         undo_before + 1,
@@ -741,7 +730,7 @@ fn starter_plugin_presets_are_visible_and_apply_in_one_undo_step() {
     assert_eq!(text_value, "STARTER PLUGIN");
     app.session.execute(Command::Undo).expect("undo");
     assert_eq!(
-        app.session.document().video_tracks[0].clips.len(),
+        total_clips(&app),
         clips_before,
         "one undo removes the preset clip again"
     );
@@ -806,41 +795,9 @@ fn starter_plugin_presets_are_visible_and_apply_in_one_undo_step() {
 
 #[test]
 fn starter_plugin_theme_and_template_integrate() {
-    // Template bytes are a real `.zcraft` archive synthesized here because the starter example
-    // carries no binary fixtures; the manifest is patched in-memory to declare it.
-    let mut template_project = zc_project::Project::new_cm3_default();
-    template_project.name = "Starter Template Project".to_owned();
-    let template_bytes =
-        zc_project::save_zcraft_to_bytes(&template_project).expect("save template");
-
-    let mut manifest: Value = serde_json::from_slice(include_bytes!(
-        "../../../../examples/plugins/starter/plugin.json"
-    ))
-    .expect("manifest json");
-    manifest["contributes"]["templates"] = json!([{
-        "id": "starter-template",
-        "name": "Starter Template",
-        "file": "starter.zcraft"
-    }]);
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest).expect("manifest bytes");
-
-    let soft_gain = include_bytes!("../../../../examples/plugins/starter/soft_gain.glsl");
-    let lower_third = include_bytes!("../../../../examples/plugins/starter/lower_third.json");
-    let starter_dusk = include_bytes!("../../../../examples/plugins/starter/starter_dusk.json");
-    let steps = include_bytes!("../../../../examples/plugins/starter/rename_project_steps.json");
-    let look = include_bytes!("../../../../examples/plugins/starter/starter_look.json");
-    let zip = zc_plugin::write_zip_entries(
-        &[
-            ("plugin.json", manifest_bytes.as_slice()),
-            ("soft_gain.glsl", soft_gain.as_slice()),
-            ("lower_third.json", lower_third.as_slice()),
-            ("starter_dusk.json", starter_dusk.as_slice()),
-            ("rename_project_steps.json", steps.as_slice()),
-            ("starter_look.json", look.as_slice()),
-            ("starter.zcraft", template_bytes.as_slice()),
-        ],
-        true,
-    );
+    // The starter example ships the template as a real `.zcraft` archive; opening it must
+    // produce a project equal to a default project with the template's name.
+    let zip = zc_plugin::write_zip_entries(&STARTER_PLUGIN_FILES, true);
 
     let tmp = unique_test_dir("starter_plugin_theme_template");
     let mut app = make_headless_app_for_test();
@@ -919,5 +876,135 @@ fn starter_plugin_theme_and_template_integrate() {
         app.status_toast
     );
 
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn starter_plugin_contributions_update_live_without_restart() {
+    let tmp = unique_test_dir("starter_plugin_live");
+    let mut app = make_headless_app_for_test();
+    app.shader_packs.plugins_dir = tmp.join("plugins");
+    app.import_api_plugin_from_zip_bytes(
+        &zc_plugin::write_zip_entries(STARTER_PLUGIN_FILES, true),
+        "starter.zcplugin",
+    );
+    assert_eq!(app.workspace.panels.plugin_notice, None);
+
+    let visible = |app: &ZoidCraftApp| {
+        let palette = crate::ui::layout::plugin_command_palette_items(&app.session)
+            .iter()
+            .any(|item| item.id == "zoidcraft.starter/rename-project");
+        let clip_presets = plugin_clip_preset_entries(&app.session, "").iter().any(
+            |(plugin_id, preset_id, _, _)| {
+                plugin_id == "zoidcraft.starter" && preset_id == "starter-lower-third"
+            },
+        );
+        let effects = build_effect_picker_items(&app.session)
+            .iter()
+            .any(|item| item.id == "zoidcraft:zoidcraft.starter/preset/starter-look");
+        let font = app
+            .session
+            .plugins
+            .find_api_font_bytes("Starter Font")
+            .is_some();
+        let template = app
+            .session
+            .plugins
+            .api_plugin("zoidcraft.starter")
+            .filter(|_| app.session.plugins.is_enabled("zoidcraft.starter"))
+            .and_then(|plugin| plugin.templates.first())
+            .is_some();
+        (palette, clip_presets, effects, font, template)
+    };
+    assert_eq!(
+        visible(&app),
+        (true, true, true, true, true),
+        "all contributions visible after install"
+    );
+
+    // Put plugin content into the open project: the clip preset creates a real clip.
+    let clip_id =
+        add_plugin_clip_preset(&mut app.session, "zoidcraft.starter", "starter-lower-third")
+            .expect("clip preset creates a clip");
+
+    // Disabling hides every contribution at once; the open project keeps its clip.
+    app.session
+        .plugins
+        .disable("zoidcraft.starter", &BTreeSet::new())
+        .expect("disable");
+    assert_eq!(
+        visible(&app),
+        (false, false, false, false, false),
+        "all contributions hidden after disable without a restart"
+    );
+    assert!(
+        app.session
+            .document()
+            .video_tracks
+            .iter()
+            .flat_map(|track| track.clips.iter())
+            .any(|clip| clip.id.to_string() == clip_id),
+        "disabling the plugin must not remove project content"
+    );
+
+    // Re-enabling brings every contribution back at once.
+    app.session
+        .plugins
+        .enable("zoidcraft.starter")
+        .expect("re-enable");
+    assert_eq!(visible(&app), (true, true, true, true, true));
+
+    // Updating (re-installing with changed contribution data) replaces the visible data at
+    // once and invalidates render caches so previews depending on it refresh.
+    let mut updated_manifest: Value = serde_json::from_slice(
+        STARTER_PLUGIN_FILES
+            .iter()
+            .find(|(name, _)| *name == "plugin.json")
+            .expect("manifest")
+            .1,
+    )
+    .expect("manifest json");
+    updated_manifest["contributes"]["presets"][1]["name"] = json!("Starter Look V2");
+    let mut updated_files: Vec<(&str, &[u8])> = STARTER_PLUGIN_FILES.to_vec();
+    let manifest_bytes = serde_json::to_vec(&updated_manifest).expect("manifest bytes");
+    updated_files[0].1 = &*Box::leak(manifest_bytes.into_boxed_slice());
+    app.force_single_render = false;
+    app.import_api_plugin_from_zip_bytes(
+        &zc_plugin::write_zip_entries(&updated_files, true),
+        "starter.zcplugin",
+    );
+    assert!(
+        app.force_single_render,
+        "updating a plugin must invalidate preview and frame caches"
+    );
+    let picker_items = build_effect_picker_items(&app.session);
+    let item = picker_items
+        .iter()
+        .find(|item| item.id == "zoidcraft:zoidcraft.starter/preset/starter-look")
+        .expect("updated preset still in the picker");
+    assert!(
+        item.name.contains("Starter Look V2"),
+        "updated contribution data must be visible at once: {}",
+        item.name
+    );
+
+    // Removing the plugin hides everything again and invalidates the caches; project content
+    // created from it is still untouched.
+    app.force_single_render = false;
+    app.perform_remove_api_plugin("zoidcraft.starter");
+    assert_eq!(visible(&app), (false, false, false, false, false));
+    assert!(
+        app.force_single_render,
+        "removing a plugin must invalidate preview and frame caches"
+    );
+    assert!(
+        app.session
+            .document()
+            .video_tracks
+            .iter()
+            .flat_map(|track| track.clips.iter())
+            .any(|clip| clip.id.to_string() == clip_id),
+        "removing the plugin must not remove project content"
+    );
     let _ = fs::remove_dir_all(tmp);
 }
