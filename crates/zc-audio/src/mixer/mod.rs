@@ -786,13 +786,16 @@ fn process_plugin_audio_chain(
                         interleaved.push(frame[1]);
                     }
                     let position = seq_frame_at_block / root_fps;
+                    let context = crate::plugin_audio::PluginAudioContext {
+                        sample_rate,
+                        channels: 2,
+                        position,
+                    };
                     match mix.provider.process_plugin_audio(
                         mix.plugins,
                         &effect.effect_id,
                         &properties,
-                        sample_rate,
-                        2,
-                        position,
+                        context,
                         &interleaved,
                     ) {
                         Ok(out) if out.len() == frames * 2 => {
@@ -1144,8 +1147,9 @@ mod cap_tests {
         }];
 
         let flattened = collect_flattened_audio_clips(&project, 0.0, total_frames);
-        let full = mix_flattened_audio_clips(&flattened, 0.0, total_frames, fps, sr, &buffers)
-            .expect("single-shot mix succeeds");
+        let full =
+            mix_flattened_audio_clips(&flattened, 0.0, total_frames, fps, sr, &buffers, None)
+                .expect("single-shot mix succeeds");
 
         let mut streamed: Vec<[f32; 2]> = Vec::new();
         let emitted = mix_flattened_audio_clips_chunked(
@@ -1156,6 +1160,7 @@ mod cap_tests {
             sr,
             10.0,
             &buffers,
+            None,
             |chunk| {
                 streamed.extend_from_slice(chunk);
                 Ok(())

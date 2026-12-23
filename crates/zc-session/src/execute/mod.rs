@@ -1280,6 +1280,7 @@ impl Session {
                     .disable(&plugin_id, &active_deps)
                     .map_err(|err| SessionError::Plugin(err.to_string()))?;
                 self.module_runtime.drop_plugin(&plugin_id);
+                self.plugin_audio_provider.drop_plugin(&plugin_id);
                 self.plugin_revision = self.plugin_revision.saturating_add(1);
                 Ok(json!({
                     "plugin_id": plugin_id,
@@ -1314,6 +1315,7 @@ impl Session {
                 if !disabled.is_empty() {
                     for plugin_id in &disabled {
                         self.module_runtime.drop_plugin(plugin_id);
+                        self.plugin_audio_provider.drop_plugin(plugin_id);
                     }
                     self.plugin_revision = self.plugin_revision.saturating_add(1);
                 }

@@ -1324,9 +1324,7 @@ impl crate::plugin_audio::PluginAudioProvider for MockAudioProvider {
         _plugins: &zc_plugin::PluginRegistry,
         effect_id: &str,
         properties: &serde_json::Value,
-        _sample_rate: u32,
-        _channels: u32,
-        position: f64,
+        context: crate::plugin_audio::PluginAudioContext,
         samples: &[f32],
     ) -> Result<Vec<f32>, crate::plugin_audio::PluginAudioError> {
         if effect_id.contains("failing") {
@@ -1338,10 +1336,11 @@ impl crate::plugin_audio::PluginAudioProvider for MockAudioProvider {
             .get("gain")
             .and_then(serde_json::Value::as_f64)
             .unwrap_or(1.0) as f32;
-        self.positions
-            .lock()
-            .unwrap()
-            .push((effect_id.to_owned(), position, samples.len()));
+        self.positions.lock().unwrap().push((
+            effect_id.to_owned(),
+            context.position,
+            samples.len(),
+        ));
         Ok(samples.iter().map(|s| s * gain).collect())
     }
 

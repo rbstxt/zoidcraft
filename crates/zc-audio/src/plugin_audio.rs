@@ -35,23 +35,32 @@ impl std::fmt::Display for PluginAudioError {
     }
 }
 
+/// Block layout and timeline position handed to a plugin audio contribution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PluginAudioContext {
+    /// Output sample rate in Hz.
+    pub sample_rate: u32,
+    /// Channel count of the interleaved block.
+    pub channels: u32,
+    /// Timeline position of the block start in seconds.
+    pub position: f64,
+}
+
 /// Application-supplied bridge that processes audio blocks for plugin audio effects.
 ///
 /// Implementations must be deterministic and thread-safe: the same input block must
 /// produce the same output block in preview and export.
 pub trait PluginAudioProvider: Send + Sync {
-    /// Processes one block of `frames * channels` interleaved samples.
-    /// `properties` holds the schema-coerced property values evaluated at the block start,
-    /// `position` the timeline position of the block start in seconds. Must return exactly
-    /// as many samples as it received; returning the input unchanged is a valid passthrough.
+    /// Processes one block of interleaved samples (`frames * channels` values).
+    /// `properties` holds the schema-coerced property values evaluated at the block start.
+    /// Must return exactly as many samples as it received; returning the input unchanged
+    /// is a valid passthrough.
     fn process_plugin_audio(
         &self,
         plugins: &PluginRegistry,
         effect_id: &str,
         properties: &Value,
-        sample_rate: u32,
-        channels: u32,
-        position: f64,
+        context: PluginAudioContext,
         samples: &[f32],
     ) -> Result<Vec<f32>, PluginAudioError>;
 

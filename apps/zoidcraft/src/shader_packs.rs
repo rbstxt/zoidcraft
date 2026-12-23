@@ -526,6 +526,7 @@ impl ZoidCraftApp {
                     Ok(replaced) => {
                         if replaced {
                             self.session.module_runtime.drop_plugin(&plugin_id);
+                            self.session.plugin_audio_provider().drop_plugin(&plugin_id);
                         }
                         self.dismissed_missing_plugins.remove(&plugin_id);
                         self.cached_missing_plugins_revision = None;
@@ -827,6 +828,7 @@ impl ZoidCraftApp {
         match self.session.plugins.remove_installed_api_plugin(plugin_id) {
             Ok(true) => {
                 self.session.module_runtime.drop_plugin(plugin_id);
+                self.session.plugin_audio_provider().drop_plugin(plugin_id);
                 self.cached_missing_plugins_revision = None;
                 self.workspace.panels.plugin_notice = None;
                 self.force_single_render = true;

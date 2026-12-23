@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use serde_json::Value;
-use zc_audio::{PluginAudioError, PluginAudioProvider};
+use zc_audio::{PluginAudioContext, PluginAudioError, PluginAudioProvider};
 use zc_plugin::{AudioContribution, LoadedApiPlugin, PluginRegistry};
 
 use crate::ModuleRuntime;
@@ -47,6 +47,15 @@ impl PluginModuleAudioProvider {
             .unwrap_or_default()
     }
 
+    /// Drops the cached module of one plugin, e.g. when it is disabled, removed or updated.
+    /// Correctness never depends on this (resolution checks enabled state and version),
+    /// it only bounds memory and forces recompilation.
+    pub fn drop_plugin(&self, plugin_id: &str) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.runtime.drop_plugin(plugin_id);
+        }
+    }
+
     /// Drops every cached module and error, e.g. when plugins are installed or removed.
     pub fn clear(&self) {
         if let Ok(mut inner) = self.inner.lock() {
@@ -84,25 +93,14 @@ impl PluginAudioProvider for PluginModuleAudioProvider {
         plugins: &PluginRegistry,
         effect_id: &str,
         properties: &Value,
-        sample_rate: u32,
-        channels: u32,
-        position: f64,
+        context: PluginAudioContext,
         samples: &[f32],
     ) -> Result<Vec<f32>, PluginAudioError> {
         let Some((plugin, audio)) = resolve_audio(plugins, effect_id) else {
             return Err(PluginAudioError::Missing);
         };
-        let frames = samples.len() / channels as usize;
-        let result = self.run_module(
-            plugin,
-            audio,
-            properties,
-            sample_rate,
-            channels,
-            position,
-            samples,
-            frames,
-        );
+        let frames = samples.len() / context.channels as usize;
+        let result = self.run_module(plugin, audio, properties, context, samples, frames);
         if let Ok(mut inner) = self.inner.lock() {
             match &result {
                 Ok(_) => {
@@ -119,15 +117,12 @@ impl PluginAudioProvider for PluginModuleAudioProvider {
 }
 
 impl PluginModuleAudioProvider {
-    #[allow(clippy::too_many_arguments)]
     fn run_module(
         &self,
         plugin: &LoadedApiPlugin,
         audio: &AudioContribution,
         properties: &Value,
-        sample_rate: u32,
-        channels: u32,
-        position: f64,
+        context: PluginAudioContext,
         samples: &[f32],
         frames: usize,
     ) -> Result<Vec<f32>, PluginAudioError> {
@@ -145,10 +140,10 @@ impl PluginModuleAudioProvider {
             .map_err(|err| PluginAudioError::Failed(err.to_string()))?;
         let header = serde_json::json!({
             "properties": coerced,
-            "sampleRate": sample_rate,
-            "channels": channels,
+            "sampleRate": context.sample_rate,
+            "channels": context.channels,
             "frames": frames,
-            "position": position,
+            "position": context.position,
         });
         let mut data = Vec::with_capacity(samples.len() * 4);
         for sample in samples {
@@ -170,7 +165,7 @@ impl PluginModuleAudioProvider {
                 zc_plugin_host::Limits::default(),
             )
             .map_err(|err| PluginAudioError::Failed(err.to_string()))?;
-        zc_plugin_host::decode_audio_output(&output, sample_rate, channels, frames)
+        zc_plugin_host::decode_audio_output(&output, context.sample_rate, context.channels, frames)
             .map_err(|err| PluginAudioError::Failed(err.to_string()))
     }
 }
