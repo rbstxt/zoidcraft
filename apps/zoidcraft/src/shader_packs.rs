@@ -791,6 +791,19 @@ impl ZoidCraftApp {
     }
 
     pub(crate) fn handle_remove_api_plugin(&mut self, plugin_id: &str) {
+        let project_uses_plugin = self.session.project.plugin_requirements.contains(plugin_id)
+            || self
+                .session
+                .active_plugin_dependencies()
+                .contains(plugin_id);
+        if project_uses_plugin {
+            self.pending_remove_api_plugin = Some(plugin_id.to_owned());
+            return;
+        }
+        self.perform_remove_api_plugin(plugin_id);
+    }
+
+    pub(crate) fn perform_remove_api_plugin(&mut self, plugin_id: &str) {
         let display_name = self
             .session
             .plugins
@@ -812,6 +825,10 @@ impl ZoidCraftApp {
             Ok(true) => {
                 self.cached_missing_plugins_revision = None;
                 self.workspace.panels.plugin_notice = None;
+                self.force_single_render = true;
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.invalidate();
+                }
                 self.show_toast(format!("Removed plugin {display_name}"));
             }
             Ok(false) => {
@@ -820,6 +837,140 @@ impl ZoidCraftApp {
             Err(err) => {
                 self.workspace.panels.plugin_notice =
                     Some(format!("Failed to remove {display_name}: {err}"));
+            }
+        }
+    }
+
+    pub(crate) fn show_remove_api_plugin_modal(&mut self, ctx: &egui::Context) {
+        let Some(plugin_id) = self.pending_remove_api_plugin.clone() else {
+            return;
+        };
+        let display_name = self
+            .session
+            .plugins
+            .get(&plugin_id)
+            .map_or_else(|| plugin_id.clone(), |d| d.name.clone());
+        let mut choice: Option<bool> = None;
+        egui::Area::new(egui::Id::unique("zc_remove_api_plugin_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::Pos2::ZERO)
+            .show(ctx, |ui| {
+                let screen = ctx.input(|i| i.viewport_rect());
+                let _ = ui.allocate_rect(screen, egui::Sense::click());
+                ui.painter().rect_filled(
+                    screen,
+                    egui::CornerRadius::ZERO,
+                    egui::Color32::from_black_alpha(150),
+                );
+            });
+        egui::Window::new("Remove Plugin In Use")
+            .id(egui::Id::unique("zc_remove_api_plugin_modal"))
+            .order(egui::Order::Tooltip)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .frame(
+                egui::Frame::NONE
+                    .fill(BG_PANEL)
+                    .stroke(egui::Stroke::new(1.0, self.theme.accent()))
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "The open project uses '{display_name}'. Removing it keeps all project data, but contributions from this plugin will be unavailable until it is installed again. Remove it anyway?"
+                    ))
+                    .font(self.theme.font(FONT_SMALL))
+                    .color(TEXT_BRIGHT),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Remove").clicked() {
+                        choice = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        choice = Some(false);
+                    }
+                });
+            });
+        match choice {
+            Some(true) => {
+                self.pending_remove_api_plugin = None;
+                self.perform_remove_api_plugin(&plugin_id);
+            }
+            Some(false) => {
+                self.pending_remove_api_plugin = None;
+            }
+            None => {}
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn handle_show_api_plugin_in_finder(&mut self, plugin_id: &str) {
+        let dir = self
+            .session
+            .plugins
+            .api_plugin(plugin_id)
+            .and_then(|p| p.source_dir.clone())
+            .or_else(|| {
+                self.session
+                    .plugins
+                    .installed_plugin_summary(plugin_id)
+                    .and_then(|s| s.source_dir.clone())
+            })
+            .unwrap_or_else(|| self.shader_packs.plugins_dir.join(plugin_id));
+        if !dir.is_dir() {
+            self.show_toast("Installed plugin folder was not found".to_owned());
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let res = ProcessCommand::new("open").arg(&dir).spawn();
+        #[cfg(target_os = "windows")]
+        let res = ProcessCommand::new("explorer").arg(&dir).spawn();
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        let res = ProcessCommand::new("xdg-open").arg(&dir).spawn();
+        if res.is_err() {
+            self.show_toast(format!("Could not open {}", dir.display()));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn handle_reload_api_plugin(&mut self, plugin_id: &str) {
+        let dir = self
+            .session
+            .plugins
+            .api_plugin(plugin_id)
+            .and_then(|p| p.source_dir.clone())
+            .or_else(|| {
+                self.session
+                    .plugins
+                    .installed_plugin_summary(plugin_id)
+                    .and_then(|s| s.source_dir.clone())
+            })
+            .unwrap_or_else(|| self.shader_packs.plugins_dir.join(plugin_id));
+        match load_installed_plugin_from_dir(&dir, &api_plugin_validation_hooks()) {
+            Ok(plugin) => {
+                let name = plugin.manifest.name.clone();
+                let enabled = self.session.plugins.is_enabled(plugin_id);
+                match self.session.plugins.install_api_plugin(plugin, enabled) {
+                    Ok(_) => {
+                        self.cached_missing_plugins_revision = None;
+                        self.force_single_render = true;
+                        if let Some(renderer) = self.renderer.as_mut() {
+                            renderer.invalidate();
+                        }
+                        self.show_toast(format!("Reloaded plugin {name}"));
+                    }
+                    Err(err) => {
+                        self.workspace.panels.plugin_notice =
+                            Some(format!("Could not reload {name}: {err}"));
+                    }
+                }
+            }
+            Err(err) => {
+                self.workspace.panels.plugin_notice =
+                    Some(format!("Could not reload plugin '{plugin_id}': {err}"));
+                self.show_toast("Plugin reload failed".to_owned());
             }
         }
     }

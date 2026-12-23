@@ -117,17 +117,17 @@ impl PluginPropertySchema {
         } else {
             self.default.clone()
         };
-        if self.kind == PluginPropertyType::Number {
-            if let Some(n) = out.as_f64() {
-                let mut n = n;
-                if let Some(min) = self.min {
-                    n = n.max(min);
-                }
-                if let Some(max) = self.max {
-                    n = n.min(max);
-                }
-                out = Value::from(n);
+        if self.kind == PluginPropertyType::Number
+            && let Some(n) = out.as_f64()
+        {
+            let mut n = n;
+            if let Some(min) = self.min {
+                n = n.max(min);
             }
+            if let Some(max) = self.max {
+                n = n.min(max);
+            }
+            out = Value::from(n);
         }
         out
     }
@@ -364,7 +364,7 @@ pub struct PluginManifest {
 
 impl PluginManifest {
     #[must_use]
-    pub fn contribution_full_id<'a>(&self, contribution_id: &'a str) -> String {
+    pub fn contribution_full_id(&self, contribution_id: &str) -> String {
         format!("{}/{contribution_id}", self.id)
     }
 }
@@ -376,7 +376,7 @@ pub fn is_valid_plugin_id(id: &str) -> bool {
     if id.is_empty() || id.len() > MAX_PLUGIN_ID_LEN {
         return false;
     }
-    id.split('.').all(|part| is_valid_pack_identifier(part))
+    id.split('.').all(is_valid_pack_identifier)
 }
 
 #[must_use]

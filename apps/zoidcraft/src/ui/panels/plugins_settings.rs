@@ -1389,6 +1389,36 @@ pub(super) fn show_plugins_tab(
                                         {
                                             actions.push(PanelAction::ImportEffectPackFolder);
                                         }
+                                        #[cfg(not(target_arch = "wasm32"))]
+                                        if cm3_prop_button(
+                                            ui,
+                                            "Show",
+                                            ButtonVariant::Normal,
+                                            false,
+                                            theme,
+                                        )
+                                        .on_hover_text("Show this installed plugin in Finder/Explorer")
+                                        .clicked()
+                                        {
+                                            actions.push(PanelAction::ShowApiPluginInFinder(
+                                                desc.id.clone(),
+                                            ));
+                                        }
+                                        #[cfg(not(target_arch = "wasm32"))]
+                                        if cm3_prop_button(
+                                            ui,
+                                            "Reload",
+                                            ButtonVariant::Normal,
+                                            false,
+                                            theme,
+                                        )
+                                        .on_hover_text("Reload this plugin from disk during plugin development")
+                                        .clicked()
+                                        {
+                                            actions.push(PanelAction::ReloadApiPlugin(
+                                                desc.id.clone(),
+                                            ));
+                                        }
                                         if cm3_prop_button(
                                             ui,
                                             "Remove",

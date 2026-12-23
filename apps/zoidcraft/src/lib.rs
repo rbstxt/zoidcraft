@@ -279,6 +279,8 @@ struct ZoidCraftApp {
     pending_frame_export: Option<Receiver<Result<PathBuf, String>>>,
     eyedropper_swallow_pointer: bool,
     pending_unsaved_dialog: Option<PendingUnsavedAction>,
+    /// API-1 plugin removal waiting for confirmation because the open project uses it.
+    pending_remove_api_plugin: Option<String>,
     allow_close_now: bool,
     last_canvas_rect: Option<Rect>,
     last_viewport_rect: Option<Rect>,
@@ -369,8 +371,9 @@ impl eframe::App for ZoidCraftApp {
                 }
             }
         }
-        self.workspace.suppress_shortcuts =
-            self.pending_unsaved_dialog.is_some() || self.whats_new.dialog_open;
+        self.workspace.suppress_shortcuts = self.pending_unsaved_dialog.is_some()
+            || self.pending_remove_api_plugin.is_some()
+            || self.whats_new.dialog_open;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.workspace.suppress_shortcuts |= self.pending_restore_point_backup.is_some();
@@ -711,6 +714,12 @@ impl eframe::App for ZoidCraftApp {
                 UiAction::ImportApiPluginFolder => self.handle_import_api_plugin_folder(),
                 UiAction::RemoveEffectPack(pack_id) => self.handle_remove_effect_pack(&pack_id),
                 UiAction::RemoveApiPlugin(plugin_id) => self.handle_remove_api_plugin(&plugin_id),
+                #[cfg(not(target_arch = "wasm32"))]
+                UiAction::ShowApiPluginInFinder(plugin_id) => {
+                    self.handle_show_api_plugin_in_finder(&plugin_id);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                UiAction::ReloadApiPlugin(plugin_id) => self.handle_reload_api_plugin(&plugin_id),
                 UiAction::OpenPluginsTab => self.workspace.open_tab(SideTab::Plugins),
                 UiAction::SaveProject { include_assets } => {
                     let _ = self.handle_save_project(include_assets);
@@ -899,6 +908,7 @@ impl eframe::App for ZoidCraftApp {
         // (The single canonical FPS pill lives in `viewport.rs` and is driven by
         // `self.viewport.show_fps_overlay`.)
         self.show_unsaved_changes_modal(&ctx);
+        self.show_remove_api_plugin_modal(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.show_restore_point_backup_modals(&ctx);
@@ -1233,6 +1243,7 @@ impl ZoidCraftApp {
             pending_frame_export: None,
             eyedropper_swallow_pointer: false,
             pending_unsaved_dialog: None,
+            pending_remove_api_plugin: None,
             allow_close_now: false,
             last_canvas_rect: None,
             last_viewport_rect: None,

@@ -28,7 +28,8 @@ use zc_export::{
 use zc_plugin::PluginRegistry;
 use zc_plugin::{
     PluginValidationHooks, compare_semver_versions, import_api_plugin_from_path,
-    persist_plugin_to_dir, remove_installed_plugin_dir, scan_installed_plugin_summaries,
+    load_installed_plugin_from_dir, persist_plugin_to_dir, remove_installed_plugin_dir,
+    scan_installed_plugin_summaries,
 };
 use zc_project::{
     AssetKind, EffectInstance, Layer, LayerKind, Project, PropertyKeyframe, PropertyTrack,
@@ -608,6 +609,29 @@ fn load_project_any(path: &Path) -> Result<(Project, Vec<String>), String> {
 
 fn build_plugins_for_project(project: &Project) -> PluginRegistry {
     let mut plugins = PluginRegistry::new();
+    // Index installed API-1 plugins cheaply, then materialize only the plugins this
+    // project actually requires. Rendering a project that uses no installed plugins
+    // therefore does not parse plugin payloads or compile shaders.
+    for summary in scan_installed_plugin_summaries(&default_plugins_dir()) {
+        let id = summary.descriptor.id.clone();
+        let needed = project.plugin_requirements.contains(&id);
+        if plugins
+            .register_installed_plugin_summary(summary, false)
+            .is_ok()
+            && needed
+        {
+            let _ = plugins.enable(&id);
+        }
+    }
+    for (id, dir) in plugins.api_plugins_needing_lazy_load() {
+        if !project.plugin_requirements.contains(&id) {
+            continue;
+        }
+        if let Ok(plugin) = load_installed_plugin_from_dir(&dir, &api_plugin_hooks()) {
+            let keep_enabled = plugins.is_enabled(&id);
+            let _ = plugins.install_api_plugin(plugin, keep_enabled);
+        }
+    }
     for req in &project.plugin_requirements {
         let _ = plugins.enable(req);
     }

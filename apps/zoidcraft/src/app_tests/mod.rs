@@ -88,6 +88,7 @@ fn make_headless_app_for_test() -> ZoidCraftApp {
         pending_frame_export: None,
         eyedropper_swallow_pointer: false,
         pending_unsaved_dialog: None,
+        pending_remove_api_plugin: None,
         allow_close_now: false,
         last_canvas_rect: None,
         last_viewport_rect: None,

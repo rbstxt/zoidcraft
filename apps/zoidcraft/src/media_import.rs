@@ -1292,7 +1292,8 @@ impl ZoidCraftApp {
             return;
         }
 
-        if !api_plugin_paths.is_empty() {
+        let had_api_plugin_paths = !api_plugin_paths.is_empty();
+        if had_api_plugin_paths {
             for plugin_path in api_plugin_paths {
                 self.spawn_import_api_plugin_path(plugin_path);
             }
@@ -1304,7 +1305,7 @@ impl ZoidCraftApp {
             if media_paths.is_empty() {
                 return;
             }
-        } else if !api_plugin_paths.is_empty() && media_paths.is_empty() {
+        } else if had_api_plugin_paths && media_paths.is_empty() {
             return;
         }
 

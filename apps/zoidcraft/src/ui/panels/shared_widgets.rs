@@ -271,7 +271,7 @@ enum FontChoice {
     Builtin(&'static str, &'static str, &'static str),
     ProjectAsset(String, String, String),
     #[cfg(not(target_arch = "wasm32"))]
-    SystemFont(&'static str, &'static str, &'static std::path::Path),
+    SystemFont(String, String, std::path::PathBuf),
 }
 
 impl FontChoice {
@@ -280,7 +280,7 @@ impl FontChoice {
             Self::Builtin(_, l, _) => l,
             Self::ProjectAsset(_, l, _) => l.as_str(),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::SystemFont(l, _, _) => l,
+            Self::SystemFont(l, _, _) => l.as_str(),
         }
     }
 
@@ -289,7 +289,7 @@ impl FontChoice {
             Self::Builtin(_, _, low) => low,
             Self::ProjectAsset(_, _, low) => low.as_str(),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::SystemFont(_, low, _) => low,
+            Self::SystemFont(_, low, _) => low.as_str(),
         }
     }
 }
@@ -497,13 +497,9 @@ pub(super) fn show_font_selector_row(
         #[cfg(not(target_arch = "wasm32"))]
         plugin_font_paths.sort_by(|a, b| a.0.cmp(&b.0));
         #[cfg(not(target_arch = "wasm32"))]
-        for (display, display_lower, path) in &plugin_font_paths {
+        for (display, display_lower, path) in plugin_font_paths {
             if !project_stems.contains(display_lower.as_str()) {
-                choices.push(FontChoice::SystemFont(
-                    display.as_str(),
-                    display_lower.as_str(),
-                    path.as_path(),
-                ));
+                choices.push(FontChoice::SystemFont(display, display_lower, path));
             }
         }
 
@@ -511,9 +507,9 @@ pub(super) fn show_font_selector_row(
         for (display, display_lower, path) in sys_fonts {
             if project_stems.is_empty() || !project_stems.contains(display_lower.as_str()) {
                 choices.push(FontChoice::SystemFont(
-                    display.as_str(),
-                    display_lower.as_str(),
-                    path.as_path(),
+                    display.clone(),
+                    display_lower.clone(),
+                    path.clone(),
                 ));
             }
         }

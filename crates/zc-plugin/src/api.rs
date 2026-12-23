@@ -73,25 +73,25 @@ fn io_err(msg: impl Into<String>) -> ApiPluginError {
     ApiPluginError::Io(msg.into())
 }
 
+pub type ShaderValidationHook<'a> = &'a dyn Fn(&str) -> Result<(), String>;
+pub type FunctionValidationHook<'a> = &'a dyn Fn(&FunctionContribution) -> Result<(), String>;
+
 /// Validation callbacks supplied by higher layers so `zc-plugin` stays execution-free
 /// and does not depend on the shader or expression crates.
 pub struct PluginValidationHooks<'a> {
-    pub validate_shader: &'a dyn Fn(&str) -> Result<(), String>,
-    pub validate_function: Option<&'a dyn Fn(&FunctionContribution) -> Result<(), String>>,
+    pub validate_shader: ShaderValidationHook<'a>,
+    pub validate_function: Option<FunctionValidationHook<'a>>,
 }
 
 impl<'a> PluginValidationHooks<'a> {
-    pub fn new(validate_shader: &'a dyn Fn(&str) -> Result<(), String>) -> Self {
+    pub fn new(validate_shader: ShaderValidationHook<'a>) -> Self {
         Self {
             validate_shader,
             validate_function: None,
         }
     }
 
-    pub fn with_functions(
-        mut self,
-        validate_function: &'a dyn Fn(&FunctionContribution) -> Result<(), String>,
-    ) -> Self {
+    pub fn with_functions(mut self, validate_function: FunctionValidationHook<'a>) -> Self {
         self.validate_function = Some(validate_function);
         self
     }
