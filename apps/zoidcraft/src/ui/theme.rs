@@ -8,7 +8,7 @@ use egui::{
 use std::collections::BTreeMap;
 use zc_anim::{EasingKind, eval_easing};
 
-use zc_color::{Rgb, Rgba, ThemePalette, ThemeProfile};
+use zc_color::{Hsl, Rgb, Rgba, ThemePalette, ThemeProfile};
 
 pub use super::theme_library::UserTheme;
 use super::theme_library::{
@@ -108,6 +108,17 @@ pub fn font_mono(size: f32) -> FontId {
 pub fn rgb_to_color32(rgb: Rgb) -> Color32 {
     let [r, g, b] = rgb.to_u8();
     Color32::from_rgb(r, g, b)
+}
+
+/// Converts HSL (degrees, saturation, lightness) to an opaque [`egui::Color32`],
+/// wrapping hue and clamping saturation/lightness.
+#[must_use]
+pub fn hsl_to_color32(hue_deg: f32, sat: f32, light: f32) -> Color32 {
+    rgb_to_color32(Rgb::from_hsl(Hsl {
+        h: (hue_deg / 360.0).rem_euclid(1.0),
+        s: sat.clamp(0.0, 1.0),
+        l: light.clamp(0.0, 1.0),
+    }))
 }
 
 /// Converts straight [`zc_color::Rgba`] to [`egui::Color32`].

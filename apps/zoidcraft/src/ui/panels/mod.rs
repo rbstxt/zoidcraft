@@ -116,6 +116,7 @@ pub use self::theme_editor::{THEME_EDITOR_WINDOW_ID, ThemeEditorState};
 
 /// Dispatches one frame of sidebar UI with begin/end bookkeeping (test-only helper).
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub fn show_side_panel(
     ui: &mut Ui,
     tab: SideTab,

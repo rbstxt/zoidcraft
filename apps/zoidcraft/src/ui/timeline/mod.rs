@@ -14,7 +14,7 @@ use egui::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use zc_anim::{BezierSegment, InterpolationMode, eval_easing, eval_segment_bezier};
-use zc_color::{Hsl, Rgb, ThemePalette, choose_clip_label_color};
+use zc_color::{Rgb, ThemePalette, choose_clip_label_color};
 use zc_session::{
     ClipSnapshot, Command, KeyframeRef, Session, SessionClip, SessionProperty, SessionTrack,
     TIME_FORMAT_FRAME_NUMBER, TIME_FORMAT_TIMECODE_FRAMES, TIME_FORMAT_TIMECODE_MS, TrackKind,

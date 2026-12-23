@@ -26,10 +26,6 @@ impl DropTrackRow {
         (self.bottom - self.top).abs().max(1.0)
     }
 
-    fn center(self) -> f32 {
-        (self.top + self.bottom) * 0.5
-    }
-
     fn contains(self, y: f32) -> bool {
         let top = self.top.min(self.bottom);
         let bottom = self.top.max(self.bottom);

@@ -173,7 +173,6 @@ pub(crate) fn push_crossed_beam(
 
 /// Builds a swept tapered 3D Stroke / Ribbon tube along an animated 3D spline path
 /// with parallel-transport Bishop framing and per-vertex luminous gradient colors.
-#[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_trapcode_stroke_mesh(
     segments: u32,
@@ -275,7 +274,6 @@ pub(crate) fn build_trapcode_stroke_mesh(
 
 /// Builds a volumetric Lux / Studio Light beam cone + luminous core mesh with smooth
 /// axial intensity falloff encoded in per-vertex RGBA colors.
-#[allow(dead_code)]
 pub(crate) fn build_trapcode_lux_mesh(
     length: f32,
     cone_angle_deg: f32,

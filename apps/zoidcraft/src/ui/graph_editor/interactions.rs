@@ -9,7 +9,7 @@ use egui::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use zc_anim::{EasingKind, eval_easing};
-use zc_color::{Hsl, Rgb, ThemePalette, choose_clip_label_color};
+use zc_color::{Rgb, ThemePalette, choose_clip_label_color};
 use zc_session::{Command, Session};
 
 use super::*;
@@ -2346,8 +2346,7 @@ pub fn short_easing_name(kind: EasingKind) -> &'static str {
 }
 
 pub fn rgb_color(rgb: Rgb) -> Color32 {
-    let [r, g, b] = rgb.to_u8();
-    Color32::from_rgb(r, g, b)
+    crate::ui::theme::rgb_to_color32(rgb)
 }
 
 /// Foreground color with WCAG contrast against the theme focus/accent fill.
@@ -2361,9 +2360,5 @@ pub fn rgb_alpha(rgb: Rgb, a: u8) -> Color32 {
 }
 
 pub fn hsl_color(hue_deg: f32, sat: f32, light: f32) -> Color32 {
-    rgb_color(Rgb::from_hsl(Hsl {
-        h: (hue_deg / 360.0).rem_euclid(1.0),
-        s: sat.clamp(0.0, 1.0),
-        l: light.clamp(0.0, 1.0),
-    }))
+    crate::ui::theme::hsl_to_color32(hue_deg, sat, light)
 }

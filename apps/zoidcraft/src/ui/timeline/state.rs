@@ -42,8 +42,6 @@ pub const SCROLLBAR_HEIGHT: f32 = 6.0;
 /// Interactive hit-zone width on the right edge of vertically scrollable track panes (`10 px`).
 pub(crate) const VSCROLLBAR_HIT_WIDTH: f32 = 10.0;
 
-/// Fixed Audio Level Meter panel width (`45 px`).
-
 /// Clip edge trim invisible hitbox width (`8 px`).
 pub const TRIM_EDGE_HITBOX_PX: f32 = 8.0;
 
@@ -1329,8 +1327,7 @@ pub(crate) fn paint_dashed_line(
 }
 
 pub(crate) fn rgb_to_color32(rgb: Rgb) -> Color32 {
-    let [r, g, b] = rgb.to_u8();
-    Color32::from_rgb(r, g, b)
+    crate::ui::theme::rgb_to_color32(rgb)
 }
 
 pub(crate) fn rgb_to_color32_alpha(rgb: Rgb, alpha: u8) -> Color32 {
@@ -1339,12 +1336,7 @@ pub(crate) fn rgb_to_color32_alpha(rgb: Rgb, alpha: u8) -> Color32 {
 }
 
 pub(crate) fn hsl_to_color32(hue_deg: f32, sat: f32, light: f32) -> Color32 {
-    let rgb = Rgb::from_hsl(Hsl {
-        h: (hue_deg / 360.0).rem_euclid(1.0),
-        s: sat.clamp(0.0, 1.0),
-        l: light.clamp(0.0, 1.0),
-    });
-    rgb_to_color32(rgb)
+    crate::ui::theme::hsl_to_color32(hue_deg, sat, light)
 }
 
 // ---------------------------------------------------------------------------
