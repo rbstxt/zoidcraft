@@ -179,15 +179,13 @@ impl ZoidCraftApp {
                 self.plugin_command_memory
                     .insert((dialog.plugin_id, dialog.command_id), dialog.values);
             }
-        } else if run {
-            if let Some(dialog) = self.pending_plugin_command_dialog.take() {
-                self.execute_api_plugin_command(
-                    &dialog.plugin_id,
-                    &dialog.command_id,
-                    dialog.values,
-                    Some(&dialog.title),
-                );
-            }
+        } else if run && let Some(dialog) = self.pending_plugin_command_dialog.take() {
+            self.execute_api_plugin_command(
+                &dialog.plugin_id,
+                &dialog.command_id,
+                dialog.values,
+                Some(&dialog.title),
+            );
         }
     }
 }
