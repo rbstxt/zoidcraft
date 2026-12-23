@@ -941,7 +941,8 @@ fn parse_contribution_entry(
             Err(format!("{path}.id is required"))
         }
     })?;
-    if !is_valid_contribution_id(id) {
+    // A function has a name instead of an id. It follows the rule for identifiers, checked below.
+    if kind != "functions" && !is_valid_contribution_id(id) {
         return Err(format!("{path}.id '{id}' is invalid"));
     }
     let duplicate_in_kind = match kind {
