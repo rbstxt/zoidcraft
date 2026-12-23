@@ -244,9 +244,17 @@ pub fn command(session: &Session, step: Step) -> Command {
             clips: clip.or_else(|| doc.video_tracks.iter().flat_map(|track| &track.clips).next()).map(|clip| {
                 let mut clip = clip.clone();
                 if !valid { clip.length = number; }
+                let video_clip = flag.then(|| {
+                    let id = uuid(&clip.id);
+                    seq.video_tracks.iter().flat_map(|track| &track.clips).find(|source| source.id == id).cloned()
+                }).flatten();
+                let layer_masks = video_clip.as_ref()
+                    .and_then(|source| seq.layer_masks.get(&source.layer.id)).cloned().unwrap_or_default();
+                let precomp_offset = video_clip.as_ref()
+                    .and_then(|source| seq.precomp_offsets.get(&source.layer.id)).copied();
                 zc_session::ClipSnapshot {
                     track_kind: zc_session::TrackKind::Video, track_id: None, clip,
-                    video_clip: None, audio_clip: None, layer_masks: Vec::new(), precomp_offset: None,
+                    video_clip, audio_clip: None, layer_masks, precomp_offset,
                 }
             }).into_iter().collect(),
             target_frame: if valid { frame * 48.0 } else { 1000.0 },

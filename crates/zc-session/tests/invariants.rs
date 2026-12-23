@@ -309,6 +309,16 @@ fn composition_refs(
 
 fn references(session: &Session) -> Result<(), String> {
     let project = &session.project;
+    for id in project
+        .composition_ids
+        .values()
+        .copied()
+        .chain(session.document().active_composition_id)
+    {
+        if !project.compositions.contains_key(&id) {
+            return Err(format!("dangling composition alias {id}"));
+        }
+    }
     let mut ids = BTreeSet::new();
     let mut graph = BTreeMap::new();
     let media = project
@@ -518,12 +528,55 @@ fn generated_formats_round_trip() {
             assert_eq!(project.sequence.fps, loaded.sequence.fps);
             assert_eq!(project.sequence.markers, loaded.sequence.markers);
             assert_eq!(pz_timing(&project.sequence), pz_timing(&loaded.sequence));
+            assert_eq!(project.compositions.len(), loaded.compositions.len());
+            let before = &project.sequence.video_tracks[0].clips;
+            let after = &loaded.sequence.video_tracks[0].clips;
+            assert_eq!(before.len(), after.len());
+            for (before, after) in before.iter().zip(after) {
+                assert_eq!(
+                    std::mem::discriminant(&before.layer.kind),
+                    std::mem::discriminant(&after.layer.kind)
+                );
+                let before_opacity = &before.layer.opacity;
+                let after_opacity = &after.layer.opacity;
+                assert_eq!(before_opacity.expression, after_opacity.expression);
+                for frame in [0.0, 4.0, 10.0, 16.0] {
+                    assert!(
+                        (evaluate(before_opacity, frame) - evaluate(after_opacity, frame)).abs()
+                            < 1e-8
+                    );
+                }
+                assert_eq!(
+                    project
+                        .sequence
+                        .layer_masks
+                        .get(&before.layer.id)
+                        .map(Vec::len),
+                    loaded
+                        .sequence
+                        .layer_masks
+                        .get(&after.layer.id)
+                        .map(Vec::len),
+                );
+                assert_eq!(before.layer.effects.len(), after.layer.effects.len());
+            }
+            for asset in project.assets.values() {
+                assert!(
+                    loaded
+                        .assets
+                        .values()
+                        .any(|imported| imported.bytes == asset.bytes)
+                );
+            }
         });
         assert!(result.is_ok(), "seed {seed:#x}, commands: [{command:?}]");
     }
 }
 
 fn evaluate(track: &zc_project::PropertyTrack, frame: f64) -> f64 {
+    if track.keyframes.is_empty() {
+        return track.value.as_f64().unwrap();
+    }
     let mut dynamic = zc_anim::DynamicProperty::new_animated(
         track
             .keyframes
@@ -567,7 +620,7 @@ fn generated_split_and_fps_round_trips_preserve_animation() {
                 property: "opacity".to_owned(),
                 frame: 120.0,
                 value: json!(0.875),
-                tween: Some(1),
+                tween: Some([0, 1, 3, 0x101][(next(&mut rng) % 4) as usize]),
             },
             Command::SplitClip {
                 clip_id: id,
@@ -604,6 +657,11 @@ fn generated_split_and_fps_round_trips_preserve_animation() {
             session.execute(command.clone()).unwrap();
         }
         let actual = &session.project.sequence;
+        assert_eq!(
+            split.video_tracks[0].clips.len(),
+            actual.video_tracks[0].clips.len(),
+            "seed {seed:#x}, commands: {commands:?}"
+        );
         for (before, after) in split.video_tracks[0]
             .clips
             .iter()
@@ -612,6 +670,11 @@ fn generated_split_and_fps_round_trips_preserve_animation() {
             assert!(
                 (before.start - after.start).abs() < 1e-8
                     && (before.length - after.length).abs() < 1e-8,
+                "seed {seed:#x}, commands: {commands:?}"
+            );
+            assert_eq!(
+                before.layer.opacity.keyframes.len(),
+                after.layer.opacity.keyframes.len(),
                 "seed {seed:#x}, commands: {commands:?}"
             );
             for (left, right) in before
@@ -818,4 +881,70 @@ fn removing_matte_tracks_preserves_and_clears_explicit_references() {
         session.project.sequence.video_tracks[0].preserved["matteTrackIndex"],
         json!({"value": 1})
     );
+}
+
+#[test]
+fn generated_extreme_keyframe_edits_keep_bezier_handles_finite() {
+    for seed in SEEDS {
+        let mut rng = seed;
+        let mut session = Session::new();
+        let clip = session.document().video_tracks[0].clips[0].id.clone();
+        let endpoint = (next(&mut rng) % 7 + 2) as f64;
+        let command = |frame, value| Command::SetKeyframe {
+            target_id: clip.clone(),
+            property: "opacity".to_owned(),
+            frame,
+            value: json!(value),
+            tween: Some(0x101),
+        };
+        let first = command(0.0, -f64::MAX);
+        let second = command(endpoint, -f64::MAX / 2.0);
+        session.execute(first.clone()).unwrap();
+        session.execute(second.clone()).unwrap();
+        session
+            .set_keyframe_bezier_handles(
+                &clip,
+                "opacity",
+                0.0,
+                [[-1.0, 0.0], [1.0, f64::MAX / 8.0]],
+                true,
+                Some(0x101),
+            )
+            .unwrap();
+        let edit = command(endpoint, f64::MAX);
+        session.execute(edit.clone()).unwrap();
+        assert!(
+            zc_project::validate_finite_floats(&session.snapshot()).is_ok(),
+            "seed {seed:#x}, commands: [{first:?}, {second:?}, set Bezier handles, {edit:?}]"
+        );
+    }
+}
+
+#[test]
+fn overflowing_fps_conversion_is_atomic_across_compositions() {
+    let mut session = Session::new();
+    session
+        .execute(Command::CreateComposition {
+            name: "Child".to_owned(),
+            resolution: [32, 32],
+            fps: 30,
+            length_frames: 24,
+        })
+        .unwrap();
+    let id = *session.project.compositions.keys().next().unwrap();
+    session
+        .execute(Command::SetActiveComposition { comp_id: Some(id) })
+        .unwrap();
+    session
+        .execute(Command::AddMarker {
+            frame: f64::MAX,
+            name: "Far future".to_owned(),
+            color: None,
+        })
+        .unwrap();
+    let before = session.snapshot();
+    let before_history = history(&session);
+    assert!(session.execute(Command::SetFps { fps: 60.0 }).is_err());
+    assert!(same_state(&before, &session.snapshot()));
+    assert_eq!(before_history, history(&session));
 }

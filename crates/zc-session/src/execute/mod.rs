@@ -264,19 +264,21 @@ impl Session {
                 }
                 let next_fps_f64 = fps.round().clamp(1.0, 240.0);
                 let next_fps_u32 = next_fps_f64 as u32;
-                self.sync_document_to_project();
                 let sequence_rate = |seq: &zc_project::Sequence| {
                     seq.exact_fps
                         .filter(|f| f.is_finite() && *f > 0.0)
                         .unwrap_or_else(|| f64::from(seq.fps.max(1)))
                 };
                 let ratio = next_fps_f64 / sequence_rate(self.active_sequence());
-                let main_ratio = next_fps_f64 / sequence_rate(&self.project.sequence);
-                rescale_sequence_timing(&mut self.project.sequence, next_fps_u32, None, main_ratio);
-                for comp in self.project.compositions.values_mut() {
+                // Commit together after every composition passes timing validation.
+                let mut project = self.project.clone();
+                let main_ratio = next_fps_f64 / sequence_rate(&project.sequence);
+                rescale_sequence_timing(&mut project.sequence, next_fps_u32, None, main_ratio)?;
+                for comp in project.compositions.values_mut() {
                     let comp_ratio = next_fps_f64 / sequence_rate(comp);
-                    rescale_sequence_timing(comp, next_fps_u32, None, comp_ratio);
+                    rescale_sequence_timing(comp, next_fps_u32, None, comp_ratio)?;
                 }
+                self.project = project;
                 let active_id = self.document.active_composition_id;
                 let active_seq = match active_id {
                     Some(cid) => self
