@@ -434,6 +434,20 @@ impl Session {
                 .any(|st| st.clips.iter().any(|sc| sc.source_clip_id.is_some()));
             let aclip_templates = needs_aclip_templates.then(|| existing_aclips.clone());
 
+            // The video-pass `sync_ctx` borrows the sequence side tables immutably and the
+            // side-table propagation above mutates them, so the audio pass reborrows afresh:
+            // audio clip syncing only reads the document-side fields of the context.
+            let audio_sync_ctx = ClipSyncContext {
+                resolution,
+                fps: fps_u32,
+                seq_bg,
+                existing_scene_backdrops: &target_seq.scene_backdrops,
+                existing_layer_3d_props: &target_seq.layer_3d_props,
+                existing_camera_layer_objects: &target_seq.camera_layer_objects,
+                effect_group_children: &self.document.effect_group_children,
+                property_metadata: &self.document.property_metadata,
+                plugins: &self.plugins,
+            };
             let mut synced_atracks = Vec::with_capacity(self.document.audio_tracks.len());
             for strack in &mut self.document.audio_tracks {
                 let mut at =
@@ -477,7 +491,8 @@ impl Session {
                             })
                         });
                         sclip.source_clip_id = None;
-                        let synced = sync_audio_clip_from_session(sclip, base, fps_u32, &sync_ctx);
+                        let synced =
+                            sync_audio_clip_from_session(sclip, base, fps_u32, &audio_sync_ctx);
                         live_clip_ids.insert(synced.id);
                         synced
                     })

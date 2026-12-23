@@ -1961,7 +1961,7 @@ pub(crate) fn effect_kind_to_session_id(kind: &zc_project::EffectKind) -> String
             // contributions round-trip in their bare `plugin-id/contribution-id` form.
             if zc_plugin::builtin_plugins()
                 .iter()
-                .any(|p| p.id == plugin_id)
+                .any(|p| p.id == *plugin_id)
             {
                 format!("zoidium:{plugin_id}/{effect_id}")
             } else {
