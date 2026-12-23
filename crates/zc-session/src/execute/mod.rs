@@ -301,7 +301,6 @@ impl Session {
                     }
                 }
                 self.playback.bump_epoch();
-                self.doc_already_synced_with_project = true;
                 Ok(json!({ "fps": self.document.fps }))
             }
             Command::SetSequenceLength { frames } => {
