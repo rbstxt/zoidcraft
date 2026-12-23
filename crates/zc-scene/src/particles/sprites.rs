@@ -1,5 +1,7 @@
 use super::*;
 
+/// Clean-room procedural monochrome sprite presets covering CM3 and Particles+ families.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ParticleSpriteKind {
     SoftCircle,
     HardCircle,

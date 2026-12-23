@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const ZOIDIUM_EFFECTS: [EffectDescriptor; 36] = [
+pub(crate) const ZOIDIUM_EFFECTS: [EffectDescriptor; 36] = [
     EffectDescriptor {
         id: "echo",
         display_name: "Echo",

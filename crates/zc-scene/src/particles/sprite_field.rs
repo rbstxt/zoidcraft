@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) enum SpriteField {
+pub(crate) enum SpriteField {
     Circle,
     Square,
     Polygon(Vec<[f32; 2]>),
@@ -72,7 +72,7 @@ pub(super) enum SpriteField {
 }
 
 impl SpriteField {
-    pub(super) fn from_canonical(id: &str) -> Option<(Self, bool)> {
+    pub(crate) fn from_canonical(id: &str) -> Option<(Self, bool)> {
         use std::f32::consts::{FRAC_PI_2, FRAC_PI_8};
         let optical = id.starts_with("flare_")
             || matches!(
@@ -484,7 +484,7 @@ impl SpriteField {
         Some((field, optical))
     }
 
-    pub(super) fn eval(&self, x: f32, y: f32) -> f32 {
+    pub(crate) fn eval(&self, x: f32, y: f32) -> f32 {
         use std::f32::consts::FRAC_1_SQRT_2;
         let r = x.hypot(y);
         match self {

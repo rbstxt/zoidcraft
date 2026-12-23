@@ -1,5 +1,3 @@
-use super::*;
-
 /// Logical effect category matching Spec 04.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectCategory {

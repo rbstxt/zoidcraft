@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Clone)]
-pub(super) enum JsonValue {
+pub(crate) enum JsonValue {
     Null,
     Bool(bool),
     Number(f64),
@@ -11,35 +11,35 @@ pub(super) enum JsonValue {
 }
 
 impl JsonValue {
-    pub(super) fn as_object(&self) -> Option<&HashMap<String, JsonValue>> {
+    pub(crate) fn as_object(&self) -> Option<&HashMap<String, JsonValue>> {
         match self {
             Self::Object(map) => Some(map),
             _ => None,
         }
     }
 
-    pub(super) fn as_array(&self) -> Option<&[JsonValue]> {
+    pub(crate) fn as_array(&self) -> Option<&[JsonValue]> {
         match self {
             Self::Array(arr) => Some(arr),
             _ => None,
         }
     }
 
-    pub(super) fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
-    pub(super) fn as_f64(&self) -> Option<f64> {
+    pub(crate) fn as_f64(&self) -> Option<f64> {
         match self {
             Self::Number(n) if n.is_finite() => Some(*n),
             _ => None,
         }
     }
 
-    pub(super) fn as_usize(&self) -> Option<usize> {
+    pub(crate) fn as_usize(&self) -> Option<usize> {
         let n = self.as_f64()?;
         if n < 0.0 || n.fract() != 0.0 || n > usize::MAX as f64 {
             return None;
@@ -47,7 +47,7 @@ impl JsonValue {
         Some(n as usize)
     }
 
-    pub(super) fn as_u32(&self) -> Option<u32> {
+    pub(crate) fn as_u32(&self) -> Option<u32> {
         let n = self.as_f64()?;
         if n < 0.0 || n.fract() != 0.0 || n > u32::MAX as f64 {
             return None;
@@ -55,26 +55,26 @@ impl JsonValue {
         Some(n as u32)
     }
 
-    pub(super) fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(b) => Some(*b),
             _ => None,
         }
     }
 
-    pub(super) fn get(&self, key: &str) -> Option<&JsonValue> {
+    pub(crate) fn get(&self, key: &str) -> Option<&JsonValue> {
         self.as_object()?.get(key)
     }
 }
 
-pub(super) struct JsonParser<'a> {
+pub(crate) struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
     depth: usize,
 }
 
 impl<'a> JsonParser<'a> {
-    pub(super) fn new(input: &'a str) -> Self {
+    pub(crate) fn new(input: &'a str) -> Self {
         let trimmed = input.strip_prefix('\u{FEFF}').unwrap_or(input);
         Self {
             bytes: trimmed.as_bytes(),
@@ -83,7 +83,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    pub(super) fn skip_ws(&mut self) {
+    pub(crate) fn skip_ws(&mut self) {
         while let Some(&b) = self.bytes.get(self.pos) {
             if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
                 self.pos += 1;
@@ -93,11 +93,11 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    pub(super) fn peek(&self) -> Option<u8> {
+    pub(crate) fn peek(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
 
-    pub(super) fn parse_root(&mut self) -> Result<JsonValue, GltfLoadError> {
+    pub(crate) fn parse_root(&mut self) -> Result<JsonValue, GltfLoadError> {
         self.skip_ws();
         let val = self.parse_value()?;
         self.skip_ws();
@@ -110,7 +110,7 @@ impl<'a> JsonParser<'a> {
         Ok(val)
     }
 
-    pub(super) fn parse_value(&mut self) -> Result<JsonValue, GltfLoadError> {
+    pub(crate) fn parse_value(&mut self) -> Result<JsonValue, GltfLoadError> {
         self.skip_ws();
         let Some(b) = self.peek() else {
             return Err(GltfLoadError::InvalidJson(String::from("unexpected EOF")));
@@ -130,7 +130,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    pub(super) fn expect_literal(
+    pub(crate) fn expect_literal(
         &mut self,
         lit: &[u8],
         val: JsonValue,
@@ -146,7 +146,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    pub(super) fn parse_object(&mut self) -> Result<JsonValue, GltfLoadError> {
+    pub(crate) fn parse_object(&mut self) -> Result<JsonValue, GltfLoadError> {
         if self.depth >= MAX_JSON_DEPTH {
             return Err(GltfLoadError::InvalidJson(String::from(
                 "nesting depth exceeded",
@@ -198,7 +198,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    pub(super) fn parse_array(&mut self) -> Result<JsonValue, GltfLoadError> {
+    pub(crate) fn parse_array(&mut self) -> Result<JsonValue, GltfLoadError> {
         if self.depth >= MAX_JSON_DEPTH {
             return Err(GltfLoadError::InvalidJson(String::from(
                 "nesting depth exceeded",
@@ -234,7 +234,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    pub(super) fn parse_hex4(&mut self) -> Result<u16, GltfLoadError> {
+    pub(crate) fn parse_hex4(&mut self) -> Result<u16, GltfLoadError> {
         let Some(slice) = self.bytes.get(self.pos..self.pos + 4) else {
             return Err(GltfLoadError::InvalidJson(String::from(
                 "truncated \\u escape",
@@ -258,7 +258,7 @@ impl<'a> JsonParser<'a> {
         Ok(val)
     }
 
-    pub(super) fn parse_string(&mut self) -> Result<String, GltfLoadError> {
+    pub(crate) fn parse_string(&mut self) -> Result<String, GltfLoadError> {
         self.pos += 1; // opening '"'
         let fast_start = self.pos;
         while let Some(&b) = self.bytes.get(self.pos) {
@@ -370,7 +370,7 @@ impl<'a> JsonParser<'a> {
         )))
     }
 
-    pub(super) fn parse_number(&mut self) -> Result<JsonValue, GltfLoadError> {
+    pub(crate) fn parse_number(&mut self) -> Result<JsonValue, GltfLoadError> {
         let start = self.pos;
         if self.peek() == Some(b'-') {
             self.pos += 1;

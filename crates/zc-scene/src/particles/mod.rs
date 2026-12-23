@@ -13,5 +13,5 @@ pub use evaluation::*;
 pub use generation::*;
 pub use sprites::*;
 
-pub(super) use field_helpers::*;
-pub(super) use sprite_field::*;
+pub(crate) use field_helpers::*;
+pub(crate) use sprite_field::*;

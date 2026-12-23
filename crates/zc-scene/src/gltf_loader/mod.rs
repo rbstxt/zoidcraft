@@ -63,10 +63,10 @@ mod json;
 
 pub use container::*;
 
-pub(super) use accessors::*;
-pub(super) use document::*;
-pub(super) use encoding::*;
-pub(super) use json::*;
+pub(crate) use accessors::*;
+pub(crate) use document::*;
+pub(crate) use encoding::*;
+pub(crate) use json::*;
 
 #[cfg(test)]
 mod tests;

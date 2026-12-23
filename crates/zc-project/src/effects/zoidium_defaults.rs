@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn default_zoidium_params(id: &str) -> Option<BTreeMap<String, PropertyTrack>> {
+pub(crate) fn default_zoidium_params(id: &str) -> Option<BTreeMap<String, PropertyTrack>> {
     let mut p = BTreeMap::new();
     match id {
         "echo" => {

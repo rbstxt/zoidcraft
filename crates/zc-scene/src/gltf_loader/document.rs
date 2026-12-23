@@ -1,15 +1,15 @@
 use super::*;
 
-pub(super) struct GltfDocument<'a> {
-    pub(super) root: JsonValue,
-    pub(super) buffers: Vec<Cow<'a, [u8]>>,
-    pub(super) external_buffers: &'a [&'a [u8]],
-    pub(super) buffer_views: Vec<BufferViewInfo>,
-    pub(super) accessors: Vec<AccessorInfo>,
+pub(crate) struct GltfDocument<'a> {
+    pub(crate) root: JsonValue,
+    pub(crate) buffers: Vec<Cow<'a, [u8]>>,
+    pub(crate) external_buffers: &'a [&'a [u8]],
+    pub(crate) buffer_views: Vec<BufferViewInfo>,
+    pub(crate) accessors: Vec<AccessorInfo>,
 }
 
 impl<'a> GltfDocument<'a> {
-    pub(super) fn buffer_bytes(&self, index: usize) -> Result<&[u8], GltfLoadError> {
+    pub(crate) fn buffer_bytes(&self, index: usize) -> Result<&[u8], GltfLoadError> {
         if let Some(buf) = self.buffers.get(index)
             && !buf.is_empty()
         {
@@ -23,7 +23,7 @@ impl<'a> GltfDocument<'a> {
         )))
     }
 
-    pub(super) fn accessor_slice_params(
+    pub(crate) fn accessor_slice_params(
         &self,
         accessor_idx: usize,
         expected_type: &str,
@@ -95,7 +95,7 @@ impl<'a> GltfDocument<'a> {
         })
     }
 
-    pub(super) fn read_vec3_f32(
+    pub(crate) fn read_vec3_f32(
         &self,
         accessor_idx: usize,
     ) -> Result<Vec<[f32; 3]>, GltfLoadError> {
@@ -134,7 +134,7 @@ impl<'a> GltfDocument<'a> {
         Ok(out)
     }
 
-    pub(super) fn read_vec2_f32(
+    pub(crate) fn read_vec2_f32(
         &self,
         accessor_idx: usize,
     ) -> Result<Vec<[f32; 2]>, GltfLoadError> {
@@ -191,7 +191,7 @@ impl<'a> GltfDocument<'a> {
         Ok(out)
     }
 
-    pub(super) fn read_color0(&self, accessor_idx: usize) -> Result<Vec<[f32; 4]>, GltfLoadError> {
+    pub(crate) fn read_color0(&self, accessor_idx: usize) -> Result<Vec<[f32; 4]>, GltfLoadError> {
         let acc = self.accessors.get(accessor_idx).ok_or_else(|| {
             GltfLoadError::InvalidBuffer(format!("accessor {accessor_idx} out of bounds"))
         })?;
@@ -264,7 +264,7 @@ impl<'a> GltfDocument<'a> {
         Ok(out)
     }
 
-    pub(super) fn material_base_color_factor(&self, material_idx: usize) -> Option<[f32; 4]> {
+    pub(crate) fn material_base_color_factor(&self, material_idx: usize) -> Option<[f32; 4]> {
         let mat = self
             .root
             .get("materials")
@@ -292,7 +292,7 @@ impl<'a> GltfDocument<'a> {
         Some([r, g, b, a])
     }
 
-    pub(super) fn read_indices(&self, accessor_idx: usize) -> Result<Vec<u32>, GltfLoadError> {
+    pub(crate) fn read_indices(&self, accessor_idx: usize) -> Result<Vec<u32>, GltfLoadError> {
         let s = self.accessor_slice_params(accessor_idx, "SCALAR", MAX_TOTAL_INDICES)?;
         let mut out = Vec::with_capacity(s.count);
         match s.component_type {
@@ -347,7 +347,7 @@ impl<'a> GltfDocument<'a> {
         Ok(out)
     }
 
-    pub(super) fn build_mesh(
+    pub(crate) fn build_mesh(
         &self,
         mesh_idx: usize,
         existing_vertices: usize,
@@ -633,7 +633,7 @@ impl<'a> GltfDocument<'a> {
         Ok(combined)
     }
 
-    pub(super) fn node_local_matrix(node: &JsonValue) -> Result<Mat4, GltfLoadError> {
+    pub(crate) fn node_local_matrix(node: &JsonValue) -> Result<Mat4, GltfLoadError> {
         if let Some(mat_arr) = node.get("matrix").and_then(JsonValue::as_array) {
             if mat_arr.len() != 16 {
                 return Err(GltfLoadError::InvalidJson(String::from(
@@ -707,7 +707,7 @@ impl<'a> GltfDocument<'a> {
         ))
     }
 
-    pub(super) fn assemble_scene(&self) -> Result<MeshData, GltfLoadError> {
+    pub(crate) fn assemble_scene(&self) -> Result<MeshData, GltfLoadError> {
         enum TraversalStep {
             Enter {
                 node_idx: usize,

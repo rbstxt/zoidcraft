@@ -1,22 +1,22 @@
 use super::*;
 
-pub(super) struct BufferViewInfo {
-    pub(super) buffer: usize,
-    pub(super) byte_offset: usize,
-    pub(super) byte_length: usize,
-    pub(super) byte_stride: Option<usize>,
+pub(crate) struct BufferViewInfo {
+    pub(crate) buffer: usize,
+    pub(crate) byte_offset: usize,
+    pub(crate) byte_length: usize,
+    pub(crate) byte_stride: Option<usize>,
 }
 
-pub(super) struct AccessorInfo {
-    pub(super) buffer_view: usize,
-    pub(super) byte_offset: usize,
-    pub(super) component_type: u32,
-    pub(super) count: usize,
-    pub(super) accessor_type: String,
-    pub(super) normalized: bool,
+pub(crate) struct AccessorInfo {
+    pub(crate) buffer_view: usize,
+    pub(crate) byte_offset: usize,
+    pub(crate) component_type: u32,
+    pub(crate) count: usize,
+    pub(crate) accessor_type: String,
+    pub(crate) normalized: bool,
 }
 
-pub(super) fn component_size(comp_type: u32) -> Result<usize, GltfLoadError> {
+pub(crate) fn component_size(comp_type: u32) -> Result<usize, GltfLoadError> {
     match comp_type {
         5120 | COMP_UNSIGNED_BYTE => Ok(1),
         5122 | COMP_UNSIGNED_SHORT => Ok(2),
@@ -27,7 +27,7 @@ pub(super) fn component_size(comp_type: u32) -> Result<usize, GltfLoadError> {
     }
 }
 
-pub(super) fn type_components(accessor_type: &str) -> Result<usize, GltfLoadError> {
+pub(crate) fn type_components(accessor_type: &str) -> Result<usize, GltfLoadError> {
     match accessor_type {
         "SCALAR" => Ok(1),
         "VEC2" => Ok(2),
@@ -42,11 +42,11 @@ pub(super) fn type_components(accessor_type: &str) -> Result<usize, GltfLoadErro
     }
 }
 
-pub(super) struct AccessorSlice<'a> {
-    pub(super) bytes: &'a [u8],
-    pub(super) base: usize,
-    pub(super) stride: usize,
-    pub(super) count: usize,
-    pub(super) component_type: u32,
-    pub(super) normalized: bool,
+pub(crate) struct AccessorSlice<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) base: usize,
+    pub(crate) stride: usize,
+    pub(crate) count: usize,
+    pub(crate) component_type: u32,
+    pub(crate) normalized: bool,
 }

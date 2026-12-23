@@ -29,7 +29,7 @@ const B64_LUT: [u8; 256] = {
     t
 };
 
-pub(super) fn decode_base64(input: &str) -> Result<Vec<u8>, GltfLoadError> {
+pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, GltfLoadError> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
     let mut buf = [0_u8; 4];
@@ -110,7 +110,7 @@ pub(super) fn decode_base64(input: &str) -> Result<Vec<u8>, GltfLoadError> {
     Ok(out)
 }
 
-pub(super) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, GltfLoadError> {
+pub(crate) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, GltfLoadError> {
     let rest = uri.strip_prefix("data:").ok_or_else(|| {
         GltfLoadError::InvalidDataUri(String::from("URI does not start with data:"))
     })?;
@@ -127,21 +127,21 @@ pub(super) fn decode_data_uri(uri: &str) -> Result<Vec<u8>, GltfLoadError> {
 
 /* ----------------------------------------------------- Buffer / Accessors */
 
-pub(super) fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, GltfLoadError> {
+pub(crate) fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, GltfLoadError> {
     let slice = bytes.get(offset..offset + 4).ok_or_else(|| {
         GltfLoadError::InvalidBuffer(format!("read u32 out of bounds at {offset}"))
     })?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
-pub(super) fn read_u16_le(bytes: &[u8], offset: usize) -> Result<u16, GltfLoadError> {
+pub(crate) fn read_u16_le(bytes: &[u8], offset: usize) -> Result<u16, GltfLoadError> {
     let slice = bytes.get(offset..offset + 2).ok_or_else(|| {
         GltfLoadError::InvalidBuffer(format!("read u16 out of bounds at {offset}"))
     })?;
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
-pub(super) fn read_f32_le(bytes: &[u8], offset: usize) -> Result<f32, GltfLoadError> {
+pub(crate) fn read_f32_le(bytes: &[u8], offset: usize) -> Result<f32, GltfLoadError> {
     let slice = bytes.get(offset..offset + 4).ok_or_else(|| {
         GltfLoadError::InvalidBuffer(format!("read f32 out of bounds at {offset}"))
     })?;

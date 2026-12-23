@@ -17,10 +17,10 @@ mod zoidium_defaults;
 
 pub use api::*;
 pub use catalog_types::*;
-pub(super) use standard_catalog::*;
-pub(super) use standard_defaults::*;
-pub(super) use zoidium_catalog::*;
-pub(super) use zoidium_defaults::*;
+pub(crate) use standard_catalog::*;
+pub(crate) use standard_defaults::*;
+pub(crate) use zoidium_catalog::*;
+pub(crate) use zoidium_defaults::*;
 
 #[cfg(test)]
 mod tests;

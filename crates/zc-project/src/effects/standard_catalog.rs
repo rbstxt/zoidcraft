@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const STANDARD_EFFECTS: [EffectDescriptor; 44] = [
+pub(crate) const STANDARD_EFFECTS: [EffectDescriptor; 44] = [
     EffectDescriptor {
         id: "anamorphicflare",
         display_name: "Anamorphic Lens Flare",

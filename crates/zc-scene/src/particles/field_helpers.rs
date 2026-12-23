@@ -1,6 +1,7 @@
 use super::*;
 
-pub(super) fn pp_smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+#[inline]
+pub(crate) fn pp_smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
     if (edge0 - edge1).abs() <= f32::EPSILON {
         return if value < edge0 { 0.0 } else { 1.0 };
     }
@@ -9,53 +10,53 @@ pub(super) fn pp_smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
 }
 
 #[inline]
-pub(super) fn pp_gaussian(value: f32, sigma: f32) -> f32 {
+pub(crate) fn pp_gaussian(value: f32, sigma: f32) -> f32 {
     (-((value * value) / (2.0 * sigma * sigma))).exp()
 }
 
 #[inline]
-pub(super) fn pp_power_glow(radius: f32, limit: f32, strength: f32, exponent: f32) -> f32 {
+pub(crate) fn pp_power_glow(radius: f32, limit: f32, strength: f32, exponent: f32) -> f32 {
     let rem = (1.0 - radius / limit.max(0.001)).clamp(0.0, 1.0);
     rem.powf(exponent) * strength
 }
 
 #[inline]
-pub(super) fn pp_ring(radius: f32, ring_r: f32, width: f32, intensity: f32) -> f32 {
+pub(crate) fn pp_ring(radius: f32, ring_r: f32, width: f32, intensity: f32) -> f32 {
     intensity * pp_gaussian(radius - ring_r, width)
 }
 
 #[inline]
-pub(super) fn pp_dist_box(x: f32, y: f32, hw: f32, hh: f32) -> f32 {
+pub(crate) fn pp_dist_box(x: f32, y: f32, hw: f32, hh: f32) -> f32 {
     let dx = x.abs() - hw;
     let dy = y.abs() - hh;
     dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0)
 }
 
 #[inline]
-pub(super) fn pp_sd_rounded_box(x: f32, y: f32, hw: f32, hh: f32, r: f32) -> f32 {
+pub(crate) fn pp_sd_rounded_box(x: f32, y: f32, hw: f32, hh: f32, r: f32) -> f32 {
     let qx = x.abs() - hw + r;
     let qy = y.abs() - hh + r;
     qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
 }
 
 #[inline]
-pub(super) fn pp_coverage(dist: f32, feather: f32) -> f32 {
+pub(crate) fn pp_coverage(dist: f32, feather: f32) -> f32 {
     1.0 - pp_smoothstep(-feather, feather, dist)
 }
 
 #[inline]
-pub(super) fn pp_periodic_dist(val: f32, spacing: f32) -> f32 {
+pub(crate) fn pp_periodic_dist(val: f32, spacing: f32) -> f32 {
     let wrapped = (((val + spacing * 0.5) % spacing) + spacing) % spacing - spacing * 0.5;
     wrapped.abs()
 }
 
 #[inline]
-pub(super) fn pp_gaussian_sq(dist_sq: f32, sigma: f32) -> f32 {
+pub(crate) fn pp_gaussian_sq(dist_sq: f32, sigma: f32) -> f32 {
     (-(dist_sq / (2.0 * sigma * sigma))).exp()
 }
 
 #[inline]
-pub(super) fn pp_segment_dist_sq(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+pub(crate) fn pp_segment_dist_sq(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let dx = bx - ax;
     let dy = by - ay;
     let len2 = dx * dx + dy * dy;
@@ -69,7 +70,7 @@ pub(super) fn pp_segment_dist_sq(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: 
     rx * rx + ry * ry
 }
 
-pub(super) fn pp_regular_polygon_verts(sides: usize, radius: f32, rotation: f32) -> Vec<[f32; 2]> {
+pub(crate) fn pp_regular_polygon_verts(sides: usize, radius: f32, rotation: f32) -> Vec<[f32; 2]> {
     (0..sides)
         .map(|i| {
             let a = rotation + (TAU * i as f32) / sides as f32;
@@ -79,7 +80,7 @@ pub(super) fn pp_regular_polygon_verts(sides: usize, radius: f32, rotation: f32)
         .collect()
 }
 
-pub(super) fn pp_star_verts(
+pub(crate) fn pp_star_verts(
     points: usize,
     outer_r: f32,
     inner_r: f32,
@@ -96,7 +97,7 @@ pub(super) fn pp_star_verts(
         .collect()
 }
 
-pub(super) fn pp_polygon_signed_dist(x: f32, y: f32, verts: &[[f32; 2]]) -> f32 {
+pub(crate) fn pp_polygon_signed_dist(x: f32, y: f32, verts: &[[f32; 2]]) -> f32 {
     let mut min_d2 = f32::INFINITY;
     let mut inside = false;
     let n = verts.len();
@@ -113,7 +114,7 @@ pub(super) fn pp_polygon_signed_dist(x: f32, y: f32, verts: &[[f32; 2]]) -> f32 
 }
 
 #[inline]
-pub(super) fn pp_angle_dist(a: f32, b: f32) -> f32 {
+pub(crate) fn pp_angle_dist(a: f32, b: f32) -> f32 {
     let mut d = (a - b).abs() % TAU;
     if d > PI {
         d = TAU - d;
@@ -122,7 +123,7 @@ pub(super) fn pp_angle_dist(a: f32, b: f32) -> f32 {
 }
 
 #[inline]
-pub(super) fn pp_longitudinal_decay(
+pub(crate) fn pp_longitudinal_decay(
     pos: f32,
     near_s: f32,
     near_k: f32,
@@ -133,7 +134,7 @@ pub(super) fn pp_longitudinal_decay(
 }
 
 #[inline]
-pub(super) fn pp_horiz_band(
+pub(crate) fn pp_horiz_band(
     x: f32,
     y: f32,
     width: f32,
@@ -146,7 +147,7 @@ pub(super) fn pp_horiz_band(
 }
 
 #[derive(Copy, Clone)]
-pub(super) struct PpRay {
+pub(crate) struct PpRay {
     ux: f32,
     uy: f32,
     length: f32,
@@ -159,7 +160,7 @@ pub(super) struct PpRay {
 }
 
 impl PpRay {
-    fn from_deg(
+    pub(crate) fn from_deg(
         deg: f32,
         length: f32,
         width: f32,
@@ -183,7 +184,7 @@ impl PpRay {
     }
 
     #[inline]
-    fn eval(&self, x: f32, y: f32) -> f32 {
+    pub(crate) fn eval(&self, x: f32, y: f32) -> f32 {
         let along = x * self.ux + y * self.uy;
         let fade_end_dist = self.length * self.fade_end;
         if along < self.start || along >= fade_end_dist {
@@ -201,7 +202,7 @@ impl PpRay {
     }
 }
 
-pub(super) fn pp_deterministic_rays(
+pub(crate) fn pp_deterministic_rays(
     count: usize,
     seed: u32,
     len_range: (f32, f32),
@@ -239,7 +240,7 @@ pub(super) fn pp_deterministic_rays(
         .collect()
 }
 
-pub(super) fn pp_eval_rays_max(rays: &[PpRay], x: f32, y: f32) -> f32 {
+pub(crate) fn pp_eval_rays_max(rays: &[PpRay], x: f32, y: f32) -> f32 {
     let mut best = 0.0_f32;
     for r in rays {
         best = best.max(r.eval(x, y));
@@ -247,7 +248,7 @@ pub(super) fn pp_eval_rays_max(rays: &[PpRay], x: f32, y: f32) -> f32 {
     best
 }
 
-pub(super) fn pp_eval_rays_screen(rays: &[PpRay], x: f32, y: f32) -> f32 {
+pub(crate) fn pp_eval_rays_screen(rays: &[PpRay], x: f32, y: f32) -> f32 {
     let mut transp = 1.0_f32;
     for r in rays {
         transp *= 1.0 - r.eval(x, y).clamp(0.0, 1.0);
@@ -256,7 +257,7 @@ pub(super) fn pp_eval_rays_screen(rays: &[PpRay], x: f32, y: f32) -> f32 {
 }
 
 #[inline]
-pub(super) fn pp_flare_core(
+pub(crate) fn pp_flare_core(
     r: f32,
     core: f32,
     core_k: f32,
@@ -271,7 +272,7 @@ pub(super) fn pp_flare_core(
 }
 
 #[inline]
-pub(super) fn pp_satellites(x: f32, y: f32, pts: &[[f32; 3]], sigma: f32, mult: f32) -> f32 {
+pub(crate) fn pp_satellites(x: f32, y: f32, pts: &[[f32; 3]], sigma: f32, mult: f32) -> f32 {
     let inv_2s2 = -0.5 / (sigma * sigma);
     let mut best = 0.0_f32;
     for &[px, py, s] in pts {
@@ -284,7 +285,7 @@ pub(super) fn pp_satellites(x: f32, y: f32, pts: &[[f32; 3]], sigma: f32, mult: 
 }
 
 #[inline]
-pub(super) fn pp_centered_thin_streak(x: f32, y: f32) -> f32 {
+pub(crate) fn pp_centered_thin_streak(x: f32, y: f32) -> f32 {
     let a = pp_gaussian((x * 0.52).hypot(y * 5.0), 0.11) * 0.46;
     let b = pp_horiz_band(x, y, 0.014, 0.13, 0.26, 0.52, 0.23);
     let c =

@@ -18,8 +18,13 @@ fn normalize_sprite_name(name: &str) -> String {
     lower.replace(['-', ' '], "_")
 }
 
-#[inline]
-
+/// Generates a crisp, 4x4 supersampled straight-alpha RGBA8 monochrome texture (`RGB = 255`,
+/// tone carried solely in alpha) for any of the 54 Zoidium `particles-plus` sprite names.
+///
+/// Accepts canonical IDs (`"star_5"`, `"flare_halo"`), filenames (`"star_5.png"`), manifest IDs
+/// (`"sprite-star_5"`), or relative URLs (`"./plugins/particles-plus/sprites/star_5.png?v=10"`),
+/// case-insensitively. Returns `None` for unrecognized names.
+#[must_use]
 pub fn generate_particle_sprite_by_name(name: &str, size: u32) -> Option<(u32, u32, Vec<u8>)> {
     let canonical = normalize_sprite_name(name);
     let (field, optical) = SpriteField::from_canonical(&canonical)?;
