@@ -8,10 +8,6 @@ use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const VIDEO_INLINE_EMBED_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Maximum WAV byte cap when extracting embedded audio from a video container via `ffmpeg`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) const VIDEO_AUDIO_EXTRACT_MAX_BYTES: usize = 120 * 1024 * 1024;
-
 /// Number of leading file bytes sampled when deriving a fast deterministic external asset ID.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const EXTERNAL_ID_HEADER_SAMPLE_BYTES: usize = 64 * 1024;
@@ -40,9 +36,9 @@ pub(crate) fn classify_dropped_path(path: &Path) -> DroppedFileKind {
     match ext.as_str() {
         "zcraft" | "pz" => DroppedFileKind::Project,
         "zip" => DroppedFileKind::EffectPack,
-        "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif" | "wav" | "mp3" | "ogg" | "flac"
-        | "aac" | "mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi" | "obj" | "gltf" | "glb"
-        | "ttf" | "otf" | "cube" => DroppedFileKind::Media,
+        "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif" | "wav" | "mp3" | "ogg" | "opus"
+        | "flac" | "aac" | "m4a" | "mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi" | "obj"
+        | "gltf" | "glb" | "ttf" | "otf" | "cube" => DroppedFileKind::Media,
         _ => DroppedFileKind::Unsupported,
     }
 }
@@ -50,7 +46,7 @@ pub(crate) fn classify_dropped_path(path: &Path) -> DroppedFileKind {
 pub(crate) fn is_audio_extension(ext: &str) -> bool {
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "wav" | "mp3" | "ogg" | "flac" | "aac"
+        "wav" | "mp3" | "ogg" | "opus" | "flac" | "aac" | "m4a"
     )
 }
 
@@ -193,55 +189,11 @@ pub(crate) fn probe_video_with_ffprobe(path: &Path) -> ProbedVideoInfo {
     ProbedVideoInfo::default()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn extract_video_audio_off_thread(
-    path: &Path,
-    ext: &str,
-    embedded_bytes: Option<&[u8]>,
-) -> Option<(AudioBuffer, AudioWaveformPeaks)> {
-    let decoded_buf = embedded_bytes
-        .and_then(|bytes| decode_audio_bytes(bytes, Some(ext)).ok())
-        .or_else(|| {
-            use std::io::Read;
-            let mut child = ProcessCommand::new(zc_render::video::resolve_ffmpeg_binary_path())
-                .args(["-v", "error", "-nostdin", "-i"])
-                .arg(path)
-                .args(["-vn", "-ac", "2", "-ar", "48000", "-f", "wav", "pipe:1"])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok()?;
-            let stdout = child.stdout.take()?;
-            let mut wav_bytes = Vec::new();
-            let read_ok = stdout
-                .take((VIDEO_AUDIO_EXTRACT_MAX_BYTES as u64).saturating_add(1))
-                .read_to_end(&mut wav_bytes)
-                .is_ok();
-            if !read_ok || wav_bytes.len() > VIDEO_AUDIO_EXTRACT_MAX_BYTES {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            let status = child.wait().ok()?;
-            if !status.success() || wav_bytes.is_empty() {
-                return None;
-            }
-            decode_audio_bytes(&wav_bytes, Some("wav")).ok()
-        })?;
-    let peaks = WaveformPeaks::from_audio_buffer(&decoded_buf);
-    let ui_peaks = AudioWaveformPeaks {
-        points_per_sec: f64::from(peaks.points_per_sec()),
-        min_buf: peaks.min_peaks().to_vec(),
-        max_buf: peaks.max_peaks().to_vec(),
-    };
-    Some((decoded_buf, ui_peaks))
-}
-
 pub(crate) struct VideoImportPayload {
     pub(crate) filename: String,
     pub(crate) asset_record: AssetRecord,
     pub(crate) probed: ProbedVideoInfo,
-    pub(crate) decoded_audio: Option<(Arc<AudioBuffer>, AudioWaveformPeaks)>,
+    pub(crate) decoded_audio: Option<DecodedAudio>,
     pub(crate) desired_start: f64,
     pub(crate) place_at_playhead: bool,
     pub(crate) drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
@@ -379,8 +331,12 @@ pub(crate) fn prepare_video_import_work_with_target(
     };
 
     let decoded_audio = if probed.has_audio {
-        extract_video_audio_off_thread(path, &ext, asset_record.bytes.as_deref())
-            .map(|(buf, peaks)| (Arc::new(buf), peaks))
+        AudioSource::File(path.to_owned())
+            .decode(&ext)
+            .inspect_err(|err| tracing::warn!("no audio from {filename}: {err}"))
+            .ok()
+            .filter(|buffer| !buffer.is_empty())
+            .map(DecodedAudio::new)
     } else {
         None
     };
@@ -538,30 +494,12 @@ impl ZoidCraftApp {
         if !is_audio_extension(ext) || self.decoded_audio.contains_key(asset_id) {
             return;
         }
-        let Some(bytes) = self
-            .session
-            .project
-            .assets
-            .get(asset_id)
-            .and_then(|r| r.bytes.as_deref())
-        else {
-            return;
-        };
-        if let Ok(buf) = decode_audio_bytes(bytes, Some(ext)) {
-            let peaks = WaveformPeaks::from_audio_buffer(&buf);
-            self.asset_waveform_peaks.insert(
-                asset_id.to_owned(),
-                AudioWaveformPeaks {
-                    points_per_sec: f64::from(peaks.points_per_sec()),
-                    min_buf: peaks.min_peaks().to_vec(),
-                    max_buf: peaks.max_peaks().to_vec(),
-                },
-            );
-            self.decoded_audio
-                .insert(asset_id.to_owned(), Arc::new(buf));
-            self.cached_audio_mix_hash = None;
-            self.last_audio_peaks_sync_rev = None;
-            self.sync_timeline_audio_peaks();
+        let source = self.session.project.assets.get(asset_id);
+        if let Some(Ok(buffer)) = source
+            .and_then(AudioSource::of)
+            .map(|source| source.decode(ext))
+        {
+            self.store_decoded_audio(asset_id.to_owned(), DecodedAudio::new(buffer));
         }
     }
 
@@ -586,7 +524,7 @@ impl ZoidCraftApp {
                 &[
                     "png", "apng", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "mkv", "webm",
                     "m4v", "avi", "obj", "gltf", "glb", "ttf", "otf", "wav", "mp3", "ogg", "flac",
-                    "aac", "cube",
+                    "aac", "m4a", "opus", "cube",
                 ],
             )
         };
@@ -804,7 +742,7 @@ impl ZoidCraftApp {
             payload
                 .decoded_audio
                 .as_ref()
-                .map(|(buf, _)| buf.duration_secs())
+                .map(|audio| audio.buffer.duration_secs())
                 .filter(|d| d.is_finite() && *d > 0.0)
         });
         let mut asset_record = payload.asset_record;
@@ -922,10 +860,10 @@ impl ZoidCraftApp {
             }
         }
 
-        if let Some((audio_buf, ui_peaks)) = payload.decoded_audio {
-            self.asset_waveform_peaks
-                .insert(asset_id.clone(), ui_peaks.clone());
-            self.decoded_audio.insert(asset_id.clone(), audio_buf);
+        #[cfg(not(target_arch = "wasm32"))]
+        let audio_failed = payload.probed.has_audio && payload.decoded_audio.is_none();
+        if let Some(audio) = payload.decoded_audio {
+            self.store_decoded_audio(asset_id.clone(), audio);
 
             let audio_track_id = if payload.place_at_playhead {
                 choose_free_audio_track_at(&self.session, clip_start, length).or_else(|| {
@@ -958,15 +896,12 @@ impl ZoidCraftApp {
                         audio_clip_id,
                     );
                 }
-                if self
-                    .session
-                    .execute(Command::SetPropertyValue {
-                        target_id: audio_clip_id.to_owned(),
-                        property: "assetId".to_owned(),
-                        value: json!(asset_id),
-                    })
-                    .is_err()
-                {
+                let bound = self.session.execute(Command::SetPropertyValue {
+                    target_id: audio_clip_id.to_owned(),
+                    property: "assetId".to_owned(),
+                    value: json!(asset_id),
+                });
+                if bound.is_err() {
                     for at in &mut self.session.project.sequence.audio_tracks {
                         if let Some(ac) = at
                             .clips
@@ -977,9 +912,6 @@ impl ZoidCraftApp {
                         }
                     }
                 }
-                self.timeline
-                    .audio_peaks
-                    .insert(audio_clip_id.to_owned(), ui_peaks);
             }
         }
 
@@ -1011,6 +943,10 @@ impl ZoidCraftApp {
         if is_external {
             details.push("linked".to_owned());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if audio_failed {
+            details.push("its audio could not be read".to_owned());
+        }
         if details.is_empty() {
             Ok(format!("Imported {}", payload.filename))
         } else {
@@ -1030,8 +966,8 @@ impl ZoidCraftApp {
                 "Media & Assets",
                 &[
                     "png", "apng", "jpg", "jpeg", "webp", "gif", "wav", "mp3", "ogg", "flac",
-                    "aac", "mp4", "mov", "mkv", "webm", "m4v", "avi", "obj", "gltf", "glb", "ttf",
-                    "otf", "cube",
+                    "aac", "m4a", "opus", "mp4", "mov", "mkv", "webm", "m4v", "avi", "obj", "gltf",
+                    "glb", "ttf", "otf", "cube",
                 ],
             )
             .pick_files();
@@ -1163,7 +1099,7 @@ impl ZoidCraftApp {
     ) -> Result<String, String> {
         let is_audio_ext = is_audio_extension(&ext);
         let maybe_audio = if is_audio_ext {
-            match decode_audio_bytes(&bytes, Some(&ext)) {
+            match AudioSource::Bytes(bytes.as_slice().into()).decode(&ext) {
                 Ok(buf) => Some(buf),
                 Err(err) => {
                     return Err(format!("Failed to decode audio '{filename}': {err}"));
@@ -1219,21 +1155,11 @@ impl ZoidCraftApp {
 
         let mut placement_warning: Option<String> = None;
         if let Some(audio_buf) = maybe_audio {
-            let peaks = WaveformPeaks::from_audio_buffer(&audio_buf);
             let dur_frames = (audio_buf.duration_secs() * self.session.document().fps.max(1.0))
                 .round()
                 .max(1.0);
-            let ui_peaks = AudioWaveformPeaks {
-                points_per_sec: f64::from(peaks.points_per_sec()),
-                min_buf: peaks.min_peaks().to_vec(),
-                max_buf: peaks.max_peaks().to_vec(),
-            };
-            // Always cache decoded audio and waveform peaks immediately so Media/Assets placement
-            // and live audio/metering work regardless of whether an initial timeline clip is placed.
-            self.asset_waveform_peaks
-                .insert(asset_id.clone(), ui_peaks.clone());
-            self.decoded_audio
-                .insert(asset_id.clone(), Arc::new(audio_buf));
+            // Also without a clip, so that a later one has its sound and waveform at once.
+            self.store_decoded_audio(asset_id.clone(), DecodedAudio::new(audio_buf));
 
             if place_at_playhead {
                 let desired_start = self.session.playback.current_frame.round().max(0.0);
@@ -1316,9 +1242,6 @@ impl ZoidCraftApp {
                                         }
                                     }
                                 }
-                                self.timeline
-                                    .audio_peaks
-                                    .insert(clip_id.to_owned(), ui_peaks);
                                 let _ = self.session.selection.select_clip(
                                     clip_id,
                                     Some("audio"),

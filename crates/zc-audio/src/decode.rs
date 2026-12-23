@@ -3,17 +3,19 @@
 
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::f64::consts::PI;
-use std::io::{self, Cursor};
-use std::sync::OnceLock;
+use std::io::{self, Cursor, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
 use crate::AudioError;
+use crate::mp4_edit::read_audio_edit;
 
 /// Standard internal mixing and export sample rate (48,000 Hz).
 pub const STANDARD_SAMPLE_RATE: u32 = 48_000;
@@ -23,8 +25,16 @@ pub const MIN_AUDIO_SAMPLE_RATE: u32 = 8_000;
 pub const MAX_AUDIO_SAMPLE_RATE: u32 = 384_000;
 /// Maximum accepted channel count per decoded audio asset.
 pub const MAX_AUDIO_CHANNELS: u16 = 32;
-/// Maximum interleaved f32 samples decoded from a single asset (64M samples = 256 MiB).
+/// Maximum interleaved f32 samples kept of a single asset. The rest of a longer file is left out.
+/// 512M samples are 2 GiB, or 93 minutes of 48 kHz stereo.
+#[cfg(target_pointer_width = "64")]
+pub const MAX_DECODED_AUDIO_SAMPLES: usize = 512 * 1024 * 1024;
+/// Maximum interleaved f32 samples kept of a single asset. The rest of a longer file is left out.
+/// 64M samples are 256 MiB, or 11 minutes of 48 kHz stereo.
+#[cfg(not(target_pointer_width = "64"))]
 pub const MAX_DECODED_AUDIO_SAMPLES: usize = 64 * 1024 * 1024;
+/// Most samples to reserve from the length in the file header, which may be wrong.
+const MAX_RESERVED_SAMPLES: usize = 64 * 1024 * 1024;
 /// Maximum stereo frames allocated by a single resampling call (32M stereo frames = 256 MiB).
 pub const MAX_RESAMPLED_STEREO_FRAMES: usize = 32 * 1024 * 1024;
 
@@ -77,12 +87,38 @@ impl AudioBuffer {
 
 /// Decodes encoded audio bytes (WAV, MP3, OGG, FLAC, AAC, MP4) into an interleaved `f32` [`AudioBuffer`].
 pub fn decode_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioBuffer, AudioError> {
+    decode_audio_shared(bytes.into(), hint_ext)
+}
+
+/// Same as [`decode_audio_bytes`], without a copy of the encoded bytes.
+pub fn decode_audio_shared(
+    bytes: Arc<[u8]>,
+    hint_ext: Option<&str>,
+) -> Result<AudioBuffer, AudioError> {
     if bytes.is_empty() {
         return Err(AudioError::EmptyInput);
     }
+    decode_audio_source(Box::new(Cursor::new(bytes)), hint_ext)
+}
 
-    let cursor = Cursor::new(bytes.to_vec());
-    let mss = MediaSourceStream::new(Box::new(cursor), MediaSourceStreamOptions::default());
+/// Same as [`decode_audio_bytes`] for a file, which is read piece by piece.
+pub fn decode_audio_file(path: &Path, hint_ext: Option<&str>) -> Result<AudioBuffer, AudioError> {
+    let file = std::fs::File::open(path).map_err(|err| AudioError::Probe(err.to_string()))?;
+    if file.metadata().is_ok_and(|meta| meta.len() == 0) {
+        return Err(AudioError::EmptyInput);
+    }
+    decode_audio_source(Box::new(file), hint_ext)
+}
+
+fn decode_audio_source(
+    mut source: Box<dyn MediaSource>,
+    hint_ext: Option<&str>,
+) -> Result<AudioBuffer, AudioError> {
+    let edit = read_audio_edit(&mut source);
+    source
+        .seek(SeekFrom::Start(0))
+        .map_err(|err| AudioError::Probe(err.to_string()))?;
+    let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
 
     let mut hint = Hint::new();
     if let Some(ext) = hint_ext {
@@ -121,9 +157,10 @@ pub fn decode_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioB
         .and_then(|frames| header_channels.map(|ch| frames.saturating_mul(u64::from(ch))))
         .map_or(0, |n| {
             usize::try_from(n)
-                .unwrap_or(MAX_DECODED_AUDIO_SAMPLES)
-                .min(MAX_DECODED_AUDIO_SAMPLES)
+                .unwrap_or(MAX_RESERVED_SAMPLES)
+                .min(MAX_RESERVED_SAMPLES)
         });
+    let time_base = track.time_base;
 
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(audio_params, &AudioDecoderOptions::default())
@@ -136,6 +173,10 @@ pub fn decode_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioB
         let _ = samples_interleaved_f32.try_reserve(estimated_samples);
     }
     let mut scratch: Vec<f32> = Vec::new();
+    // Time of damaged packets, in units of the track. It becomes silence, so that the sound after
+    // the damage keeps its place.
+    let mut lost_units = 0_u64;
+    let mut damage = None;
 
     loop {
         let packet = match format.next_packet() {
@@ -147,6 +188,10 @@ pub fn decode_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioB
             Err(SymphoniaError::ResetRequired) => {
                 decoder.reset();
                 continue;
+            }
+            Err(err) if !samples_interleaved_f32.is_empty() => {
+                tracing::warn!("the audio file is damaged and ends early: {err}");
+                break;
             }
             Err(err) => return Err(AudioError::Decode(err.to_string())),
         };
@@ -188,26 +233,37 @@ pub fn decode_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioB
                     _ => unreachable!(),
                 }
 
+                if lost_units > 0 {
+                    let secs = time_base.map_or(lost_units as f64 / f64::from(pkt_rate), |base| {
+                        lost_units as f64 * f64::from(base.numer.get())
+                            / f64::from(base.denom.get())
+                    });
+                    let silence = ((secs * f64::from(pkt_rate)).round() as usize)
+                        .saturating_mul(usize::from(pkt_channels))
+                        .min(MAX_RESERVED_SAMPLES);
+                    let free = MAX_DECODED_AUDIO_SAMPLES - samples_interleaved_f32.len();
+                    let len = samples_interleaved_f32.len() + silence.min(free);
+                    samples_interleaved_f32.resize(len, 0.0);
+                    lost_units = 0;
+                }
+
                 let count = decoded.samples_interleaved();
                 if count > 0 {
-                    let next_len = samples_interleaved_f32
-                        .len()
-                        .checked_add(count)
-                        .ok_or_else(|| {
-                            AudioError::Decode("decoded audio sample count overflow".to_string())
-                        })?;
-                    if next_len > MAX_DECODED_AUDIO_SAMPLES {
-                        return Err(AudioError::Decode(format!(
-                            "decoded audio exceeds 256 MiB memory budget ({MAX_DECODED_AUDIO_SAMPLES} samples)"
-                        )));
+                    if count > MAX_DECODED_AUDIO_SAMPLES - samples_interleaved_f32.len() {
+                        tracing::warn!(
+                            "the audio is too long; only the first {MAX_DECODED_AUDIO_SAMPLES} samples are used"
+                        );
+                        break;
                     }
                     scratch.resize(count, 0.0);
                     decoded.copy_to_slice_interleaved(&mut scratch);
                     samples_interleaved_f32.extend_from_slice(&scratch);
                 }
             }
-            Err(SymphoniaError::DecodeError(msg)) => {
-                tracing::warn!("skipping corrupt audio packet during decode: {msg}");
+            Err(SymphoniaError::DecodeError(msg) | SymphoniaError::Unsupported(msg)) => {
+                tracing::warn!("a damaged audio packet becomes silence: {msg}");
+                damage = Some(msg);
+                lost_units = lost_units.saturating_add(packet.dur.get());
             }
             Err(SymphoniaError::ResetRequired) => {
                 decoder.reset();
@@ -216,6 +272,9 @@ pub fn decode_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioB
         }
     }
 
+    if let Some(msg) = damage.filter(|_| samples_interleaved_f32.is_empty()) {
+        return Err(AudioError::Decode(msg.to_string()));
+    }
     let final_rate = sample_rate
         .or(header_rate)
         .filter(|&r| r > 0)
@@ -225,6 +284,15 @@ pub fn decode_audio_bytes(bytes: &[u8], hint_ext: Option<&str>) -> Result<AudioB
         .filter(|&c| c > 0)
         .ok_or_else(|| AudioError::InvalidFormat("unknown audio channel count".to_string()))?;
 
+    if let Some(edit) = edit {
+        edit.apply(
+            &mut samples_interleaved_f32,
+            final_rate,
+            final_channels,
+            MAX_DECODED_AUDIO_SAMPLES,
+        );
+    }
+    samples_interleaved_f32.shrink_to_fit();
     Ok(AudioBuffer {
         sample_rate: final_rate,
         channels: final_channels,

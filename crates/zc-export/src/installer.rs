@@ -16,7 +16,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
@@ -447,7 +447,7 @@ where
 
     on_line(format!("$ {}", plan.display_command));
 
-    let mut cmd = Command::new(program);
+    let mut cmd = zc_render::video::tool_command(program);
     cmd.args(&plan.args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

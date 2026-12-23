@@ -557,7 +557,7 @@ pub struct TimelineViewState {
     pub hover: TimelineHover,
     pub snap_guide_x: Option<f32>,
     pub track_3d_flags: BTreeMap<String, bool>,
-    pub audio_peaks: BTreeMap<String, AudioWaveformPeaks>,
+    pub audio_peaks: BTreeMap<String, std::sync::Arc<AudioWaveformPeaks>>,
     pub last_viewport_width: f32,
     pub focused: bool,
     pub box_selected_clips: BTreeSet<String>,
