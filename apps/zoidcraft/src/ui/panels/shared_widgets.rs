@@ -480,6 +480,34 @@ pub(super) fn show_font_selector_row(
         }
 
         #[cfg(not(target_arch = "wasm32"))]
+        let mut plugin_font_paths: Vec<(String, String, std::path::PathBuf)> = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        for plugin in session.plugins.enabled_api_plugins() {
+            let Some(source_dir) = plugin.source_dir.as_ref() else {
+                continue;
+            };
+            for font in &plugin.fonts {
+                let path = source_dir.join(&font.file);
+                if path.is_file() {
+                    let display = font.name.clone();
+                    plugin_font_paths.push((display.clone(), display.to_ascii_lowercase(), path));
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        plugin_font_paths.sort_by(|a, b| a.0.cmp(&b.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        for (display, display_lower, path) in &plugin_font_paths {
+            if !project_stems.contains(display_lower.as_str()) {
+                choices.push(FontChoice::SystemFont(
+                    display.as_str(),
+                    display_lower.as_str(),
+                    path.as_path(),
+                ));
+            }
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
         for (display, display_lower, path) in sys_fonts {
             if project_stems.is_empty() || !project_stems.contains(display_lower.as_str()) {
                 choices.push(FontChoice::SystemFont(

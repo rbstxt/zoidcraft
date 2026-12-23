@@ -706,7 +706,11 @@ impl eframe::App for ZoidCraftApp {
                 UiAction::ImportEffectPackZip => self.handle_import_effect_pack_zip(),
                 #[cfg(not(target_arch = "wasm32"))]
                 UiAction::ImportEffectPackFolder => self.handle_import_effect_pack_folder(),
+                UiAction::ImportApiPluginArchive => self.handle_import_api_plugin_archive(),
+                #[cfg(not(target_arch = "wasm32"))]
+                UiAction::ImportApiPluginFolder => self.handle_import_api_plugin_folder(),
                 UiAction::RemoveEffectPack(pack_id) => self.handle_remove_effect_pack(&pack_id),
+                UiAction::RemoveApiPlugin(plugin_id) => self.handle_remove_api_plugin(&plugin_id),
                 UiAction::OpenPluginsTab => self.workspace.open_tab(SideTab::Plugins),
                 UiAction::SaveProject { include_assets } => {
                     let _ = self.handle_save_project(include_assets);

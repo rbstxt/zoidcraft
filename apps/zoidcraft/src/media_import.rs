@@ -20,12 +20,16 @@ pub(crate) const EXTERNAL_ID_HEADER_SAMPLE_BYTES: usize = 64 * 1024;
 pub(crate) enum DroppedFileKind {
     Project,
     EffectPack,
+    ApiPlugin,
     Media,
     Unsupported,
 }
 
 pub(crate) fn classify_dropped_path(path: &Path) -> DroppedFileKind {
     #[cfg(not(target_arch = "wasm32"))]
+    if path.is_dir() && path.join("plugin.json").is_file() {
+        return DroppedFileKind::ApiPlugin;
+    }
     if path.is_dir() && (path.join("manifest.json").is_file() || path.join("bundle.json").is_file())
     {
         return DroppedFileKind::EffectPack;
@@ -40,6 +44,7 @@ pub(crate) fn classify_dropped_path(path: &Path) -> DroppedFileKind {
     match ext.as_str() {
         "zcraft" | "pz" => DroppedFileKind::Project,
         "zip" => DroppedFileKind::EffectPack,
+        "zcplugin" => DroppedFileKind::ApiPlugin,
         "png" | "apng" | "jpg" | "jpeg" | "webp" | "gif" | "wav" | "mp3" | "ogg" | "flac"
         | "aac" | "mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi" | "obj" | "gltf" | "glb"
         | "ttf" | "otf" | "cube" => DroppedFileKind::Media,
@@ -1246,6 +1251,7 @@ impl ZoidCraftApp {
         }
         let mut first_project: Option<PathBuf> = None;
         let mut pack_paths: Vec<PathBuf> = Vec::new();
+        let mut api_plugin_paths: Vec<PathBuf> = Vec::new();
         let mut media_paths: Vec<PathBuf> = Vec::new();
         let mut unsupported_names: Vec<String> = Vec::new();
 
@@ -1257,6 +1263,7 @@ impl ZoidCraftApp {
                     }
                 }
                 DroppedFileKind::EffectPack => pack_paths.push(path),
+                DroppedFileKind::ApiPlugin => api_plugin_paths.push(path),
                 DroppedFileKind::Media => media_paths.push(path),
                 DroppedFileKind::Unsupported => {
                     let name = path
@@ -1285,6 +1292,11 @@ impl ZoidCraftApp {
             return;
         }
 
+        if !api_plugin_paths.is_empty() {
+            for plugin_path in api_plugin_paths {
+                self.spawn_import_api_plugin_path(plugin_path);
+            }
+        }
         if !pack_paths.is_empty() {
             for pack_path in pack_paths {
                 self.spawn_import_shader_pack_path(pack_path);
@@ -1292,6 +1304,8 @@ impl ZoidCraftApp {
             if media_paths.is_empty() {
                 return;
             }
+        } else if !api_plugin_paths.is_empty() && media_paths.is_empty() {
+            return;
         }
 
         if !media_paths.is_empty() {
@@ -1303,7 +1317,7 @@ impl ZoidCraftApp {
 
         if let Some(name) = unsupported_names.first() {
             self.show_toast(format!(
-                "Unsupported file type: {name} (drop .zcraft, .pz, or media files)"
+                "Unsupported file type: {name} (drop .zcraft, .pz, .zcplugin, or media files)"
             ));
         }
     }

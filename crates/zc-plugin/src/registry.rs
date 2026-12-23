@@ -872,6 +872,16 @@ impl PluginRegistry {
         out
     }
 
+    /// Returns all enabled, fully loaded API-1 plugins in deterministic registry order.
+    #[must_use]
+    pub fn enabled_api_plugins(&self) -> Vec<&LoadedApiPlugin> {
+        self.order
+            .iter()
+            .filter(|id| self.is_enabled(id))
+            .filter_map(|id| self.api_plugins.get(id).map(Arc::as_ref))
+            .collect()
+    }
+
     /// Concatenated JavaScript prelude contributed by all enabled, loaded API-1 plugins.
     /// Registry order is deterministic and per-plugin ordering rules prevent recursion.
     #[must_use]

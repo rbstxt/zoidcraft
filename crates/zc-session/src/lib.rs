@@ -51,6 +51,23 @@ pub fn validate_pack_shader_glsl(source: &str) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
+/// Validates the syntax and Expressions+ safety rules of one API-1 expression-function
+/// contribution without executing it. References to earlier functions in the same plugin are
+/// resolved dynamically at expression-evaluation time.
+pub fn validate_api_plugin_function(
+    function: &zc_plugin::FunctionContribution,
+) -> Result<(), String> {
+    let source = format!(
+        "function {}({}){{\nreturn (\n{}\n);\n}}\n;0",
+        function.name,
+        function.params.join(","),
+        function.body
+    );
+    zc_expr::compile(&source, zc_expr::ExprMode::ExpressionsPlus)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
 pub(crate) use document::track_locked_error;
 use plugin_deps::collect_plugin_deps_from_project;
 #[cfg(test)]

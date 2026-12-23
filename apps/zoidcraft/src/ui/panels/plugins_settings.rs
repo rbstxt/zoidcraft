@@ -893,6 +893,21 @@ pub(super) fn show_plugins_tab(
                         {
                             actions.push(PanelAction::ImportEffectPackFolder);
                         }
+                        if cm3_prop_button(ui, "Install Plugin...", ButtonVariant::Normal, false, theme)
+                            .on_hover_text(
+                                "Install an API-1 plugin .zcplugin archive (or drag and drop it onto the editor)",
+                            )
+                            .clicked()
+                        {
+                            actions.push(PanelAction::ImportApiPluginArchive);
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if cm3_prop_button(ui, "Plugin Folder...", ButtonVariant::Normal, false, theme)
+                            .on_hover_text("Install an unzipped API-1 plugin folder containing plugin.json")
+                            .clicked()
+                        {
+                            actions.push(PanelAction::ImportApiPluginFolder);
+                        }
                     });
                 });
 
@@ -1399,6 +1414,133 @@ pub(super) fn show_plugins_tab(
                                                 format!(
                                                     "Skipped broken entries:\n{}",
                                                     skipped_entries.join("\n")
+                                                )
+                                            };
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{skipped_count} skipped"
+                                                ))
+                                                .font(theme.font(FONT_COMPACT))
+                                                .color(Color32::from_rgb(0xf2, 0xd1, 0x8b)),
+                                            )
+                                            .on_hover_text(tip);
+                                        }
+                                    });
+                                });
+                            let r = action_resp.response.rect;
+                            let div_y = (r.bottom() - 1.0).round();
+                            ui.painter().rect_filled(
+                                Rect::from_min_max(
+                                    Pos2::new(r.left(), div_y),
+                                    Pos2::new(r.right(), div_y + 1.0),
+                                ),
+                                CornerRadius::ZERO,
+                                BORDER_ROW_SOFT,
+                            );
+                        }
+
+                        if session.plugins.is_api_plugin(&desc.id) {
+                            let loaded = session.plugins.api_plugin(&desc.id);
+                            let skipped_entries: Vec<String> = loaded
+                                .map(|plugin| {
+                                    plugin
+                                        .manifest
+                                        .contributes
+                                        .skipped
+                                        .iter()
+                                        .map(|s| format!("{}/{}: {}", s.kind, s.id, s.reason))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let skipped_count = if !skipped_entries.is_empty() {
+                                skipped_entries.len()
+                            } else {
+                                session
+                                    .plugins
+                                    .installed_plugin_summary(&desc.id)
+                                    .map_or(0, |s| s.skipped_count)
+                            };
+                            let needs_runtime = if let Some(plugin) = loaded {
+                                plugin.needs_module_runtime()
+                            } else {
+                                session
+                                    .plugins
+                                    .installed_plugin_summary(&desc.id)
+                                    .is_some_and(|s| s.needs_module_runtime)
+                            };
+                            let action_resp = Frame::NONE
+                                .fill(BG_PANEL)
+                                .inner_margin(egui::Margin {
+                                    left: 6,
+                                    right: 16,
+                                    top: 3,
+                                    bottom: 5,
+                                })
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+                                        if cm3_prop_button(
+                                            ui,
+                                            "Update...",
+                                            ButtonVariant::Normal,
+                                            false,
+                                            theme,
+                                        )
+                                        .on_hover_text(
+                                            "Install or update this API-1 plugin from a .zcplugin archive",
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push(PanelAction::ImportApiPluginArchive);
+                                        }
+                                        #[cfg(not(target_arch = "wasm32"))]
+                                        if cm3_prop_button(
+                                            ui,
+                                            "Folder...",
+                                            ButtonVariant::Normal,
+                                            false,
+                                            theme,
+                                        )
+                                        .on_hover_text(
+                                            "Install or update this API-1 plugin from a folder",
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push(PanelAction::ImportApiPluginFolder);
+                                        }
+                                        if cm3_prop_button(
+                                            ui,
+                                            "Remove",
+                                            ButtonVariant::Danger,
+                                            false,
+                                            theme,
+                                        )
+                                        .on_hover_text("Remove this installed plugin from ZoidCraft")
+                                        .clicked()
+                                        {
+                                            actions.push(PanelAction::RemoveApiPlugin(
+                                                desc.id.clone(),
+                                            ));
+                                        }
+                                        if needs_runtime {
+                                            ui.label(
+                                                egui::RichText::new("module runtime pending")
+                                                    .font(theme.font(FONT_COMPACT))
+                                                    .color(TEXT_MUTED),
+                                            );
+                                        }
+                                        if skipped_count > 0 {
+                                            let tip = if skipped_entries.is_empty() {
+                                                format!(
+                                                    "{skipped_count} broken contribution(s) were skipped"
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Skipped broken contributions:
+{}",
+                                                    skipped_entries.join("
+")
                                                 )
                                             };
                                             ui.label(

@@ -471,19 +471,8 @@ fn default_plugins_dir() -> PathBuf {
 }
 
 fn api_plugin_hooks() -> PluginValidationHooks<'static> {
-    fn validate_function(function: &zc_plugin::FunctionContribution) -> Result<(), String> {
-        let source = format!(
-            "function {}({}){{\nreturn (\n{}\n);\n}}\n;0",
-            function.name,
-            function.params.join(","),
-            function.body
-        );
-        zc_expr::compile(&source, zc_expr::ExprMode::ExpressionsPlus)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
     PluginValidationHooks::new(&zc_session::validate_pack_shader_glsl)
-        .with_functions(&validate_function)
+        .with_functions(&zc_session::validate_api_plugin_function)
 }
 
 fn validate_api_plugin_path(path: &Path) -> Result<zc_plugin::PreparedApiPluginImport, String> {

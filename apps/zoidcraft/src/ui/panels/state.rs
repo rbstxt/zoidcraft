@@ -548,7 +548,11 @@ pub enum PanelAction {
     ImportEffectPackZip,
     #[cfg(not(target_arch = "wasm32"))]
     ImportEffectPackFolder,
+    ImportApiPluginArchive,
+    #[cfg(not(target_arch = "wasm32"))]
+    ImportApiPluginFolder,
     RemoveEffectPack(String),
+    RemoveApiPlugin(String),
     OpenPluginsTab,
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),

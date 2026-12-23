@@ -6,13 +6,17 @@
 
 use super::*;
 
-#[cfg(any(test, target_arch = "wasm32"))]
-use zc_plugin::import_pack_from_zip_bytes;
+use zc_plugin::PluginValidationHooks;
 #[cfg(not(target_arch = "wasm32"))]
 use zc_plugin::{
-    InstalledPackSummary, InstalledShaderPack, import_pack_from_path, load_installed_pack_from_dir,
-    persist_pack_to_dir, remove_installed_pack_dir, scan_installed_pack_summaries,
+    InstalledPackSummary, InstalledPluginSummary, InstalledShaderPack, LoadedApiPlugin,
+    import_api_plugin_from_path, import_pack_from_path, load_installed_pack_from_dir,
+    load_installed_plugin_from_dir, persist_pack_to_dir, persist_plugin_to_dir,
+    remove_installed_pack_dir, remove_installed_plugin_dir, scan_installed_pack_summaries,
+    scan_installed_plugin_summaries,
 };
+#[cfg(any(test, target_arch = "wasm32"))]
+use zc_plugin::{import_api_plugin_from_zip_bytes, import_pack_from_zip_bytes};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn default_shader_packs_dir() -> PathBuf {
@@ -51,6 +55,20 @@ pub(crate) fn default_shader_packs_dir() -> PathBuf {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn default_api_plugins_dir() -> PathBuf {
+    default_shader_packs_dir()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("plugins")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn api_plugin_validation_hooks() -> PluginValidationHooks<'static> {
+    PluginValidationHooks::new(&zc_session::validate_pack_shader_glsl)
+        .with_functions(&zc_session::validate_api_plugin_function)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct ShaderPackImportOutcome {
     pub(crate) source_label: String,
     pub(crate) result: Result<InstalledShaderPack, String>,
@@ -58,6 +76,15 @@ pub(crate) struct ShaderPackImportOutcome {
 
 #[cfg(not(target_arch = "wasm32"))]
 type LazyPackLoadRx = Receiver<Result<InstalledShaderPack, String>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ApiPluginImportOutcome {
+    pub(crate) source_label: String,
+    pub(crate) result: Result<LoadedApiPlugin, String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type LazyApiPluginLoadRx = Receiver<Result<LoadedApiPlugin, String>>;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct ShaderPackWorkerState {
@@ -68,6 +95,11 @@ pub(crate) struct ShaderPackWorkerState {
     /// re-imported, removed, or toggled off and back on.
     pub(crate) failed_lazy_loads: BTreeSet<String>,
     pub(crate) pending_imports: Vec<Receiver<ShaderPackImportOutcome>>,
+    pub(crate) plugins_dir: PathBuf,
+    pub(crate) pending_api_startup_scan: Option<Receiver<Vec<InstalledPluginSummary>>>,
+    pub(crate) pending_api_lazy_loads: HashMap<String, LazyApiPluginLoadRx>,
+    pub(crate) failed_api_lazy_loads: BTreeSet<String>,
+    pub(crate) pending_api_imports: Vec<Receiver<ApiPluginImportOutcome>>,
     /// Saved enabled plugin IDs from `UserPreferences` at launch, applied once background
     /// startup pack summaries arrive so user-imported packs remember their enabled state.
     pub(crate) saved_enabled_plugins: BTreeSet<String>,
@@ -87,6 +119,11 @@ impl ShaderPackWorkerState {
             pending_lazy_loads: HashMap::new(),
             failed_lazy_loads: BTreeSet::new(),
             pending_imports: Vec::new(),
+            plugins_dir: default_api_plugins_dir(),
+            pending_api_startup_scan: None,
+            pending_api_lazy_loads: HashMap::new(),
+            failed_api_lazy_loads: BTreeSet::new(),
+            pending_api_imports: Vec::new(),
             saved_enabled_plugins,
             has_saved_preferences,
         }
@@ -96,6 +133,9 @@ impl ShaderPackWorkerState {
         self.pending_startup_scan.is_some()
             || !self.pending_lazy_loads.is_empty()
             || !self.pending_imports.is_empty()
+            || self.pending_api_startup_scan.is_some()
+            || !self.pending_api_lazy_loads.is_empty()
+            || !self.pending_api_imports.is_empty()
     }
 }
 
@@ -129,6 +169,31 @@ pub(crate) fn format_skipped_entries_notice(
     }
 }
 
+pub(crate) fn format_skipped_contributions_notice(
+    plugin_name: &str,
+    skipped: &[zc_plugin::SkippedContribution],
+) -> String {
+    let preview: Vec<String> = skipped
+        .iter()
+        .take(3)
+        .map(|s| format!("{}/{} ({})", s.kind, s.id, s.reason))
+        .collect();
+    let extra = skipped.len().saturating_sub(preview.len());
+    if extra > 0 {
+        format!(
+            "{plugin_name}: skipped {} broken contributions ({}; +{extra} more).",
+            skipped.len(),
+            preview.join("; ")
+        )
+    } else {
+        format!(
+            "{plugin_name}: skipped {} broken contributions: {}.",
+            skipped.len(),
+            preview.join("; ")
+        )
+    }
+}
+
 impl ZoidCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn spawn_startup_shader_pack_scan(&mut self) {
@@ -139,6 +204,14 @@ impl ZoidCraftApp {
             let _ = tx.send(summaries);
         });
         self.shader_packs.pending_startup_scan = Some(rx);
+
+        let plugins_dir = self.shader_packs.plugins_dir.clone();
+        let (api_tx, api_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let summaries = scan_installed_plugin_summaries(&plugins_dir);
+            let _ = api_tx.send(summaries);
+        });
+        self.shader_packs.pending_api_startup_scan = Some(api_rx);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -159,6 +232,32 @@ impl ZoidCraftApp {
                 let _ = tx.send(res);
             });
             self.shader_packs.pending_lazy_loads.insert(pack_id, rx);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn spawn_lazy_load_for_enabled_api_plugins(&mut self) {
+        self.shader_packs
+            .failed_api_lazy_loads
+            .retain(|id| self.session.plugins.is_enabled(id));
+        for (plugin_id, dir) in self.session.plugins.api_plugins_needing_lazy_load() {
+            if self
+                .shader_packs
+                .pending_api_lazy_loads
+                .contains_key(&plugin_id)
+                || self.shader_packs.failed_api_lazy_loads.contains(&plugin_id)
+            {
+                continue;
+            }
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || {
+                let res = load_installed_plugin_from_dir(&dir, &api_plugin_validation_hooks())
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(res);
+            });
+            self.shader_packs
+                .pending_api_lazy_loads
+                .insert(plugin_id, rx);
         }
     }
 
@@ -195,6 +294,40 @@ impl ZoidCraftApp {
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.shader_packs.pending_startup_scan = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+
+        if let Some(rx) = &self.shader_packs.pending_api_startup_scan {
+            match rx.try_recv() {
+                Ok(summaries) => {
+                    self.shader_packs.pending_api_startup_scan = None;
+                    for summary in summaries {
+                        let id = summary.descriptor.id.clone();
+                        let should_enable = if self.shader_packs.has_saved_preferences {
+                            self.shader_packs.saved_enabled_plugins.contains(&id)
+                        } else {
+                            summary.descriptor.default_enabled
+                        };
+                        if self
+                            .session
+                            .plugins
+                            .register_installed_plugin_summary(summary, should_enable)
+                            .is_ok()
+                        {
+                            if should_enable {
+                                let _ = self.session.plugins.enable(&id);
+                            }
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        self.cached_missing_plugins_revision = None;
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.shader_packs.pending_api_startup_scan = None;
                 }
                 Err(TryRecvError::Empty) => {}
             }
@@ -253,6 +386,62 @@ impl ZoidCraftApp {
             }
         }
 
+        let api_lazy_ids: Vec<String> = self
+            .shader_packs
+            .pending_api_lazy_loads
+            .keys()
+            .cloned()
+            .collect();
+        for plugin_id in api_lazy_ids {
+            let outcome = self
+                .shader_packs
+                .pending_api_lazy_loads
+                .get(&plugin_id)
+                .map(Receiver::try_recv);
+            match outcome {
+                Some(Ok(Ok(plugin))) => {
+                    self.shader_packs.pending_api_lazy_loads.remove(&plugin_id);
+                    self.shader_packs.failed_api_lazy_loads.remove(&plugin_id);
+                    let plugin_name = plugin.manifest.name.clone();
+                    let skipped = plugin.manifest.contributes.skipped.clone();
+                    let keep_enabled = self.session.plugins.is_enabled(&plugin_id);
+                    if self
+                        .session
+                        .plugins
+                        .install_api_plugin(plugin, keep_enabled)
+                        .is_ok()
+                    {
+                        self.cached_missing_plugins_revision = None;
+                        if !skipped.is_empty() {
+                            self.workspace.panels.plugin_notice =
+                                Some(format_skipped_contributions_notice(&plugin_name, &skipped));
+                        }
+                        changed = true;
+                    }
+                }
+                Some(Ok(Err(err))) => {
+                    self.shader_packs.pending_api_lazy_loads.remove(&plugin_id);
+                    self.shader_packs
+                        .failed_api_lazy_loads
+                        .insert(plugin_id.clone());
+                    self.workspace.panels.plugin_notice =
+                        Some(format!("Failed to load plugin '{plugin_id}': {err}"));
+                    changed = true;
+                }
+                Some(Err(TryRecvError::Disconnected)) => {
+                    self.shader_packs.pending_api_lazy_loads.remove(&plugin_id);
+                    self.shader_packs
+                        .failed_api_lazy_loads
+                        .insert(plugin_id.clone());
+                    self.workspace.panels.plugin_notice = Some(format!(
+                        "Failed to load plugin '{plugin_id}': worker stopped unexpectedly"
+                    ));
+                    changed = true;
+                }
+                Some(Err(TryRecvError::Empty)) | None => {}
+            }
+        }
+
         // Switching a previously failed pack off clears its failure latch so enabling it
         // again retries once.
         self.shader_packs
@@ -273,6 +462,30 @@ impl ZoidCraftApp {
         }
         self.shader_packs.pending_imports = remaining_imports;
 
+        let pending_api_imports = std::mem::take(&mut self.shader_packs.pending_api_imports);
+        let mut remaining_api_imports = Vec::new();
+        for rx in pending_api_imports {
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    self.finish_imported_api_plugin(outcome.result, &outcome.source_label);
+                    changed = true;
+                }
+                Err(TryRecvError::Disconnected) => {}
+                Err(TryRecvError::Empty) => remaining_api_imports.push(rx),
+            }
+        }
+        self.shader_packs.pending_api_imports = remaining_api_imports;
+
+        if self
+            .session
+            .plugins
+            .api_plugins_needing_lazy_load()
+            .iter()
+            .any(|(id, _)| !self.shader_packs.failed_api_lazy_loads.contains(id))
+        {
+            self.spawn_lazy_load_for_enabled_api_plugins();
+        }
+
         // Trigger lazy background loading only when the user opens the Effects picker or
         // visits the Effects/Plugins panel and an enabled pack is still unloaded and unfailed.
         let wants_lazy_packs = self.workspace.panels.add_effect_open
@@ -292,6 +505,56 @@ impl ZoidCraftApp {
         self.workspace.panels.shader_packs_loading = self.shader_packs.has_active_work();
         if changed || self.shader_packs.has_active_work() {
             ctx.request_repaint_after(Duration::from_millis(33));
+        }
+    }
+
+    pub(crate) fn finish_imported_api_plugin(
+        &mut self,
+        result: Result<zc_plugin::LoadedApiPlugin, String>,
+        source_label: &str,
+    ) {
+        match result {
+            Ok(plugin) => {
+                let plugin_id = plugin.manifest.id.clone();
+                let plugin_name = plugin.manifest.name.clone();
+                let contribution_count = plugin.manifest.contributes.valid_count();
+                let skipped = plugin.manifest.contributes.skipped.clone();
+                let needs_runtime = plugin.needs_module_runtime();
+                #[cfg(not(target_arch = "wasm32"))]
+                self.shader_packs.failed_api_lazy_loads.remove(&plugin_id);
+                match self.session.plugins.install_api_plugin(plugin, true) {
+                    Ok(replaced) => {
+                        self.dismissed_missing_plugins.remove(&plugin_id);
+                        self.cached_missing_plugins_revision = None;
+                        if !skipped.is_empty() {
+                            self.workspace.panels.plugin_notice =
+                                Some(format_skipped_contributions_notice(&plugin_name, &skipped));
+                        } else {
+                            self.workspace.panels.plugin_notice = None;
+                        }
+                        let verb = if replaced { "Updated" } else { "Installed" };
+                        let mut summary =
+                            format!("{verb} {plugin_name} ({contribution_count} contributions)");
+                        if needs_runtime {
+                            summary.push_str("; some contributions need the module runtime");
+                        }
+                        if !skipped.is_empty() {
+                            summary.push_str(&format!("; skipped {} broken", skipped.len()));
+                        }
+                        self.show_toast(summary);
+                    }
+                    Err(err) => {
+                        self.workspace.panels.plugin_notice =
+                            Some(format!("Could not install {source_label}: {err}"));
+                        self.show_toast(format!("Plugin import failed: {err}"));
+                    }
+                }
+            }
+            Err(err) => {
+                self.workspace.panels.plugin_notice =
+                    Some(format!("Failed to import {source_label}: {err}"));
+                self.show_toast(format!("Plugin import failed: {err}"));
+            }
         }
     }
 
@@ -381,6 +644,72 @@ impl ZoidCraftApp {
         self.show_toast(format!("Importing effect pack {source_label}..."));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn spawn_import_api_plugin_path(&mut self, path: PathBuf) {
+        let source_label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("plugin")
+            .to_owned();
+        let plugins_dir = self.shader_packs.plugins_dir.clone();
+        let allowed_plugins = self.session.plugins.clone();
+        let (tx, rx) = mpsc::channel();
+        let label_for_thread = source_label.clone();
+        thread::spawn(move || {
+            let result = (|| -> Result<LoadedApiPlugin, String> {
+                let mut prepared =
+                    import_api_plugin_from_path(&path, &api_plugin_validation_hooks())
+                        .map_err(|e| e.to_string())?;
+                if !allowed_plugins.can_install_api_plugin_id(&prepared.plugin.manifest.id) {
+                    return Err(format!(
+                        "plugin ID '{}' conflicts with a built-in engine plugin",
+                        prepared.plugin.manifest.id
+                    ));
+                }
+                persist_plugin_to_dir(&plugins_dir, &mut prepared).map_err(|e| e.to_string())?;
+                Ok(prepared.plugin)
+            })();
+            let _ = tx.send(ApiPluginImportOutcome {
+                source_label: label_for_thread,
+                result,
+            });
+        });
+        self.shader_packs.pending_api_imports.push(rx);
+        self.workspace.panels.shader_packs_loading = true;
+        self.show_toast(format!("Importing plugin {source_label}..."));
+    }
+
+    /// Synchronous helper for wasm32 drops/picks and deterministic tests.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn import_api_plugin_from_zip_bytes(&mut self, bytes: &[u8], source_label: &str) {
+        let result = (|| -> Result<zc_plugin::LoadedApiPlugin, String> {
+            #[allow(unused_mut)]
+            let mut prepared = import_api_plugin_from_zip_bytes(
+                bytes,
+                &PluginValidationHooks::new(&zc_session::validate_pack_shader_glsl)
+                    .with_functions(&zc_session::validate_api_plugin_function),
+            )
+            .map_err(|e| e.to_string())?;
+            if !self
+                .session
+                .plugins
+                .can_install_api_plugin_id(&prepared.plugin.manifest.id)
+            {
+                return Err(format!(
+                    "plugin ID '{}' conflicts with a built-in engine plugin",
+                    prepared.plugin.manifest.id
+                ));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                persist_plugin_to_dir(&self.shader_packs.plugins_dir, &mut prepared)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(prepared.plugin)
+        })();
+        self.finish_imported_api_plugin(result, source_label);
+    }
+
     /// Synchronous helper for wasm32 drops/picks and deterministic tests.
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn import_shader_pack_from_zip_bytes(&mut self, bytes: &[u8], source_label: &str) {
@@ -432,6 +761,66 @@ impl ZoidCraftApp {
             .pick_folder();
         if let Some(path) = chosen {
             self.spawn_import_shader_pack_path(path);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn handle_import_api_plugin_archive(&mut self) {
+        let chosen = rfd::FileDialog::new()
+            .set_title("Install Plugin (.zcplugin)")
+            .add_filter("ZoidCraft Plugin", &["zcplugin", "zip"])
+            .pick_file();
+        if let Some(path) = chosen {
+            self.spawn_import_api_plugin_path(path);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn handle_import_api_plugin_archive(&mut self) {
+        self.pick_web_file(".zcplugin", web::FileAction::ImportApiPlugin);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn handle_import_api_plugin_folder(&mut self) {
+        let chosen = rfd::FileDialog::new()
+            .set_title("Install Plugin Folder")
+            .pick_folder();
+        if let Some(path) = chosen {
+            self.spawn_import_api_plugin_path(path);
+        }
+    }
+
+    pub(crate) fn handle_remove_api_plugin(&mut self, plugin_id: &str) {
+        let display_name = self
+            .session
+            .plugins
+            .get(plugin_id)
+            .map_or_else(|| plugin_id.to_owned(), |d| d.name.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(err) = remove_installed_plugin_dir(&self.shader_packs.plugins_dir, plugin_id) {
+            self.workspace.panels.plugin_notice =
+                Some(format!("Failed to remove {display_name}: {err}"));
+            self.show_toast(format!("Could not remove {display_name}"));
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.shader_packs.pending_api_lazy_loads.remove(plugin_id);
+            self.shader_packs.failed_api_lazy_loads.remove(plugin_id);
+        }
+        match self.session.plugins.remove_installed_api_plugin(plugin_id) {
+            Ok(true) => {
+                self.cached_missing_plugins_revision = None;
+                self.workspace.panels.plugin_notice = None;
+                self.show_toast(format!("Removed plugin {display_name}"));
+            }
+            Ok(false) => {
+                self.show_toast(format!("Plugin {display_name} is not installed"));
+            }
+            Err(err) => {
+                self.workspace.panels.plugin_notice =
+                    Some(format!("Failed to remove {display_name}: {err}"));
+            }
         }
     }
 
