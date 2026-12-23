@@ -17,17 +17,6 @@ use crate::document::SessionError;
 const MAX_MACRO_STEPS: usize = 128;
 const MAX_MACRO_DEPTH_JSON: usize = 64;
 
-fn json_type_name(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
-}
-
 fn scalar_to_string(value: &Value) -> String {
     match value {
         Value::Null => "null".to_owned(),
@@ -191,7 +180,7 @@ impl Session {
             let authored = input_properties.get(&schema.id).unwrap_or(&schema.default);
             properties.insert(schema.id.clone(), schema.coerce_value(authored));
         }
-        let selection: Vec<String> = self.selection.clip_ids.iter().cloned().collect();
+        let selection: Vec<String> = self.selection.clip_ids.to_vec();
 
         let mut commands = Vec::with_capacity(arr.len());
         for (index, raw_step) in arr.iter().enumerate() {
@@ -293,7 +282,7 @@ mod tests {
     use std::sync::Arc;
 
     use serde_json::json;
-    use zc_plugin::{LoadedApiPlugin, PluginValidationHooks, parse_api_plugin_files};
+    use zc_plugin::{PluginValidationHooks, parse_api_plugin_files};
 
     use super::*;
     use crate::Session;

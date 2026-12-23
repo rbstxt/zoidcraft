@@ -1883,7 +1883,7 @@ mod tests {
     #[test]
     fn registry_contains_all_builtin_commands() {
         let reg = CommandRegistry::new_default();
-        assert_eq!(reg.len(), 80);
+        assert_eq!(reg.len(), 81);
         assert!(reg.get("project.new").is_some());
         assert!(reg.get("NewProject").is_some());
         assert!(reg.get("property.remove").is_some());

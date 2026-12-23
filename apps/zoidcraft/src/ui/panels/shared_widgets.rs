@@ -701,8 +701,7 @@ pub(super) fn show_font_selector_row(
                         let filename = path
                             .file_name()
                             .and_then(|n| n.to_str())
-                            .unwrap_or(display)
-                            .to_owned();
+                            .map_or(display, ToOwned::to_owned);
                         let existing_id = session
                             .project
                             .assets
