@@ -6,11 +6,12 @@ use super::property_rows::{
 };
 use super::shared_widgets::humanize_prop_label;
 use super::state::{
-    WidgetTxTracker, apply_widget_tx_command, begin_inspector_tx, clear_inspector_tx_state,
-    close_existing_tx_before_start, owns_inspector_tx, run_atomic_commit_outside_foreign_tx,
-    touch_inspector_tx_owner,
+    InlineRenameState, WidgetTxTracker, apply_widget_tx_command, begin_inspector_tx,
+    clear_inspector_tx_state, close_existing_tx_before_start, owns_inspector_tx,
+    run_atomic_commit_outside_foreign_tx, touch_inspector_tx_owner,
 };
 use super::*;
+use crate::ui::controls::{ListRow, ListRowAction, ListRowMenuItem, ListRowRename};
 use crate::ui::timeline::parse_marker_hex_color;
 
 // ---------------------------------------------------------------------------
@@ -1084,6 +1085,8 @@ fn show_sequence_controls_section(
             let _ = KIND_SLUGS;
             let controls = session.active_sequence().controls.clone();
             let count = controls.len();
+            let control_order: Vec<String> =
+                controls.iter().map(|control| control.id.clone()).collect();
             for (idx, ctl) in controls.into_iter().enumerate() {
                 let mut min_v = ctl.preserved.get("min").and_then(Value::as_f64);
                 let mut max_v = ctl.preserved.get("max").and_then(Value::as_f64);
@@ -1117,86 +1120,183 @@ fn show_sequence_controls_section(
                 Frame::NONE
                     .inner_margin(egui::Margin::symmetric(6, 3))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            let sw_ev = cm3_stopwatch_button(
-                                ui,
-                                &mirrored_key,
-                                ctl_animated,
-                                ctl_has_expr,
-                                theme,
-                            );
-                            if sw_ev.toggled {
-                                toggle_ctl_anim = true;
-                            }
-                            if sw_ev.alt_expression {
-                                open_ctl_expr = true;
-                            }
-                            let fx_color = if ctl_has_expr {
-                                theme.value()
-                            } else {
-                                TEXT_MUTED
-                            };
-                            if cm3_icon_button(
-                                ui,
+                        let control_rename_id = format!("sequence_control_rename:{}", ctl.id);
+                        let row_actions = [
+                            ListRowAction::new(
+                                "toggle_animated",
+                                Cm3Icon::Stopwatch,
+                                if ctl_animated {
+                                    "Disable control animation"
+                                } else {
+                                    "Enable control animation"
+                                },
+                            )
+                            .dimmed(!ctl_animated),
+                            ListRowAction::new(
+                                "expression",
                                 Cm3Icon::Code,
-                                15.0,
-                                fx_color,
                                 "Edit control expression",
-                                theme,
-                            ) {
-                                open_ctl_expr = true;
+                            )
+                            .dimmed(!ctl_has_expr),
+                            ListRowAction::new("duplicate", Cm3Icon::Duplicate, "Duplicate")
+                                .visible(false),
+                            ListRowAction::new("delete", Cm3Icon::Remove, "Delete control"),
+                        ];
+                        let menu_items = [
+                            ListRowMenuItem::new("rename", "Rename").shortcut("F2 / Enter"),
+                            ListRowMenuItem::new("expression", "Edit Expression"),
+                            ListRowMenuItem::new(
+                                "toggle_animated",
+                                if ctl_animated {
+                                    "Disable Animation"
+                                } else {
+                                    "Enable Animation"
+                                },
+                            ),
+                            ListRowMenuItem::new("move_up", "Move Up")
+                                .shortcut("Alt+↑")
+                                .enabled(idx > 0)
+                                .separator_before(),
+                            ListRowMenuItem::new("move_down", "Move Down")
+                                .shortcut("Alt+↓")
+                                .enabled(idx + 1 < count),
+                            ListRowMenuItem::new("delete", "Delete")
+                                .shortcut("Delete")
+                                .separator_before(),
+                        ];
+                        let rename_just_started = state
+                            .rename_state
+                            .as_ref()
+                            .is_some_and(|r| r.target_id == control_rename_id && r.just_started);
+                        let rename_buffer = match state.rename_state.as_mut() {
+                            Some(rename) if rename.target_id == control_rename_id => {
+                                Some(&mut rename.buffer)
                             }
-                            let btn_count =
-                                1usize + usize::from(idx + 1 < count) + usize::from(idx > 0);
-                            let btns_reserve = btn_count as f32 * 24.0 + 4.0;
-                            let name_w = (ui.available_width() - btns_reserve).max(56.0);
-                            if ui
-                                .add(
-                                    TextEdit::singleline(&mut name_buf)
-                                        .font(theme.font(FONT_SMALL))
-                                        .desired_width(name_w),
-                                )
-                                .lost_focus()
-                                && !name_buf.trim().is_empty()
-                            {
-                                let trimmed = name_buf.trim().to_owned();
-                                if trimmed != ctl.name {
-                                    name_buf = trimmed;
-                                    name_changed = true;
+                            _ => None,
+                        };
+                        let kind_icon = match ctl.kind {
+                            SequenceControlKind::Color => Cm3Icon::ShapeFill,
+                            SequenceControlKind::Point2D | SequenceControlKind::Point3D => {
+                                Cm3Icon::Transform
+                            }
+                            SequenceControlKind::Dropdown => Cm3Icon::ChevronDown,
+                            SequenceControlKind::Checkbox => Cm3Icon::Eye,
+                            SequenceControlKind::Slider | SequenceControlKind::Angle => {
+                                Cm3Icon::Sequence
+                            }
+                        };
+                        let outcome = ListRow::new(
+                            Id::unique(("sequence_control_row", &ctl.id)),
+                            Id::unique("sequence_control_list"),
+                            &ctl.id,
+                            &ctl.name,
+                        )
+                        .kind_icon(Some(kind_icon))
+                        .actions(&row_actions)
+                        .menu_items(&menu_items)
+                        .renaming(rename_buffer, rename_just_started)
+                        .drop_inside(false)
+                        .show(ui, theme);
+                        if state
+                            .rename_state
+                            .as_ref()
+                            .is_some_and(|r| r.target_id == control_rename_id)
+                            && let Some(rename) = state.rename_state.as_mut()
+                        {
+                            rename.just_started = false;
+                        }
+                        if let Some(rename) = outcome.rename {
+                            match rename {
+                                ListRowRename::Start => {
+                                    state.rename_state = Some(InlineRenameState {
+                                        target_id: control_rename_id.clone(),
+                                        buffer: ctl.name.clone(),
+                                        just_started: true,
+                                    });
+                                }
+                                ListRowRename::Commit(new_name) => {
+                                    let trimmed = new_name.trim();
+                                    if !trimmed.is_empty() && trimmed != ctl.name {
+                                        name_buf = trimmed.to_owned();
+                                        name_changed = true;
+                                    }
+                                    state.rename_state = None;
+                                }
+                                ListRowRename::Cancel => {
+                                    state.rename_state = None;
                                 }
                             }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .small_button("×")
-                                        .on_hover_text("Delete control")
-                                        .clicked()
-                                    {
-                                        let _ = session.execute(Command::DeleteSequenceControl {
-                                            control_id: ctl.id.clone(),
-                                        });
+                        }
+                        if let Some(action_id) = outcome.action {
+                            match action_id.as_str() {
+                                "toggle_animated" => toggle_ctl_anim = true,
+                                "expression" => open_ctl_expr = true,
+                                "delete" => {
+                                    let _ = session.execute(Command::DeleteSequenceControl {
+                                        control_id: ctl.id.clone(),
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(menu_action) = outcome.menu_action {
+                            match menu_action.as_str() {
+                                "rename" => {
+                                    state.rename_state = Some(InlineRenameState {
+                                        target_id: control_rename_id.clone(),
+                                        buffer: ctl.name.clone(),
+                                        just_started: true,
+                                    });
+                                }
+                                "expression" => open_ctl_expr = true,
+                                "toggle_animated" => toggle_ctl_anim = true,
+                                "move_up" => {
+                                    let _ = session.execute(Command::ReorderSequenceControl {
+                                        control_id: ctl.id.clone(),
+                                        to_index: idx - 1,
+                                    });
+                                }
+                                "move_down" => {
+                                    let _ = session.execute(Command::ReorderSequenceControl {
+                                        control_id: ctl.id.clone(),
+                                        to_index: idx + 1,
+                                    });
+                                }
+                                "delete" => {
+                                    let _ = session.execute(Command::DeleteSequenceControl {
+                                        control_id: ctl.id.clone(),
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(drop) = outcome.drop
+                            && let Some(source_idx) =
+                                control_order.iter().position(|id| id == &drop.source_id)
+                        {
+                            let target_idx = idx;
+                            let to_index = match drop.mode {
+                                crate::ui::controls::ListDropMode::Before => {
+                                    if source_idx < target_idx {
+                                        target_idx.saturating_sub(1)
+                                    } else {
+                                        target_idx
                                     }
-                                    if idx + 1 < count
-                                        && ui.small_button("↓").on_hover_text("Move down").clicked()
-                                    {
-                                        let _ = session.execute(Command::ReorderSequenceControl {
-                                            control_id: ctl.id.clone(),
-                                            to_index: idx + 1,
-                                        });
+                                }
+                                crate::ui::controls::ListDropMode::After => {
+                                    if source_idx < target_idx {
+                                        target_idx
+                                    } else {
+                                        target_idx + 1
                                     }
-                                    if idx > 0
-                                        && ui.small_button("↑").on_hover_text("Move up").clicked()
-                                    {
-                                        let _ = session.execute(Command::ReorderSequenceControl {
-                                            control_id: ctl.id.clone(),
-                                            to_index: idx - 1,
-                                        });
-                                    }
-                                },
-                            );
-                        });
+                                }
+                                crate::ui::controls::ListDropMode::Inside => target_idx,
+                            };
+                            let _ = session.execute(Command::ReorderSequenceControl {
+                                control_id: drop.source_id,
+                                to_index,
+                            });
+                        }
                         // Typed value editor
                         match ctl.kind {
                             SequenceControlKind::Slider => {

@@ -43,10 +43,9 @@ use super::controls::{
     FuzzyPickerState, KeyframeBarEvent, KeyframeBarState, PropertyColumnState, ScrubConfig,
     ScrubEvent, cm3_collapsible_section, cm3_collapsible_section_with_action,
     cm3_column_adjust_splitter, cm3_dropdown, cm3_floating_window, cm3_gradient_bar,
-    cm3_hsva_color_picker, cm3_icon_button, cm3_icon_button_enabled, cm3_keyframe_bar,
-    cm3_prop_button, cm3_property_row, cm3_property_row_aligned, cm3_property_row_inner,
-    cm3_scrub_number, cm3_stopwatch_button, cm3_vector2, cm3_vector2_with_sep, cm3_vector3,
-    fuzzy_score, paint_cm3_tree_box,
+    cm3_hsva_color_picker, cm3_icon_button, cm3_keyframe_bar, cm3_prop_button, cm3_property_row,
+    cm3_property_row_aligned, cm3_property_row_inner, cm3_scrub_number, cm3_stopwatch_button,
+    cm3_vector2, cm3_vector2_with_sep, cm3_vector3, fuzzy_score, paint_cm3_tree_box,
 };
 use super::layout::{SplitOrientation, SplitPanelState, begin_split_panel, show_split_pane};
 use super::theme::{
@@ -74,6 +73,7 @@ mod objects_tab;
 mod plugins_settings;
 mod property_rows;
 mod sequence_tab;
+mod shape_plus_panel;
 mod shared_widgets;
 mod state;
 #[cfg(test)]

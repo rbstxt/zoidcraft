@@ -212,6 +212,9 @@ fn media_text_tile_drags_to_empty_boundary_occupied_and_viewport_with_single_und
     assert_eq!(video_clip_count(&ui.app), base_clips);
 
     // (c) An occupied row never overwrites the default Scene clip: insertion escalates above it.
+    // V1 may have been scrolled out of a low pane by the drops above.
+    ui.app.timeline.video_scroll_y = 0.0;
+    ui.frame(Vec::new());
     let mut target = video_row_center(&ui.app, 0);
     let lanes = ui
         .app
@@ -230,7 +233,11 @@ fn media_text_tile_drags_to_empty_boundary_occupied_and_viewport_with_single_und
     assert_eq!(
         ui.app.session.document().video_tracks.len(),
         base_tracks + 1,
-        "occupied release must insert one track instead of overwriting"
+        "occupied release must insert one track instead of overwriting; target {target:?}, \
+         lanes {lanes:?}, clip {clip_px} px, row {} px, scroll {}, clips {}",
+        ui.app.timeline.video_track_height,
+        ui.app.timeline.video_scroll_y,
+        video_clip_count(&ui.app)
     );
     assert_eq!(
         ui.app.session.document().video_tracks[0].clips.len(),

@@ -5,11 +5,9 @@ use super::property_rows::{
     show_session_vec2_prop,
 };
 use super::shared_widgets::show_session_asset_prop;
-use super::state::{
-    ShaderEditorTarget, copy_pz_json_to_clipboard, header_compact_action_button,
-    paste_pz_json_from_clipboard,
-};
+use super::state::{ShaderEditorTarget, copy_pz_json_to_clipboard, paste_pz_json_from_clipboard};
 use super::*;
+use crate::ui::controls::interact_list_icon_button;
 
 // ---------------------------------------------------------------------------
 // 9. Complete Reusable Material Slot Inspector (All 9 Modes + 7 PBR+ Surface Sections + NodeMaterial)
@@ -58,46 +56,32 @@ pub(super) fn show_material_slot_inspector(
     let mut action_hovered = false;
     let mut title_right = hdr_rect.right() - 4.0;
     if prefix == "material" {
-        let btn_y = (hdr_rect.center().y - 9.0).round();
-        let copy_w = (ui
-            .painter()
-            .layout_no_wrap("Copy".to_owned(), theme.font(FONT_COMPACT), TEXT_PRIMARY)
-            .size()
-            .x
-            .ceil()
-            + 10.0)
-            .max(36.0);
-        let paste_w = (ui
-            .painter()
-            .layout_no_wrap("Paste".to_owned(), theme.font(FONT_COMPACT), TEXT_PRIMARY)
-            .size()
-            .x
-            .ceil()
-            + 10.0)
-            .max(40.0);
+        let btn_y = (hdr_rect.center().y - 10.0).round();
+        let copy_w = 20.0;
+        let paste_w = 20.0;
         let paste_rect = Rect::from_min_size(
             Pos2::new((hdr_rect.right() - paste_w - 6.0).round(), btn_y),
-            Vec2::new(paste_w, 18.0),
+            Vec2::new(paste_w, 20.0),
         );
         let copy_rect = Rect::from_min_size(
             Pos2::new((paste_rect.left() - copy_w - 4.0).round(), btn_y),
-            Vec2::new(copy_w, 18.0),
+            Vec2::new(copy_w, 20.0),
         );
-        let (copy_clicked, copy_hov) = header_compact_action_button(
+        let (copy_clicked, copy_hov) = interact_list_icon_button(
             ui,
             sec_id.with("copy_mat"),
             copy_rect,
-            "Copy",
+            Cm3Icon::Copy,
             "Copy Material JSON (Cmd+C)",
-            theme,
+            true,
         );
-        let (paste_clicked, paste_hov) = header_compact_action_button(
+        let (paste_clicked, paste_hov) = interact_list_icon_button(
             ui,
             sec_id.with("paste_mat"),
             paste_rect,
-            "Paste",
+            Cm3Icon::Paste,
             "Paste Material or Node Material JSON (Cmd+V)",
-            theme,
+            true,
         );
         action_hovered = copy_hov || paste_hov;
         title_right = copy_rect.left() - 4.0;

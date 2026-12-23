@@ -532,7 +532,21 @@ pub(crate) fn process_active_drag_state(
             }
 
             let single_drop_placement = if drag.clips.len() == 1 {
-                pointer_pos.and_then(|pos| {
+                pointer_pos.and_then(|mut pos| {
+                    // A clip that is grabbed near its upper or lower edge and moved sideways stays
+                    // in its row. Only a vertical movement can ask for a new track.
+                    if (pos.y - drag.pointer_start.y).abs() < 6.0 {
+                        let (y0, y1) = track_row_y_bounds(
+                            drag.anchor_kind,
+                            drag.anchor_orig_track_index,
+                            track_h,
+                            lanes_rect,
+                            scroll_y,
+                        );
+                        pos.y = ((y0 + y1) * 0.5)
+                            .min(lanes_rect.bottom())
+                            .max(lanes_rect.top());
+                    }
                     plan_clip_move_drop_in_lane(
                         session,
                         drag.anchor_kind,
@@ -654,15 +668,7 @@ pub(crate) fn process_active_drag_state(
                 paint_crisp_border_1px(&proxy_painter, proxy_rect, Color32::BLACK);
             }
             if let Some(DropPlacement::InsertTrack { line_y, .. }) = single_drop_placement {
-                let y = line_y.round().clamp(lanes_rect.top(), lanes_rect.bottom());
-                proxy_painter.rect_filled(
-                    Rect::from_min_size(
-                        pos2(lanes_rect.left(), y - 1.0),
-                        vec2(lanes_rect.width(), 2.0),
-                    ),
-                    CornerRadius::ZERO,
-                    rgb_to_color32(palette.focus),
-                );
+                paint_track_insert_line(&proxy_painter, lanes_rect, line_y);
             }
 
             if primary_down {

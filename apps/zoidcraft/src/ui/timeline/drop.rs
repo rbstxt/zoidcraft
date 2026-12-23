@@ -150,10 +150,8 @@ pub(crate) fn plan_track_drop(
             return DropPlacement::Rejected;
         }
         if overlaps(index) {
-            let insertion_index = match direction {
-                DropStackDirection::BottomUp => index + 1,
-                DropStackDirection::TopDown => index,
-            };
+            // Above the row for video and below it for audio: away from the Video/Audio divider.
+            let insertion_index = index + 1;
             let boundary_y = candidates
                 .iter()
                 .find(|&&(boundary_index, _, _)| boundary_index == insertion_index)
@@ -210,6 +208,26 @@ pub(crate) fn plan_track_drop(
             frame,
             line_y: pointer_y,
         }
+    }
+}
+
+/// Marks the place where a drop will insert a new track.
+pub(crate) fn paint_track_insert_line(painter: &egui::Painter, lanes_rect: Rect, line_y: f32) {
+    let line = MARKER_GREEN;
+    // Kept inside the pane, so the line at an outer edge is not cut in half.
+    let y = line_y
+        .round()
+        .min(lanes_rect.bottom() - 1.0)
+        .max(lanes_rect.top() + 1.0);
+    for (half_height, alpha) in [(3.0, 60), (2.0, 90), (1.0, 255)] {
+        painter.rect_filled(
+            Rect::from_min_max(
+                pos2(lanes_rect.left(), y - half_height),
+                pos2(lanes_rect.right(), y + half_height),
+            ),
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(line.r(), line.g(), line.b(), alpha),
+        );
     }
 }
 
@@ -821,15 +839,7 @@ pub(crate) fn process_timeline_media_drop(
             paint_crisp_border_1px(&overlay, preview, Color32::BLACK);
         }
         DropPlacement::InsertTrack { line_y, .. } => {
-            let y = line_y.round().clamp(lanes_rect.top(), lanes_rect.bottom());
-            overlay.rect_filled(
-                Rect::from_min_size(
-                    pos2(lanes_rect.left(), y - 1.0),
-                    vec2(lanes_rect.width(), 2.0),
-                ),
-                CornerRadius::ZERO,
-                rgb_to_color32(palette.focus),
-            );
+            paint_track_insert_line(&overlay, lanes_rect, line_y);
         }
         DropPlacement::Rejected => {}
     }
@@ -1080,6 +1090,24 @@ pub(crate) mod drop_tests {
                 index: 0,
                 frame: 3.0,
                 line_y: 88.0
+            }
+        );
+    }
+
+    #[test]
+    fn overlap_on_an_audio_row_inserts_below_it() {
+        let rows = [0.0_f32, 30.0].map(|top| DropTrackRow {
+            top,
+            bottom: top + 30.0,
+            locked: false,
+        });
+        assert_eq!(
+            plan_track_drop(&rows, DropStackDirection::TopDown, 15.0, 5.0, 10.0, |i| i
+                == 0),
+            DropPlacement::InsertTrack {
+                index: 1,
+                frame: 5.0,
+                line_y: 30.0
             }
         );
     }

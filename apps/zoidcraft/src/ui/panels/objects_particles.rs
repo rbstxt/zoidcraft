@@ -5,6 +5,7 @@ use super::property_rows::{
 use super::shared_widgets::show_session_asset_prop;
 use super::state::{WidgetTxTracker, apply_widget_tx_command};
 use super::*;
+use crate::ui::controls::list_icon_button;
 
 // ---------------------------------------------------------------------------
 // 7. Full 5-Tab 3D Particles Inspector + 54-Sprite Picker + Over-Life Stops
@@ -759,7 +760,15 @@ fn show_particle_color_over_life_editor(
                             if tx_tracker.observe(&t_resp) {
                                 dirty = true;
                             }
-                            if stops_len > 2 && ui.small_button("×").clicked() {
+                            if stops_len > 2
+                                && list_icon_button(
+                                    ui,
+                                    Id::unique(("particle_color_stop_remove", obj_id, si)),
+                                    Cm3Icon::Remove,
+                                    "Remove color stop",
+                                    true,
+                                )
+                            {
                                 remove_idx = Some(si);
                             }
                         });
@@ -846,7 +855,15 @@ fn show_particle_size_over_life_editor(
                             if tx_tracker.observe(&sz_resp) {
                                 dirty = true;
                             }
-                            if stops_len > 2 && ui.small_button("×").clicked() {
+                            if stops_len > 2
+                                && list_icon_button(
+                                    ui,
+                                    Id::unique(("particle_size_stop_remove", obj_id, si)),
+                                    Cm3Icon::Remove,
+                                    "Remove size stop",
+                                    true,
+                                )
+                            {
                                 remove_idx = Some(si);
                             }
                         });
