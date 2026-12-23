@@ -218,6 +218,7 @@ async fn register_video(
         width: number("width")? as u32,
         height: number("height")? as u32,
         fps: number("fps")?,
+        grid_fps: number("fps")?,
         duration_secs: number("durationSecs")?,
         has_audio: field("hasAudio")?.as_bool().unwrap_or(false),
     };

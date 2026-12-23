@@ -312,6 +312,7 @@ impl ViewportGpuPresenter {
         if before.is_none_or(|before| before.composition != target.composition) {
             self.shown = None;
             self.oldest_serial = self.serial + 1;
+            self.requested_key = 0;
             self.live = None;
             self.latest_render_times = None;
             self.profile_remeasure_key = None;
@@ -404,8 +405,11 @@ impl ViewportGpuPresenter {
                     .as_ref()
                     .is_none_or(|shown| shown.serial < rendered.serial))
         {
+            // The browser asks for another frame once its decoder has the picture. A native
+            // stand-in never counts as the wanted frame, so it is rendered again.
+            let settled = !rendered.provisional || cfg!(target_arch = "wasm32");
             self.show(Shown {
-                key: rendered.key,
+                key: if settled { rendered.key } else { 0 },
                 frame: rendered.frame,
                 serial: rendered.serial,
                 target: rendered.target,
