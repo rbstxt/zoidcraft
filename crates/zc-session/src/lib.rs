@@ -8,6 +8,7 @@ pub mod history;
 pub mod path_model;
 mod plugin_defaults;
 mod plugin_deps;
+mod plugin_macros;
 mod pro_commands;
 mod property_conv;
 mod pz_clipboard;

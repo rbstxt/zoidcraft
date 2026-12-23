@@ -1774,12 +1774,14 @@ impl Session {
                 .iter()
                 .flat_map(|vt| vt.clips.iter())
                 .find(|c| c.id == clip_id);
+            let expression_prelude = self.plugins.enabled_expression_prelude();
             let state = FreezeExprState {
                 project: &self.project,
                 sequence: active_seq,
                 abs_frame: frame,
                 fps,
                 config: &config,
+                expression_prelude: &expression_prelude,
                 control_cache: RefCell::new(HashMap::new()),
                 active_stack: RefCell::new(HashSet::new()),
             };
@@ -1797,7 +1799,14 @@ impl Session {
                 active_object_id: None,
                 active_effect_id: None,
             };
-            let outcome = zc_expr::eval_with_fallback(&expr_src, &ctx, &config);
+            let owned_expr;
+            let expr_src = if expression_prelude.is_empty() {
+                expr_src.as_str()
+            } else {
+                owned_expr = format!("{expression_prelude}\n;{expr_src}");
+                owned_expr.as_str()
+            };
+            let outcome = zc_expr::eval_with_fallback(expr_src, &ctx, &config);
             if outcome.error.is_none() {
                 let evaluated = outcome.value.to_number();
                 if evaluated.is_finite() {

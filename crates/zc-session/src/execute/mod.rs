@@ -1232,6 +1232,11 @@ impl Session {
                     "vanilla_cm3_mode": self.plugins.is_vanilla_cm3_mode(),
                 }))
             }
+            Command::RunPluginCommand {
+                plugin_id,
+                command_id,
+                properties,
+            } => self.run_plugin_command(&plugin_id, &command_id, &properties),
             Command::DisableAllOptionalPlugins => {
                 let active_deps = self.active_plugin_dependencies();
                 let optional_enabled: Vec<String> = self

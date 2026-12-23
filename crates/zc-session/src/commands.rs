@@ -216,6 +216,13 @@ pub enum Command {
     DisablePlugin { plugin_id: String },
     #[serde(rename = "plugins.disable_all_optional")]
     DisableAllOptionalPlugins,
+    #[serde(rename = "plugins.run_command")]
+    RunPluginCommand {
+        plugin_id: String,
+        command_id: String,
+        #[serde(default)]
+        properties: BTreeMap<String, Value>,
+    },
 
     // --- Control / Query ---
     #[serde(rename = "control.inspect_state")]
@@ -459,6 +466,7 @@ impl Command {
             Self::EnablePlugin { .. } => "plugins.enable",
             Self::DisablePlugin { .. } => "plugins.disable",
             Self::DisableAllOptionalPlugins => "plugins.disable_all_optional",
+            Self::RunPluginCommand { .. } => "plugins.run_command",
             Self::InspectState => "control.inspect_state",
             Self::ListCommands => "control.list_commands",
             Self::ListPlugins => "control.list_plugins",
@@ -674,6 +682,7 @@ fn resolve_canonical_command_id(name: &str) -> Option<&'static str> {
         "plugins.disable_all_optional" | "DisableAllOptionalPlugins" => {
             Some("plugins.disable_all_optional")
         }
+        "plugins.run_command" | "RunPluginCommand" => Some("plugins.run_command"),
         "control.inspect_state" | "InspectState" => Some("control.inspect_state"),
         "control.list_commands" | "ListCommands" => Some("control.list_commands"),
         "control.list_plugins" | "ListPlugins" => Some("control.list_plugins"),
@@ -1408,6 +1417,21 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             None,
             false,
             empty_schema(),
+        ),
+        CommandMeta::new(
+            "plugins.run_command",
+            "Plugins/Run Contributed Command",
+            "Run an API-1 plugin command; macro commands execute as one undo step",
+            None,
+            false,
+            object_schema(
+                json!({
+                    "plugin_id": { "type": "string" },
+                    "command_id": { "type": "string" },
+                    "properties": { "type": "object" }
+                }),
+                &["plugin_id", "command_id"],
+            ),
         ),
         // --- Control / Query ---
         CommandMeta::new(
