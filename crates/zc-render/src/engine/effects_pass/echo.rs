@@ -209,7 +209,7 @@ impl ProjectRenderEngine {
             &targets,
         );
         self.targets.release(accum);
-        return match run_res {
+        match run_res {
             Ok(true) => {
                 drop(encoder);
                 self.targets.release(source);
@@ -224,7 +224,7 @@ impl ProjectRenderEngine {
                 self.targets.release(source);
                 Err(RenderError::Effect(err.to_string()))
             }
-        };
+        }
     }
 
     fn apply_echo_legacy(
