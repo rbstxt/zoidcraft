@@ -371,7 +371,12 @@ fn gear_example_manifest_installs_and_every_contribution_runs() {
     )
     .expect("mix")
     .expect("audio");
-    assert!((remixed[500][0] - 0.4).abs() < 1e-3);
+    let loaded_fx = &reopened.sequence.audio_tracks[0].clips[0].effects;
+    assert!(
+        (remixed[500][0] - 0.4).abs() < 1e-3,
+        "reopened mix: got {}, effects in loaded project: {loaded_fx:?}",
+        remixed[500][0]
+    );
     assert!(
         with_plugin
             .project

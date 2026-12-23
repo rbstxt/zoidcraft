@@ -409,9 +409,11 @@ mod tests {
             zc_project::load_zcraft_from_bytes(&saved).expect("project round-trips");
         let reopened = crate::Session::from_project(reopened_project.clone(), registry);
         let remixed = mix_session_audio(&reopened);
+        let loaded_fx = &reopened_project.sequence.audio_tracks[0].clips[0].effects;
         assert!(
             (remixed[500][0] - 0.4).abs() < 1e-3,
-            "reopened project mixes"
+            "reopened project mixes: got {}, effects in loaded project: {loaded_fx:?}",
+            remixed[500][0]
         );
 
         // 5. Missing plugin: silence but every value survives on the effect.
