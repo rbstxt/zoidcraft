@@ -8,6 +8,7 @@ use super::state::{
     owns_inspector_tx, run_atomic_commit_outside_foreign_tx,
 };
 use super::*;
+use crate::ui::controls::interact_list_icon_button;
 
 pub(super) fn apply_paired_scalar_scrub(
     session: &mut Session,

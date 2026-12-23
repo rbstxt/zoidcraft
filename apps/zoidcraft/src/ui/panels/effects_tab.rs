@@ -17,6 +17,7 @@ use super::state::{
     copy_pz_json_to_clipboard, paste_pz_json_from_clipboard,
 };
 use super::*;
+use crate::ui::controls::interact_list_icon_button;
 
 // ---------------------------------------------------------------------------
 // Tab 5: Effects (fx) — 40/60 Auto-Split Effect Stack + Dynamic Inspector

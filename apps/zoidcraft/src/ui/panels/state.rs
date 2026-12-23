@@ -1,4 +1,3 @@
-use super::shared_widgets::paint_crisp_panel_border;
 use super::*;
 
 // ---------------------------------------------------------------------------

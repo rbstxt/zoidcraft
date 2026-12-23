@@ -7,6 +7,7 @@ use super::property_rows::{
 use super::shared_widgets::show_session_asset_prop;
 use super::state::{ShaderEditorTarget, copy_pz_json_to_clipboard, paste_pz_json_from_clipboard};
 use super::*;
+use crate::ui::controls::interact_list_icon_button;
 
 // ---------------------------------------------------------------------------
 // 9. Complete Reusable Material Slot Inspector (All 9 Modes + 7 PBR+ Surface Sections + NodeMaterial)

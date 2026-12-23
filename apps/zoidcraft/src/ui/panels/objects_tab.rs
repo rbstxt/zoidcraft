@@ -3,10 +3,13 @@ use super::objects_inspector::show_object_inspector;
 use super::property_rows::{find_clip_cached, with_docked_keyframe_bar};
 use super::shared_widgets::{empty_panel_message, paint_crisp_panel_border};
 use super::state::{
-    InlineRenameState, TreeDragState, TreeDropMode, commit_inspector_tx_if_open,
-    copy_pz_json_to_clipboard, paste_pz_json_from_clipboard,
+    InlineRenameState, TreeDropMode, commit_inspector_tx_if_open, copy_pz_json_to_clipboard,
+    paste_pz_json_from_clipboard,
 };
 use super::*;
+use crate::ui::controls::{
+    ListDropMode, ListRow, ListRowAction, ListRowMenuItem, ListRowRename, interact_list_icon_button,
+};
 
 // ---------------------------------------------------------------------------
 // Tab 4: Objects (objects) — 40/60 Auto-Split 3D Tree + Inspector
@@ -1121,167 +1124,11 @@ pub(super) fn show_objects_tab(
                     let anchor_key = Id::unique(("objects_tree_selection_anchor", &clip_id));
                     let mut drop_request: Option<(String, String, TreeDropMode, bool)> = None;
 
-                    let selected_row_fg = theme.contrast_fg(theme.accent());
                     for &(obj_idx, depth, has_children) in &flat_tree {
                         let obj = &clip.objects_3d[obj_idx];
                         let selected = session.selection.object_3d_ids.contains(&obj.id);
                         let is_group = is_container_object(&obj.kind);
-
-                        let row_w = ui.available_width();
-                        let (row_rect, row_resp) =
-                            ui.allocate_exact_size(Vec2::new(row_w, 27.0), Sense::click_and_drag());
-                        let pointer_in_row = ui
-                            .input(|i| i.pointer.hover_pos().is_some_and(|p| row_rect.contains(p)));
-
-                        if selected {
-                            ui.painter()
-                                .rect_filled(row_rect, CornerRadius::ZERO, theme.accent());
-                        } else if row_resp.hovered() || pointer_in_row {
-                            ui.painter()
-                                .rect_filled(row_rect, CornerRadius::ZERO, BG_HOVER);
-                        }
-                        ui.painter().line_segment(
-                            [
-                                Pos2::new(row_rect.left(), row_rect.bottom() - 0.5),
-                                Pos2::new(row_rect.right(), row_rect.bottom() - 0.5),
-                            ],
-                            Stroke::new(1.0, BORDER_ROW_SOFT),
-                        );
-
-                        // Top-level row name indent: 36px from panel inner left
-                        let label_left = row_rect.left() + 36.0 + depth as f32 * 15.0;
-
-                        // Collapse triangle for containers (positioned left of label)
-                        let mut toggled_collapse = false;
-                        if has_children || is_group {
-                            let tri_rect = Rect::from_min_size(
-                                Pos2::new(
-                                    (label_left - 20.0).max(row_rect.left() + 4.0),
-                                    row_rect.top() + 3.0,
-                                ),
-                                Vec2::splat(20.0),
-                            );
-                            let collapsed = state.collapsed_objects.contains(&obj.id);
-                            let tri_resp = ui
-                                .interact(
-                                    tri_rect,
-                                    Id::unique(("obj_collapse", &obj.id)),
-                                    Sense::click(),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            paint_cm3_icon(
-                                ui.painter(),
-                                tri_rect.shrink(4.0),
-                                if collapsed {
-                                    Cm3Icon::ChevronRight
-                                } else {
-                                    Cm3Icon::ChevronDown
-                                },
-                                TEXT_MUTED,
-                            );
-                            if tri_resp.clicked() {
-                                toggled_collapse = true;
-                                if collapsed {
-                                    state.collapsed_objects.remove(&obj.id);
-                                } else {
-                                    state.collapsed_objects.insert(obj.id.clone());
-                                }
-                            }
-                        }
-
-                        // Label or Inline Rename input (Duplicate & Remove live in Inspector header)
-                        let label_right = (row_rect.right() - 8.0).max(label_left);
-                        let label_rect = Rect::from_min_max(
-                            Pos2::new(label_left, row_rect.top()),
-                            Pos2::new(label_right, row_rect.bottom()),
-                        );
-
-                        let is_renaming = state
-                            .rename_state
-                            .as_ref()
-                            .is_some_and(|r| r.target_id == obj.id);
-                        if is_renaming {
-                            if let Some(rename) = state.rename_state.as_mut() {
-                                let edit_id = Id::unique(("obj_rename", &obj.id));
-                                let mut commit = false;
-                                let mut cancel = false;
-                                ui.input(|i| {
-                                    if i.key_pressed(Key::Enter) {
-                                        commit = true;
-                                    } else if i.key_pressed(Key::Escape) {
-                                        cancel = true;
-                                    }
-                                });
-                                let mut rename_ui =
-                                    ui.new_child(egui::UiBuilder::new().max_rect(label_rect));
-                                let resp = Frame::NONE
-                                    .fill(BG_INPUT)
-                                    .stroke(Stroke::new(1.0, theme.accent()))
-                                    .inner_margin(egui::Margin::symmetric(3, 1))
-                                    .show(&mut rename_ui, |ui| {
-                                        ui.add(
-                                            TextEdit::singleline(&mut rename.buffer)
-                                                .id(edit_id)
-                                                .frame(Frame::NONE)
-                                                .font(theme.font(FONT_BODY))
-                                                .text_color(theme.value())
-                                                .desired_width(label_rect.width()),
-                                        )
-                                    })
-                                    .inner;
-                                if rename.just_started {
-                                    resp.request_focus();
-                                    rename.just_started = false;
-                                }
-                                if cancel {
-                                    state.rename_state = None;
-                                } else if commit || resp.lost_focus() {
-                                    let trimmed = rename.buffer.trim().to_owned();
-                                    if !trimmed.is_empty() && trimmed != obj.name {
-                                        let _ = session.execute(Command::SetPropertyValue {
-                                            target_id: obj.id.clone(),
-                                            property: "name".to_owned(),
-                                            value: json!(trimmed),
-                                        });
-                                    }
-                                    state.rename_state = None;
-                                }
-                            }
-                        } else {
-                            ui.painter().with_clip_rect(label_rect).text(
-                                Pos2::new(label_rect.left(), label_rect.center().y),
-                                Align2::LEFT_CENTER,
-                                &obj.name,
-                                theme.font(FONT_BODY),
-                                if selected {
-                                    selected_row_fg
-                                } else {
-                                    TEXT_PRIMARY
-                                },
-                            );
-                        }
-
-                        // Click / Shift+Click range / Ctrl(Cmd)+Click toggle selection in visible tree order
-                        if row_resp.clicked() && !toggled_collapse {
-                            commit_inspector_tx_if_open(session, state);
-                            let (shift, ctrl_cmd) = ui.input(|i| {
-                                (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command)
-                            });
-                            apply_object_3d_list_click(
-                                ui.ctx(),
-                                session,
-                                &visible_order,
-                                anchor_key,
-                                &obj.id,
-                                &obj.kind,
-                                shift,
-                                ctrl_cmd,
-                            );
-                        }
-
-                        // Right-click context menu (Rename, Copy/Paste PZ JSON, Duplicate, Remove)
-                        let ctx_obj_id = obj.id.clone();
-                        let ctx_obj_name = obj.name.clone();
+                        let expanded = !state.collapsed_objects.contains(&obj.id);
                         let ctx_parent_group_id = if obj.kind.eq_ignore_ascii_case("group") {
                             Some(obj.id.clone())
                         } else {
@@ -1291,146 +1138,216 @@ pub(super) fn show_objects_tab(
                                     .any(|p| p.id == *pid && p.kind.eq_ignore_ascii_case("group"))
                             })
                         };
-                        row_resp.context_menu(|ui| {
-                            if ui.button("Rename").clicked() {
-                                state.rename_state = Some(InlineRenameState {
-                                    target_id: ctx_obj_id.clone(),
-                                    buffer: ctx_obj_name.clone(),
-                                    just_started: true,
-                                });
-                                ui.close();
-                            }
-                            if ui.button("Copy JSON").clicked() {
-                                let ids = if selected && session.selection.object_3d_ids.len() > 1 {
-                                    session.selection.object_3d_ids.clone()
-                                } else {
-                                    vec![ctx_obj_id.clone()]
-                                };
-                                let count = ids.len();
-                                let res = session.copy_objects_3d_as_pz_json(&clip_id, &ids);
-                                copy_pz_json_to_clipboard(
-                                    ui.ctx(),
-                                    res,
-                                    &format!(
-                                        "Copied {count} 3D object{} JSON to clipboard",
-                                        if count == 1 { "" } else { "s" }
-                                    ),
-                                    actions,
-                                );
-                                ui.close();
-                            }
-                            if ui.button("Paste JSON").clicked() {
-                                paste_pz_json_from_clipboard(
-                                    session,
-                                    state,
-                                    actions,
-                                    "objects3d",
-                                    Some(clip_id.clone()),
-                                    ctx_parent_group_id.clone(),
-                                    None,
-                                    None,
-                                    "3D object JSON",
-                                );
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Duplicate").clicked() {
-                                let _ = session.execute(Command::DuplicateObject3D {
-                                    clip_id: clip_id.clone(),
-                                    object_id: ctx_obj_id.clone(),
-                                });
-                                ui.close();
-                            }
-                            if ui.button("Remove").clicked() {
-                                commit_inspector_tx_if_open(session, state);
-                                let _ = session.execute(Command::DeleteObject3D {
-                                    clip_id: clip_id.clone(),
-                                    object_id: ctx_obj_id.clone(),
-                                });
-                                ui.close();
-                            }
-                        });
 
-                        // 5 px vertical drag-to-reorder & nest-inside (Spec 01 §4.7)
-                        if row_resp.drag_started()
-                            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-                        {
-                            state.object_drag = Some(TreeDragState {
-                                dragging_id: obj.id.clone(),
-                                start_y: pos.y,
-                                active: false,
+                        let row_actions = [
+                            ListRowAction::new(
+                                "duplicate",
+                                Cm3Icon::Duplicate,
+                                "Duplicate (Cmd+D)",
+                            ),
+                            ListRowAction::new("delete", Cm3Icon::Remove, "Delete (Delete)"),
+                        ];
+                        let move_up_target = object_sibling_move_target(clip, &obj.id, true);
+                        let move_down_target = object_sibling_move_target(clip, &obj.id, false);
+                        let menu_items = [
+                            ListRowMenuItem::new("rename", "Rename").shortcut("F2 / Enter"),
+                            ListRowMenuItem::new("copy_json", "Copy JSON").shortcut("Cmd+C"),
+                            ListRowMenuItem::new("paste_json", "Paste JSON").shortcut("Cmd+V"),
+                            ListRowMenuItem::new("move_up", "Move Up")
+                                .shortcut("Alt+↑")
+                                .enabled(move_up_target.is_some())
+                                .separator_before(),
+                            ListRowMenuItem::new("move_down", "Move Down")
+                                .shortcut("Alt+↓")
+                                .enabled(move_down_target.is_some()),
+                            ListRowMenuItem::new("duplicate", "Duplicate")
+                                .shortcut("Cmd+D")
+                                .separator_before(),
+                            ListRowMenuItem::new("delete", "Delete").shortcut("Delete"),
+                        ];
+
+                        let is_renaming = state
+                            .rename_state
+                            .as_ref()
+                            .is_some_and(|r| r.target_id == obj.id);
+                        let rename_just_started = is_renaming
+                            && state.rename_state.as_ref().is_some_and(|r| r.just_started);
+                        let rename_buffer = if is_renaming {
+                            state.rename_state.as_mut().map(|rename| &mut rename.buffer)
+                        } else {
+                            None
+                        };
+                        let outcome = ListRow::new(
+                            Id::unique(("objects_tree_row", &obj.id)),
+                            Id::unique(("objects_tree", &clip_id)),
+                            &obj.id,
+                            &obj.name,
+                        )
+                        .depth(depth)
+                        .selected(selected)
+                        .expandable(has_children || is_group, expanded)
+                        .kind_icon(Some(object_kind_icon(&obj.kind)))
+                        .actions(&row_actions)
+                        .menu_items(&menu_items)
+                        .renaming(rename_buffer, rename_just_started)
+                        .drop_inside(is_group)
+                        .show(ui, theme);
+
+                        if outcome.expander_clicked {
+                            if expanded {
+                                state.collapsed_objects.insert(obj.id.clone());
+                            } else {
+                                state.collapsed_objects.remove(&obj.id);
+                            }
+                        }
+                        if let Some(click) = outcome.selection_click {
+                            commit_inspector_tx_if_open(session, state);
+                            apply_object_3d_list_click(
+                                ui.ctx(),
+                                session,
+                                &visible_order,
+                                anchor_key,
+                                &obj.id,
+                                &obj.kind,
+                                click.shift,
+                                click.ctrl_or_cmd,
+                            );
+                        }
+
+                        let mut copy_json = false;
+                        let mut paste_json = false;
+                        let mut duplicate = false;
+                        let mut delete = false;
+                        let mut move_up = false;
+                        let mut move_down = false;
+                        match outcome.action.as_deref() {
+                            Some("duplicate") => duplicate = true,
+                            Some("delete") => delete = true,
+                            _ => {}
+                        }
+                        if let Some(menu_action) = outcome.menu_action.as_deref() {
+                            match menu_action {
+                                "rename" => {
+                                    state.rename_state = Some(InlineRenameState {
+                                        target_id: obj.id.clone(),
+                                        buffer: obj.name.clone(),
+                                        just_started: true,
+                                    });
+                                }
+                                "copy_json" => copy_json = true,
+                                "paste_json" => paste_json = true,
+                                "move_up" => move_up = true,
+                                "move_down" => move_down = true,
+                                "duplicate" => duplicate = true,
+                                "delete" => delete = true,
+                                _ => {}
+                            }
+                        }
+                        if copy_json {
+                            let ids = if selected && session.selection.object_3d_ids.len() > 1 {
+                                session.selection.object_3d_ids.clone()
+                            } else {
+                                vec![obj.id.clone()]
+                            };
+                            let count = ids.len();
+                            let res = session.copy_objects_3d_as_pz_json(&clip_id, &ids);
+                            copy_pz_json_to_clipboard(
+                                ui.ctx(),
+                                res,
+                                &format!(
+                                    "Copied {count} 3D object{} JSON to clipboard",
+                                    if count == 1 { "" } else { "s" }
+                                ),
+                                actions,
+                            );
+                        }
+                        if paste_json {
+                            paste_pz_json_from_clipboard(
+                                session,
+                                state,
+                                actions,
+                                "objects3d",
+                                Some(clip_id.clone()),
+                                ctx_parent_group_id.clone(),
+                                None,
+                                None,
+                                "3D object JSON",
+                            );
+                        }
+                        if move_up && let Some(target) = move_up_target {
+                            apply_object_drop(
+                                session,
+                                &clip,
+                                &obj.id,
+                                &target,
+                                TreeDropMode::Before,
+                                false,
+                            );
+                        }
+                        if move_down && let Some(target) = move_down_target {
+                            apply_object_drop(
+                                session,
+                                &clip,
+                                &obj.id,
+                                &target,
+                                TreeDropMode::After,
+                                false,
+                            );
+                        }
+                        if duplicate {
+                            let _ = session.execute(Command::DuplicateObject3D {
+                                clip_id: clip_id.clone(),
+                                object_id: obj.id.clone(),
+                            });
+                        }
+                        if delete {
+                            commit_inspector_tx_if_open(session, state);
+                            let _ = session.execute(Command::DeleteObject3D {
+                                clip_id: clip_id.clone(),
+                                object_id: obj.id.clone(),
                             });
                         }
 
-                        if let Some(drag) = state.object_drag.as_mut()
-                            && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
-                        {
-                            if !drag.active && (pos.y - drag.start_y).abs() >= 5.0 {
-                                drag.active = true;
-                            }
-                            if drag.active && drag.dragging_id != obj.id && row_rect.contains(pos) {
-                                let n = ((pos.y - row_rect.top()) / row_rect.height().max(1.0))
-                                    .clamp(0.0, 1.0);
-                                let t = if is_group { 1.0 } else { 0.0 };
-                                let s = 1.0 / (t + 2.0);
-                                let mode = if n < s {
-                                    TreeDropMode::Before
-                                } else if 1.0 - n < s {
-                                    TreeDropMode::After
-                                } else if is_group {
-                                    TreeDropMode::Inside
-                                } else {
-                                    TreeDropMode::After
-                                };
-
-                                let indicator_color = Color32::from_white_alpha(64); // #fff @ 0.25
-                                match mode {
-                                    TreeDropMode::Before => {
-                                        let bar = Rect::from_min_size(
-                                            row_rect.left_top(),
-                                            Vec2::new(row_rect.width(), 3.0),
-                                        );
-                                        ui.painter().rect_filled(
-                                            bar,
-                                            CornerRadius::ZERO,
-                                            indicator_color,
-                                        );
-                                    }
-                                    TreeDropMode::After => {
-                                        let bar = Rect::from_min_size(
-                                            Pos2::new(row_rect.left(), row_rect.bottom() - 3.0),
-                                            Vec2::new(row_rect.width(), 3.0),
-                                        );
-                                        ui.painter().rect_filled(
-                                            bar,
-                                            CornerRadius::ZERO,
-                                            indicator_color,
-                                        );
-                                    }
-                                    TreeDropMode::Inside => {
-                                        ui.painter().rect_filled(
-                                            row_rect,
-                                            CornerRadius::ZERO,
-                                            indicator_color,
-                                        );
-                                    }
+                        if let Some(rename) = outcome.rename {
+                            match rename {
+                                ListRowRename::Start => {
+                                    state.rename_state = Some(InlineRenameState {
+                                        target_id: obj.id.clone(),
+                                        buffer: obj.name.clone(),
+                                        just_started: true,
+                                    });
                                 }
-
-                                if !ui.input(|i| i.pointer.primary_down()) {
-                                    let alt = ui.input(|i| i.modifiers.alt);
-                                    drop_request =
-                                        Some((drag.dragging_id.clone(), obj.id.clone(), mode, alt));
+                                ListRowRename::Commit(name) => {
+                                    if !name.is_empty() && name != obj.name {
+                                        let _ = session.execute(Command::SetPropertyValue {
+                                            target_id: obj.id.clone(),
+                                            property: "name".to_owned(),
+                                            value: json!(name),
+                                        });
+                                    }
+                                    state.rename_state = None;
+                                }
+                                ListRowRename::Cancel => {
+                                    state.rename_state = None;
                                 }
                             }
+                        } else if is_renaming && let Some(rename) = state.rename_state.as_mut() {
+                            rename.just_started = false;
+                        }
+
+                        if let Some(drop) = outcome.drop {
+                            let mode = match drop.mode {
+                                ListDropMode::Before => TreeDropMode::Before,
+                                ListDropMode::After => TreeDropMode::After,
+                                ListDropMode::Inside => TreeDropMode::Inside,
+                            };
+                            let alt_clone = ui.input(|i| i.modifiers.alt);
+                            drop_request = Some((drop.source_id, drop.target_id, mode, alt_clone));
                         }
                     }
 
-                    // Finalize drag on release
-                    if !ui.input(|i| i.pointer.primary_down()) {
-                        if let Some((src_id, dst_id, mode, alt_clone)) = drop_request {
-                            apply_object_drop(session, &clip, &src_id, &dst_id, mode, alt_clone);
-                        }
-                        state.object_drag = None;
+                    if let Some((src_id, dst_id, mode, alt_clone)) = drop_request {
+                        apply_object_drop(session, &clip, &src_id, &dst_id, mode, alt_clone);
                     }
                 });
         },
@@ -1474,6 +1391,41 @@ pub(super) fn show_objects_tab(
     );
     // Crisp single 1px #333333 border around bottom pane (layout.rs paints the focus accent only when SideInspector is focused)
     paint_crisp_panel_border(ui.painter(), bot_rect, BORDER_PANEL);
+}
+
+fn object_sibling_move_target(clip: &SessionClip, object_id: &str, up: bool) -> Option<String> {
+    let obj = clip.objects_3d.iter().find(|obj| obj.id == object_id)?;
+    let siblings: Vec<&SessionObject3D> = clip
+        .objects_3d
+        .iter()
+        .filter(|candidate| candidate.parent_id == obj.parent_id)
+        .collect();
+    let pos = siblings
+        .iter()
+        .position(|candidate| candidate.id == object_id)?;
+    let target = if up {
+        pos.checked_sub(1).and_then(|idx| siblings.get(idx))
+    } else {
+        siblings.get(pos + 1)
+    }?;
+    Some(target.id.clone())
+}
+
+fn object_kind_icon(kind: &str) -> Cm3Icon {
+    let lower = kind.to_ascii_lowercase();
+    if is_container_object(&lower) {
+        Cm3Icon::ShapeGroup
+    } else if lower.contains("camera") {
+        Cm3Icon::Camera
+    } else if lower.contains("text") {
+        Cm3Icon::ShapeText
+    } else if lower.contains("sphere") || lower.contains("circle") || lower.contains("donut") {
+        Cm3Icon::ShapeEllipse
+    } else if lower.contains("wire") || lower.contains("path") {
+        Cm3Icon::ShapePath
+    } else {
+        Cm3Icon::ShapeRectangle
+    }
 }
 
 pub(super) fn is_container_object(kind: &str) -> bool {
