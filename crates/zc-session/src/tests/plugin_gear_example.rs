@@ -9,6 +9,7 @@ use serde_json::json;
 use zc_plugin::{PluginValidationHooks, parse_api_plugin_files};
 use zc_plugin_host::encode_block;
 use zc_project::PropertyTrack;
+use zc_render::PluginGeometryProvider;
 
 use crate::{Command, Session};
 

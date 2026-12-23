@@ -2324,9 +2324,9 @@ mod tests {
                 media: Some(asset_id),
                 time_curve: PropertyTrack::linear_time_curve(15.0, comp_seq.fps),
                 audio: audio_data,
+                effects: Vec::new(),
                 preserved: std::collections::BTreeMap::new(),
             }],
-            effects: Vec::new(),
             preserved: std::collections::BTreeMap::new(),
         });
         project.compositions.insert(comp_id, comp_seq);
