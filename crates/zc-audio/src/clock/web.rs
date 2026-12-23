@@ -104,6 +104,7 @@ impl MasterPlaybackClock {
 
         Ok(AudioOutputHandle {
             stream: Some(WebAudioStream { stop, _pull: pull }),
+            lost: Arc::new(AtomicBool::new(false)),
             stream_id,
             shared,
             sample_rate: output_sample_rate,

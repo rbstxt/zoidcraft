@@ -32,13 +32,19 @@ const TEXT_PLUS_DURATION_KEYS: &[&str] = &["delayPerCharacter", "shakeDelayPerCh
 
 /// Maps every keyframe in `item` from `frame` to `frame * scale + shift`.
 pub(crate) fn retime<T: Serialize + DeserializeOwned>(item: &mut T, (scale, shift): (f64, f64)) {
-    let Ok(mut value) = serde_json::to_value(&*item) else {
-        return;
-    };
-    retime_value(&mut value, scale, shift);
-    if let Ok(retimed) = serde_json::from_value(value) {
+    if let Ok(retimed) = try_retime(item, scale, shift) {
         *item = retimed;
     }
+}
+
+fn try_retime<T: Serialize + DeserializeOwned>(
+    item: &T,
+    scale: f64,
+    shift: f64,
+) -> serde_json::Result<T> {
+    let mut value = serde_json::to_value(item)?;
+    retime_value(&mut value, scale, shift);
+    serde_json::from_value(value)
 }
 
 /// Rescales every frame-indexed timing value in `seq` by `ratio = new_fps / old_fps` so edit
@@ -48,15 +54,22 @@ pub(crate) fn rescale_sequence_timing(
     new_fps: u32,
     exact_fps: Option<f64>,
     ratio: f64,
-) {
+) -> Result<(), crate::SessionError> {
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return Err(crate::SessionError::InvalidArgument(
+            "frame-rate conversion is outside the supported timing range".to_owned(),
+        ));
+    }
     seq.fps = new_fps.clamp(1, 240);
     seq.exact_fps = exact_fps;
-    if !ratio.is_finite() || ratio <= 0.0 || (ratio - 1.0).abs() < 1e-12 {
-        return;
+    if (ratio - 1.0).abs() < 1e-12 {
+        return Ok(());
     }
 
     // 1. Rescale all typed and plugin JSON keyframes (and Bezier X handles) across the sequence.
-    retime(seq, (ratio, 0.0));
+    *seq = try_retime(seq, ratio, 0.0).map_err(|error| {
+        crate::SessionError::InvalidArgument(format!("could not rescale keyframes: {error}"))
+    })?;
 
     // 2. Rescale sequence length, markers, and Precomp+ frame offsets.
     seq.length_frames *= ratio;
@@ -108,6 +121,9 @@ pub(crate) fn rescale_sequence_timing(
             scale_object_frame_durations(obj, ratio);
         }
     }
+    zc_project::validate_finite_floats(seq).map_err(|error| {
+        crate::SessionError::InvalidArgument(format!("could not rescale timing: {error}"))
+    })
 }
 
 #[inline]
@@ -377,5 +393,17 @@ fn retime_key(key: &mut Value, scale: f64, shift: f64) {
                 *x = json!(frames * scale);
             }
         }
+    }
+}
+
+// Leave room for conversion from seconds at the largest supported frame rate.
+pub(crate) fn validate_clip_span(start: f64, length: f64) -> Result<(), crate::SessionError> {
+    let end = start + length;
+    if start >= 0.0 && length > 0.0 && end > start && (end * 240.0).is_finite() {
+        Ok(())
+    } else {
+        Err(crate::SessionError::InvalidArgument(
+            "clip span is outside the supported timing range".to_owned(),
+        ))
     }
 }

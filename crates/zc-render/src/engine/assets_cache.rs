@@ -582,9 +582,8 @@ impl ProjectRenderEngine {
         let (dec_w, dec_h) =
             crate::video::compute_decode_dimensions(meta.width, meta.height, target_hint, max_dim);
         let clamped_time = crate::video::clamp_video_time(time_secs, &meta);
-        // Quantize cache key by the video's native frame index + decode dimensions so hitting
-        // the same frame at slightly different float timestamps achieves 100% GPU cache reuse.
-        let frame_idx = (clamped_time * meta.fps).round().max(0.0) as u64;
+        // One texture per frame of the video, however the times that ask for it differ.
+        let frame_idx = meta.frame_index(clamped_time);
         let mut content_hash = hash_u64(base_hash, frame_idx);
         content_hash = hash_u64(content_hash, (u64::from(dec_w) << 32) | u64::from(dec_h));
         let key = TextureCacheKey {
@@ -605,8 +604,7 @@ impl ProjectRenderEngine {
             target_hint,
             max_dim,
         );
-        #[cfg(target_arch = "wasm32")]
-        if decoded.is_none() {
+        if decoded.is_none() && self.video_pool.is_frame_pending() {
             self.output_is_provisional = true;
         }
         let decoded = decoded?;
@@ -662,6 +660,12 @@ impl ProjectRenderEngine {
         premultiply: bool,
     ) -> Option<Arc<RenderTarget>> {
         let record = project.assets.get(asset_id)?;
+        // A video without a picture right now is still not an image: do not read the whole file.
+        if record.kind == zc_project::AssetKind::Av
+            && self.video_pool.is_known_video(hash_asset_record(record))
+        {
+            return None;
+        }
         let content_hash = asset_record_effective_hash(record)?;
         let key = TextureCacheKey {
             asset_key: asset_id.to_owned(),

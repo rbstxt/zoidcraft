@@ -8,13 +8,15 @@ pub mod decode;
 pub mod expr;
 pub mod meter;
 pub mod mixer;
+mod mp4_edit;
 pub mod waveform;
 
 pub use clock::{AudioMixWindow, AudioOutputHandle, MasterPlaybackClock, PlaybackSnapshot};
 pub use decode::{
-    AudioBuffer, STANDARD_SAMPLE_RATE, decode_audio_bytes, downmix_frame_to_stereo,
-    encode_wav_f32_stereo, encode_wav_pcm16_stereo, f32_to_pcm16, resample_stereo,
-    resample_stereo_48k, try_encode_wav_f32_stereo, try_encode_wav_pcm16_stereo,
+    AudioBuffer, MAX_DECODED_AUDIO_SAMPLES, STANDARD_SAMPLE_RATE, decode_audio_bytes,
+    decode_audio_file, decode_audio_shared, downmix_frame_to_stereo, encode_wav_f32_stereo,
+    encode_wav_pcm16_stereo, f32_to_pcm16, resample_stereo, resample_stereo_48k,
+    try_encode_wav_f32_stereo, try_encode_wav_pcm16_stereo,
 };
 pub use expr::{
     AudioExprContext, CompiledAudioExpr, compile_audio_expression, eval_audio_expression,

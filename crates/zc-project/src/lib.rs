@@ -60,7 +60,7 @@ pub use zcraft::{
     IntegrityEntry, MAX_ARCHIVE_ENTRIES, MAX_JSON_ENTRY_BYTES, MAX_JSON_NESTING_DEPTH,
     MAX_RETAINED_ASSET_BYTES, MAX_UNCOMPRESSED_ARCHIVE_BYTES, ManifestPluginRequirement,
     ZcraftMeta, load_zcraft, load_zcraft_from_bytes, save_zcraft, save_zcraft_cancellable,
-    save_zcraft_to_bytes, save_zcraft_to_writer,
+    save_zcraft_to_bytes, save_zcraft_to_writer, validate_finite_floats,
 };
 
 /// Errors produced by project serialization, atomic I/O, archive validation, and `.pz` import.

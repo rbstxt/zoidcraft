@@ -399,6 +399,7 @@ fn build_project_document(
                 | "zoidium_manifest"
                 | "manifest_plugin_features"
                 | "created_utc"
+                | "_zcraft_save"
                 | "plugins"
                 | "assets"
                 | "media"
