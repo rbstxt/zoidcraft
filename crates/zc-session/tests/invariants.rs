@@ -948,3 +948,134 @@ fn overflowing_fps_conversion_is_atomic_across_compositions() {
     assert!(same_state(&before, &session.snapshot()));
     assert_eq!(before_history, history(&session));
 }
+
+#[test]
+fn inserting_tracks_keeps_every_matte_on_its_source() {
+    let mut session = Session::new();
+    for name in ["Matte", "Other"] {
+        session
+            .execute(Command::AddVideoTrack {
+                name: Some(name.to_owned()),
+            })
+            .unwrap();
+    }
+    let mut project = session.to_project();
+    let tracks = &mut project.sequence.video_tracks;
+    // The first track is cut out by the track above, the second one by a numbered track.
+    tracks[0]
+        .preserved
+        .insert("trackMatte".to_owned(), json!(1));
+    tracks[1]
+        .preserved
+        .insert("trackMatte".to_owned(), json!(3));
+    tracks[1]
+        .preserved
+        .insert("matteTrackIndex".to_owned(), json!(2));
+    let mut session = Session::from_project(project, zc_plugin::PluginRegistry::new());
+    session
+        .execute(Command::InsertVideoTrack {
+            index: 1,
+            name: None,
+        })
+        .unwrap();
+    let tracks = &session.project.sequence.video_tracks;
+    assert_eq!(tracks[0].preserved["matteTrackIndex"], json!(2));
+    assert_eq!(
+        tracks[0].clips[0].layer.preserved["matteTrackIndex"],
+        json!(2)
+    );
+    assert_eq!(tracks[2].preserved["matteTrackIndex"], json!(3));
+    // A track on top moves nothing.
+    session
+        .execute(Command::InsertVideoTrack {
+            index: 4,
+            name: None,
+        })
+        .unwrap();
+    let tracks = &session.project.sequence.video_tracks;
+    assert_eq!(tracks[0].preserved["matteTrackIndex"], json!(2));
+    assert_eq!(tracks[2].preserved["matteTrackIndex"], json!(3));
+}
+
+#[test]
+fn precomposing_moves_bypassed_effects_mattes_and_layer_inputs() {
+    for matte_is_selected in [true, false] {
+        let mut session = Session::new();
+        session
+            .execute(Command::AddVideoTrack { name: None })
+            .unwrap();
+        let matte_track = session.document().video_tracks[1].id.clone();
+        let clip = session.document().video_tracks[0].clips[0].id.clone();
+        let matte = session
+            .execute(Command::AddClip {
+                track_id: matte_track.clone(),
+                kind: "text_2d".to_owned(),
+                name: None,
+                start: 0.0,
+                length: 30.0,
+            })
+            .unwrap()["clip_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let effect = session
+            .execute(Command::AddEffect {
+                clip_id: clip.clone(),
+                kind: "boxblur".to_owned(),
+                name: None,
+            })
+            .unwrap()["effect_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        session
+            .execute(Command::SetEffectsBypassed {
+                clip_id: clip.clone(),
+                effect_ids: vec![effect.clone()],
+                bypassed: true,
+            })
+            .unwrap();
+        let mut project = session.to_project();
+        project.sequence.motion_blur.enabled = true;
+        project.sequence.video_tracks[0].clips[0]
+            .layer
+            .preserved
+            .insert("matteType".to_owned(), json!(1));
+        project
+            .sequence
+            .track_layer_input_ids
+            .insert(Uuid::parse_str(&matte_track).unwrap(), "input".to_owned());
+        let mut session = Session::from_project(project, zc_plugin::PluginRegistry::new());
+
+        let mut clip_ids = vec![Uuid::parse_str(&clip).unwrap()];
+        if matte_is_selected {
+            clip_ids.push(Uuid::parse_str(&matte).unwrap());
+        }
+        session
+            .execute(Command::PrecomposeClips {
+                clip_ids,
+                name: "Child".to_owned(),
+            })
+            .unwrap();
+        let effect = Uuid::parse_str(&effect).unwrap();
+        assert!(session.project.sequence.bypassed_effects.is_empty());
+        let child = session.project.compositions.values().next().unwrap();
+        assert!(child.bypassed_effects.contains(&effect));
+        assert!(child.motion_blur.enabled);
+        let clip = &child.video_tracks[0].clips[0];
+        let mode = ["matteType", "trackMatte"]
+            .into_iter()
+            .find_map(|key| clip.preserved.get(key).or(clip.layer.preserved.get(key)));
+        if matte_is_selected {
+            assert_eq!(mode, Some(&json!(1)));
+            assert_eq!(
+                child.track_layer_input_ids.get(&child.video_tracks[1].id),
+                Some(&"input".to_owned())
+            );
+        } else {
+            // The matte stayed outside, so nothing inside may take its place.
+            assert_eq!(mode, Some(&json!(0)));
+            assert!(child.track_layer_input_ids.is_empty());
+        }
+    }
+}
