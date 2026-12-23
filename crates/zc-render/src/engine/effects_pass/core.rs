@@ -41,7 +41,7 @@ impl ProjectRenderEngine {
     // Effect Stack Execution (Standard 44 + Plugin 12 + CustomShader + Groups)
     // -----------------------------------------------------------------------
 
-    pub(super) fn apply_project_effect_stack_depth(
+    pub(crate) fn apply_project_effect_stack_depth(
         &mut self,
         mut source: RenderTarget,
         effects: &[EffectInstance],
@@ -91,7 +91,7 @@ impl ProjectRenderEngine {
         Ok(source)
     }
 
-    pub(super) fn apply_single_effect(
+    pub(crate) fn apply_single_effect(
         &mut self,
         source: RenderTarget,
         fx: &EffectInstance,
@@ -192,7 +192,7 @@ impl ProjectRenderEngine {
         }
     }
 
-    pub(super) fn render_temporal_layer_sample(
+    pub(crate) fn render_temporal_layer_sample(
         &mut self,
         tctx: &mut TemporalEffectContext<'_>,
         env: &EvalEnv<'_>,

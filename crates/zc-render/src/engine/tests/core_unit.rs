@@ -749,7 +749,8 @@ fn constraints_tarjan_scc_follow_track_to_light_world_target_and_vibrate() {
         &env_f3,
         [1920.0, 1080.0],
     );
-    let expected_dx = (vibrate_sample_noise(3.0 * 0.5, 42.0, false) * 10.0) as f32;
+    let expected_dx =
+        (zc_scene::camera::vibrate_sample_noise_f64(3.0 * 0.5, 42.0, false) * 10.0) as f32;
     assert!(
         (cam_p.eye_position[0] - expected_dx).abs() < 1e-4,
         "Camera+ Vibrate X offset must match Zoidium sine hash ({expected_dx}), got {}",
