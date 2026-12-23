@@ -122,7 +122,7 @@ pub(super) fn show_object_inspector(
                     ui.add_space(2.0);
                     ui.colored_label(
                         DANGER_TEXT,
-                        egui::RichText::new(format!("{error}")).font(theme.font(FONT_COMPACT)),
+                        egui::RichText::new(error).font(theme.font(FONT_COMPACT)),
                     );
                     ui.add_space(2.0);
                 } else if obj
