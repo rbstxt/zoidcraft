@@ -2,16 +2,16 @@ use super::*;
 
 /// Collects glyph outline curves from `ttf-parser` into sampled 2D polygon contours.
 pub(super) struct GlyphContourCollector {
-    contours: Vec<Vec<Vec2>>,
-    current: Vec<Vec2>,
-    cursor: Vec2,
-    scale: f32,
-    offset: Vec2,
-    curve_segments: u32,
+    pub(super) contours: Vec<Vec<Vec2>>,
+    pub(super) current: Vec<Vec2>,
+    pub(super) cursor: Vec2,
+    pub(super) scale: f32,
+    pub(super) offset: Vec2,
+    pub(super) curve_segments: u32,
 }
 
 impl GlyphContourCollector {
-    fn new(scale: f32, offset: Vec2, curve_segments: u32) -> Self {
+    pub(super) fn new(scale: f32, offset: Vec2, curve_segments: u32) -> Self {
         Self {
             contours: Vec::new(),
             current: Vec::new(),
@@ -22,14 +22,14 @@ impl GlyphContourCollector {
         }
     }
 
-    fn transform(&self, x: f32, y: f32) -> Vec2 {
+    pub(super) fn transform(&self, x: f32, y: f32) -> Vec2 {
         Vec2::new(
             x * self.scale + self.offset.x,
             y * self.scale + self.offset.y,
         )
     }
 
-    fn finish_current(&mut self) {
+    pub(super) fn finish_current(&mut self) {
         if self.current.len() >= 3 {
             self.contours.push(std::mem::take(&mut self.current));
         } else {

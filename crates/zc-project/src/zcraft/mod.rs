@@ -25,10 +25,10 @@ pub(crate) use archive_safety::{
 use archive_safety::{append_tar_file, current_utc_iso8601, is_valid_sha256_hex};
 use finite_float_validation::validate_project_finite_floats;
 pub use load::{load_zcraft, load_zcraft_from_bytes};
+#[cfg(test)]
 use load::{load_zcraft_from_reader_with_limits, load_zcraft_with_limits};
-use load_preprocessing::{
-    map_limit_err, prepare_project_document_for_load, sanitize_sequence, serialized,
-};
+use load_preprocessing::{map_limit_err, prepare_project_document_for_load, sanitize_sequence};
+#[cfg(test)]
 use save::save_zcraft_to_bytes_with_limits;
 pub use save::{save_zcraft, save_zcraft_cancellable, save_zcraft_to_bytes, save_zcraft_to_writer};
 

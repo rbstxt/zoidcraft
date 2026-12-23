@@ -48,23 +48,23 @@ pub(super) fn font_fingerprint(bytes: &[u8]) -> (u64, usize) {
 }
 
 pub(super) struct BoundedCache<K, V> {
-    map: HashMap<K, V>,
-    max_entries: usize,
+    pub(super) map: HashMap<K, V>,
+    pub(super) max_entries: usize,
 }
 
 impl<K: Eq + Hash, V: Clone> BoundedCache<K, V> {
-    fn new(max_entries: usize) -> Self {
+    pub(super) fn new(max_entries: usize) -> Self {
         Self {
             map: HashMap::with_capacity(max_entries.min(256)),
             max_entries,
         }
     }
 
-    fn get(&self, key: &K) -> Option<V> {
+    pub(super) fn get(&self, key: &K) -> Option<V> {
         self.map.get(key).cloned()
     }
 
-    fn insert(&mut self, key: K, val: V) {
+    pub(super) fn insert(&mut self, key: K, val: V) {
         if self.map.len() >= self.max_entries {
             self.map.clear();
         }
@@ -74,18 +74,18 @@ impl<K: Eq + Hash, V: Clone> BoundedCache<K, V> {
 
 /// Cached unit-height (`1.0 / upem`) 3D glyph contours and pre-tessellated CCW cap triangles.
 pub(super) struct CachedGlyph3D {
-    contours: Vec<Vec<Vec2>>,
-    cap_vertices: Vec<[f32; 2]>,
-    cap_indices: Vec<u32>,
-    min_x: f32,
-    max_x: f32,
-    min_y: f32,
-    max_y: f32,
+    pub(super) contours: Vec<Vec<Vec2>>,
+    pub(super) cap_vertices: Vec<[f32; 2]>,
+    pub(super) cap_indices: Vec<u32>,
+    pub(super) min_x: f32,
+    pub(super) max_x: f32,
+    pub(super) min_y: f32,
+    pub(super) max_y: f32,
 }
 
 pub(super) struct CachedFallbackGlyph3D {
-    glyph: Arc<CachedGlyph3D>,
-    advance_norm: f32,
+    pub(super) glyph: Arc<CachedGlyph3D>,
+    pub(super) advance_norm: f32,
 }
 
 pub(super) type Glyph3DCacheKey = (u64, usize, u16, u32);

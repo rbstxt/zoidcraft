@@ -1,5 +1,3 @@
-use super::*;
-
 /// Half-open byte span `[start, end)` in the original source string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {

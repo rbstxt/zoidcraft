@@ -131,14 +131,14 @@ pub fn voronoi_piece_color(seed: i32, piece: i32) -> [f32; 3] {
 
 #[derive(Copy, Clone, Debug)]
 pub(super) struct ClipVert {
-    pos: Vec3,
-    normal: Vec3,
-    uv: [f32; 2],
-    material_slot: u32,
+    pub(super) pos: Vec3,
+    pub(super) normal: Vec3,
+    pub(super) uv: [f32; 2],
+    pub(super) material_slot: u32,
 }
 
 impl ClipVert {
-    fn from_vertex(v: Vertex3D) -> Self {
+    pub(super) fn from_vertex(v: Vertex3D) -> Self {
         Self {
             pos: Vec3::from_array(v.position),
             normal: Vec3::from_array(v.normal),
@@ -147,7 +147,7 @@ impl ClipVert {
         }
     }
 
-    fn lerp(a: Self, b: Self, t: f32) -> Self {
+    pub(super) fn lerp(a: Self, b: Self, t: f32) -> Self {
         let n = a.normal.lerp(b.normal, t);
         let unit = if n.length_squared() > 1e-12 {
             n.normalize()
@@ -287,12 +287,12 @@ pub(super) fn clip_polygon_halfspace(
 }
 
 pub(super) struct PolyPool {
-    verts: Vec<ClipVert>,
-    spans: Vec<(usize, usize)>,
+    pub(super) verts: Vec<ClipVert>,
+    pub(super) spans: Vec<(usize, usize)>,
 }
 
 impl PolyPool {
-    fn with_capacity(vert_cap: usize, poly_cap: usize) -> Self {
+    pub(super) fn with_capacity(vert_cap: usize, poly_cap: usize) -> Self {
         Self {
             verts: Vec::with_capacity(vert_cap),
             spans: Vec::with_capacity(poly_cap),
@@ -300,25 +300,25 @@ impl PolyPool {
     }
 
     #[inline]
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.verts.clear();
         self.spans.clear();
     }
 
     #[inline]
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.spans.is_empty()
     }
 
     #[inline]
-    fn push_slice(&mut self, poly: &[ClipVert]) {
+    pub(super) fn push_slice(&mut self, poly: &[ClipVert]) {
         let start = self.verts.len();
         self.verts.extend_from_slice(poly);
         self.spans.push((start, self.verts.len()));
     }
 
     #[inline]
-    fn push_tri(&mut self, tri: [ClipVert; 3]) {
+    pub(super) fn push_tri(&mut self, tri: [ClipVert; 3]) {
         let start = self.verts.len();
         self.verts.extend_from_slice(&tri);
         self.spans.push((start, start + 3));
@@ -328,19 +328,19 @@ impl PolyPool {
 pub(super) type CapEdgeRecord = ((usize, usize), usize, (usize, usize));
 
 pub(super) struct CapScratch {
-    tessellator: FillTessellator,
-    cap_geo: VertexBuffers<[f32; 2], u32>,
-    points: Vec<Vec2>,
-    buckets: FxHashMap<(i64, i64), Vec<usize>>,
-    edges: Vec<CapEdgeRecord>,
-    segments_2d: Vec<(Vec2, Vec2)>,
-    endpoint_grid: FxHashMap<(i64, i64), Vec<usize>>,
-    used: Vec<bool>,
-    loops: Vec<Vec<Vec2>>,
+    pub(super) tessellator: FillTessellator,
+    pub(super) cap_geo: VertexBuffers<[f32; 2], u32>,
+    pub(super) points: Vec<Vec2>,
+    pub(super) buckets: FxHashMap<(i64, i64), Vec<usize>>,
+    pub(super) edges: Vec<CapEdgeRecord>,
+    pub(super) segments_2d: Vec<(Vec2, Vec2)>,
+    pub(super) endpoint_grid: FxHashMap<(i64, i64), Vec<usize>>,
+    pub(super) used: Vec<bool>,
+    pub(super) loops: Vec<Vec<Vec2>>,
 }
 
 impl CapScratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             tessellator: FillTessellator::new(),
             cap_geo: VertexBuffers::new(),
