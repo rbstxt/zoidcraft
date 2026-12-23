@@ -59,6 +59,11 @@ impl ModuleRuntime {
         self.modules.len()
     }
 
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.modules.is_empty()
+    }
+
     /// Drops every compiled module of one plugin regardless of version.
     pub fn drop_plugin(&mut self, plugin_id: &str) {
         self.modules.retain(|key, _| key.0 != plugin_id);
