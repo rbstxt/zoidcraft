@@ -11,6 +11,8 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use zc_render::video::tool_command;
+
 use crate::ExportError;
 use crate::ffmpeg::{BoundedStderrBuffer, MAX_STDERR_BYTES};
 
@@ -44,7 +46,7 @@ fn kill_process_tree_by_pid(pid: u32) {
     }
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill")
+        let _ = tool_command("taskkill")
             .args(["/F", "/T", "/PID", &pid.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -358,7 +360,7 @@ impl<O: Send + 'static> FfmpegProcess<O> {
         with_stdin: bool,
         read_stdout: impl FnOnce(Box<dyn Read + Send>, &AtomicBool) -> O + Send + 'static,
     ) -> Result<Self, ExportError> {
-        let mut cmd = Command::new(program);
+        let mut cmd = tool_command(program);
         // SVT-AV1 ignores FFmpeg's log level and would bury the real error under its banner.
         cmd.args(args).env("SVT_LOG", "1");
         let pipes = spawn_pipes(cmd, program, with_stdin)?;

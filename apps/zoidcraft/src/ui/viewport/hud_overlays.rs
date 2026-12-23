@@ -2265,7 +2265,8 @@ pub(crate) fn handle_and_paint_motion_path(
                                     let next_dt = (base_dt
                                         + f64::from(along_px)
                                             * (h.span / f64::from(seg_screen_len)))
-                                    .clamp(0.5, h.span);
+                                    .min(h.span)
+                                    .max(h.span.min(0.5));
                                     let next_dv = if shift_down {
                                         0.0
                                     } else {
@@ -2312,7 +2313,8 @@ pub(crate) fn handle_and_paint_motion_path(
                                     let next_dt = (base_dt
                                         - f64::from(along_px)
                                             * (h.span / f64::from(seg_screen_len)))
-                                    .clamp(-h.span, -0.5);
+                                    .max(-h.span)
+                                    .min(-h.span.min(0.5));
                                     let next_dv = if shift_down {
                                         0.0
                                     } else {

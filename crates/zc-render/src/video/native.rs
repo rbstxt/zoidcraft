@@ -1,9 +1,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,7 @@ use tracing::debug;
 
 use super::{
     DecodedVideoImage, MAX_ACTIVE_VIDEO_SESSIONS, MAX_PREFETCH_BYTES, MAX_PREFETCH_FRAMES,
-    VideoMetadata, VideoStreamKey, clamp_video_time, compute_decode_dimensions,
+    VideoMetadata, VideoStreamKey, compute_decode_dimensions, tool_command,
 };
 
 /// Candidate executable filename for `tool_name` (`ffmpeg` on Unix, `ffmpeg.exe` on Windows).
@@ -331,7 +331,7 @@ pub fn resolve_ffprobe_binary_path() -> PathBuf {
 pub fn ffprobe_binary_available() -> bool {
     let bin = resolve_ffprobe_binary_path();
     is_usable_executable(&bin)
-        || Command::new(&bin)
+        || tool_command(&bin)
             .arg("-version")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -386,8 +386,12 @@ fn parse_stream_rotation_degrees(video_stream: &serde_json::Value) -> i32 {
 /// Forward jump threshold within which the existing `ffmpeg` stream drains forward instead of respawning.
 const FORWARD_WAIT_THRESHOLD_SECS: f64 = 0.65;
 
-/// Bounded wait timeout for a single frame from an active `ffmpeg` stream.
-const FRAME_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
+/// How far before the wanted frame a new stream starts, tried in this order. Half a frame finds
+/// it in ordinary files; the longer ones find the frame that is held across a gap.
+const SEEK_LEADS_SECS: [f64; 4] = [0.0, 2.0, 16.0, f64::INFINITY];
+
+/// How long a decoder may stay silent before a frame counts as not available.
+const DEFAULT_PATIENCE: Duration = Duration::from_secs(60);
 
 /// Monotonic pool ID so concurrent `VideoDecoderPool` instances in the same process never collide on temp files.
 static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
@@ -431,7 +435,7 @@ fn parse_json_f64(val: &serde_json::Value) -> Option<f64> {
 #[must_use]
 pub fn probe_video_metadata(path: &Path) -> Option<VideoMetadata> {
     let ffprobe_bin = resolve_ffprobe_binary_path();
-    let output = Command::new(ffprobe_bin)
+    let output = tool_command(ffprobe_bin)
         .args([
             "-v",
             "error",
@@ -490,6 +494,7 @@ pub fn probe_video_metadata(path: &Path) -> Option<VideoMetadata> {
         .and_then(serde_json::Value::as_str)
         .and_then(parse_rational_fps);
     let fps = avg_fps.or(r_fps).unwrap_or(30.0).clamp(1.0, 240.0);
+    let grid_fps = r_fps.unwrap_or(fps);
 
     let stream_dur = video_stream
         .get("duration")
@@ -506,6 +511,7 @@ pub fn probe_video_metadata(path: &Path) -> Option<VideoMetadata> {
         width,
         height,
         fps,
+        grid_fps,
         duration_secs,
         has_audio,
     })
@@ -518,11 +524,14 @@ struct DecodedVideoFrame {
 }
 
 struct PrefetchState {
+    /// Frames in display order. The front one is on display and is dropped only when its
+    /// successor takes over.
     queue: VecDeque<DecodedVideoFrame>,
     queued_bytes: usize,
     eof: bool,
     stop: bool,
     frames_produced: u64,
+    frames_dropped: u64,
 }
 
 impl PrefetchState {
@@ -533,11 +542,13 @@ impl PrefetchState {
             eof: false,
             stop: false,
             frames_produced: 0,
+            frames_dropped: 0,
         }
     }
 
     fn is_full(&self, next_frame_bytes: usize) -> bool {
-        !self.queue.is_empty()
+        // A frame is known to be the right one only once its successor is there too.
+        self.queue.len() >= 2
             && (self.queue.len() >= MAX_PREFETCH_FRAMES
                 || self.queued_bytes.saturating_add(next_frame_bytes) > MAX_PREFETCH_BYTES)
     }
@@ -553,7 +564,7 @@ fn probe_webm_vpx_decoder(path: &Path) -> Option<&'static str> {
     if !matches!(ext.as_deref(), Some("webm" | "mkv")) {
         return None;
     }
-    let output = Command::new(resolve_ffprobe_binary_path())
+    let output = tool_command(resolve_ffprobe_binary_path())
         .args([
             "-v",
             "error",
@@ -601,8 +612,14 @@ fn parse_showinfo_pts_time(line: &str) -> Option<Option<f64>> {
     Some(Some(val))
 }
 
+/// The decoder gave no sign of life for as long as the caller is willing to wait.
+struct DecoderStalled;
+
 struct ActiveStream {
     start_secs: f64,
+    /// Frame time this stream was started for, and which of [`SEEK_LEADS_SECS`] it used.
+    goal_secs: f64,
+    lead: usize,
     child: Child,
     state: Arc<(Mutex<PrefetchState>, Condvar)>,
     reader_thread: Option<JoinHandle<()>>,
@@ -616,7 +633,7 @@ impl ActiveStream {
         meta: &VideoMetadata,
         dec_w: u32,
         dec_h: u32,
-        start_secs: f64,
+        (goal_secs, lead): (f64, usize),
         use_hwaccel: bool,
         vpx_decoder: Option<&'static str>,
     ) -> Option<Self> {
@@ -627,9 +644,11 @@ impl ActiveStream {
             return None;
         }
         let stream_fps = meta.fps.clamp(1.0, 240.0);
-        let seek = start_secs.max(0.0);
+        // Seeking drops every frame before the given time, so aim between two frames.
+        let half_frame = meta.half_grid_frame();
+        let seek = (goal_secs - half_frame - SEEK_LEADS_SECS[lead]).max(0.0);
 
-        let mut cmd = Command::new(resolve_ffmpeg_binary_path());
+        let mut cmd = tool_command(resolve_ffmpeg_binary_path());
         cmd.args(["-hide_banner", "-v", "info", "-nostdin"]);
         if let Some(decoder) = vpx_decoder {
             // Pass `-c:v libvpx` / `-c:v libvpx-vp9` before `-i` so WebM `yuva420p` alpha
@@ -687,11 +706,70 @@ impl ActiveStream {
 
         Some(Self {
             start_secs: seek,
+            goal_secs,
+            lead,
             child,
             state,
             reader_thread: Some(reader_thread),
             stderr_thread: Some(stderr_thread),
         })
+    }
+
+    /// Whether decoding on reaches `target` sooner than a new stream would.
+    fn is_near(&self, target: f64) -> bool {
+        let state = self.state.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let decoded = state.queue.back().map_or(self.start_secs, |f| f.pts_secs);
+        target <= decoded.max(self.goal_secs) + FORWARD_WAIT_THRESHOLD_SECS
+    }
+
+    /// The last frame shown at or before `reach`. `None` if this stream started after it or does
+    /// not have it any more.
+    fn frame_at(
+        &self,
+        reach: f64,
+        patience: Duration,
+    ) -> Result<Option<Arc<Vec<u8>>>, DecoderStalled> {
+        let (lock, cvar) = &*self.state;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut produced = state.frames_produced;
+        let mut deadline = Instant::now() + patience;
+        loop {
+            let mut dropped = false;
+            while state.queue.get(1).is_some_and(|f| f.pts_secs <= reach) {
+                if let Some(old) = state.queue.pop_front() {
+                    state.queued_bytes = state.queued_bytes.saturating_sub(old.rgba.len());
+                    state.frames_dropped += 1;
+                    dropped = true;
+                }
+            }
+            if dropped {
+                cvar.notify_all();
+            }
+            if let Some(front) = state.queue.front() {
+                if front.pts_secs > reach {
+                    // Before the first frame of a file its first frame is shown.
+                    let is_first_of_file = self.start_secs <= 0.0 && state.frames_dropped == 0;
+                    return Ok(is_first_of_file.then(|| Arc::clone(&front.rgba)));
+                }
+                if state.queue.len() > 1 || state.eof {
+                    return Ok(Some(Arc::clone(&front.rgba)));
+                }
+            } else if state.eof {
+                return Ok(None);
+            }
+            if state.frames_produced != produced {
+                produced = state.frames_produced;
+                deadline = Instant::now() + patience;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(DecoderStalled);
+            }
+            state = cvar
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     fn shutdown(&mut self) {
@@ -778,10 +856,9 @@ fn prefetch_reader_loop(
             break;
         };
 
-        let parsed_pts = pts_rx
-            .recv_timeout(Duration::from_millis(500))
-            .ok()
-            .flatten();
+        // FFmpeg reports a frame before writing it. Going on without the report would give this
+        // frame's time to the next one.
+        let parsed_pts = pts_rx.recv().ok().flatten();
         let pts_secs = if let Some(pt) = parsed_pts {
             (start_secs + pt).max(0.0)
         } else if let Some(prev) = last_pts {
@@ -814,7 +891,7 @@ fn prefetch_reader_loop(
 }
 
 /// Persistent single-video decoder stream backed by one live `ffmpeg` process + prefetch ring.
-pub struct VideoStreamSession {
+struct VideoStreamSession {
     input_path: PathBuf,
     meta: VideoMetadata,
     dec_w: u32,
@@ -822,7 +899,6 @@ pub struct VideoStreamSession {
     use_hwaccel: bool,
     vpx_decoder: Option<&'static str>,
     active: Option<ActiveStream>,
-    last_returned: Option<DecodedVideoFrame>,
 }
 
 impl VideoStreamSession {
@@ -831,8 +907,7 @@ impl VideoStreamSession {
     /// Defaults to multi-threaded CPU decoding because raw-RGBA pipe output avoids GPU->CPU
     /// readback stalls (measured ~5x faster on 360p/1080p and ~1.5x faster on 4K). Set
     /// `ZOIDCRAFT_VIDEO_HWACCEL=1` to opt into `-hwaccel auto` with automatic software fallback.
-    #[must_use]
-    pub fn new(input_path: PathBuf, meta: VideoMetadata, dec_w: u32, dec_h: u32) -> Self {
+    fn new(input_path: PathBuf, meta: VideoMetadata, dec_w: u32, dec_h: u32) -> Self {
         let use_hwaccel = std::env::var("ZOIDCRAFT_VIDEO_HWACCEL").as_deref() == Ok("1");
         let vpx_decoder = probe_webm_vpx_decoder(&input_path);
         Self {
@@ -843,280 +918,62 @@ impl VideoStreamSession {
             use_hwaccel,
             vpx_decoder,
             active: None,
-            last_returned: None,
         }
     }
 
-    /// Requests the RGBA8 frame closest to `target_secs`.
+    /// The RGBA8 frame that is on display at `target_secs`: the last one that starts no later.
     ///
-    /// - Hits the prefetched ring buffer in `< 0.1 ms` during sequential playback.
-    /// - Drains forward on the existing stream for small forward steps (`<= 0.65s`).
-    /// - Cleanly respawns `ffmpeg` with fast keyframe input seek on backward or large jumps.
-    pub fn request_frame(&mut self, target_secs: f64) -> Option<Arc<Vec<u8>>> {
-        let stream_fps = self.meta.fps.clamp(1.0, 240.0);
-        let frame_dur = 1.0 / stream_fps;
-        let target = clamp_video_time(target_secs, &self.meta);
-
-        // Fast repeat hit for identical or sub-half-frame timestamp requests.
-        if let Some(last) = &self.last_returned
-            && (last.pts_secs - target).abs() <= frame_dur * 0.45
-        {
-            return Some(Arc::clone(&last.rgba));
+    /// The answer depends on the file and the time only, never on earlier requests or on how fast
+    /// the machine is. `None` if the file has no frame that can be decoded.
+    fn request_frame(
+        &mut self,
+        target_secs: f64,
+        patience: Duration,
+    ) -> Result<Option<Arc<Vec<u8>>>, DecoderStalled> {
+        let target = self.meta.frame_time(target_secs);
+        let reach = target + self.meta.half_grid_frame();
+        let mut lead = 0;
+        if let Some(active) = self.active.as_ref().filter(|active| active.is_near(target)) {
+            if let Some(rgba) = active.frame_at(reach, patience)? {
+                return Ok(Some(rgba));
+            }
+            if active.goal_secs == target {
+                lead = active.lead + 1;
+            }
         }
-
-        let mut need_respawn = self.active.is_none();
-        if let Some(active) = &self.active {
-            let (lock, cvar) = &*active.state;
-            if let Ok(mut st) = lock.lock() {
-                if let (Some(front), Some(back)) = (st.queue.front(), st.queue.back()) {
-                    let front_pts = front.pts_secs;
-                    let back_pts = back.pts_secs;
-                    if target >= front_pts - frame_dur * 0.6 && target <= back_pts + frame_dur * 0.6
-                    {
-                        if let Some(chosen) = pick_and_drain(&mut st, cvar, target, frame_dur) {
-                            let rgba = Arc::clone(&chosen.rgba);
-                            self.last_returned = Some(chosen);
-                            return Some(rgba);
-                        }
-                    } else if target > back_pts + frame_dur * 0.6
-                        && target <= back_pts + FORWARD_WAIT_THRESHOLD_SECS
-                    {
-                        if let Some(chosen) =
-                            wait_forward(st, cvar, target, frame_dur, self.last_returned.as_ref())
-                        {
-                            let rgba = Arc::clone(&chosen.rgba);
-                            self.last_returned = Some(chosen);
-                            return Some(rgba);
-                        }
-                        need_respawn = true;
-                    } else {
-                        need_respawn = true;
-                    }
+        loop {
+            while lead < SEEK_LEADS_SECS.len() {
+                // End the previous process before starting its replacement.
+                self.active = None;
+                self.active = ActiveStream::spawn(
+                    &self.input_path,
+                    &self.meta,
+                    self.dec_w,
+                    self.dec_h,
+                    (target, lead),
+                    self.use_hwaccel,
+                    self.vpx_decoder,
+                );
+                let Some(active) = &self.active else {
+                    break;
+                };
+                if let Some(rgba) = active.frame_at(reach, patience)? {
+                    return Ok(Some(rgba));
+                }
+                lead = if active.start_secs <= 0.0 {
+                    SEEK_LEADS_SECS.len()
                 } else {
-                    // Queue is currently empty: either still decoding ahead or at EOF.
-                    let anchor_pts = self
-                        .last_returned
-                        .as_ref()
-                        .map_or(active.start_secs, |f| f.pts_secs);
-                    if !st.eof
-                        && target >= anchor_pts - frame_dur * 0.6
-                        && target <= anchor_pts + FORWARD_WAIT_THRESHOLD_SECS
-                    {
-                        if let Some(chosen) =
-                            wait_forward(st, cvar, target, frame_dur, self.last_returned.as_ref())
-                        {
-                            let rgba = Arc::clone(&chosen.rgba);
-                            self.last_returned = Some(chosen);
-                            return Some(rgba);
-                        }
-                        need_respawn = true;
-                    } else if st.eof {
-                        if let Some(last) = &self.last_returned
-                            && target >= last.pts_secs - frame_dur * 0.6
-                        {
-                            return Some(Arc::clone(&last.rgba));
-                        }
-                        need_respawn = true;
-                    } else {
-                        need_respawn = true;
-                    }
-                }
-            } else {
-                need_respawn = true;
-            }
-        }
-
-        if need_respawn {
-            return self.respawn_at(target);
-        }
-        None
-    }
-
-    fn respawn_at(&mut self, seek_secs: f64) -> Option<Arc<Vec<u8>>> {
-        // Shut down previous stream cleanly before spawning replacement.
-        self.active = None;
-
-        let try_hwaccel = self.use_hwaccel;
-        let try_vpx = self.vpx_decoder;
-        if let Some((stream, first_frame)) =
-            self.spawn_and_wait_first(seek_secs, try_hwaccel, try_vpx)
-        {
-            let rgba = Arc::clone(&first_frame.rgba);
-            self.last_returned = Some(first_frame);
-            self.active = Some(stream);
-            return Some(rgba);
-        }
-
-        // If explicit `-c:v libvpx*` failed (e.g. stripped ffmpeg build), fall back to default decoder.
-        if let Some(decoder) = try_vpx {
-            debug!(
-                path = %self.input_path.display(),
-                decoder,
-                "ffmpeg libvpx decoder produced 0 frames; retrying with default decoder"
-            );
-            self.vpx_decoder = None;
-            if let Some((stream, first_frame)) =
-                self.spawn_and_wait_first(seek_secs, try_hwaccel, None)
-            {
-                let rgba = Arc::clone(&first_frame.rgba);
-                self.last_returned = Some(first_frame);
-                self.active = Some(stream);
-                return Some(rgba);
-            }
-        }
-
-        // If `-hwaccel auto` produced 0 frames / immediate EOF, retry once with software decoding.
-        if try_hwaccel {
-            debug!(
-                path = %self.input_path.display(),
-                "ffmpeg -hwaccel auto produced 0 frames; retrying with software decoding"
-            );
-            self.use_hwaccel = false;
-            if let Some((stream, first_frame)) =
-                self.spawn_and_wait_first(seek_secs, false, self.vpx_decoder)
-            {
-                let rgba = Arc::clone(&first_frame.rgba);
-                self.last_returned = Some(first_frame);
-                self.active = Some(stream);
-                return Some(rgba);
-            }
-        }
-
-        None
-    }
-
-    fn spawn_and_wait_first(
-        &self,
-        seek_secs: f64,
-        use_hwaccel: bool,
-        vpx_decoder: Option<&'static str>,
-    ) -> Option<(ActiveStream, DecodedVideoFrame)> {
-        let stream = ActiveStream::spawn(
-            &self.input_path,
-            &self.meta,
-            self.dec_w,
-            self.dec_h,
-            seek_secs,
-            use_hwaccel,
-            vpx_decoder,
-        )?;
-        let (lock, cvar) = &*stream.state;
-        let deadline = Instant::now() + FRAME_WAIT_TIMEOUT;
-
-        let first = {
-            let mut st = lock.lock().ok()?;
-            while st.queue.is_empty() && !st.eof {
-                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                    break;
+                    lead + 1
                 };
-                if rem.is_zero() {
-                    break;
-                }
-                let Ok((guard, _)) = cvar.wait_timeout(st, rem) else {
-                    return None;
-                };
-                st = guard;
             }
-            st.queue.front().cloned()
-        };
-
-        first.map(|frame| (stream, frame))
-    }
-}
-
-impl Drop for VideoStreamSession {
-    fn drop(&mut self) {
-        self.active = None;
-    }
-}
-
-fn pick_and_drain(
-    st: &mut PrefetchState,
-    cvar: &Condvar,
-    target: f64,
-    frame_dur: f64,
-) -> Option<DecodedVideoFrame> {
-    let best_idx = st
-        .queue
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            (a.pts_secs - target)
-                .abs()
-                .total_cmp(&(b.pts_secs - target).abs())
-        })
-        .map(|(i, _)| i)?;
-    let chosen = st.queue[best_idx].clone();
-
-    let cutoff = target - frame_dur * 1.5;
-    let mut popped = false;
-    while st.queue.len() > 1 && st.queue.front().is_some_and(|f| f.pts_secs < cutoff) {
-        if let Some(old) = st.queue.pop_front() {
-            st.queued_bytes = st.queued_bytes.saturating_sub(old.rgba.len());
-            popped = true;
-        }
-    }
-    if popped {
-        cvar.notify_all();
-    }
-    Some(chosen)
-}
-
-fn wait_forward(
-    mut st: std::sync::MutexGuard<'_, PrefetchState>,
-    cvar: &Condvar,
-    target: f64,
-    frame_dur: f64,
-    prev_returned: Option<&DecodedVideoFrame>,
-) -> Option<DecodedVideoFrame> {
-    let deadline = Instant::now() + FRAME_WAIT_TIMEOUT;
-    let mut last_seen = prev_returned.cloned();
-
-    loop {
-        // Check if queue already reaches target.
-        if st
-            .queue
-            .back()
-            .is_some_and(|f| f.pts_secs >= target - frame_dur * 0.6)
-        {
-            return pick_and_drain(&mut st, cvar, target, frame_dur);
-        }
-
-        // Drain frames strictly older than target so the background reader never blocks on a full queue.
-        let mut popped = false;
-        while st
-            .queue
-            .front()
-            .is_some_and(|f| f.pts_secs < target - frame_dur * 0.6)
-        {
-            if let Some(old) = st.queue.pop_front() {
-                st.queued_bytes = st.queued_bytes.saturating_sub(old.rgba.len());
-                last_seen = Some(old);
-                popped = true;
+            self.active = None;
+            // Nothing in the whole file: a stripped FFmpeg may lack the special decoder.
+            if self.vpx_decoder.take().is_none() && !std::mem::take(&mut self.use_hwaccel) {
+                return Ok(None);
             }
+            debug!(path = %self.input_path.display(), "no video frames; trying the default decoder");
+            lead = 0;
         }
-        if popped {
-            cvar.notify_all();
-        }
-
-        if st.eof {
-            if !st.queue.is_empty() {
-                return pick_and_drain(&mut st, cvar, target, frame_dur);
-            }
-            return last_seen;
-        }
-
-        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-            return st.queue.back().cloned().or(last_seen);
-        };
-        if rem.is_zero() {
-            return st.queue.back().cloned().or(last_seen);
-        }
-
-        let Ok((guard, _)) = cvar.wait_timeout(st, rem) else {
-            return last_seen;
-        };
-        st = guard;
     }
 }
 
@@ -1132,6 +989,8 @@ pub struct VideoDecoderPool {
     temp_files: HashMap<u64, PathBuf>,
     sessions: HashMap<VideoStreamKey, VideoStreamEntry>,
     access_tick: u64,
+    patience: Duration,
+    stalled: bool,
 }
 
 impl Default for VideoDecoderPool {
@@ -1150,7 +1009,26 @@ impl VideoDecoderPool {
             temp_files: HashMap::new(),
             sessions: HashMap::new(),
             access_tick: 0,
+            patience: DEFAULT_PATIENCE,
+            stalled: false,
         }
+    }
+
+    /// Sets how long [`Self::decode_frame`] waits for a decoder that shows no progress.
+    pub fn set_patience(&mut self, patience: Duration) {
+        self.patience = patience;
+    }
+
+    /// Whether the last [`Self::decode_frame`] gave up waiting, so that asking again may help.
+    #[must_use]
+    pub fn is_frame_pending(&self) -> bool {
+        self.stalled
+    }
+
+    /// Whether the asset is known to be a video that can be read.
+    #[must_use]
+    pub fn is_known_video(&self, asset_hash: u64) -> bool {
+        matches!(self.metadata_cache.get(&asset_hash), Some(Some(_)))
     }
 
     /// Returns the number of currently active decoder sessions.
@@ -1225,6 +1103,7 @@ impl VideoDecoderPool {
         target_hint: Option<(u32, u32)>,
         max_gpu_dim: u32,
     ) -> Option<DecodedVideoImage> {
+        self.stalled = false;
         let meta = self.probe_asset(asset_hash, url, filename, bytes)?;
         let (dec_w, dec_h) =
             compute_decode_dimensions(meta.width, meta.height, target_hint, max_gpu_dim);
@@ -1297,7 +1176,13 @@ impl VideoDecoderPool {
 
         let entry = self.sessions.get_mut(&key)?;
         entry.last_used = tick;
-        let rgba = entry.session.request_frame(time_secs)?;
+        let rgba = match entry.session.request_frame(time_secs, self.patience) {
+            Ok(rgba) => rgba?,
+            Err(DecoderStalled) => {
+                self.stalled = true;
+                return None;
+            }
+        };
         Some(DecodedVideoImage {
             width: dec_w,
             height: dec_h,
@@ -1400,14 +1285,14 @@ mod tests {
     }
 
     fn has_ffmpeg_and_ffprobe() -> bool {
-        let ffmpeg_ok = Command::new(resolve_ffmpeg_binary_path())
+        let ffmpeg_ok = tool_command(resolve_ffmpeg_binary_path())
             .arg("-version")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
-        let ffprobe_ok = Command::new(resolve_ffprobe_binary_path())
+        let ffprobe_ok = tool_command(resolve_ffprobe_binary_path())
             .arg("-version")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1420,7 +1305,7 @@ mod tests {
     fn generate_test_mp4(path: &Path) -> bool {
         // Prefer libx264 (standard H.264), falling back to mpeg4 if libx264 is absent.
         for codec in ["libx264", "mpeg4"] {
-            let mut cmd = Command::new(resolve_ffmpeg_binary_path());
+            let mut cmd = tool_command(resolve_ffmpeg_binary_path());
             cmd.args([
                 "-y",
                 "-v",
@@ -1519,6 +1404,86 @@ mod tests {
         assert!(parse_rational_fps("0/0").is_none());
         assert!(parse_rational_fps("N/A").is_none());
         assert!(parse_rational_fps("").is_none());
+    }
+
+    /// Every way to reach a time must give the frame that a player shows then: the last one that
+    /// has started. Checked against a plain decode of the whole file, at times between frames,
+    /// across the gap of a file with a variable frame rate, and in random order.
+    #[test]
+    fn decoded_frame_depends_on_the_time_only() {
+        if !has_ffmpeg_and_ffprobe() {
+            eprintln!("skipping: ffmpeg/ffprobe not installed");
+            return;
+        }
+        let gap = 10..45;
+        for (name, filter, kept) in [
+            ("constant", "null", (0..60).collect::<Vec<i32>>()),
+            (
+                "gap",
+                "select='not(between(n,10,44))'",
+                (0..60).filter(|n| !gap.contains(n)).collect(),
+            ),
+        ] {
+            let path =
+                std::env::temp_dir().join(format!("zc_video_{name}_{}.mkv", std::process::id()));
+            let _guard = TempFileGuard(path.clone());
+            let encoded = tool_command(resolve_ffmpeg_binary_path())
+                .args(["-y", "-v", "error", "-nostdin", "-f", "lavfi", "-i"])
+                .arg("testsrc2=size=160x90:rate=30:duration=2")
+                .args(["-vf", filter, "-fps_mode", "passthrough"])
+                .args(["-c:v", "mpeg4", "-q:v", "2", "-g", "12"])
+                .arg(&path)
+                .status();
+            assert!(encoded.is_ok_and(|status| status.success()));
+            let raw = tool_command(resolve_ffmpeg_binary_path())
+                .args(["-v", "error", "-nostdin", "-i"])
+                .arg(&path)
+                .args(["-fps_mode", "passthrough", "-vf", "format=rgba"])
+                .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+                .output()
+                .expect("decode the whole file")
+                .stdout;
+            let (frames, _) = raw.as_chunks::<{ 160 * 90 * 4 }>();
+            assert_eq!(frames.len(), kept.len(), "{name}");
+            let different: std::collections::HashSet<_> = frames.iter().collect();
+            assert_eq!(different.len(), frames.len(), "{name}: pictures repeat");
+
+            let mut pool = VideoDecoderPool::new();
+            let mut check = |sixtieth: i32| {
+                let shown = kept.iter().rposition(|n| n * 2 <= sixtieth).unwrap_or(0);
+                let picture = pool
+                    .decode_frame_from_path(1, &path, f64::from(sixtieth) / 60.0, None, 8192)
+                    .expect("frame");
+                let found = frames
+                    .iter()
+                    .position(|frame| frame[..] == picture.rgba[..]);
+                assert_eq!(found, Some(shown), "{name} at {sixtieth}/60 s");
+            };
+            (0..118).for_each(&mut check);
+            let mut random = 7_i32;
+            for _ in 0..30 {
+                random = (random * 75 + 74) % 65537;
+                check(random % 118);
+            }
+        }
+    }
+
+    #[test]
+    fn a_silent_decoder_is_reported_as_pending() {
+        if !has_ffmpeg_and_ffprobe() {
+            eprintln!("skipping: ffmpeg/ffprobe not installed");
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("zc_video_wait_{}.mp4", std::process::id()));
+        let _guard = TempFileGuard(path.clone());
+        assert!(generate_test_mp4(&path));
+        let mut pool = VideoDecoderPool::new();
+        pool.set_patience(Duration::ZERO);
+        let decode =
+            |pool: &mut VideoDecoderPool| pool.decode_frame_from_path(1, &path, 1.0, None, 8192);
+        assert!(decode(&mut pool).is_none() && pool.is_frame_pending());
+        pool.set_patience(Duration::from_secs(20));
+        assert!(decode(&mut pool).is_some() && !pool.is_frame_pending());
     }
 
     #[test]

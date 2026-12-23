@@ -380,7 +380,9 @@ impl Runner {
 
     fn engine(&mut self) -> Result<&mut ProjectRenderEngine, RenderError> {
         if self.engine.is_none() {
-            self.engine = Some(ProjectRenderEngine::from_context(self.shared.gpu.clone())?);
+            let mut engine = ProjectRenderEngine::from_context(self.shared.gpu.clone())?;
+            engine.set_interactive();
+            self.engine = Some(engine);
         }
         Ok(self.engine.as_mut().expect("engine was just created"))
     }

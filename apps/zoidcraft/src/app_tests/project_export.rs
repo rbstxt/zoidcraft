@@ -32,6 +32,61 @@ fn disconnected_export_worker_reports_error_and_unblocks_session() {
     );
 }
 
+/// Waits for the background save as the window would.
+fn finish_project_save(app: &mut ZoidCraftApp) {
+    let ctx = egui::Context::default();
+    let started = Instant::now();
+    while app.pending_project_save.is_some() {
+        assert!(started.elapsed() < Duration::from_secs(60), "save hangs");
+        app.poll_pending_project_save(&ctx);
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn rename_project(app: &mut ZoidCraftApp, name: &str) {
+    let name = name.to_owned();
+    app.session
+        .execute(Command::SetProjectName { name })
+        .unwrap();
+}
+
+#[test]
+fn a_save_that_ends_after_another_project_opened_leaves_that_one_alone() {
+    let dir = std::env::temp_dir().join(format!("zc_save_detach_{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let (first, second) = (dir.join("first.zcraft"), dir.join("second.zcraft"));
+    let mut app = make_headless_app_for_test();
+    assert!(app.start_project_save_to_path(&first, true));
+    app.load_project_into_session(Session::new().to_project(), Some(second.clone()));
+    finish_project_save(&mut app);
+    assert!(first.is_file(), "the first project is still written");
+    assert_eq!(app.current_file.as_deref(), Some(second.as_path()));
+
+    assert!(app.start_project_save_to_path(&first, true));
+    app.perform_new_project();
+    finish_project_save(&mut app);
+    assert_eq!(app.current_file, None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn editing_during_a_save_keeps_the_save_and_the_unsaved_mark() {
+    let dir = std::env::temp_dir().join(format!("zc_save_edit_{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("project.zcraft");
+    let mut app = make_headless_app_for_test();
+    rename_project(&mut app, "saved");
+    assert!(app.start_project_save_to_path(&path, true));
+    rename_project(&mut app, "later");
+    finish_project_save(&mut app);
+    assert_eq!(app.current_file.as_deref(), Some(path.as_path()));
+    assert!(app.session.is_dirty(), "the later edit is not in the file");
+    assert_eq!(load_zcraft(&path).unwrap().name, "saved");
+    app.session.execute(Command::Undo).unwrap();
+    assert!(!app.session.is_dirty(), "undo returns to the saved state");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn save_without_assets_rejects_overwriting_current_project_file() {
     let dir = std::env::temp_dir();

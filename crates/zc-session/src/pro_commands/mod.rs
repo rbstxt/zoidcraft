@@ -26,6 +26,11 @@ use helpers::{
     sequence_references_composition, sync_marker_colors_vec, write_marker_colors_vec,
 };
 
+fn validate_typed_payload(value: &impl serde::Serialize, name: &str) -> Result<(), SessionError> {
+    zc_project::validate_finite_floats(value)
+        .map_err(|error| SessionError::InvalidArgument(format!("{name}: {error}")))
+}
+
 fn validate_layer_mask_ranges(mask: &zc_project::LayerMask) -> Result<(), SessionError> {
     if !mask.feather.is_finite() || !(0.0..=500.0).contains(&mask.feather) {
         return Err(SessionError::InvalidArgument(
@@ -42,7 +47,7 @@ fn validate_layer_mask_ranges(mask: &zc_project::LayerMask) -> Result<(), Sessio
             "mask opacity must be between 0 and 1".to_owned(),
         ));
     }
-    Ok(())
+    validate_typed_payload(&mask.path, "mask path")
 }
 
 impl Session {
@@ -211,6 +216,12 @@ impl Session {
         }
         if mask.id.trim().is_empty() {
             mask.id = mask_id.clone();
+        }
+        if mask.id != mask_id && masks.iter().any(|other| other.id == mask.id) {
+            return Err(SessionError::InvalidArgument(format!(
+                "mask ID '{}' already exists on this layer",
+                mask.id
+            )));
         }
         let final_id = mask.id.clone();
         masks[pos] = mask;
@@ -846,13 +857,19 @@ impl Session {
         &mut self,
         comp_id: Option<Uuid>,
     ) -> Result<Value, SessionError> {
-        // Flush any edits in the currently active composition before switching.
-        self.sync_document_to_project();
         if let Some(id) = comp_id
             && !self.project.compositions.contains_key(&id)
         {
             return Err(SessionError::NotFound(format!("composition '{id}'")));
         }
+        if comp_id == self.document.active_composition_id {
+            return Ok(json!({
+                "active_composition_id": comp_id.map(|id| id.to_string()),
+                "name": self.active_sequence().name,
+            }));
+        }
+        // Flush pending edits only after validating the requested composition.
+        self.sync_document_to_project();
         if comp_id.is_some() {
             self.enable_plugin_requirement("precomp-plus");
         }
@@ -1364,6 +1381,7 @@ impl Session {
                 "maximum of 256 sequence controls reached".to_owned(),
             ));
         }
+        validate_typed_payload(&value, "sequence control value")?;
         let control_id = format!("ctl-{}", self.alloc_uuid_id());
         let mut preserved = BTreeMap::new();
         if let Some(v) = min.filter(|x| x.is_finite()) {
@@ -1418,6 +1436,7 @@ impl Session {
                 "sequence control name cannot be empty".to_owned(),
             ));
         }
+        validate_typed_payload(&value, "sequence control value")?;
         let ctl = self
             .active_sequence_mut()
             .controls
@@ -1526,18 +1545,16 @@ impl Session {
                 "clips cannot be empty".to_owned(),
             ));
         }
-        // Flush current document to active sequence so any existing clips/layers are intact.
-        self.sync_document_to_project();
-
         let min_start = clips
             .iter()
             .map(|c| c.clip.start)
             .fold(f64::INFINITY, f64::min);
-        let base_start = if min_start.is_finite() {
-            min_start
-        } else {
-            0.0
-        };
+        for snapshot in &clips {
+            validate_typed_payload(snapshot, "clipboard clip")?;
+            let start = target_frame + (snapshot.clip.start - min_start);
+            crate::retime::validate_clip_span(start, snapshot.clip.length)?;
+        }
+        self.sync_document_to_project();
 
         let mut pasted_ids = Vec::with_capacity(clips.len());
         let mut affected_tracks: BTreeMap<(u8, usize), BTreeSet<String>> = BTreeMap::new();
@@ -1545,7 +1562,7 @@ impl Session {
             Vec::new();
 
         for snap in clips {
-            let new_start = (target_frame + (snap.clip.start - base_start)).max(0.0);
+            let new_start = target_frame + (snap.clip.start - min_start);
             let track_idx = match snap.track_kind {
                 TrackKind::Video => {
                     let matched = snap.track_id.as_deref().and_then(|tid| {

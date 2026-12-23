@@ -138,13 +138,10 @@ fn tokenize_formula(src: &str) -> Result<Vec<FormulaTok>, String> {
             continue;
         }
         // Two-char operators
-        if pos + 1 < bytes.len() {
-            let two = &src[pos..pos + 2];
-            if matches!(two, "==" | "!=" | "<=" | ">=" | "&&" | "||") {
-                tokens.push(FormulaTok::Op(two.to_string()));
-                pos += 2;
-                continue;
-            }
+        if let Some(two @ ("==" | "!=" | "<=" | ">=" | "&&" | "||")) = src.get(pos..pos + 2) {
+            tokens.push(FormulaTok::Op(two.to_string()));
+            pos += 2;
+            continue;
         }
         // Single-char operators
         if matches!(

@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+mod asset_audio;
 mod audio_playback;
 mod export_worker;
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,6 +36,7 @@ mod app_tests;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+use asset_audio::*;
 use audio_playback::*;
 use export_worker::*;
 #[cfg(not(target_arch = "wasm32"))]
@@ -86,11 +88,15 @@ use serde_json::{Value, json};
 
 use zc_anim::{BezierSegment, InterpolationMode, eval_easing, eval_segment_bezier};
 
+#[cfg(test)]
+use zc_audio::decode_audio_bytes;
 use zc_audio::{
     AudioBuffer, AudioError, AudioMixWindow, AudioOutputHandle, FlattenedAudioClip,
     MasterPlaybackClock, STANDARD_SAMPLE_RATE, WaveformPeaks, apply_gain_and_pan,
-    collect_flattened_audio_clips_with_precomp, decode_audio_bytes, mix_flattened_audio_clips,
+    collect_flattened_audio_clips_with_precomp, decode_audio_shared, mix_flattened_audio_clips,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use zc_audio::{MAX_DECODED_AUDIO_SAMPLES, decode_audio_file};
 
 use zc_export::{
     AudioCodec, ExportContainer as CoreExportContainer, ExportProgress, ExportReport,
@@ -166,7 +172,10 @@ struct ZoidCraftApp {
     /// Decoded audio buffers keyed by project `asset_id` (shared zero-copy across split/duplicated clips and exports).
     decoded_audio: HashMap<String, Arc<AudioBuffer>>,
     /// Precomputed waveform peaks keyed by project `asset_id`.
-    asset_waveform_peaks: HashMap<String, AudioWaveformPeaks>,
+    asset_waveform_peaks: HashMap<String, Arc<AudioWaveformPeaks>>,
+    /// Audio of the opened project that is still being decoded.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_audio_decodes: Option<Receiver<DecodeResult>>,
     /// Sample-accurate playback clock driving live CPAL audio output when available.
     audio_clock: MasterPlaybackClock,
     /// Active OS audio output stream (kept alive while audio playback is active).
@@ -192,6 +201,8 @@ struct ZoidCraftApp {
     audio_failure_latch: AudioOutputFailureLatch,
     last_audio_epoch: u64,
     last_audio_playing: bool,
+    /// When playback last stopped with the output stream open.
+    audio_idle_since: Instant,
     last_audio_speed: f64,
     last_audio_frame: f64,
     last_audio_loop: bool,
@@ -303,8 +314,11 @@ impl Drop for ZoidCraftApp {
             let _ = job.cancel_and_join_bounded(Duration::from_millis(50));
         }
         self.renderer = None;
+        // A panic also drops the app, and then the backups must be offered on the next start.
         #[cfg(not(target_arch = "wasm32"))]
-        write_clean_shutdown_marker(&self.recovery_dir);
+        if !std::thread::panicking() {
+            write_clean_shutdown_marker(&self.recovery_dir);
+        }
     }
 }
 
@@ -357,7 +371,21 @@ impl eframe::App for ZoidCraftApp {
                 || self.failed_restore_point_backup.is_some();
             #[cfg(target_arch = "wasm32")]
             let restore_backup_busy = false;
-            if restore_backup_busy || self.needs_confirmation_before_replace_or_close() {
+            #[cfg(not(target_arch = "wasm32"))]
+            let saving = self.pending_project_save.is_some()
+                && !restore_backup_busy
+                && self.active_export.is_none();
+            #[cfg(target_arch = "wasm32")]
+            let saving = false;
+            if saving {
+                // Quitting now would drop the file that is being written.
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending_unsaved_dialog = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.pending_post_save_action = Some(PendingUnsavedAction::CloseWindow);
+                }
+            } else if restore_backup_busy || self.needs_confirmation_before_replace_or_close() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(pending) = self.pending_restore_point_backup.as_mut() {
@@ -384,9 +412,16 @@ impl eframe::App for ZoidCraftApp {
         }
         #[cfg(target_arch = "wasm32")]
         self.poll_web_tasks(&ctx);
-        self.poll_pending_media_imports(&ctx);
+        // An import ends the open undo step, which would cut a drag in two.
+        if self.session.history.is_in_transaction() && ctx.input(|i| i.pointer.any_down()) {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        } else {
+            self.poll_pending_media_imports(&ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.poll_pending_image_sequence_imports(&ctx);
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        self.poll_pending_image_sequence_imports(&ctx);
+        self.poll_audio_decodes(&ctx);
         self.sync_timeline_audio_peaks();
         self.tick_playback_and_meter(&ctx);
         let was_playing = self.session.playback.is_playing();
@@ -1153,6 +1188,8 @@ impl ZoidCraftApp {
             last_preferences_write,
             decoded_audio: HashMap::new(),
             asset_waveform_peaks: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_audio_decodes: None,
             audio_clock,
             audio_output: None,
             active_audio_window: None,
@@ -1167,6 +1204,7 @@ impl ZoidCraftApp {
             audio_failure_latch: AudioOutputFailureLatch::default(),
             last_audio_epoch: init_epoch,
             last_audio_playing: false,
+            audio_idle_since: Instant::now(),
             last_audio_speed: 0.0,
             last_audio_frame: 0.0,
             last_audio_loop: init_loop,
