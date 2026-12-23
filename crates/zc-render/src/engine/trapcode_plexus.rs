@@ -477,11 +477,6 @@ impl PlexusWorkspace {
 /// Extended Trapcode Plexus configuration matching Zoidium `plexus-object.js` / `plexus-config.js`.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TrapcodePlexusConfig {
-    pub count: u32,
-    /// Full primitive extents. `radius * 2` is used for legacy scalar-radius projects.
-    pub size: [f32; 3],
-    /// `0 = box`, `1 = sphere`, `2 = cylinder`, `3 = plane`, `4 = ring`.
-    pub primitive_shape: u32,
     pub max_distance: f32,
     pub max_connections: u32,
     pub noise_amplitude: f32,
@@ -555,26 +550,6 @@ pub(super) fn displace_plexus_points(
     for point in points {
         displace_plexus_point(point, noise_freq, evol, seed_f, noise_amplitude);
     }
-}
-
-/// Builds Trapcode Plexus point and beam instances. Primitive points and the
-/// uniform-grid link search reuse `workspace`; the returned instance list is
-/// uploaded through the renderer's GPU-instanced particle path.
-#[cfg(test)]
-pub(super) fn build_trapcode_plexus_instances_ex(
-    cfg: &TrapcodePlexusConfig,
-    workspace: &mut PlexusWorkspace,
-) -> Vec<RenderParticleInstance> {
-    build_trapcode_plexus_instances_with_geometry(
-        cfg,
-        workspace,
-        PlexusGeometrySpec {
-            count: cfg.count,
-            primitive_shape: cfg.primitive_shape,
-            size: cfg.size,
-            ..PlexusGeometrySpec::default()
-        },
-    )
 }
 
 /// Builds Plexus instances from the full reference geometry-source set.

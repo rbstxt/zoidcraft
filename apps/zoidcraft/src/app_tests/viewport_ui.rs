@@ -810,7 +810,6 @@ fn imported_still_and_video_of_equal_size_share_same_fit_resolution() {
         probed: ProbedVideoInfo {
             width: Some(640),
             height: Some(360),
-            fps: Some(30.0),
             duration_secs: Some(2.0),
             #[cfg(not(target_arch = "wasm32"))]
             has_audio: false,

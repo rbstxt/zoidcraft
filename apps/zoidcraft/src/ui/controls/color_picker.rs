@@ -107,15 +107,6 @@ pub fn read_last_sampled_eyedropper_color(ctx: &egui::Context) -> Option<Rgba> {
     ctx.data(|d| d.get_temp::<Rgba>(Id::unique(EYEDROPPER_LAST_SAMPLED_KEY)))
 }
 
-/// Delivers a sampled color to a specific [`cm3_hsva_color_picker`] instance ID so it is applied
-/// automatically on its next frame.
-pub fn deliver_eyedropper_sample(ctx: &egui::Context, picker_id: Id, color: Rgba) {
-    store_sampled_eyedropper_color(ctx, color);
-    ctx.data_mut(|d| {
-        d.insert_temp(picker_id.with("eyedropper_delivered_color"), color);
-    });
-}
-
 /// Consumes any pending delivered eyedropper sample for `picker_id`.
 pub fn take_eyedropper_sample(ctx: &egui::Context, picker_id: Id) -> Option<Rgba> {
     let slot = picker_id.with("eyedropper_delivered_color");

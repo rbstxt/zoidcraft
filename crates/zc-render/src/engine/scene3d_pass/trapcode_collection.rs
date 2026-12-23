@@ -719,9 +719,6 @@ impl ProjectRenderEngine {
 
                 if count > 0 {
                     let cfg = TrapcodePlexusConfig {
-                        count,
-                        size: primitive_size.to_array(),
-                        primitive_shape,
                         max_distance,
                         max_connections,
                         noise_amplitude,

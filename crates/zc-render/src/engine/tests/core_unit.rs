@@ -1351,9 +1351,6 @@ fn plexus_primitive_base_is_reused_and_parallel_noise_is_bitwise_serial() {
 fn plexus_instances_emit_sprite_nodes_and_endpoint_beams() {
     let mut workspace = PlexusWorkspace::default();
     let cfg = TrapcodePlexusConfig {
-        count: 8,
-        size: [10.0, 10.0, 10.0],
-        primitive_shape: 0,
         max_distance: 11.0,
         max_connections: 10,
         noise_amplitude: 0.0,
@@ -1363,7 +1360,16 @@ fn plexus_instances_emit_sprite_nodes_and_endpoint_beams() {
         time: 0.0,
         seed: 1,
     };
-    let instances = build_trapcode_plexus_instances_ex(&cfg, &mut workspace);
+    let instances = build_trapcode_plexus_instances_with_geometry(
+        &cfg,
+        &mut workspace,
+        PlexusGeometrySpec {
+            count: 8,
+            primitive_shape: 0,
+            size: [10.0, 10.0, 10.0],
+            ..PlexusGeometrySpec::default()
+        },
+    );
     let beam_count = workspace.edges.len();
     assert!(beam_count > 0);
     assert_eq!(instances.len(), 8 + beam_count);
