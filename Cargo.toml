@@ -7,6 +7,7 @@ members = [
     "crates/zc-anim",
     "crates/zc-expr",
     "crates/zc-plugin",
+    "crates/zc-plugin-host",
     "crates/zc-project",
     "crates/zc-scene",
     "crates/zc-shader",
@@ -37,6 +38,7 @@ zc-color = { path = "crates/zc-color" }
 zc-anim = { path = "crates/zc-anim" }
 zc-expr = { path = "crates/zc-expr" }
 zc-plugin = { path = "crates/zc-plugin" }
+zc-plugin-host = { path = "crates/zc-plugin-host" }
 zc-project = { path = "crates/zc-project" }
 zc-scene = { path = "crates/zc-scene" }
 zc-shader = { path = "crates/zc-shader" }

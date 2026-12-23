@@ -1,0 +1,16 @@
+[package]
+name = "zc-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "prefer-btree-collections", "deterministic"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+wat = "1.228.0"
