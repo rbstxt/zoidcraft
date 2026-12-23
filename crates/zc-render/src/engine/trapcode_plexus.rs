@@ -475,11 +475,9 @@ impl PlexusWorkspace {
 }
 
 /// Extended Trapcode Plexus configuration matching Zoidium `plexus-object.js` / `plexus-config.js`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TrapcodePlexusConfig {
     pub count: u32,
-    pub radius: f32,
     /// Full primitive extents. `radius * 2` is used for legacy scalar-radius projects.
     pub size: [f32; 3],
     /// `0 = box`, `1 = sphere`, `2 = cylinder`, `3 = plane`, `4 = ring`.

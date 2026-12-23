@@ -12,7 +12,7 @@ pub(crate) fn is_portal_light_sentinel(light: &SceneLight) -> bool {
     light.penumbra.is_finite() && light.penumbra <= -3000.0 && light.penumbra > -4000.0
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn assign_shadow_lights(
     lights: &[SceneLight],
     meshes: &[MeshDrawCall<'_>],
@@ -108,15 +108,6 @@ pub(crate) fn assign_shadow_lights_with_aabbs(
     }
 }
 
-#[allow(dead_code)]
-pub(crate) fn compute_light_view_proj(
-    light: &SceneLight,
-    meshes: &[MeshDrawCall<'_>],
-    compat_mode: CompatMode,
-) -> [[f32; 4]; 4] {
-    compute_light_view_proj_with_aabbs(light, meshes, &[], compat_mode)
-}
-
 pub(crate) fn compute_light_view_proj_with_aabbs(
     light: &SceneLight,
     meshes: &[MeshDrawCall<'_>],
@@ -205,14 +196,6 @@ pub(crate) fn fit_spot_shadow_depth_range(
     let near = (min_fwd - pad).clamp(0.5, SHADOW_CAMERA_NEAR);
     let far = (max_fwd + pad).clamp(near + 2.0, max_far.max(near + 2.0));
     (near, far)
-}
-
-#[allow(dead_code)]
-pub(crate) fn fit_directional_shadow_bounds(
-    light_view: [[f32; 4]; 4],
-    meshes: &[MeshDrawCall<'_>],
-) -> (f32, f32, f32, f32, f32, f32) {
-    fit_directional_shadow_bounds_with_aabbs(light_view, meshes, &[])
 }
 
 pub(crate) fn fit_directional_shadow_bounds_with_aabbs(

@@ -1,15 +1,6 @@
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
-pub(crate) enum TrapcodeKind {
-    Particular,
-    Form,
-    Plexus,
-}
-
 /// Extended Trapcode Suite classification including `3D Stroke`/`Ribbon` and `Lux` volumetric beams.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrapcodeExtendedKind {
     Particular,
@@ -79,17 +70,6 @@ pub(crate) fn detect_trapcode_extended_kind(obj: &Object3D) -> Option<TrapcodeEx
         Some(11) => Some(TrapcodeExtendedKind::Form),
         Some(12) => Some(TrapcodeExtendedKind::Plexus),
         _ => None,
-    }
-}
-
-#[allow(dead_code)]
-pub(crate) fn detect_trapcode_kind(obj: &Object3D) -> Option<TrapcodeKind> {
-    match detect_trapcode_extended_kind(obj)? {
-        TrapcodeExtendedKind::Particular | TrapcodeExtendedKind::Lux => {
-            Some(TrapcodeKind::Particular)
-        }
-        TrapcodeExtendedKind::Form => Some(TrapcodeKind::Form),
-        TrapcodeExtendedKind::Plexus | TrapcodeExtendedKind::Stroke => Some(TrapcodeKind::Plexus),
     }
 }
 

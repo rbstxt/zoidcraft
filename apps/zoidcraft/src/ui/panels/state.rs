@@ -771,10 +771,6 @@ pub struct PanelsState {
     pub(super) renaming_comp_buf: String,
     pub(super) text2d_animator_tab: usize,
     pub(super) objects_list_open: bool,
-    #[allow(dead_code)]
-    pub(super) objects_focus_bottom: bool,
-    #[allow(dead_code)]
-    pub(super) effects_focus_bottom: bool,
     pub(super) expanded_vec_props: BTreeSet<(String, String)>,
     pub(super) inspector_root_indent: bool,
     pub(super) inspector_tx_owner: Option<(String, String)>,
@@ -897,8 +893,6 @@ impl Default for PanelsState {
             renaming_comp_buf: String::new(),
             text2d_animator_tab: 0,
             objects_list_open: true,
-            objects_focus_bottom: false,
-            effects_focus_bottom: false,
             expanded_vec_props: BTreeSet::new(),
             inspector_root_indent: false,
             inspector_tx_owner: None,

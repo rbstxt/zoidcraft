@@ -966,9 +966,7 @@ pub(super) fn show_objects_tab(
             && let Some(pos) = i.pointer.interact_pos()
         {
             if top_rect.contains(pos) {
-                state.objects_focus_bottom = false;
             } else if bot_rect.contains(pos) {
-                state.objects_focus_bottom = true;
             }
         }
     });

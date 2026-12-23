@@ -378,18 +378,3 @@ pub fn show_split_pane(
         draw_pane(ui, pane_rect);
     });
 }
-
-/// Renders a recursive binary CM3 Split Panel with a draggable `3 px` splitter bar.
-#[allow(dead_code)]
-pub fn show_split_panel(
-    ui: &mut Ui,
-    id: Id,
-    rect: Rect,
-    state: &mut SplitPanelState,
-    draw_pane_0: impl FnOnce(&mut Ui, Rect),
-    draw_pane_1: impl FnOnce(&mut Ui, Rect),
-) {
-    let (p0, p1) = begin_split_panel(ui, id, rect, state);
-    show_split_pane(ui, id.with("pane0"), p0, draw_pane_0);
-    show_split_pane(ui, id.with("pane1"), p1, draw_pane_1);
-}

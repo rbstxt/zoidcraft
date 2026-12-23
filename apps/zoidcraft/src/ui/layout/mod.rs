@@ -65,14 +65,3 @@ use super::workspace_layout::{EditorLayout, SidebarSide, SidebarTabs, TabMove};
 // ---------------------------------------------------------------------------
 // 3. Focus, Player+, Actions & Workspace State
 // ---------------------------------------------------------------------------
-
-#[allow(dead_code)]
-fn _keep_theme_imports_used() -> (Color32, Color32, Color32, Frame, Shape) {
-    (
-        TEXT_PRIMARY,
-        TEXT_DISABLED,
-        TEXT_BRIGHT,
-        Frame::NONE,
-        Shape::Noop,
-    )
-}

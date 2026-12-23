@@ -720,7 +720,6 @@ impl ProjectRenderEngine {
                 if count > 0 {
                     let cfg = TrapcodePlexusConfig {
                         count,
-                        radius,
                         size: primitive_size.to_array(),
                         primitive_shape,
                         max_distance,

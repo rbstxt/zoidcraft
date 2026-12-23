@@ -173,8 +173,6 @@ pub(crate) fn compute_external_asset_id(
 pub(crate) struct ProbedVideoInfo {
     pub(crate) width: Option<u32>,
     pub(crate) height: Option<u32>,
-    #[allow(dead_code)]
-    pub(crate) fps: Option<f64>,
     pub(crate) duration_secs: Option<f64>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) has_audio: bool,
@@ -186,7 +184,6 @@ pub(crate) fn probe_video_with_ffprobe(path: &Path) -> ProbedVideoInfo {
         return ProbedVideoInfo {
             width: Some(meta.width),
             height: Some(meta.height),
-            fps: Some(meta.fps),
             duration_secs: (meta.duration_secs > 0.0).then_some(meta.duration_secs),
             has_audio: meta.has_audio,
         };

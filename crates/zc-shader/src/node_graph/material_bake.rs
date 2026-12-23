@@ -59,7 +59,7 @@ pub fn bake_node_material_with_images(
     bake_node_material_maps_with_images_at_time(graph, resolution, images, time_secs)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn bake_node_material_maps_with_budget(
     graph: &Value,
     resolution: u32,

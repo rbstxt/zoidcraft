@@ -1,6 +1,6 @@
 use super::*;
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn build_scene_uniforms(
     camera: &CameraParams,
     lights: &[SceneLight],

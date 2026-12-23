@@ -436,7 +436,6 @@ impl ZoidCraftApp {
                                 probed: ProbedVideoInfo {
                                     width: Some(meta.width),
                                     height: Some(meta.height),
-                                    fps: Some(meta.fps),
                                     duration_secs: Some(meta.duration_secs),
                                 },
                                 decoded_audio,

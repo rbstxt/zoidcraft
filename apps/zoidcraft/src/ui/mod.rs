@@ -1,7 +1,6 @@
 //! ClipMaker 3 + Zoidium native desktop UI modules (L5).
 
 //! ClipMaker 3 & Zoidium UI modules for the ZoidCraft desktop shell.
-#![allow(dead_code)]
 
 pub mod clipboard;
 pub mod controls;

@@ -1899,11 +1899,6 @@ pub(super) fn empty_panel_message(ui: &mut Ui, message: &str, theme: &Cm3Theme) 
         .galley(pos, galley, TEXT_EMPTY);
 }
 
-#[allow(dead_code)]
-fn _keep_rgb_import_used(c: Rgb) -> Color32 {
-    rgb_to_color32(c)
-}
-
 // ===========================================================================
 // Wave 4B Professional Inspector & Builder Modules
 // ===========================================================================

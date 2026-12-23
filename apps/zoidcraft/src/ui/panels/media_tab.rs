@@ -1769,6 +1769,7 @@ fn trigger_export_asset(session: &Session, aid: &str, actions: &mut Vec<PanelAct
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub(super) struct CollectFilesReport {
+    // Artifact paths are part of the collect-files result and are asserted by integration-style UI tests.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) project_path: PathBuf,
     #[cfg_attr(not(test), allow(dead_code))]

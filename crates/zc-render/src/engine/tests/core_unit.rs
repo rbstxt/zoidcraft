@@ -1352,7 +1352,6 @@ fn plexus_instances_emit_sprite_nodes_and_endpoint_beams() {
     let mut workspace = PlexusWorkspace::default();
     let cfg = TrapcodePlexusConfig {
         count: 8,
-        radius: 5.0,
         size: [10.0, 10.0, 10.0],
         primitive_shape: 0,
         max_distance: 11.0,
