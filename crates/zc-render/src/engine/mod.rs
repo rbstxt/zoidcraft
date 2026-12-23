@@ -128,7 +128,6 @@ use expresstext::*;
 pub(crate) use layer_pass::uses_track_matte;
 pub use mesh_builders::text3d_letter_positions;
 use mesh_builders::*;
-use plugin_geometry::*;
 pub use plugin_geometry::{
     PluginGeometryError, PluginGeometryProvider, mesh_data_from_plugin_geometry,
 };

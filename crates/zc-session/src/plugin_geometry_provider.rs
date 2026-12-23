@@ -23,6 +23,7 @@ const MAX_CACHED_PLUGIN_MESHES: usize = 64;
 
 type MeshKey = (String, String, String, u64);
 
+#[derive(Default)]
 struct ProviderInner {
     runtime: ModuleRuntime,
     meshes: BTreeMap<MeshKey, MeshCacheEntry>,
