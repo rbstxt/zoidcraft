@@ -245,6 +245,8 @@ pub(crate) struct VideoImportPayload {
     pub(crate) desired_start: f64,
     pub(crate) place_at_playhead: bool,
     pub(crate) drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    /// OS drops without usable pointer geometry still belong on a new playhead track.
+    pub(crate) force_new_track_without_target: bool,
 }
 
 pub(crate) type MediaImportOutcome = Result<VideoImportPayload, String>;
@@ -299,6 +301,7 @@ pub(crate) fn prepare_video_import_work(
         desired_start,
         place_at_playhead,
         None,
+        false,
     )
 }
 
@@ -309,6 +312,7 @@ pub(crate) fn prepare_video_import_work_with_target(
     desired_start: f64,
     place_at_playhead: bool,
     drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    force_new_track_without_target: bool,
 ) -> MediaImportOutcome {
     let meta = fs::metadata(path).map_err(|err| format!("Failed to inspect media file: {err}"))?;
     let file_len = meta.len();
@@ -389,6 +393,7 @@ pub(crate) fn prepare_video_import_work_with_target(
         desired_start,
         place_at_playhead,
         drop_target,
+        force_new_track_without_target,
     })
 }
 
@@ -703,7 +708,7 @@ impl ZoidCraftApp {
         path: PathBuf,
         place_at_playhead: bool,
     ) -> String {
-        self.spawn_video_import_with_drop_target(path, place_at_playhead, None)
+        self.spawn_video_import_with_drop_target_impl(path, place_at_playhead, None, false)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -712,6 +717,17 @@ impl ZoidCraftApp {
         path: PathBuf,
         place_at_playhead: bool,
         drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    ) -> String {
+        self.spawn_video_import_with_drop_target_impl(path, place_at_playhead, drop_target, true)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn_video_import_with_drop_target_impl(
+        &mut self,
+        path: PathBuf,
+        place_at_playhead: bool,
+        drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+        force_new_track_without_target: bool,
     ) -> String {
         let filename = path
             .file_name()
@@ -730,6 +746,7 @@ impl ZoidCraftApp {
                     desired_start,
                     place_at_playhead,
                     drop_target,
+                    force_new_track_without_target,
                 );
                 let _ = tx.send(outcome);
             });
@@ -848,6 +865,15 @@ impl ZoidCraftApp {
                         placement,
                     )
                 }
+            } else if payload.force_new_track_without_target {
+                self.session
+                    .execute(Command::AddVideoTrack { name: None })
+                    .ok()
+                    .and_then(|res| {
+                        res.get("track_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
             } else {
                 choose_free_video_track_at(&self.session, desired_start, length).or_else(|| {
                     self.session
@@ -887,9 +913,7 @@ impl ZoidCraftApp {
                             .selection
                             .select_clip(clip_id, Some("video"), false);
                         if payload.drop_target.is_some() {
-                            if drop_target.is_some() {
-                                self.pending_open_edit_clip_id = Some(clip_id.to_owned());
-                            }
+                            self.pending_open_edit_clip_id = Some(clip_id.to_owned());
                         }
                     }
                 }
@@ -1031,7 +1055,7 @@ impl ZoidCraftApp {
         path: &Path,
         place_at_playhead: bool,
     ) -> Result<String, String> {
-        self.import_media_from_path_with_drop_target(path, place_at_playhead, None)
+        self.import_media_from_path_with_drop_target_impl(path, place_at_playhead, None, false)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1040,6 +1064,22 @@ impl ZoidCraftApp {
         path: &Path,
         place_at_playhead: bool,
         drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    ) -> Result<String, String> {
+        self.import_media_from_path_with_drop_target_impl(
+            path,
+            place_at_playhead,
+            drop_target,
+            true,
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn import_media_from_path_with_drop_target_impl(
+        &mut self,
+        path: &Path,
+        place_at_playhead: bool,
+        drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+        force_new_track_without_target: bool,
     ) -> Result<String, String> {
         if is_video_path(path) {
             let existing = self.existing_embedded_asset_bytes();
@@ -1050,13 +1090,14 @@ impl ZoidCraftApp {
                 desired_start,
                 place_at_playhead,
                 drop_target,
+                force_new_track_without_target,
             )?;
             return self.finalize_video_import_payload(payload);
         }
 
         let (filename, ext, kind, bytes) = self.read_asset_bytes_within_budget(path)?;
 
-        self.import_media_bytes_with_drop_target(
+        self.import_media_bytes_with_drop_target_impl(
             filename,
             ext,
             kind,
@@ -1064,6 +1105,7 @@ impl ZoidCraftApp {
             Some(canonical_local_url(path)),
             place_at_playhead,
             drop_target,
+            force_new_track_without_target,
         )
     }
 
@@ -1076,7 +1118,7 @@ impl ZoidCraftApp {
         url: Option<String>,
         place_at_playhead: bool,
     ) -> Result<String, String> {
-        self.import_media_bytes_with_drop_target(
+        self.import_media_bytes_with_drop_target_impl(
             filename,
             ext,
             kind,
@@ -1084,6 +1126,7 @@ impl ZoidCraftApp {
             url,
             place_at_playhead,
             None,
+            false,
         )
     }
 
@@ -1097,6 +1140,30 @@ impl ZoidCraftApp {
         url: Option<String>,
         place_at_playhead: bool,
         drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    ) -> Result<String, String> {
+        self.import_media_bytes_with_drop_target_impl(
+            filename,
+            ext,
+            kind,
+            bytes,
+            url,
+            place_at_playhead,
+            drop_target,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn import_media_bytes_with_drop_target_impl(
+        &mut self,
+        filename: String,
+        ext: String,
+        kind: AssetKind,
+        bytes: Vec<u8>,
+        url: Option<String>,
+        place_at_playhead: bool,
+        drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+        force_new_track_without_target: bool,
     ) -> Result<String, String> {
         let is_audio_ext = is_audio_extension(&ext);
         let maybe_audio = if is_audio_ext {
@@ -1198,6 +1265,15 @@ impl ZoidCraftApp {
                         )
                         .map(|track_id| (track_id, crate::ui::timeline::placement_frame(placement)))
                     }
+                } else if force_new_track_without_target {
+                    self.session
+                        .execute(Command::AddAudioTrack { name: None })
+                        .ok()
+                        .and_then(|res| {
+                            res.get("track_id")
+                                .and_then(Value::as_str)
+                                .map(|tid| (tid.to_owned(), desired_start))
+                        })
                 } else {
                     choose_audio_clip_placement(&self.session, desired_start, dur_frames).or_else(
                         || {
@@ -1306,6 +1382,15 @@ impl ZoidCraftApp {
                         placement,
                     )
                 }
+            } else if force_new_track_without_target {
+                self.session
+                    .execute(Command::AddVideoTrack { name: None })
+                    .ok()
+                    .and_then(|res| {
+                        res.get("track_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
             } else {
                 choose_free_video_track_at(&self.session, desired_start, length).or_else(|| {
                     self.session
@@ -1437,6 +1522,7 @@ impl ZoidCraftApp {
         self.handle_dropped_files_with_target(paths, None);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn handle_dropped_files_with_target(
         &mut self,
         paths: Vec<PathBuf>,

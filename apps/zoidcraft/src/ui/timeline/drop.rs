@@ -184,7 +184,6 @@ pub(crate) fn plan_track_drop(
             (DropStackDirection::TopDown, false) | (DropStackDirection::BottomUp, true) => {
                 rows.len()
             }
-            _ => 0,
         };
         let line_y = if visually_above { min_top } else { max_bottom };
         return DropPlacement::InsertTrack {
