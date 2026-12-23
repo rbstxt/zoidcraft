@@ -163,7 +163,14 @@ impl UiTourHarness {
         Ok(())
     }
 
-    fn render_frame(&mut self, mut events: Vec<egui::Event>) -> Result<(), String> {
+    fn render_frame(&mut self, events: Vec<egui::Event>) -> Result<(), String> {
+        self.render_frame_with_output(events).map(|_| ())
+    }
+
+    fn render_frame_with_output(
+        &mut self,
+        mut events: Vec<egui::Event>,
+    ) -> Result<egui::FullOutput, String> {
         self.frame_index += 1;
         self.time_sec += 1.0 / 60.0;
         if events.is_empty() {
@@ -186,7 +193,7 @@ impl UiTourHarness {
             <ZoidCraftApp as eframe::App>::ui(&mut self.app, ui, &mut self.frame);
         });
         let pixels_per_point = 1.0;
-        let paint_jobs = self.ctx.tessellate(output.shapes, pixels_per_point);
+        let paint_jobs = self.ctx.tessellate(output.shapes.clone(), pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [self.width, self.height],
             pixels_per_point,
@@ -244,7 +251,7 @@ impl UiTourHarness {
                 renderer.free_texture(&texture_id);
             }
         }
-        Ok(())
+        Ok(output)
     }
 
     /// The viewport picture is rendered on another thread; keeps the UI running until it is shown.
@@ -267,11 +274,7 @@ impl UiTourHarness {
         self.render_frame(Vec::new())
     }
 
-    fn capture(&mut self, name: &str, settle_frames: usize) -> Result<(), String> {
-        for _ in 0..settle_frames.max(1) {
-            self.render_frame(Vec::new())?;
-        }
-        self.wait_for_preview(name)?;
+    fn write_current_target(&mut self, name: &str) -> Result<(), String> {
         let mut pixels = Vec::new();
         readback_rgba8_with_staging(&self.gpu, &self.target, &mut self.staging, &mut pixels)
             .map_err(|err| format!("failed to read back {name}: {err}"))?;
@@ -280,6 +283,18 @@ impl UiTourHarness {
         fs::write(self.out_dir.join(name), png)
             .map_err(|err| format!("failed to write {name}: {err}"))?;
         Ok(())
+    }
+
+    fn capture_current(&mut self, name: &str) -> Result<(), String> {
+        self.write_current_target(name)
+    }
+
+    fn capture(&mut self, name: &str, settle_frames: usize) -> Result<(), String> {
+        for _ in 0..settle_frames.max(1) {
+            self.render_frame(Vec::new())?;
+        }
+        self.wait_for_preview(name)?;
+        self.write_current_target(name)
     }
 
     fn capture_both(&mut self, base: &str, settle_frames: usize) -> Result<(), String> {
@@ -301,6 +316,34 @@ impl UiTourHarness {
 
     fn click_at(&mut self, pos: Pos2) -> Result<(), String> {
         self.render_frame(click_events(pos))
+    }
+
+    fn press_at(&mut self, pos: Pos2) -> Result<(), String> {
+        self.render_frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ])
+    }
+
+    fn drag_to(&mut self, pos: Pos2) -> Result<(), String> {
+        self.render_frame(vec![egui::Event::PointerMoved(pos)])
+    }
+
+    fn release_at(&mut self, pos: Pos2) -> Result<(), String> {
+        self.render_frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ])
     }
 
     fn clear_transient_ui(&mut self) {
@@ -362,6 +405,30 @@ impl UiTourHarness {
         }
         self.app.theme.select_user_theme(LIGHT_THEME_ID);
     }
+}
+
+fn collect_tour_text_positions(shape: &egui::epaint::Shape, wanted: &str, out: &mut Vec<Pos2>) {
+    match shape {
+        egui::epaint::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_tour_text_positions(shape, wanted, out);
+            }
+        }
+        egui::epaint::Shape::Text(text) if text.galley.job.text == wanted => {
+            out.push(text.visual_bounding_rect().center());
+        }
+        _ => {}
+    }
+}
+
+fn find_tour_text_tile(output: &egui::FullOutput) -> Option<Pos2> {
+    let mut positions = Vec::new();
+    for clipped in &output.shapes {
+        collect_tour_text_positions(&clipped.shape, "Text", &mut positions);
+    }
+    positions
+        .into_iter()
+        .find(|pos| pos.x < 390.0 && pos.y > 40.0)
 }
 
 struct TourIds {
@@ -532,6 +599,31 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     tour.open_tab(SideTab::Media);
     tour.capture_both("02-tab-media", 2)?;
 
+    // Keep a real drag active while capturing: the payload ghost follows the pointer over the
+    // timeline, and the timeline paints its drop preview/insertion affordance in the same frame.
+    tour.resize(TOUR_WIDTH, TOUR_HEIGHT)?;
+    let media_frame = tour.render_frame_with_output(Vec::new())?;
+    let tile_pos = find_tour_text_tile(&media_frame)
+        .ok_or_else(|| "Text tile was not visible for the media-drag tour shot".to_owned())?;
+    let timeline_target = tour
+        .app
+        .timeline
+        .last_video_lanes_rect
+        .map(|rect| pos2(rect.center().x, rect.top() + 18.0))
+        .ok_or_else(|| "timeline lanes were not visible for the media-drag tour shot".to_owned())?;
+    tour.press_at(tile_pos)?;
+    tour.drag_to(pos2(
+        (tile_pos.x + timeline_target.x) * 0.5,
+        (tile_pos.y + timeline_target.y) * 0.5,
+    ))?;
+    tour.drag_to(timeline_target)?;
+    if egui::DragAndDrop::payload::<crate::ui::timeline::MediaDragPayload>(&tour.ctx).is_none() {
+        return Err("the Text tile drag payload was not active for the tour shot".to_owned());
+    }
+    tour.capture_current("02b-media-drag-timeline-1280x748.png")?;
+    tour.tap_key(Key::Escape)?;
+    tour.release_at(timeline_target)?;
+
     tour.open_tab(SideTab::Sequence);
     tour.capture_both("03-tab-sequence", 2)?;
 
@@ -671,6 +763,23 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     tour.select_clip(&ids.shape_plus_clip_id, "zoidium:shape-plus/shape-layer");
     tour.capture_both("24-shape-contents", 2)?;
 
+    // The floating Color Looks editor uses the same shared rows for its tool chain. Keep
+    // auto-apply off: this capture exercises layout and interaction only, not the bloom effect.
+    tour.clear_transient_ui();
+    tour.open_tab(SideTab::Effects);
+    tour.select_clip(&ids.scene_clip_id, "scene");
+    tour.app.workspace.panels.looks_editor.open_for_effect(
+        ids.bloom_effect_id.clone(),
+        "Color Looks",
+        Some(&json!([
+            {"toolId": "warm-cool", "enabled": true, "params": {"warmCool": 0.35, "exposure": 0.08}},
+            {"toolId": "curves", "enabled": true, "params": {}},
+            {"toolId": "vignette", "enabled": false, "params": {"amount": 0.25}}
+        ])),
+    );
+    tour.app.workspace.panels.looks_editor.auto_apply = false;
+    tour.capture_both("25-color-looks-rows", 8)?;
+
     let mut names = fs::read_dir(&out_dir)
         .map_err(|err| format!("read {}: {err}", out_dir.display()))?
         .filter_map(std::result::Result::ok)
@@ -679,6 +788,6 @@ fn ui_tour_captures_real_app_screenshots() -> Result<(), String> {
     names.sort();
     fs::write(out_dir.join("manifest.txt"), names.join("\n") + "\n")
         .map_err(|err| format!("write manifest: {err}"))?;
-    assert_eq!(names.len(), 48, "expected 48 UI tour PNGs, got {names:?}");
+    assert_eq!(names.len(), 51, "expected 51 UI tour PNGs, got {names:?}");
     Ok(())
 }

@@ -1448,7 +1448,8 @@ pub(super) fn eval_property_track_checked(
             base_value: &base_value,
             self_prop_id,
         };
-        let outcome = zc_expr::eval_with_fallback(expr_src, &ctx, &config);
+        let source = env.plugins.with_expression_functions(expr_src);
+        let outcome = zc_expr::eval_with_fallback(&source, &ctx, &config);
         if let Some(err) = outcome.error {
             if matches!(err, ExprError::CycleDetected(_)) {
                 return Err(err);

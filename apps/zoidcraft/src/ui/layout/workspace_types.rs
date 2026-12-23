@@ -124,7 +124,15 @@ pub enum UiAction {
     ImportEffectPackZip,
     #[cfg(not(target_arch = "wasm32"))]
     ImportEffectPackFolder,
+    ImportApiPluginArchive,
+    #[cfg(not(target_arch = "wasm32"))]
+    ImportApiPluginFolder,
     RemoveEffectPack(String),
+    RemoveApiPlugin(String),
+    #[cfg(not(target_arch = "wasm32"))]
+    ShowApiPluginInFinder(String),
+    #[cfg(not(target_arch = "wasm32"))]
+    ReloadApiPlugin(String),
     OpenPluginsTab,
     SaveProject {
         include_assets: bool,
@@ -275,7 +283,15 @@ pub(crate) fn map_panel_action(act: PanelAction) -> UiAction {
         PanelAction::ImportEffectPackZip => UiAction::ImportEffectPackZip,
         #[cfg(not(target_arch = "wasm32"))]
         PanelAction::ImportEffectPackFolder => UiAction::ImportEffectPackFolder,
+        PanelAction::ImportApiPluginArchive => UiAction::ImportApiPluginArchive,
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::ImportApiPluginFolder => UiAction::ImportApiPluginFolder,
         PanelAction::RemoveEffectPack(id) => UiAction::RemoveEffectPack(id),
+        PanelAction::RemoveApiPlugin(id) => UiAction::RemoveApiPlugin(id),
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::ShowApiPluginInFinder(id) => UiAction::ShowApiPluginInFinder(id),
+        #[cfg(not(target_arch = "wasm32"))]
+        PanelAction::ReloadApiPlugin(id) => UiAction::ReloadApiPlugin(id),
         PanelAction::OpenPluginsTab => UiAction::OpenPluginsTab,
         PanelAction::ImportMedia => UiAction::ImportMedia,
         #[cfg(target_arch = "wasm32")]

@@ -66,6 +66,7 @@ pub(crate) struct ImageSequenceImportState {
     groups: Vec<ImageSequenceGroup>,
     frame_rate: f64,
     place_at_playhead: bool,
+    drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
 }
 
 impl ImageSequenceImportState {
@@ -92,6 +93,7 @@ pub(crate) struct ImageSequenceImportProgress {
 pub(crate) struct PendingImageSequenceImport {
     title: String,
     place_at_playhead: bool,
+    drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
     progress: Arc<ImageSequenceImportProgress>,
     cancel: Arc<AtomicBool>,
     rx: Receiver<Result<Vec<ImageSequenceImportOutput>, String>>,
@@ -183,6 +185,7 @@ pub(crate) fn find_image_sequence_import(
         groups,
         frame_rate: frame_rate.clamp(1.0, 240.0),
         place_at_playhead: true,
+        drop_target: None,
     })
 }
 
@@ -196,9 +199,19 @@ impl ZoidCraftApp {
         paths: Vec<PathBuf>,
         place_at_playhead: bool,
     ) -> bool {
+        self.offer_image_sequence_import_with_drop_target(paths, place_at_playhead, None)
+    }
+
+    pub(crate) fn offer_image_sequence_import_with_drop_target(
+        &mut self,
+        paths: Vec<PathBuf>,
+        place_at_playhead: bool,
+        drop_target: Option<crate::ui::timeline::MediaFileDropTarget>,
+    ) -> bool {
         let fps = self.session.document().fps.max(1.0);
         if let Some(mut state) = find_image_sequence_import(&paths, fps) {
             state.place_at_playhead = place_at_playhead;
+            state.drop_target = drop_target;
             self.image_sequence_import = Some(state);
             true
         } else {
@@ -209,9 +222,10 @@ impl ZoidCraftApp {
     fn spawn_image_sequence_encode(&mut self, state: ImageSequenceImportState) {
         let remaining_paths = state.remaining_paths();
         if !remaining_paths.is_empty() {
-            self.import_media_paths_best_effort_with_placement(
+            self.import_media_paths_best_effort_with_drop_target(
                 remaining_paths,
                 state.place_at_playhead,
+                state.drop_target,
             );
         }
 
@@ -223,6 +237,7 @@ impl ZoidCraftApp {
             format!("{group_count} image sequences")
         };
         let state_place_at_playhead = state.place_at_playhead;
+        let state_drop_target = state.drop_target;
         let encode_groups: Vec<(String, Vec<zc_render::apng::SequenceEncodeInput>)> = state
             .groups
             .into_iter()
@@ -298,6 +313,7 @@ impl ZoidCraftApp {
                     .push(PendingImageSequenceImport {
                         title,
                         place_at_playhead: state_place_at_playhead,
+                        drop_target: state_drop_target,
                         progress,
                         cancel,
                         rx,
@@ -321,13 +337,14 @@ impl ZoidCraftApp {
                     let count = outputs.len();
                     let mut first_error = None;
                     for output in outputs {
-                        if let Err(err) = self.import_media_bytes_with_placement(
+                        if let Err(err) = self.import_media_bytes_with_drop_target(
                             output.filename.clone(),
                             "apng".to_owned(),
                             AssetKind::Image,
                             output.bytes,
                             None,
                             item.place_at_playhead,
+                            item.drop_target,
                         ) && first_error.is_none()
                         {
                             first_error = Some(err);
@@ -450,9 +467,10 @@ impl ZoidCraftApp {
         match action {
             Action::KeepOpen => self.image_sequence_import = Some(state),
             Action::Cancel => {}
-            Action::Separate => self.import_media_paths_best_effort_with_placement(
+            Action::Separate => self.import_media_paths_best_effort_with_drop_target(
                 state.paths,
                 state.place_at_playhead,
+                state.drop_target,
             ),
             Action::Sequence => self.spawn_image_sequence_encode(state),
         }

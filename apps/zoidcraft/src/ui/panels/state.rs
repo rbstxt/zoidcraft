@@ -1,4 +1,3 @@
-use super::shared_widgets::paint_crisp_panel_border;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -548,7 +547,15 @@ pub enum PanelAction {
     ImportEffectPackZip,
     #[cfg(not(target_arch = "wasm32"))]
     ImportEffectPackFolder,
+    ImportApiPluginArchive,
+    #[cfg(not(target_arch = "wasm32"))]
+    ImportApiPluginFolder,
     RemoveEffectPack(String),
+    RemoveApiPlugin(String),
+    #[cfg(not(target_arch = "wasm32"))]
+    ShowApiPluginInFinder(String),
+    #[cfg(not(target_arch = "wasm32"))]
+    ReloadApiPlugin(String),
     OpenPluginsTab,
     StartExport(ExportSettings),
     AddToExportQueue(ExportSettings),
@@ -630,13 +637,6 @@ pub(super) struct ActiveKeyframeProp {
     pub(super) label: String,
     pub(super) clip_start: f64,
     pub(super) interpolated: bool,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct TreeDragState {
-    pub(super) dragging_id: String,
-    pub(super) start_y: f32,
-    pub(super) active: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -729,8 +729,6 @@ pub struct PanelsState {
     pub effect_setup_editor: EffectSetupState,
     pub lens_flare_options: LensFlareOptionsState,
     pub particle_designer: ParticleDesignerState,
-    pub(super) object_drag: Option<TreeDragState>,
-    pub(super) effect_drag: Option<TreeDragState>,
     pub(super) effect_bypass_drag: Option<EffectBypassDragState>,
     pub(super) rename_state: Option<InlineRenameState>,
     pub(super) shader_editor: Option<ShaderEditorTarget>,
@@ -762,7 +760,8 @@ pub struct PanelsState {
     pub(super) particles_sprite_filter: String,
     pub(super) shape_plus_selected: Option<String>,
     pub(super) shape_plus_collapsed: BTreeSet<String>,
-    pub(super) shape_plus_add_kind: usize,
+    pub(super) shape_plus_add_open: bool,
+    pub(super) shape_plus_add_picker: FuzzyPickerState,
     pub(super) shape_plus_svg_paste: String,
     pub(super) shape_plus_svg_open: bool,
     pub(super) shape_plus_svg_error: Option<String>,
@@ -858,8 +857,6 @@ impl Default for PanelsState {
             effect_setup_editor: EffectSetupState::default(),
             lens_flare_options: LensFlareOptionsState::default(),
             particle_designer: ParticleDesignerState::default(),
-            object_drag: None,
-            effect_drag: None,
             effect_bypass_drag: None,
             rename_state: None,
             shader_editor: None,
@@ -889,7 +886,8 @@ impl Default for PanelsState {
             particles_sprite_filter: String::new(),
             shape_plus_selected: None,
             shape_plus_collapsed: BTreeSet::new(),
-            shape_plus_add_kind: 1,
+            shape_plus_add_open: false,
+            shape_plus_add_picker: FuzzyPickerState::default(),
             shape_plus_svg_paste: String::new(),
             shape_plus_svg_open: false,
             shape_plus_svg_error: None,
@@ -1326,43 +1324,4 @@ pub(super) fn copy_pz_json_to_clipboard(
             actions.push(PanelAction::StatusMessage(format!("Copy failed: {err}")));
         }
     }
-}
-
-/// Renders a crisp compact action button inside a 27-28px panel/section header bar.
-/// Returns `(clicked, hovered)`.
-pub(super) fn header_compact_action_button(
-    ui: &mut Ui,
-    id: Id,
-    rect: Rect,
-    label: &str,
-    tooltip: &str,
-    theme: &Cm3Theme,
-) -> (bool, bool) {
-    let resp = ui
-        .interact(rect, id, Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(tooltip);
-    let hovered = resp.hovered();
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius::ZERO,
-        if hovered { BG_HOVER } else { BG_BUTTON },
-    );
-    paint_crisp_panel_border(
-        ui.painter(),
-        rect,
-        if hovered {
-            theme.accent()
-        } else {
-            BORDER_CONTROL
-        },
-    );
-    ui.painter().with_clip_rect(rect).text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        theme.font(FONT_COMPACT),
-        if hovered { TEXT_BRIGHT } else { TEXT_PRIMARY },
-    );
-    (resp.clicked(), hovered)
 }

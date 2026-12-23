@@ -1,0 +1,77 @@
+{
+  "format": "zoidcraft-plugin",
+  "api": 1,
+  "id": "zoidcraft.starter",
+  "name": "Starter Plugin",
+  "version": "1.0.0",
+  "author": "ZoidCraft",
+  "description": "Small API-1 example with data contributions only.",
+  "license": "MIT",
+  "contributes": {
+    "effects": [
+      {
+        "id": "soft-gain",
+        "name": "Soft Gain",
+        "category": "Starter",
+        "description": "Gain example using one animatable number property.",
+        "shader": "soft_gain.glsl",
+        "properties": [
+          {
+            "id": "gain",
+            "name": "Gain",
+            "type": "number",
+            "default": 1.15,
+            "min": 0.0,
+            "max": 4.0,
+            "step": 0.01,
+            "animated": true,
+            "group": "Color",
+            "help": "Multiplier applied to the input color."
+          }
+        ]
+      }
+    ],
+    "presets": [
+      {
+        "id": "starter-lower-third",
+        "name": "Starter Lower Third",
+        "kind": "clip",
+        "file": "lower_third.json"
+      }
+    ],
+    "themes": [
+      {
+        "id": "starter-dusk",
+        "name": "Starter Dusk",
+        "file": "starter_dusk.json"
+      }
+    ],
+    "functions": [
+      {
+        "name": "starterBounce",
+        "params": ["t", "height"],
+        "body": "abs(sin(t * PI)) * height"
+      },
+      {
+        "name": "starterDoubleBounce",
+        "params": ["t"],
+        "body": "starterBounce(t, 1) + starterBounce(t * 2, 0.5)"
+      }
+    ],
+    "commands": [
+      {
+        "id": "rename-project",
+        "name": "Rename Project from Plugin",
+        "properties": [
+          {
+            "id": "name",
+            "name": "Project Name",
+            "type": "text",
+            "default": "Starter Plugin Project"
+          }
+        ],
+        "run": { "steps": "rename_project_steps.json" }
+      }
+    ]
+  }
+}

@@ -128,7 +128,7 @@ use zc_render::{CameraParams, ProjectRenderEngine, RenderOverrides, RenderTarget
 #[cfg(not(target_arch = "wasm32"))]
 use zc_render::{readback_rgba8, unpremultiply_rgba8};
 
-use zc_session::{Command, Session, SessionClip, SessionObject3D, SessionProperty};
+use zc_session::{Command, Session, SessionClip, SessionObject3D, SessionProperty, TrackKind};
 
 use ui::graph_editor::{GraphDragState, GraphEditorState, show_graph_editor_window};
 
@@ -162,6 +162,8 @@ struct ZoidCraftApp {
     applied_theme: Option<Cm3Theme>,
     workspace: Cm3Workspace,
     timeline: TimelineViewState,
+    /// Clip created by an imported OS-file drop whose inspector should be shown after the UI pass.
+    pending_open_edit_clip_id: Option<String>,
     graph_editor: GraphEditorState,
     viewport: ViewportState,
     renderer: Option<ViewportGpuPresenter>,
@@ -290,6 +292,8 @@ struct ZoidCraftApp {
     pending_frame_export: Option<Receiver<Result<PathBuf, String>>>,
     eyedropper_swallow_pointer: bool,
     pending_unsaved_dialog: Option<PendingUnsavedAction>,
+    /// API-1 plugin removal waiting for confirmation because the open project uses it.
+    pending_remove_api_plugin: Option<String>,
     allow_close_now: bool,
     last_canvas_rect: Option<Rect>,
     last_viewport_rect: Option<Rect>,
@@ -397,8 +401,9 @@ impl eframe::App for ZoidCraftApp {
                 }
             }
         }
-        self.workspace.suppress_shortcuts =
-            self.pending_unsaved_dialog.is_some() || self.whats_new.dialog_open;
+        self.workspace.suppress_shortcuts = self.pending_unsaved_dialog.is_some()
+            || self.pending_remove_api_plugin.is_some()
+            || self.whats_new.dialog_open;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.workspace.suppress_shortcuts |= self.pending_restore_point_backup.is_some();
@@ -450,7 +455,16 @@ impl eframe::App for ZoidCraftApp {
                     .collect()
             });
             if !dropped_paths.is_empty() {
-                self.handle_dropped_files(dropped_paths);
+                let drop_target = ctx
+                    .input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))
+                    .and_then(|pointer| {
+                        crate::ui::timeline::file_drop_target_from_state(
+                            &self.timeline,
+                            pointer,
+                            self.session.document().fps,
+                        )
+                    });
+                self.handle_dropped_files_with_target(dropped_paths, drop_target);
             }
         }
 
@@ -621,7 +635,9 @@ impl eframe::App for ZoidCraftApp {
         let mut ui_actions = Vec::new();
         let mut open_graph_target: Option<(String, String)> = None;
         let mut vp_edit_text_clip: Option<String> = None;
+        let mut vp_open_edit_clip: Option<String> = None;
         let mut tl_edit_text_clip: Option<(String, bool)> = None;
+        let mut tl_open_edit_clip: Option<String> = None;
         let mut canvas_rect_this_frame: Option<Rect> = None;
         let mut viewport_rect_this_frame: Option<Rect> = None;
         let mut viewport_force_refresh = false;
@@ -660,6 +676,9 @@ impl eframe::App for ZoidCraftApp {
                         if let Some(cid) = vp_action.edit_text_clip_id {
                             vp_edit_text_clip = Some(cid);
                         }
+                        if let Some(cid) = vp_action.open_edit_clip_id {
+                            vp_open_edit_clip = Some(cid);
+                        }
                     },
                     |tl_ui, _tl_rect, focused, session| {
                         timeline_state.focused = focused && !graph_focused_for_timeline;
@@ -671,6 +690,9 @@ impl eframe::App for ZoidCraftApp {
                             tl_edit_text_clip = Some((cid, true));
                         } else if let Some(cid) = tl_action.selected_text_clip_id {
                             tl_edit_text_clip = Some((cid, false));
+                        }
+                        if let Some(cid) = tl_action.open_edit_clip_id {
+                            tl_open_edit_clip = Some(cid);
                         }
                     },
                 );
@@ -720,6 +742,12 @@ impl eframe::App for ZoidCraftApp {
             self.workspace.panels.floating_windows.clear_focus();
         }
 
+        if vp_open_edit_clip.is_some()
+            || tl_open_edit_clip.is_some()
+            || self.pending_open_edit_clip_id.take().is_some()
+        {
+            self.workspace.open_tab(SideTab::Edit);
+        }
         let edit_text_clip = vp_edit_text_clip
             .map(|cid| (cid, true))
             .or(tl_edit_text_clip);
@@ -741,7 +769,17 @@ impl eframe::App for ZoidCraftApp {
                 UiAction::ImportEffectPackZip => self.handle_import_effect_pack_zip(),
                 #[cfg(not(target_arch = "wasm32"))]
                 UiAction::ImportEffectPackFolder => self.handle_import_effect_pack_folder(),
+                UiAction::ImportApiPluginArchive => self.handle_import_api_plugin_archive(),
+                #[cfg(not(target_arch = "wasm32"))]
+                UiAction::ImportApiPluginFolder => self.handle_import_api_plugin_folder(),
                 UiAction::RemoveEffectPack(pack_id) => self.handle_remove_effect_pack(&pack_id),
+                UiAction::RemoveApiPlugin(plugin_id) => self.handle_remove_api_plugin(&plugin_id),
+                #[cfg(not(target_arch = "wasm32"))]
+                UiAction::ShowApiPluginInFinder(plugin_id) => {
+                    self.handle_show_api_plugin_in_finder(&plugin_id);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                UiAction::ReloadApiPlugin(plugin_id) => self.handle_reload_api_plugin(&plugin_id),
                 UiAction::OpenPluginsTab => self.workspace.open_tab(SideTab::Plugins),
                 UiAction::SaveProject { include_assets } => {
                     let _ = self.handle_save_project(include_assets);
@@ -930,6 +968,7 @@ impl eframe::App for ZoidCraftApp {
         // (The single canonical FPS pill lives in `viewport.rs` and is driven by
         // `self.viewport.show_fps_overlay`.)
         self.show_unsaved_changes_modal(&ctx);
+        self.show_remove_api_plugin_modal(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.show_restore_point_backup_modals(&ctx);
@@ -1180,6 +1219,7 @@ impl ZoidCraftApp {
             applied_theme: Some(theme),
             workspace,
             timeline: TimelineViewState::new(),
+            pending_open_edit_clip_id: None,
             graph_editor: GraphEditorState::new(),
             viewport,
             renderer,
@@ -1267,6 +1307,7 @@ impl ZoidCraftApp {
             pending_frame_export: None,
             eyedropper_swallow_pointer: false,
             pending_unsaved_dialog: None,
+            pending_remove_api_plugin: None,
             allow_close_now: false,
             last_canvas_rect: None,
             last_viewport_rect: None,

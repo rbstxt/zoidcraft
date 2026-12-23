@@ -1,0 +1,18 @@
+[package]
+name = "zc-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `portable-dispatch` is required for safety: the default dispatch relies on LLVM turning calls into
+# tail calls, and a plugin loop would overflow the native stack wherever that does not happen.
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "prefer-btree-collections", "deterministic", "portable-dispatch"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+wat = { version = "=1.228.0", default-features = false }

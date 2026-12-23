@@ -594,6 +594,67 @@ fn wave4b_pickers_containers_and_live_expr_diagnostics() {
 }
 
 #[test]
+fn drag_reorder_into_object_group_is_single_undo_step() {
+    let mut session = Session::new();
+    let clip_id = session.document().video_tracks[0].clips[0].id.clone();
+    let group_id = session
+        .execute(Command::AddObject3D {
+            clip_id: clip_id.clone(),
+            parent_id: None,
+            kind: "group".to_owned(),
+            name: Some("Group".to_owned()),
+        })
+        .expect("add group")["object_id"]
+        .as_str()
+        .expect("group id")
+        .to_owned();
+    let box_id = session
+        .execute(Command::AddObject3D {
+            clip_id: clip_id.clone(),
+            parent_id: None,
+            kind: "box".to_owned(),
+            name: Some("Box".to_owned()),
+        })
+        .expect("add box")["object_id"]
+        .as_str()
+        .expect("box id")
+        .to_owned();
+    let clip = session.document().video_tracks[0].clips[0].clone();
+    let undo_before = session.history.undo_len();
+
+    apply_object_drop(
+        &mut session,
+        &clip,
+        &box_id,
+        &group_id,
+        TreeDropMode::Inside,
+        false,
+    );
+
+    assert_eq!(
+        session.history.undo_len(),
+        undo_before + 1,
+        "one drag into a group must produce exactly one undo step"
+    );
+    let clip_after = &session.document().video_tracks[0].clips[0];
+    let moved = clip_after
+        .objects_3d
+        .iter()
+        .find(|obj| obj.id == box_id)
+        .expect("moved box");
+    assert_eq!(moved.parent_id.as_deref(), Some(group_id.as_str()));
+
+    session.execute(Command::Undo).expect("undo group drop");
+    let clip_undo = &session.document().video_tracks[0].clips[0];
+    let moved = clip_undo
+        .objects_3d
+        .iter()
+        .find(|obj| obj.id == box_id)
+        .expect("undo box");
+    assert_eq!(moved.parent_id, None);
+}
+
+#[test]
 fn alt_drag_clone_is_single_undo_transaction() {
     let mut session = Session::new();
     let clip_id = session.document().video_tracks[0].clips[0].id.clone();

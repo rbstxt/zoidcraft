@@ -62,8 +62,9 @@ fn is_ignored_os_metadata(path: &str) -> bool {
 /// Extracts all non-script files from an untrusted `.zip` buffer into a normalized
 /// relative-path map, enforcing entry count, per-file size, total uncompressed size,
 /// and path-traversal limits.
-pub fn extract_zip_pack_files(
+fn extract_zip_files_impl(
     bytes: &[u8],
+    drop_script_files: bool,
 ) -> Result<BTreeMap<String, Arc<[u8]>>, PackImportError> {
     let eocd = find_eocd(bytes)
         .ok_or_else(|| PackImportError::InvalidArchive("not a valid ZIP archive".to_owned()))?;
@@ -153,7 +154,9 @@ pub fn extract_zip_pack_files(
         }
 
         let normalized = normalize_relative_pack_path(raw_name)?;
-        if is_ignored_os_metadata(&normalized) || is_forbidden_script_path(&normalized) {
+        if is_ignored_os_metadata(&normalized)
+            || (drop_script_files && is_forbidden_script_path(&normalized))
+        {
             continue;
         }
 
@@ -247,13 +250,32 @@ pub fn extract_zip_pack_files(
     Ok(strip_single_wrapper_folder(raw_files))
 }
 
+/// Extracts a shader-pack ZIP, dropping script files before validation.
+pub fn extract_zip_pack_files(
+    bytes: &[u8],
+) -> Result<BTreeMap<String, Arc<[u8]>>, PackImportError> {
+    extract_zip_files_impl(bytes, true)
+}
+
+/// Extracts an API-1 plugin ZIP. Unlike legacy declarative shader packs,
+/// `.wasm` module files are data for the sandboxed host and must be preserved.
+/// They are never executed by this crate.
+pub fn extract_zip_plugin_files(
+    bytes: &[u8],
+) -> Result<BTreeMap<String, Arc<[u8]>>, PackImportError> {
+    extract_zip_files_impl(bytes, false)
+}
+
 /// If `manifest.json` / `bundle.json` is not at the archive root, and every file lies inside
 /// one shared top-level folder that contains `manifest.json` or `bundle.json`, strips that
 /// wrapper folder prefix.
 pub(crate) fn strip_single_wrapper_folder(
     files: BTreeMap<String, Arc<[u8]>>,
 ) -> BTreeMap<String, Arc<[u8]>> {
-    if files.contains_key("manifest.json") || files.contains_key("bundle.json") || files.is_empty()
+    if files.contains_key("manifest.json")
+        || files.contains_key("bundle.json")
+        || files.contains_key("plugin.json")
+        || files.is_empty()
     {
         return files;
     }
@@ -273,7 +295,11 @@ pub(crate) fn strip_single_wrapper_folder(
     };
     let manifest_key = format!("{root}/manifest.json");
     let bundle_key = format!("{root}/bundle.json");
-    if !files.contains_key(&manifest_key) && !files.contains_key(&bundle_key) {
+    let plugin_key = format!("{root}/plugin.json");
+    if !files.contains_key(&manifest_key)
+        && !files.contains_key(&bundle_key)
+        && !files.contains_key(&plugin_key)
+    {
         return files;
     }
     let strip = format!("{root}/");

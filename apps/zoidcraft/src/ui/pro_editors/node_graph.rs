@@ -1,10 +1,10 @@
 //! Node graph data model, state, catalogs lookups, palette, canvas and inspector.
 
-use crate::ui::controls::{ButtonVariant, cm3_prop_button};
+use crate::ui::controls::{ButtonVariant, cm3_prop_button, list_icon_button};
 use crate::ui::theme::{
-    BG_BUTTON, BG_PANEL, BG_SUNKEN, BG_TITLE, BORDER_CONTROL, BORDER_PANEL, Cm3Theme, DANGER_TEXT,
-    FONT_COMPACT, FONT_SMALL, FONT_TITLE, TEXT_BRIGHT, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_STRONG, color32_with_alpha,
+    BG_BUTTON, BG_PANEL, BG_SUNKEN, BG_TITLE, BORDER_CONTROL, BORDER_PANEL, Cm3Icon, Cm3Theme,
+    DANGER_TEXT, FONT_COMPACT, FONT_SMALL, FONT_TITLE, TEXT_BRIGHT, TEXT_FAINT, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_STRONG, color32_with_alpha,
 };
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Key, Pos2, Rect, ScrollArea, Sense,
@@ -2070,7 +2070,15 @@ pub fn show_node_inspector_ui(
                                     {
                                         ramp_changed = true;
                                     }
-                                    if stops_len > 2 && ui.small_button("×").clicked() {
+                                    if stops_len > 2
+                                        && list_icon_button(
+                                            ui,
+                                            Id::unique(("node_ramp_remove_stop", si)),
+                                            Cm3Icon::Remove,
+                                            "Remove gradient stop",
+                                            true,
+                                        )
+                                    {
                                         remove_idx = Some(si);
                                     }
                                 });
@@ -2280,7 +2288,15 @@ pub fn show_node_inspector_ui(
                                     {
                                         curve_changed = true;
                                     }
-                                    if pts_len > 2 && ui.small_button("×").clicked() {
+                                    if pts_len > 2
+                                        && list_icon_button(
+                                            ui,
+                                            Id::unique(("node_curve_remove_point", pi)),
+                                            Cm3Icon::Remove,
+                                            "Remove curve point",
+                                            true,
+                                        )
+                                    {
                                         remove_idx = Some(pi);
                                     }
                                 });

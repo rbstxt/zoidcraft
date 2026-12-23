@@ -124,6 +124,7 @@ pub(crate) enum FileAction {
     ImportSvg { clip_id: Uuid },
     ImportTheme,
     ImportEffectPack,
+    ImportApiPlugin,
 }
 
 type Completion = Box<dyn FnOnce(&mut ZoidCraftApp)>;
@@ -339,6 +340,13 @@ impl ZoidCraftApp {
             }
             return;
         }
+        if matches!(action, FileAction::ImportApiPlugin)
+            || (matches!(action, FileAction::Drop)
+                && classify_dropped_path(path) == DroppedFileKind::ApiPlugin)
+        {
+            self.import_api_plugin_from_zip_bytes(&file.bytes, &file.name);
+            return;
+        }
         if matches!(action, FileAction::ImportEffectPack)
             || (matches!(action, FileAction::Drop)
                 && classify_dropped_path(path) == DroppedFileKind::EffectPack)
@@ -434,6 +442,8 @@ impl ZoidCraftApp {
                                 decoded_audio,
                                 desired_start: start,
                                 place_at_playhead: true,
+                                drop_target: None,
+                                force_new_track_without_target: false,
                             };
                             match app.finalize_video_import_payload(payload) {
                                 Ok(message) | Err(message) => app.show_toast(message),

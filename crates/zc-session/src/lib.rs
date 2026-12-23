@@ -8,6 +8,7 @@ pub mod history;
 pub mod path_model;
 mod plugin_defaults;
 mod plugin_deps;
+mod plugin_macros;
 mod pro_commands;
 mod property_conv;
 mod pz_clipboard;
@@ -18,6 +19,7 @@ mod sync_objects_to_project;
 mod sync_to_project;
 #[cfg(test)]
 mod tests;
+mod track_matte;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -48,6 +50,33 @@ pub fn validate_pack_shader_glsl(source: &str) -> Result<(), String> {
     zc_shader::translate_glsl_es100(source)
         .map(|_| ())
         .map_err(|err| err.to_string())
+}
+
+/// Validates one expression function of a plugin without running it. `earlier` are the functions
+/// of the same plugin that it may call.
+pub fn validate_api_plugin_function(
+    function: &zc_plugin::FunctionContribution,
+    earlier: &[zc_plugin::FunctionContribution],
+) -> Result<(), String> {
+    let check = |source: &str| {
+        let source = zc_plugin::add_expression_functions(source, std::iter::once(earlier));
+        zc_expr::compile(&source, zc_expr::ExprMode::ExpressionsPlus)
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    };
+    // Outside of a function first: a stray `}` in the body must not end the function early.
+    let params: String = function
+        .params
+        .iter()
+        .map(|name| format!("let {name} = 0;\n"))
+        .collect();
+    check(&format!("{params}(\n{}\n)", function.body))?;
+    check(&format!(
+        "function {}({}) {{\nreturn (\n{}\n);\n}}\n0",
+        function.name,
+        function.params.join(","),
+        function.body
+    ))
 }
 
 pub(crate) use document::track_locked_error;

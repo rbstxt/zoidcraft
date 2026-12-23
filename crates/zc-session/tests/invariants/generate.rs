@@ -172,6 +172,8 @@ pub fn command(session: &Session, step: Step) -> Command {
         SetWorkAreaBoundary { .. } => SetWorkAreaBoundary { start: flag },
         AddVideoTrack { .. } => AddVideoTrack { name: flag.then(name) },
         AddAudioTrack { .. } => AddAudioTrack { name: flag.then(name) },
+        InsertVideoTrack { .. } => InsertVideoTrack { index, name: flag.then(name) },
+        InsertAudioTrack { .. } => InsertAudioTrack { index, name: flag.then(name) },
         RemoveTrack { .. } => RemoveTrack { track_id: track_id() },
         SetTrackEnabled { .. } => SetTrackEnabled { track_id: track_id(), enabled: flag },
         SetTrackSolo { .. } => SetTrackSolo { track_id: track_id(), solo: flag },
@@ -208,6 +210,7 @@ pub fn command(session: &Session, step: Step) -> Command {
         RemoveProperty { .. } => RemoveProperty { target_id: target(), property: property() },
         ResetPropertyList { .. } => ResetPropertyList { target_id: target() },
         ResetProperty { .. } => ResetProperty { target_id: target(), property: property() },
+        RunPluginCommand { .. } => RunPluginCommand { plugin_id: "missing".to_owned(), command_id: "none".to_owned(), properties: Default::default() },
         EnablePlugin { .. } => EnablePlugin { plugin_id: if valid { "shape-plus" } else { "" }.to_owned() },
         DisablePlugin { .. } => DisablePlugin { plugin_id: if valid { "shape-plus" } else { "" }.to_owned() },
         DisableAllOptionalPlugins => DisableAllOptionalPlugins,
@@ -268,7 +271,7 @@ pub fn command(session: &Session, step: Step) -> Command {
     )
 }
 
-pub(super) const COMMAND_COUNT: usize = 83;
+pub(super) const COMMAND_COUNT: usize = 86;
 
 pub fn layer_mask(id: String, name: String, feather: f64, invert: bool) -> LayerMask {
     LayerMask {

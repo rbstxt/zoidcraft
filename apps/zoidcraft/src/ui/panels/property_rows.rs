@@ -8,6 +8,7 @@ use super::state::{
     run_atomic_commit_outside_foreign_tx, touch_inspector_tx_owner,
 };
 use super::*;
+use crate::ui::controls::list_icon_button;
 
 // ---------------------------------------------------------------------------
 // Shared Property Binding Helpers (Stopwatch + Keyframe Bar + Session Execute)
@@ -874,9 +875,8 @@ fn show_expression_inline_chip(
         } else {
             zc_expr::ExprMode::VanillaCm3
         };
-        let compile_err = zc_expr::compile(expr.trim(), mode)
-            .err()
-            .map(|e| e.to_string());
+        let source = session.plugins.with_expression_functions(expr.trim());
+        let compile_err = zc_expr::compile(&source, mode).err().map(|e| e.to_string());
         let is_err = compile_err.is_some();
         let icon_color = if is_err { DANGER_TEXT } else { theme.value() };
         let label_color = if is_err { DANGER_TEXT } else { TEXT_MUTED };
@@ -2762,11 +2762,13 @@ pub(super) fn show_docked_keyframe_bar(
                     bar_state,
                     theme,
                 );
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Hide keyframe bar")
-                    .clicked()
-                {
+                if list_icon_button(
+                    ui,
+                    Id::unique(("hide_keyframe_bar", &active.target_id, &active.property)),
+                    Cm3Icon::Remove,
+                    "Hide keyframe bar",
+                    true,
+                ) {
                     dismiss = true;
                 }
             });

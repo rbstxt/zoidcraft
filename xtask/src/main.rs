@@ -55,8 +55,8 @@ fn layer_of(name: &str) -> Option<u8> {
     match name {
         // L0: math, time, color primitives
         "zc-time" | "zc-geom" | "zc-color" => Some(0),
-        // L1: animation, expressions, plugin contracts
-        "zc-anim" | "zc-expr" | "zc-plugin" => Some(1),
+        // L1: animation, expressions, plugin contracts, sandboxed plugin host
+        "zc-anim" | "zc-expr" | "zc-plugin" | "zc-plugin-host" => Some(1),
         // L2: project model, 3D scene, shader translator
         "zc-project" | "zc-scene" | "zc-shader" => Some(2),
         // L3: GPU renderer, audio engine, FFmpeg exporter

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -5,6 +6,9 @@ use std::sync::Arc;
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::api::{
+    InstalledPlugin, InstalledPluginSummary, LoadedApiPlugin, add_expression_functions,
+};
 use crate::catalog::{
     builtin_plugins, builtin_shader_pack_effects, find_builtin_shader_pack_effect,
 };
@@ -231,6 +235,8 @@ pub struct PluginRegistry {
     configs: BTreeMap<String, Value>,
     imported_packs: BTreeMap<String, Arc<InstalledShaderPack>>,
     installed_pack_summaries: BTreeMap<String, InstalledPackSummary>,
+    api_plugins: BTreeMap<String, Arc<LoadedApiPlugin>>,
+    installed_plugin_summaries: BTreeMap<String, InstalledPluginSummary>,
     revision: u64,
 }
 
@@ -265,6 +271,8 @@ impl PluginRegistry {
             configs: BTreeMap::new(),
             imported_packs: BTreeMap::new(),
             installed_pack_summaries: BTreeMap::new(),
+            api_plugins: BTreeMap::new(),
+            installed_plugin_summaries: BTreeMap::new(),
             revision: 0,
         }
     }
@@ -589,7 +597,7 @@ impl PluginRegistry {
         let removed_loaded = self.imported_packs.remove(id).is_some();
         let removed_summary = self.installed_pack_summaries.remove(id).is_some();
         if !removed_loaded && !removed_summary {
-            return Ok(false);
+            return self.remove_installed_api_plugin(id);
         }
         if let Some(builtin) = self.builtin_descriptors.get(id).cloned() {
             self.descriptors.insert(id.to_owned(), builtin);
@@ -647,10 +655,13 @@ impl PluginRegistry {
     pub fn enabled_imported_effects(&self) -> Vec<&ImportedShaderEffect> {
         let mut out = Vec::new();
         for id in &self.order {
-            if self.is_enabled(id)
-                && let Some(pack) = self.imported_packs.get(id)
-            {
-                out.extend(pack.effects.iter());
+            if self.is_enabled(id) {
+                if let Some(pack) = self.imported_packs.get(id) {
+                    out.extend(pack.effects.iter());
+                }
+                if let Some(plugin) = self.api_plugins.get(id) {
+                    out.extend(plugin.effects.iter());
+                }
             }
         }
         out
@@ -682,19 +693,30 @@ impl PluginRegistry {
             if effect_id.starts_with("group/") || !self.is_enabled(pack_id) {
                 return None;
             }
+            if let Some(pack) = self.imported_packs.get(pack_id)
+                && let Some(fx) = pack.effects.iter().find(|fx| fx.id == effect_id)
+            {
+                return Some(fx);
+            }
             return self
-                .imported_packs
+                .api_plugins
                 .get(pack_id)?
                 .effects
                 .iter()
                 .find(|fx| fx.id == effect_id);
         }
         for pack_id in &self.order {
-            if self.is_enabled(pack_id)
-                && let Some(pack) = self.imported_packs.get(pack_id)
-                && let Some(fx) = pack.effects.iter().find(|fx| fx.id == stripped)
-            {
-                return Some(fx);
+            if self.is_enabled(pack_id) {
+                if let Some(pack) = self.imported_packs.get(pack_id)
+                    && let Some(fx) = pack.effects.iter().find(|fx| fx.id == stripped)
+                {
+                    return Some(fx);
+                }
+                if let Some(plugin) = self.api_plugins.get(pack_id)
+                    && let Some(fx) = plugin.effects.iter().find(|fx| fx.id == stripped)
+                {
+                    return Some(fx);
+                }
             }
         }
         None
@@ -719,6 +741,161 @@ impl PluginRegistry {
             .groups
             .iter()
             .find(|g| g.id == group_id)
+    }
+
+    /// Returns `true` if `id` may be installed as an API-1 plugin. API ids are dot-separated,
+    /// so collisions with legacy built-in shader-pack slots are already impossible; exact
+    /// collisions with any built-in engine plugin are still rejected.
+    #[must_use]
+    pub fn can_install_api_plugin_id(&self, id: &str) -> bool {
+        !self.builtin_descriptors.contains_key(id)
+    }
+
+    /// Registers a lightweight startup summary for an installed API-1 plugin without loading
+    /// shaders, fonts, templates, macros, or wasm bytes yet.
+    pub fn register_installed_plugin_summary(
+        &mut self,
+        summary: InstalledPluginSummary,
+        enable_if_new: bool,
+    ) -> Result<(), PluginError> {
+        let id = summary.descriptor.id.clone();
+        if !self.can_install_api_plugin_id(&id) {
+            return Err(PluginError::AlreadyRegistered { id });
+        }
+        let is_new = !self.descriptors.contains_key(&id);
+        if is_new {
+            self.order.push(id.clone());
+        }
+        self.descriptors
+            .insert(id.clone(), summary.descriptor.clone());
+        self.installed_plugin_summaries.insert(id.clone(), summary);
+        self.bump_revision();
+        if is_new && enable_if_new {
+            self.insert_enabled(id, false);
+        }
+        Ok(())
+    }
+
+    /// Installs or updates a fully validated API-1 plugin. Reinstalling preserves the current
+    /// enabled state unless `enable_now` is true, and bumps the registry revision either way.
+    /// Returns `Ok(true)` when an existing installation was replaced.
+    pub fn install_api_plugin(
+        &mut self,
+        plugin: LoadedApiPlugin,
+        enable_now: bool,
+    ) -> Result<bool, PluginError> {
+        let id = plugin.manifest.id.clone();
+        if !self.can_install_api_plugin_id(&id) {
+            return Err(PluginError::AlreadyRegistered { id });
+        }
+        let was_enabled = self.is_enabled(&id);
+        let replaced =
+            self.api_plugins.contains_key(&id) || self.installed_plugin_summaries.contains_key(&id);
+        if !self.descriptors.contains_key(&id) {
+            self.order.push(id.clone());
+        }
+        self.descriptors.insert(id.clone(), plugin.descriptor());
+        self.installed_plugin_summaries
+            .insert(id.clone(), plugin.summary());
+        self.api_plugins.insert(id.clone(), Arc::new(plugin));
+        self.bump_revision();
+        if enable_now || was_enabled {
+            self.insert_enabled(id, false);
+        }
+        Ok(replaced)
+    }
+
+    /// Removes a user-installed API-1 plugin from the registry.
+    pub fn remove_installed_api_plugin(&mut self, id: &str) -> Result<bool, PluginError> {
+        let removed_loaded = self.api_plugins.remove(id).is_some();
+        let removed_summary = self.installed_plugin_summaries.remove(id).is_some();
+        if !removed_loaded && !removed_summary {
+            return Ok(false);
+        }
+        self.remove_enabled(id, false);
+        self.descriptors.remove(id);
+        self.order.retain(|item| item != id);
+        self.configs.remove(id);
+        self.bump_revision();
+        Ok(true)
+    }
+
+    /// Returns `true` if `id` is a user-installed API-1 plugin (loaded or lazy-indexed).
+    #[must_use]
+    pub fn is_api_plugin(&self, id: &str) -> bool {
+        self.api_plugins.contains_key(id) || self.installed_plugin_summaries.contains_key(id)
+    }
+
+    /// Returns the fully loaded API-1 plugin for `id`, if loaded.
+    #[must_use]
+    pub fn api_plugin(&self, id: &str) -> Option<&LoadedApiPlugin> {
+        self.api_plugins.get(id).map(Arc::as_ref)
+    }
+
+    /// Returns the shared `Arc` handle to the loaded API-1 plugin for `id`, if loaded.
+    #[must_use]
+    pub fn api_plugin_arc(&self, id: &str) -> Option<&Arc<LoadedApiPlugin>> {
+        self.api_plugins.get(id)
+    }
+
+    /// Returns the lightweight summary for an installed API-1 plugin, if present.
+    #[must_use]
+    pub fn installed_plugin_summary(&self, id: &str) -> Option<&InstalledPluginSummary> {
+        self.installed_plugin_summaries.get(id)
+    }
+
+    /// Lists enabled installed API-1 plugins whose payloads have not yet been lazily loaded.
+    #[must_use]
+    pub fn api_plugins_needing_lazy_load(&self) -> Vec<(String, PathBuf)> {
+        self.order
+            .iter()
+            .filter(|id| self.is_enabled(id) && !self.api_plugins.contains_key(id.as_str()))
+            .filter_map(|id| {
+                self.installed_plugin_summaries
+                    .get(id)
+                    .and_then(|s| s.source_dir.as_ref())
+                    .map(|dir| (id.clone(), dir.clone()))
+            })
+            .collect()
+    }
+
+    /// Unified installed-plugin list containing both API-1 plugins and legacy shader packs.
+    /// Loaded plugins are returned in registry order; lazy placeholders are skipped because
+    /// their payloads are intentionally not materialized on the UI thread.
+    #[must_use]
+    pub fn installed_plugins(&self) -> Vec<InstalledPlugin> {
+        let mut out = Vec::new();
+        for id in &self.order {
+            if let Some(plugin) = self.api_plugins.get(id) {
+                out.push(InstalledPlugin::api1((**plugin).clone()));
+            } else if let Some(pack) = self.imported_packs.get(id) {
+                out.push(InstalledPlugin::shader_pack((**pack).clone()));
+            }
+        }
+        out
+    }
+
+    /// Returns all enabled, fully loaded API-1 plugins in deterministic registry order.
+    #[must_use]
+    pub fn enabled_api_plugins(&self) -> Vec<&LoadedApiPlugin> {
+        self.order
+            .iter()
+            .filter(|id| self.is_enabled(id))
+            .filter_map(|id| self.api_plugins.get(id).map(Arc::as_ref))
+            .collect()
+    }
+
+    /// Returns `expression` with the functions of enabled plugins that it uses defined before it.
+    #[must_use]
+    pub fn with_expression_functions<'a>(&self, expression: &'a str) -> Cow<'a, str> {
+        add_expression_functions(
+            expression,
+            self.order
+                .iter()
+                .filter(|id| self.is_enabled(id))
+                .filter_map(|id| self.api_plugins.get(id))
+                .map(|plugin| plugin.manifest.contributes.functions.as_slice()),
+        )
     }
 
     /// Stores a JSON configuration blob for a registered plugin.

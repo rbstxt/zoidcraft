@@ -5,9 +5,10 @@ use super::property_rows::{
 use super::sequence_tab::sanitize_control_identifier;
 use super::state::{
     begin_inspector_tx, clear_inspector_tx_state, close_existing_tx_before_start,
-    header_compact_action_button, owns_inspector_tx, run_atomic_commit_outside_foreign_tx,
+    owns_inspector_tx, run_atomic_commit_outside_foreign_tx,
 };
 use super::*;
+use crate::ui::controls::interact_list_icon_button;
 
 pub(super) fn apply_paired_scalar_scrub(
     session: &mut Session,
@@ -271,7 +272,7 @@ enum FontChoice {
     Builtin(&'static str, &'static str, &'static str),
     ProjectAsset(String, String, String),
     #[cfg(not(target_arch = "wasm32"))]
-    SystemFont(&'static str, &'static str, &'static std::path::Path),
+    SystemFont(String, String, std::path::PathBuf),
 }
 
 impl FontChoice {
@@ -280,7 +281,7 @@ impl FontChoice {
             Self::Builtin(_, l, _) => l,
             Self::ProjectAsset(_, l, _) => l.as_str(),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::SystemFont(l, _, _) => l,
+            Self::SystemFont(l, _, _) => l.as_str(),
         }
     }
 
@@ -289,7 +290,7 @@ impl FontChoice {
             Self::Builtin(_, _, low) => low,
             Self::ProjectAsset(_, _, low) => low.as_str(),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::SystemFont(_, low, _) => low,
+            Self::SystemFont(_, low, _) => low.as_str(),
         }
     }
 }
@@ -480,12 +481,36 @@ pub(super) fn show_font_selector_row(
         }
 
         #[cfg(not(target_arch = "wasm32"))]
+        let mut plugin_font_paths: Vec<(String, String, std::path::PathBuf)> = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        for plugin in session.plugins.enabled_api_plugins() {
+            let Some(source_dir) = plugin.source_dir.as_ref() else {
+                continue;
+            };
+            for font in &plugin.fonts {
+                let path = source_dir.join(&font.file);
+                if path.is_file() {
+                    let display = font.name.clone();
+                    plugin_font_paths.push((display.clone(), display.to_ascii_lowercase(), path));
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        plugin_font_paths.sort_by(|a, b| a.0.cmp(&b.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        for (display, display_lower, path) in plugin_font_paths {
+            if !project_stems.contains(display_lower.as_str()) {
+                choices.push(FontChoice::SystemFont(display, display_lower, path));
+            }
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
         for (display, display_lower, path) in sys_fonts {
             if project_stems.is_empty() || !project_stems.contains(display_lower.as_str()) {
                 choices.push(FontChoice::SystemFont(
-                    display.as_str(),
-                    display_lower.as_str(),
-                    path.as_path(),
+                    display.clone(),
+                    display_lower.clone(),
+                    path.clone(),
                 ));
             }
         }
@@ -672,13 +697,12 @@ pub(super) fn show_font_selector_row(
             FontChoice::SystemFont(display, _, path) => {
                 // Embed the selected OS system font into `session.project.assets` so the
                 // project renders cleanly and stays portable across `.zcraft` / `.pz` export.
-                match std::fs::read(path) {
+                match std::fs::read(&path) {
                     Ok(bytes) if !bytes.is_empty() && bytes.len() <= 32 * 1024 * 1024 => {
                         let filename = path
                             .file_name()
                             .and_then(|n| n.to_str())
-                            .unwrap_or(display)
-                            .to_owned();
+                            .map_or(display, ToOwned::to_owned);
                         let existing_id = session
                             .project
                             .assets
@@ -1684,45 +1708,29 @@ pub(super) fn property_header_with_actions(
     let rm_icon_rect = Rect::from_min_size(Pos2::new(rm_x, icon_y), Vec2::splat(15.0));
 
     // Auto-sized crisp "Copy" / "Paste" buttons (+10px horizontal padding, 4px gap) matching Material header
-    let copy_lbl = "Copy";
-    let paste_lbl = "Paste";
-    let copy_w = (ui
-        .painter()
-        .layout_no_wrap(copy_lbl.to_owned(), theme.font(FONT_COMPACT), TEXT_PRIMARY)
-        .size()
-        .x
-        .ceil()
-        + 10.0)
-        .max(36.0);
-    let paste_w = (ui
-        .painter()
-        .layout_no_wrap(paste_lbl.to_owned(), theme.font(FONT_COMPACT), TEXT_PRIMARY)
-        .size()
-        .x
-        .ceil()
-        + 10.0)
-        .max(40.0);
-    let btn_y = (hdr_rect.center().y - 9.0).round();
+    let copy_w = 20.0;
+    let paste_w = 20.0;
+    let btn_y = (hdr_rect.center().y - 10.0).round();
     let paste_x = (reset_x - 5.0 - paste_w).round();
     let copy_x = (paste_x - 4.0 - copy_w).round();
-    let copy_rect = Rect::from_min_size(Pos2::new(copy_x, btn_y), Vec2::new(copy_w, 18.0));
-    let paste_rect = Rect::from_min_size(Pos2::new(paste_x, btn_y), Vec2::new(paste_w, 18.0));
+    let copy_rect = Rect::from_min_size(Pos2::new(copy_x, btn_y), Vec2::new(copy_w, 20.0));
+    let paste_rect = Rect::from_min_size(Pos2::new(paste_x, btn_y), Vec2::new(paste_w, 20.0));
 
-    let (copy_clicked, copy_hovered) = header_compact_action_button(
+    let (copy_clicked, copy_hovered) = interact_list_icon_button(
         ui,
         id.with("copy_json"),
         copy_rect,
-        copy_lbl,
+        Cm3Icon::Copy,
         "Copy JSON (Cmd+C)",
-        theme,
+        true,
     );
-    let (paste_clicked, paste_hovered) = header_compact_action_button(
+    let (paste_clicked, paste_hovered) = interact_list_icon_button(
         ui,
         id.with("paste_json"),
         paste_rect,
-        paste_lbl,
+        Cm3Icon::Paste,
         "Paste JSON (Cmd+V)",
-        theme,
+        true,
     );
 
     let reset_resp = ui
@@ -2173,10 +2181,11 @@ fn evaluate_session_expression_raw_with_state(
     } else {
         zc_expr::ExprMode::VanillaCm3
     };
+    let source = session.plugins.with_expression_functions(trimmed);
     let compiled = if let Some(st) = state.as_deref_mut() {
-        compile_expr_cached(st, trimmed, mode)?
+        compile_expr_cached(st, &source, mode)?
     } else {
-        std::sync::Arc::new(zc_expr::compile(trimmed, mode).map_err(|e| e.to_string())?)
+        std::sync::Arc::new(zc_expr::compile(&source, mode).map_err(|e| e.to_string())?)
     };
     let fps = session.document().fps.max(1.0);
     let frame = session.playback.current_frame;

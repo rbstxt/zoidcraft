@@ -34,6 +34,30 @@ pub fn cm3_prop_button(
     full_width: bool,
     theme: &Cm3Theme,
 ) -> Response {
+    cm3_prop_button_with_height(ui, label, variant, full_width, theme, 28.0)
+}
+
+/// Compact variant for toolbar rows that also contain platform ComboBoxes, checkboxes,
+/// or 20px icon buttons. It keeps the same visual style but uses the row height those
+/// controls already share.
+pub fn cm3_toolbar_button(
+    ui: &mut Ui,
+    label: &str,
+    variant: ButtonVariant,
+    full_width: bool,
+    theme: &Cm3Theme,
+) -> Response {
+    cm3_prop_button_with_height(ui, label, variant, full_width, theme, 24.0)
+}
+
+fn cm3_prop_button_with_height(
+    ui: &mut Ui,
+    label: &str,
+    variant: ButtonVariant,
+    full_width: bool,
+    theme: &Cm3Theme,
+    min_height: f32,
+) -> Response {
     let font = theme.font(FONT_BODY);
     let measure = ui
         .painter()
@@ -43,7 +67,7 @@ pub fn cm3_prop_button(
     } else {
         (measure.size().x + 18.0).min(ui.available_width().max(24.0))
     };
-    let desired = Vec2::new(desired_w, (measure.size().y + 10.0).max(28.0));
+    let desired = Vec2::new(desired_w, (measure.size().y + 10.0).max(min_height));
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
 

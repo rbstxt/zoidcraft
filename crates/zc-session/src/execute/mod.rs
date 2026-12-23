@@ -1,6 +1,5 @@
 mod objects_effects;
 mod properties;
-mod track_matte;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -511,6 +510,47 @@ impl Session {
                     clips: Vec::new(),
                 });
                 Ok(json!({ "track_id": id, "kind": "audio", "name": track_name }))
+            }
+            Command::InsertVideoTrack { index, name } => {
+                let id = self.alloc_uuid_id();
+                let track_name =
+                    name.unwrap_or_else(|| format!("V{}", self.document.video_tracks.len() + 1));
+                let index = index.min(self.document.video_tracks.len());
+                self.document.video_tracks.insert(
+                    index,
+                    SessionTrack {
+                        id: id.clone(),
+                        kind: TrackKind::Video,
+                        name: track_name.clone(),
+                        enabled: true,
+                        solo: false,
+                        locked: false,
+                        is_3d: false,
+                        clips: Vec::new(),
+                    },
+                );
+                self.insert_matte_track_references(index);
+                Ok(json!({ "track_id": id, "kind": "video", "name": track_name, "index": index }))
+            }
+            Command::InsertAudioTrack { index, name } => {
+                let id = self.alloc_uuid_id();
+                let track_name =
+                    name.unwrap_or_else(|| format!("A{}", self.document.audio_tracks.len() + 1));
+                let index = index.min(self.document.audio_tracks.len());
+                self.document.audio_tracks.insert(
+                    index,
+                    SessionTrack {
+                        id: id.clone(),
+                        kind: TrackKind::Audio,
+                        name: track_name.clone(),
+                        enabled: true,
+                        solo: false,
+                        locked: false,
+                        is_3d: false,
+                        clips: Vec::new(),
+                    },
+                );
+                Ok(json!({ "track_id": id, "kind": "audio", "name": track_name, "index": index }))
             }
             Command::RemoveTrack { track_id } => {
                 let removed_track = if let Some(idx) = self
@@ -1246,6 +1286,11 @@ impl Session {
                     "vanilla_cm3_mode": self.plugins.is_vanilla_cm3_mode(),
                 }))
             }
+            Command::RunPluginCommand {
+                plugin_id,
+                command_id,
+                properties,
+            } => self.run_plugin_command(&plugin_id, &command_id, &properties),
             Command::DisableAllOptionalPlugins => {
                 let active_deps = self.active_plugin_dependencies();
                 let optional_enabled: Vec<String> = self

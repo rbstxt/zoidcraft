@@ -26,6 +26,11 @@ use zc_export::{
     export_video_with_progress,
 };
 use zc_plugin::PluginRegistry;
+use zc_plugin::{
+    PluginValidationHooks, compare_semver_versions, import_api_plugin_from_path,
+    load_installed_plugin_from_dir, persist_plugin_to_dir, remove_installed_plugin_dir,
+    scan_installed_plugin_summaries,
+};
 use zc_project::{
     AssetKind, EffectInstance, Layer, LayerKind, Project, PropertyKeyframe, PropertyTrack,
     PropertyValue, Uuid, VideoClip, VideoTrack, create_effect_by_id, export_pz, import_pz,
@@ -46,7 +51,34 @@ struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+enum PluginCommands {
+    /// Validate and install an API-1 plugin folder or `.zcplugin` archive.
+    Install {
+        /// Plugin folder or `.zcplugin`/`.zip` archive.
+        path: PathBuf,
+    },
+    /// List installed API-1 plugins.
+    List,
+    /// Remove an installed API-1 plugin by id.
+    Remove {
+        /// Installed plugin id.
+        id: String,
+    },
+    /// Validate a plugin folder/archive and report contributions, skipped entries, and update status.
+    Check {
+        /// Plugin folder or `.zcplugin`/`.zip` archive.
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum Commands {
+    /// Manage API-1 plugins.
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCommands,
+    },
+
     /// Print detailed metadata for a `.zcraft` or `.pz` project archive.
     Info {
         /// Path to the `.zcraft` or `.pz` project file.
@@ -229,6 +261,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
+        Commands::Plugin { command } => cmd_plugin(command),
         Commands::Info { project } => cmd_info(&project),
         Commands::Validate { project } => cmd_validate(&project),
         Commands::ImportPz { input, out } => cmd_import_pz(&input, &out),
@@ -405,6 +438,161 @@ fn cmd_setup_ffmpeg(
     Ok(())
 }
 
+fn default_plugins_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("ZoidCraft")
+                .join("plugins");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(appdata).join("ZoidCraft").join("plugins");
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(xdg).join("zoidcraft").join("plugins");
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("zoidcraft")
+                .join("plugins");
+        }
+    }
+    std::env::temp_dir().join("zoidcraft-plugins")
+}
+
+fn api_plugin_hooks() -> PluginValidationHooks<'static> {
+    PluginValidationHooks::new(&zc_session::validate_pack_shader_glsl)
+        .with_functions(&zc_session::validate_api_plugin_function)
+}
+
+fn validate_api_plugin_path(path: &Path) -> Result<zc_plugin::PreparedApiPluginImport, String> {
+    let hooks = api_plugin_hooks();
+    import_api_plugin_from_path(path, &hooks)
+        .map_err(|e| format!("invalid plugin '{}': {e}", path.display()))
+}
+
+fn print_api_plugin_report(plugin: &zc_plugin::LoadedApiPlugin) {
+    let c = &plugin.manifest.contributes;
+    println!("Plugin: {} ({})", plugin.manifest.name, plugin.manifest.id);
+    println!("Version: {}", plugin.manifest.version);
+    println!("Author: {}", plugin.manifest.author);
+    println!(
+        "Contributions: {} effects, {} presets, {} themes, {} fonts, {} templates, {} functions, {} commands, {} geometry, {} importers, {} audio",
+        plugin.effects.len(),
+        plugin.presets.len(),
+        plugin.themes.len(),
+        plugin.fonts.len(),
+        plugin.templates.len(),
+        c.functions.len(),
+        c.commands.len(),
+        c.geometry.len(),
+        c.importers.len(),
+        c.audio.len()
+    );
+    if plugin.needs_module_runtime() {
+        println!("Module runtime: required by one or more contributions");
+    }
+    if c.skipped.is_empty() {
+        println!("Skipped: none");
+    } else {
+        println!("Skipped: {}", c.skipped.len());
+        for skipped in &c.skipped {
+            println!("  - {}/{}: {}", skipped.kind, skipped.id, skipped.reason);
+        }
+    }
+}
+
+fn cmd_plugin(command: PluginCommands) -> Result<(), String> {
+    let root = default_plugins_dir();
+    match command {
+        PluginCommands::Install { path } => {
+            let mut prepared = validate_api_plugin_path(&path)?;
+            let id = prepared.plugin.manifest.id.clone();
+            let registry = PluginRegistry::new();
+            if !registry.can_install_api_plugin_id(&id) {
+                return Err(format!("plugin id '{id}' conflicts with a built-in plugin"));
+            }
+            let installed_dir =
+                persist_plugin_to_dir(&root, &mut prepared).map_err(|e| e.to_string())?;
+            print_api_plugin_report(&prepared.plugin);
+            println!("Installed: {}", installed_dir.display());
+            Ok(())
+        }
+        PluginCommands::List => {
+            let summaries = scan_installed_plugin_summaries(&root);
+            if summaries.is_empty() {
+                println!("No API-1 plugins installed in {}", root.display());
+                return Ok(());
+            }
+            println!("Installed API-1 plugins ({}):", summaries.len());
+            for summary in summaries {
+                let d = &summary.descriptor;
+                println!(
+                    "  {} {} — {} ({} effects, {} commands, {} skipped{})",
+                    d.id,
+                    d.version,
+                    d.name,
+                    summary.effect_count,
+                    summary.command_count,
+                    summary.skipped_count,
+                    if summary.needs_module_runtime {
+                        ", needs module runtime"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            Ok(())
+        }
+        PluginCommands::Remove { id } => {
+            remove_installed_plugin_dir(&root, &id).map_err(|e| e.to_string())?;
+            println!("Removed plugin '{id}'");
+            Ok(())
+        }
+        PluginCommands::Check { path } => {
+            let prepared = validate_api_plugin_path(&path)?;
+            print_api_plugin_report(&prepared.plugin);
+            let id = &prepared.plugin.manifest.id;
+            if let Some(installed) = scan_installed_plugin_summaries(&root)
+                .into_iter()
+                .find(|s| &s.descriptor.id == id)
+            {
+                match compare_semver_versions(
+                    &prepared.plugin.manifest.version,
+                    &installed.descriptor.version,
+                ) {
+                    Some(std::cmp::Ordering::Greater) => println!(
+                        "Update: installs over installed version {}",
+                        installed.descriptor.version
+                    ),
+                    Some(std::cmp::Ordering::Less) => println!(
+                        "Warning: older than installed version {}",
+                        installed.descriptor.version
+                    ),
+                    Some(std::cmp::Ordering::Equal) => {
+                        println!("Update: same version as installed; reinstalling refreshes files")
+                    }
+                    None => println!("Update: installed version comparison unavailable"),
+                }
+            } else {
+                println!("Update: not currently installed");
+            }
+            Ok(())
+        }
+    }
+}
+
 fn load_project_any(path: &Path) -> Result<(Project, Vec<String>), String> {
     let is_pz = path
         .extension()
@@ -421,6 +609,29 @@ fn load_project_any(path: &Path) -> Result<(Project, Vec<String>), String> {
 
 fn build_plugins_for_project(project: &Project) -> PluginRegistry {
     let mut plugins = PluginRegistry::new();
+    // Index installed API-1 plugins cheaply, then materialize only the plugins this
+    // project actually requires. Rendering a project that uses no installed plugins
+    // therefore does not parse plugin payloads or compile shaders.
+    for summary in scan_installed_plugin_summaries(&default_plugins_dir()) {
+        let id = summary.descriptor.id.clone();
+        let needed = project.plugin_requirements.contains(&id);
+        if plugins
+            .register_installed_plugin_summary(summary, false)
+            .is_ok()
+            && needed
+        {
+            let _ = plugins.enable(&id);
+        }
+    }
+    for (id, dir) in plugins.api_plugins_needing_lazy_load() {
+        if !project.plugin_requirements.contains(&id) {
+            continue;
+        }
+        if let Ok(plugin) = load_installed_plugin_from_dir(&dir, &api_plugin_hooks()) {
+            let keep_enabled = plugins.is_enabled(&id);
+            let _ = plugins.install_api_plugin(plugin, keep_enabled);
+        }
+    }
     for req in &project.plugin_requirements {
         let _ = plugins.enable(req);
     }

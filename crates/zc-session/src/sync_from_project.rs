@@ -2028,6 +2028,18 @@ pub(crate) fn parse_uuid_or_new(raw: &str) -> zc_project::Uuid {
     zc_project::Uuid::parse_str(raw).unwrap_or_else(|_| zc_project::Uuid::new_v4())
 }
 
+/// Whether `time_curve` is the standard clip time: two linear keyframes at 0 and `length`, without
+/// easing or an expression.
+pub(crate) fn is_plain_time_ramp(time_curve: &zc_project::PropertyTrack, length: f64) -> bool {
+    time_curve.static_behavior == zc_project::StaticBehavior::Linear
+        && time_curve.expression.is_none()
+        && matches!(&time_curve.keyframes[..], [first, last]
+            if first.frame.abs() < 1e-6
+                && (last.frame - length).abs() < 1e-6
+                && last.tween == 1
+                && !last.is_bezier)
+}
+
 fn extract_time_bounds(
     time_curve: &zc_project::PropertyTrack,
     length: f64,
@@ -2043,16 +2055,7 @@ fn extract_time_bounds(
             Some(zc_project::PropertyValue::Number(n)) => *n,
             _ => default_end,
         };
-        // Standard CM3 linear clip time uses StaticBehavior::Linear with 2 un-eased
-        // linear keyframes anchored at [0.0, length] and no expression.
-        let is_standard_linear = time_curve.static_behavior == zc_project::StaticBehavior::Linear
-            && time_curve.expression.is_none()
-            && time_curve.keyframes.len() == 2
-            && time_curve.keyframes[0].frame.abs() < 1e-6
-            && (time_curve.keyframes[1].frame - length).abs() < 1e-6
-            && time_curve.keyframes[1].tween == 1
-            && !time_curve.keyframes[1].is_bezier;
-        (t0, t1, !is_standard_linear)
+        (t0, t1, !is_plain_time_ramp(time_curve, length))
     } else {
         let t0 = time_curve
             .keyframes

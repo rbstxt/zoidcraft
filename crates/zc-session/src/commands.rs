@@ -70,6 +70,18 @@ pub enum Command {
         #[serde(default)]
         name: Option<String>,
     },
+    #[serde(rename = "timeline.insert_video_track")]
+    InsertVideoTrack {
+        index: usize,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    #[serde(rename = "timeline.insert_audio_track")]
+    InsertAudioTrack {
+        index: usize,
+        #[serde(default)]
+        name: Option<String>,
+    },
     #[serde(rename = "timeline.remove_track")]
     RemoveTrack { track_id: String },
     #[serde(rename = "timeline.set_track_enabled")]
@@ -216,6 +228,13 @@ pub enum Command {
     DisablePlugin { plugin_id: String },
     #[serde(rename = "plugins.disable_all_optional")]
     DisableAllOptionalPlugins,
+    #[serde(rename = "plugins.run_command")]
+    RunPluginCommand {
+        plugin_id: String,
+        command_id: String,
+        #[serde(default)]
+        properties: BTreeMap<String, Value>,
+    },
 
     // --- Control / Query ---
     #[serde(rename = "control.inspect_state")]
@@ -427,6 +446,8 @@ impl Command {
             Self::SetWorkAreaBoundary { .. } => "timeline.set_work_area_boundary",
             Self::AddVideoTrack { .. } => "timeline.add_video_track",
             Self::AddAudioTrack { .. } => "timeline.add_audio_track",
+            Self::InsertVideoTrack { .. } => "timeline.insert_video_track",
+            Self::InsertAudioTrack { .. } => "timeline.insert_audio_track",
             Self::RemoveTrack { .. } => "timeline.remove_track",
             Self::SetTrackEnabled { .. } => "timeline.set_track_enabled",
             Self::SetTrackSolo { .. } => "timeline.set_track_solo",
@@ -459,6 +480,7 @@ impl Command {
             Self::EnablePlugin { .. } => "plugins.enable",
             Self::DisablePlugin { .. } => "plugins.disable",
             Self::DisableAllOptionalPlugins => "plugins.disable_all_optional",
+            Self::RunPluginCommand { .. } => "plugins.run_command",
             Self::InspectState => "control.inspect_state",
             Self::ListCommands => "control.list_commands",
             Self::ListPlugins => "control.list_plugins",
@@ -510,6 +532,8 @@ impl Command {
                 | Self::SetWorkAreaBoundary { .. }
                 | Self::AddVideoTrack { .. }
                 | Self::AddAudioTrack { .. }
+                | Self::InsertVideoTrack { .. }
+                | Self::InsertAudioTrack { .. }
                 | Self::RemoveTrack { .. }
                 | Self::SetTrackEnabled { .. }
                 | Self::SetTrackSolo { .. }
@@ -640,6 +664,8 @@ fn resolve_canonical_command_id(name: &str) -> Option<&'static str> {
         }
         "timeline.add_video_track" | "AddVideoTrack" => Some("timeline.add_video_track"),
         "timeline.add_audio_track" | "AddAudioTrack" => Some("timeline.add_audio_track"),
+        "timeline.insert_video_track" | "InsertVideoTrack" => Some("timeline.insert_video_track"),
+        "timeline.insert_audio_track" | "InsertAudioTrack" => Some("timeline.insert_audio_track"),
         "timeline.remove_track" | "RemoveTrack" => Some("timeline.remove_track"),
         "timeline.set_track_enabled" | "SetTrackEnabled" => Some("timeline.set_track_enabled"),
         "timeline.set_track_solo" | "SetTrackSolo" => Some("timeline.set_track_solo"),
@@ -674,6 +700,7 @@ fn resolve_canonical_command_id(name: &str) -> Option<&'static str> {
         "plugins.disable_all_optional" | "DisableAllOptionalPlugins" => {
             Some("plugins.disable_all_optional")
         }
+        "plugins.run_command" | "RunPluginCommand" => Some("plugins.run_command"),
         "control.inspect_state" | "InspectState" => Some("control.inspect_state"),
         "control.list_commands" | "ListCommands" => Some("control.list_commands"),
         "control.list_plugins" | "ListPlugins" => Some("control.list_plugins"),
@@ -974,6 +1001,34 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             None,
             true,
             object_schema(json!({ "name": { "type": ["string", "null"] } }), &[]),
+        ),
+        CommandMeta::new(
+            "timeline.insert_video_track",
+            "Timeline/Tracks/Insert Video Track",
+            "Insert a new video track at a compositing stack index",
+            None,
+            true,
+            object_schema(
+                json!({
+                    "index": { "type": "integer", "minimum": 0 },
+                    "name": { "type": ["string", "null"] }
+                }),
+                &["index"],
+            ),
+        ),
+        CommandMeta::new(
+            "timeline.insert_audio_track",
+            "Timeline/Tracks/Insert Audio Track",
+            "Insert a new audio track at a track-stack index",
+            None,
+            true,
+            object_schema(
+                json!({
+                    "index": { "type": "integer", "minimum": 0 },
+                    "name": { "type": ["string", "null"] }
+                }),
+                &["index"],
+            ),
         ),
         CommandMeta::new(
             "timeline.remove_track",
@@ -1408,6 +1463,21 @@ fn builtin_command_metadata() -> Vec<CommandMeta> {
             None,
             false,
             empty_schema(),
+        ),
+        CommandMeta::new(
+            "plugins.run_command",
+            "Plugins/Run Contributed Command",
+            "Run an API-1 plugin command; macro commands execute as one undo step",
+            None,
+            false,
+            object_schema(
+                json!({
+                    "plugin_id": { "type": "string" },
+                    "command_id": { "type": "string" },
+                    "properties": { "type": "object" }
+                }),
+                &["plugin_id", "command_id"],
+            ),
         ),
         // --- Control / Query ---
         CommandMeta::new(
@@ -1859,7 +1929,7 @@ mod tests {
     #[test]
     fn registry_contains_all_builtin_commands() {
         let reg = CommandRegistry::new_default();
-        assert_eq!(reg.len(), 80);
+        assert_eq!(reg.len(), 83);
         assert!(reg.get("project.new").is_some());
         assert!(reg.get("NewProject").is_some());
         assert!(reg.get("property.remove").is_some());

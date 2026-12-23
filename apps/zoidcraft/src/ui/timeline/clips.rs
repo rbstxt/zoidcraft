@@ -531,6 +531,36 @@ pub(crate) fn process_active_drag_state(
                 }
             }
 
+            let single_drop_placement = if drag.clips.len() == 1 {
+                pointer_pos.and_then(|mut pos| {
+                    // A clip that is grabbed near its upper or lower edge and moved sideways stays
+                    // in its row. Only a vertical movement can ask for a new track.
+                    if (pos.y - drag.pointer_start.y).abs() < 6.0 {
+                        let (y0, y1) = track_row_y_bounds(
+                            drag.anchor_kind,
+                            drag.anchor_orig_track_index,
+                            track_h,
+                            lanes_rect,
+                            scroll_y,
+                        );
+                        pos.y = ((y0 + y1) * 0.5)
+                            .min(lanes_rect.bottom())
+                            .max(lanes_rect.top());
+                    }
+                    plan_clip_move_drop_in_lane(
+                        session,
+                        drag.anchor_kind,
+                        lane_geometry(lanes_rect, track_h, scroll_y, state, fps),
+                        pos,
+                        drag.anchor_orig_start + drag.preview_delta_frames,
+                        drag.anchor_length,
+                        &exclude,
+                    )
+                })
+            } else {
+                None
+            };
+
             // Validate ALL dragged clips (locked destination tracks, non-selected overlaps, and
             // pairwise collisions) BEFORE painting any proxy boxes.
             let mut moves = Vec::with_capacity(drag.clips.len());
@@ -589,6 +619,34 @@ pub(crate) fn process_active_drag_state(
                     }
                 }
             }
+            if let Some(placement) = single_drop_placement {
+                match placement {
+                    DropPlacement::ExistingTrack { index, frame } => {
+                        let tracks_slice = match drag.anchor_kind {
+                            TrackKind::Video => &session.document().video_tracks,
+                            TrackKind::Audio => &session.document().audio_tracks,
+                        };
+                        if let Some(dest_track) = tracks_slice.get(index)
+                            && let Some(clip) = drag.clips.first()
+                        {
+                            all_valid = true;
+                            moves.clear();
+                            proxy_boxes.clear();
+                            proxy_boxes.push((index, frame, clip.length));
+                            moves.push((clip.clip_id.clone(), dest_track.id.clone(), frame));
+                        }
+                    }
+                    DropPlacement::InsertTrack { .. } => {
+                        all_valid = true;
+                        moves.clear();
+                        proxy_boxes.clear();
+                    }
+                    DropPlacement::Rejected => {
+                        all_valid = false;
+                        moves.clear();
+                    }
+                }
+            }
             drag.overlap_blocked = !all_valid;
 
             let proxy_painter = ui.painter().with_clip_rect(lanes_rect);
@@ -609,6 +667,9 @@ pub(crate) fn process_active_drag_state(
                 proxy_painter.rect_filled(proxy_rect, CornerRadius::ZERO, proxy_fill);
                 paint_crisp_border_1px(&proxy_painter, proxy_rect, Color32::BLACK);
             }
+            if let Some(DropPlacement::InsertTrack { line_y, .. }) = single_drop_placement {
+                paint_track_insert_line(&proxy_painter, lanes_rect, line_y);
+            }
 
             if primary_down {
                 ui.ctx().set_cursor_icon(if drag.overlap_blocked {
@@ -617,6 +678,36 @@ pub(crate) fn process_active_drag_state(
                     CursorIcon::Grabbing
                 });
                 state.drag_state = TimelineDragState::DraggingClips(drag);
+            } else if drag.moved
+                && let Some(DropPlacement::InsertTrack { index, frame, .. }) = single_drop_placement
+            {
+                if let Some(clip) = drag.clips.first() {
+                    let started_tx = session.begin_transaction("Move Clip").is_ok();
+                    let insert_command = match drag.anchor_kind {
+                        TrackKind::Video => Command::InsertVideoTrack { index, name: None },
+                        TrackKind::Audio => Command::InsertAudioTrack { index, name: None },
+                    };
+                    let target_track_id = session.execute(insert_command).ok().and_then(|res| {
+                        res.get("track_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    });
+                    let moved = target_track_id.is_some_and(|track_id| {
+                        session
+                            .execute(Command::MoveClip {
+                                clip_id: clip.clip_id.clone(),
+                                target_track_id: Some(track_id),
+                                start: frame,
+                            })
+                            .is_ok()
+                    });
+                    if started_tx && session.history.is_in_transaction() {
+                        let _ = session.commit_transaction(moved);
+                    }
+                    if moved {
+                        action.clips_modified = true;
+                    }
+                }
             } else if drag.moved && drag.overlap_blocked {
                 state.set_status_toast(
                     "Track occupied — drop on an open slot or empty track",
