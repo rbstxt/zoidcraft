@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn transform_vertex_screen(
+pub(crate) fn transform_vertex_screen(
     v: &BezierVertex2D,
     mapper: &CanvasPathMapper,
     map_pt: &dyn Fn(Pos2) -> Pos2,
@@ -22,7 +22,7 @@ pub(super) fn transform_vertex_screen(
     }
 }
 
-pub(super) fn build_drag_targets(
+pub(crate) fn build_drag_targets(
     contours: &[EditableBezierContour],
     selected_map: &BTreeMap<PathContourSource, BTreeSet<usize>>,
 ) -> Vec<BezierContourDragTarget> {
@@ -46,7 +46,7 @@ pub(super) fn build_drag_targets(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn apply_drag_to_targets(
+pub(crate) fn apply_drag_to_targets(
     session: &mut Session,
     clip_tf: &ActiveVideoClipTransform,
     drag: &BezierEditDrag,

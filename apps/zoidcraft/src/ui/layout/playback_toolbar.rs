@@ -1,7 +1,7 @@
 use super::*;
 
 impl Cm3Workspace {
-    pub(super) fn show_playback_toolbar(
+    pub(crate) fn show_playback_toolbar(
         &mut self,
         ui: &mut Ui,
         rect: Rect,

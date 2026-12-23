@@ -7,6 +7,15 @@ mod mesh_primitive_tests;
 mod particle_camera_tests;
 mod regression_math_tests;
 mod zoidium_parity_tests;
+pub(crate) use effector_exactness_tests::*;
+pub(crate) use effector_geometry_parity_tests::*;
+pub(crate) use geometry_integrity_tests::*;
+pub(crate) use glyph_uv_cache_tests::*;
+pub(crate) use loader_text_tests::*;
+pub(crate) use mesh_primitive_tests::*;
+pub(crate) use particle_camera_tests::*;
+pub(crate) use regression_math_tests::*;
+pub(crate) use zoidium_parity_tests::*;
 
 use super::*;
 use zc_geom::{Mat4, Vec2, Vec3};

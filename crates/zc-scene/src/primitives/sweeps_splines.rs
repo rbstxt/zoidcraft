@@ -2,7 +2,7 @@ use super::*;
 
 /// Computes parallel-transport (Bishop) frames `(tangents, normals, binormals)` along a 3D path
 /// without Frenet inflection flips.
-pub(super) fn compute_parallel_transport_frames(
+pub(crate) fn compute_parallel_transport_frames(
     centerline: &[Vec3],
     closed_loop: bool,
 ) -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec3>) {
@@ -117,7 +117,7 @@ pub(super) fn compute_parallel_transport_frames(
 
 /// Sweeps a circular tube along `centerline` with per-ring `radii`, parallel-transport frames,
 /// and optional flat or hemispherical end caps.
-pub(super) fn sweep_tube_mesh(
+pub(crate) fn sweep_tube_mesh(
     centerline: &[Vec3],
     radii: &[f32],
     radial_segments: u32,
@@ -386,7 +386,7 @@ pub fn build_helix(
     )
 }
 
-pub(super) fn sample_linear_spline(points: &[Vec3], amount: f32, closed: bool) -> Vec3 {
+pub(crate) fn sample_linear_spline(points: &[Vec3], amount: f32, closed: bool) -> Vec3 {
     let count = points.len();
     let spans = if closed { count } else { count - 1 };
     let scaled = amount.clamp(0.0, 1.0) * spans as f32;
@@ -397,7 +397,7 @@ pub(super) fn sample_linear_spline(points: &[Vec3], amount: f32, closed: bool) -
     a.lerp(b, t)
 }
 
-pub(super) fn sample_hermite_span(
+pub(crate) fn sample_hermite_span(
     p0: Vec3,
     p1: Vec3,
     p2: Vec3,
@@ -416,7 +416,7 @@ pub(super) fn sample_hermite_span(
     p1 * h00 + m1 * h10 + p2 * h01 + m2 * h11
 }
 
-pub(super) fn sample_catmull_rom_spline(
+pub(crate) fn sample_catmull_rom_spline(
     points: &[Vec3],
     amount: f32,
     closed: bool,
@@ -442,7 +442,7 @@ pub(super) fn sample_catmull_rom_spline(
     sample_hermite_span(p0, p1, p2, p3, t, tension)
 }
 
-pub(super) fn compute_akima_tangents(points: &[Vec3], closed: bool) -> Vec<Vec3> {
+pub(crate) fn compute_akima_tangents(points: &[Vec3], closed: bool) -> Vec<Vec3> {
     let count = points.len();
     let mut tangents = vec![Vec3::ZERO; count];
     if closed {
@@ -497,7 +497,7 @@ pub(super) fn compute_akima_tangents(points: &[Vec3], closed: bool) -> Vec<Vec3>
     tangents
 }
 
-pub(super) fn sample_akima_spline_prepared(
+pub(crate) fn sample_akima_spline_prepared(
     points: &[Vec3],
     tangents: &[Vec3],
     amount: f32,
@@ -521,7 +521,7 @@ pub(super) fn sample_akima_spline_prepared(
         + m1 * (t3 - t2)
 }
 
-pub(super) fn sample_bspline_spline(points: &[Vec3], amount: f32, closed: bool) -> Vec3 {
+pub(crate) fn sample_bspline_spline(points: &[Vec3], amount: f32, closed: bool) -> Vec3 {
     let count = points.len();
     if closed {
         let spans = count;
@@ -577,7 +577,7 @@ pub(super) fn sample_bspline_spline(points: &[Vec3], amount: f32, closed: bool) 
     d[degree]
 }
 
-pub(super) fn prepare_thickness_stops(stops: &[(f32, f32)]) -> Vec<(f32, f32)> {
+pub(crate) fn prepare_thickness_stops(stops: &[(f32, f32)]) -> Vec<(f32, f32)> {
     let mut sorted: Vec<(f32, f32)> = stops
         .iter()
         .map(|&(p, v)| (p.clamp(0.0, 1.0), v.max(0.0)))
@@ -586,7 +586,7 @@ pub(super) fn prepare_thickness_stops(stops: &[(f32, f32)]) -> Vec<(f32, f32)> {
     sorted
 }
 
-pub(super) fn sample_sorted_thickness_stops(sorted: &[(f32, f32)], position: f32) -> f32 {
+pub(crate) fn sample_sorted_thickness_stops(sorted: &[(f32, f32)], position: f32) -> f32 {
     if sorted.is_empty() {
         return 1.0;
     }

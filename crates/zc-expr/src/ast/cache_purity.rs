@@ -1,8 +1,8 @@
 use super::*;
 
-pub(super) const UNSAFE_META_PROPS: &[&str] = &["__proto__", "constructor", "prototype"];
+pub(crate) const UNSAFE_META_PROPS: &[&str] = &["__proto__", "constructor", "prototype"];
 
-pub(super) const MUTATING_METHODS: &[&str] = &[
+pub(crate) const MUTATING_METHODS: &[&str] = &[
     "push",
     "pop",
     "shift",
@@ -36,15 +36,15 @@ pub fn is_cacheable(program: &Program) -> bool {
     true
 }
 
-pub(super) fn is_unsafe_meta_prop(prop: &str) -> bool {
+pub(crate) fn is_unsafe_meta_prop(prop: &str) -> bool {
     UNSAFE_META_PROPS.contains(&prop)
 }
 
-pub(super) fn is_mutating_method(method: &str) -> bool {
+pub(crate) fn is_mutating_method(method: &str) -> bool {
     MUTATING_METHODS.contains(&method)
 }
 
-pub(super) fn expr_produces_fresh_value(expr: &Expr) -> bool {
+pub(crate) fn expr_produces_fresh_value(expr: &Expr) -> bool {
     match expr {
         Expr::Array(_) | Expr::Object(_) => true,
         Expr::Call { callee, .. } => match callee.as_ref() {
@@ -90,7 +90,7 @@ pub(super) fn expr_produces_fresh_value(expr: &Expr) -> bool {
     }
 }
 
-pub(super) fn root_is_fresh_local(expr: &Expr, fresh_locals: &BTreeSet<String>) -> bool {
+pub(crate) fn root_is_fresh_local(expr: &Expr, fresh_locals: &BTreeSet<String>) -> bool {
     match expr {
         Expr::Array(_) | Expr::Object(_) => true,
         Expr::Ident(name) => fresh_locals.contains(name),
@@ -98,7 +98,7 @@ pub(super) fn root_is_fresh_local(expr: &Expr, fresh_locals: &BTreeSet<String>) 
     }
 }
 
-pub(super) fn pattern_is_cacheable(pattern: &Pattern, fresh_locals: &mut BTreeSet<String>) -> bool {
+pub(crate) fn pattern_is_cacheable(pattern: &Pattern, fresh_locals: &mut BTreeSet<String>) -> bool {
     match pattern {
         Pattern::Ident(name) => {
             fresh_locals.remove(name);
@@ -155,7 +155,7 @@ pub(super) fn pattern_is_cacheable(pattern: &Pattern, fresh_locals: &mut BTreeSe
     }
 }
 
-pub(super) fn stmt_is_cacheable(stmt: &Stmt, fresh_locals: &mut BTreeSet<String>) -> bool {
+pub(crate) fn stmt_is_cacheable(stmt: &Stmt, fresh_locals: &mut BTreeSet<String>) -> bool {
     match stmt {
         Stmt::Empty | Stmt::Break | Stmt::Continue => true,
         Stmt::Expr(e) | Stmt::Throw(e) => expr_is_cacheable(e, fresh_locals),
@@ -391,7 +391,7 @@ pub(super) fn stmt_is_cacheable(stmt: &Stmt, fresh_locals: &mut BTreeSet<String>
     }
 }
 
-pub(super) fn expr_is_cacheable(expr: &Expr, fresh_locals: &mut BTreeSet<String>) -> bool {
+pub(crate) fn expr_is_cacheable(expr: &Expr, fresh_locals: &mut BTreeSet<String>) -> bool {
     match expr {
         Expr::Literal(_) => true,
         Expr::Ident(name) => !is_unsafe_meta_prop(name),
@@ -616,7 +616,7 @@ pub(super) fn expr_is_cacheable(expr: &Expr, fresh_locals: &mut BTreeSet<String>
 /// Removes from `fresh_locals` every identifier that may be assigned, updated
 /// (`++`/`--`), or pattern-bound anywhere within a loop's target, test, body,
 /// or update expression before checking the loop once.
-pub(super) fn collect_loop_invalidated_vars(
+pub(crate) fn collect_loop_invalidated_vars(
     target: Option<&Pattern>,
     test: Option<&Expr>,
     body: &Stmt,
@@ -638,7 +638,7 @@ pub(super) fn collect_loop_invalidated_vars(
     }
 }
 
-pub(super) fn collect_pattern_invalidated_vars(
+pub(crate) fn collect_pattern_invalidated_vars(
     pattern: &Pattern,
     fresh_locals: &mut BTreeSet<String>,
 ) {
@@ -685,7 +685,7 @@ pub(super) fn collect_pattern_invalidated_vars(
     }
 }
 
-pub(super) fn collect_stmt_invalidated_vars(stmt: &Stmt, fresh_locals: &mut BTreeSet<String>) {
+pub(crate) fn collect_stmt_invalidated_vars(stmt: &Stmt, fresh_locals: &mut BTreeSet<String>) {
     if fresh_locals.is_empty() {
         return;
     }
@@ -808,7 +808,7 @@ pub(super) fn collect_stmt_invalidated_vars(stmt: &Stmt, fresh_locals: &mut BTre
     }
 }
 
-pub(super) fn collect_expr_invalidated_vars(expr: &Expr, fresh_locals: &mut BTreeSet<String>) {
+pub(crate) fn collect_expr_invalidated_vars(expr: &Expr, fresh_locals: &mut BTreeSet<String>) {
     if fresh_locals.is_empty() {
         return;
     }

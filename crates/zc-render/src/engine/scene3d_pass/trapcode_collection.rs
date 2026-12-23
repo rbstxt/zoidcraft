@@ -1,7 +1,7 @@
 use super::*;
 
 impl ProjectRenderEngine {
-    pub(super) fn collect_trapcode_object(
+    pub(crate) fn collect_trapcode_object(
         &mut self,
         obj: &Object3D,
         tc_kind: TrapcodeExtendedKind,

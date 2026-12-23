@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-fn cm3_default_starter_project_matches_spec() {
+pub(crate) fn cm3_default_starter_project_matches_spec() {
     let project = Project::new_cm3_default();
     assert_eq!(project.version, PROJECT_SCHEMA_VERSION);
     assert_eq!(project.name, "project");
@@ -43,7 +43,7 @@ fn cm3_default_starter_project_matches_spec() {
 }
 
 #[test]
-fn project_json_roundtrip_is_lossless() {
+pub(crate) fn project_json_roundtrip_is_lossless() {
     let project = Project::new_cm3_default();
     let json = serde_json::to_string(&project).expect("serialize project");
     let parsed: Project = serde_json::from_str(&json).expect("deserialize project");
@@ -51,7 +51,7 @@ fn project_json_roundtrip_is_lossless() {
 }
 
 #[test]
-fn effect_kind_standard_serializes_internally_tagged_and_roundtrips() {
+pub(crate) fn effect_kind_standard_serializes_internally_tagged_and_roundtrips() {
     let std_kind = EffectKind::Standard("bloom".to_owned());
     let json = serde_json::to_value(&std_kind).expect("serialize standard effect kind");
     assert_eq!(
@@ -71,7 +71,7 @@ fn effect_kind_standard_serializes_internally_tagged_and_roundtrips() {
 }
 
 #[test]
-fn cm3_tween_decoding_handles_hold_bit8_and_high_bits() {
+pub(crate) fn cm3_tween_decoding_handles_hold_bit8_and_high_bits() {
     let cp = [[-10.0, 0.0], [10.0, 0.0]];
     // tween == 256: easing_index == 0 (Hold) takes precedence over Bezier bit 8.
     let hold_256 = PropertyKeyframe::from_cm3_tween(0.0, PropertyValue::Number(1.0), 256, cp, true);
@@ -97,14 +97,14 @@ fn cm3_tween_decoding_handles_hold_bit8_and_high_bits() {
 }
 
 #[test]
-fn camera_dof_default_uses_percent_blur_scale() {
+pub(crate) fn camera_dof_default_uses_percent_blur_scale() {
     let dof = CameraDofParams::default();
     assert_eq!(dof.near_blur.value.as_f64(), Some(100.0));
     assert_eq!(dof.far_blur.value.as_f64(), Some(100.0));
 }
 
 #[test]
-fn insert_binary_asset_prehashed_preserves_url_and_avoids_rehashing() {
+pub(crate) fn insert_binary_asset_prehashed_preserves_url_and_avoids_rehashing() {
     let mut project = Project::new_cm3_default();
     let payload = b"prehashed-video-payload".to_vec();
     // Deliberately distinct valid 64-hex digest (with uppercase letters) proves we trust
@@ -159,7 +159,7 @@ fn insert_binary_asset_prehashed_preserves_url_and_avoids_rehashing() {
 }
 
 #[test]
-fn insert_external_asset_roundtrips_through_zcraft_without_missing_flag() {
+pub(crate) fn insert_external_asset_roundtrips_through_zcraft_without_missing_flag() {
     let mut project = Project::new_cm3_default();
     let path = "/footage/4k_master_raw.mov".to_owned();
     let size = 1_500_000_000_u64; // 1.5 GB — far above MAX_RETAINED_ASSET_BYTES
@@ -201,7 +201,7 @@ fn insert_external_asset_roundtrips_through_zcraft_without_missing_flag() {
 }
 
 #[test]
-fn legacy_scalar_motion_blur_clock_settings_still_deserialize() {
+pub(crate) fn legacy_scalar_motion_blur_clock_settings_still_deserialize() {
     let settings: MotionBlurSettings = serde_json::from_value(serde_json::json!({
         "enabled": true,
         "track_frame": 2,

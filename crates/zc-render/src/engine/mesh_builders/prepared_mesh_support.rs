@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn load_obj_from_project(project: &Project, asset_id: &str) -> Option<MeshData> {
+pub(crate) fn load_obj_from_project(project: &Project, asset_id: &str) -> Option<MeshData> {
     let rec = project.assets.get(asset_id)?;
     let bytes = rec.bytes.as_deref()?;
     let text = std::str::from_utf8(bytes).ok()?;
@@ -8,7 +8,7 @@ pub(super) fn load_obj_from_project(project: &Project, asset_id: &str) -> Option
 }
 
 /// Procedural Geometry+ TorusKnot mesh builder.
-pub(super) fn build_torus_knot(
+pub(crate) fn build_torus_knot(
     radius: f32,
     tube: f32,
     tubular_segments: u32,
@@ -121,7 +121,7 @@ pub(super) fn build_torus_knot(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn push_prepared_mesh_ex(
+pub(crate) fn push_prepared_mesh_ex(
     out: &mut CollectedScene3D,
     object_id: Uuid,
     cached: &CachedMeshHandle,
@@ -227,7 +227,7 @@ pub(super) fn push_prepared_mesh_ex(
     }
 }
 
-pub(super) fn object_shadow_flags(obj: &Object3D) -> (bool, bool) {
+pub(crate) fn object_shadow_flags(obj: &Object3D) -> (bool, bool) {
     let cast = parse_preserved_bool_flag(
         obj.preserved
             .get("castShadow")
@@ -243,7 +243,7 @@ pub(super) fn object_shadow_flags(obj: &Object3D) -> (bool, bool) {
     (cast, recv)
 }
 
-pub(super) fn object_uses_normalized_uv(obj: &Object3D) -> bool {
+pub(crate) fn object_uses_normalized_uv(obj: &Object3D) -> bool {
     if let Some(MaterialSpec::CustomPbr(m)) = obj.material.as_ref()
         && m.uv_normalized
     {
@@ -257,7 +257,7 @@ pub(super) fn object_uses_normalized_uv(obj: &Object3D) -> bool {
     )
 }
 
-pub(super) fn eval_obj_color_rgb(
+pub(crate) fn eval_obj_color_rgb(
     obj: &Object3D,
     keys: &[&str],
     default: [f32; 3],
@@ -276,7 +276,7 @@ pub(super) fn eval_obj_color_rgb(
     default
 }
 
-pub(super) fn eval_model_lid_rotation(data: &zc_project::ModelData, env: &EvalEnv<'_>) -> f32 {
+pub(crate) fn eval_model_lid_rotation(data: &zc_project::ModelData, env: &EvalEnv<'_>) -> f32 {
     for k in ["lidRotation", "lid_rotation", "lidAngle", "lid"] {
         if let Some(tr) = data.model_properties.get(k) {
             return eval_f32(tr, env);
@@ -285,7 +285,7 @@ pub(super) fn eval_model_lid_rotation(data: &zc_project::ModelData, env: &EvalEn
     0.0
 }
 
-pub(super) fn build_model_mesh_cpu(data: &zc_project::ModelData, env: &EvalEnv<'_>) -> MeshData {
+pub(crate) fn build_model_mesh_cpu(data: &zc_project::ModelData, env: &EvalEnv<'_>) -> MeshData {
     // CM3 built-in procedural preset models (`1` = AK-47, `2` = Mystery Box with animated lid).
     if let Some(preset) = data.preset_type
         && matches!(preset, 1 | 2)

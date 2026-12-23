@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn stroke_polyline(pts: &[(f32, f32)], half_w: f32) -> Vec<Vec2> {
+pub(crate) fn stroke_polyline(pts: &[(f32, f32)], half_w: f32) -> Vec<Vec2> {
     let mut vecs: Vec<Vec2> = Vec::with_capacity(pts.len());
     for &(x, y) in pts {
         let p = Vec2::new(x, y);
@@ -55,7 +55,7 @@ pub(super) fn stroke_polyline(pts: &[(f32, f32)], half_w: f32) -> Vec<Vec2> {
     poly
 }
 
-pub(super) fn closed_ring_glyph(pts: &[(f32, f32)], half_w: f32) -> Vec<(Vec<Vec2>, bool)> {
+pub(crate) fn closed_ring_glyph(pts: &[(f32, f32)], half_w: f32) -> Vec<(Vec<Vec2>, bool)> {
     let mut ring: Vec<Vec2> = Vec::with_capacity(pts.len());
     for &(x, y) in pts {
         let p = Vec2::new(x, y);
@@ -109,7 +109,7 @@ pub(super) fn closed_ring_glyph(pts: &[(f32, f32)], half_w: f32) -> Vec<(Vec<Vec
     vec![(outer, false), (inner, true)]
 }
 
-pub(super) fn arc_points(
+pub(crate) fn arc_points(
     cx: f32,
     cy: f32,
     rx: f32,
@@ -128,7 +128,7 @@ pub(super) fn arc_points(
         .collect()
 }
 
-pub(super) fn ellipse_points(cx: f32, cy: f32, rx: f32, ry: f32, segs: usize) -> Vec<(f32, f32)> {
+pub(crate) fn ellipse_points(cx: f32, cy: f32, rx: f32, ry: f32, segs: usize) -> Vec<(f32, f32)> {
     (0..segs)
         .map(|i| {
             let a = (i as f32 / segs as f32) * TAU;
@@ -137,7 +137,7 @@ pub(super) fn ellipse_points(cx: f32, cy: f32, rx: f32, ry: f32, segs: usize) ->
         .collect()
 }
 
-pub(super) fn dot_contour(cx: f32, cy: f32, r: f32, segs: usize) -> (Vec<Vec2>, bool) {
+pub(crate) fn dot_contour(cx: f32, cy: f32, r: f32, segs: usize) -> (Vec<Vec2>, bool) {
     let n = segs.max(8);
     let pts = (0..n)
         .map(|i| {
@@ -148,14 +148,14 @@ pub(super) fn dot_contour(cx: f32, cy: f32, r: f32, segs: usize) -> (Vec<Vec2>, 
     (pts, false)
 }
 
-pub(super) fn push_stroke(out: &mut Vec<(Vec<Vec2>, bool)>, pts: &[(f32, f32)], hw: f32) {
+pub(crate) fn push_stroke(out: &mut Vec<(Vec<Vec2>, bool)>, pts: &[(f32, f32)], hw: f32) {
     let p = stroke_polyline(pts, hw);
     if p.len() >= 3 {
         out.push((p, false));
     }
 }
 
-pub(super) fn push_strokes(out: &mut Vec<(Vec<Vec2>, bool)>, strokes: &[&[(f32, f32)]], hw: f32) {
+pub(crate) fn push_strokes(out: &mut Vec<(Vec<Vec2>, bool)>, strokes: &[&[(f32, f32)]], hw: f32) {
     for s in strokes {
         push_stroke(out, s, hw);
     }

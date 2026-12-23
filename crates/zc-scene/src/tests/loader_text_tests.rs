@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn glb_and_gltf_loader_roundtrip_hierarchy_and_materials() {
+pub(crate) fn glb_and_gltf_loader_roundtrip_hierarchy_and_materials() {
     // Build a minimal valid binary GLB with 2 primitives (materials 0 & 1), u16 indices,
     // POSITION + TEXCOORD_0 (no NORMAL -> auto-generated), and a parent->child TRS hierarchy.
     let positions: [[f32; 3]; 6] = [
@@ -123,7 +123,7 @@ fn glb_and_gltf_loader_roundtrip_hierarchy_and_materials() {
 }
 
 #[test]
-fn obj_smoothing_groups_split_hard_normals() {
+pub(crate) fn obj_smoothing_groups_split_hard_normals() {
     // Two faces meeting at 90 degrees along shared edge v1-v2
     let obj_flat = r#"
 v 0 0 0
@@ -174,7 +174,7 @@ f 2 5 6 3
 }
 
 #[test]
-fn voronoi_vertex_colors_and_character_ranges() {
+pub(crate) fn voronoi_vertex_colors_and_character_ranges() {
     let box_mesh = build_box(10.0, 10.0, 10.0);
     let colored = apply_voronoi_fracture_with_params(
         &box_mesh,
@@ -239,7 +239,7 @@ fn voronoi_vertex_colors_and_character_ranges() {
 }
 
 #[test]
-fn particles_plus_presets_star4_circle_soft_spark_are_distinct() {
+pub(crate) fn particles_plus_presets_star4_circle_soft_spark_are_distinct() {
     let (_, _, star4) =
         generate_particle_sprite_by_name("star_4", 48).expect("star_4 must resolve");
     let (_, _, circle_soft) =
@@ -262,7 +262,7 @@ fn particles_plus_presets_star4_circle_soft_spark_are_distinct() {
 }
 
 #[test]
-fn text3d_bevel_sides_miter_clamp_and_tension_1_no_spikes() {
+pub(crate) fn text3d_bevel_sides_miter_clamp_and_tension_1_no_spikes() {
     let params = Text3DParams {
         text: String::from("AVWBG&8RO"),
         height: 20.0,
@@ -312,7 +312,7 @@ fn text3d_bevel_sides_miter_clamp_and_tension_1_no_spikes() {
 }
 
 #[test]
-fn text3d_multiline_per_line_alignment_left_center_right() {
+pub(crate) fn text3d_multiline_per_line_alignment_left_center_right() {
     let ttf = make_minimal_test_ttf();
     let make_params = |align| Text3DParams {
         text: String::from("A\nAAAAA\nAA"),

@@ -1,8 +1,8 @@
 use super::*;
 
-pub(super) const MAX_VORONOI_OUTPUT_TRIS: usize = 1_600_000;
+pub(crate) const MAX_VORONOI_OUTPUT_TRIS: usize = 1_600_000;
 
-pub(super) const MAX_CAP_CONTOUR_VERTS: usize = 4_096;
+pub(crate) const MAX_CAP_CONTOUR_VERTS: usize = 4_096;
 
 /// Zoidium Voronoi Fracture site distribution (`scene-effectors.js:384`, `effector-fracture.js:588-613`).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -84,7 +84,7 @@ impl Default for VoronoiFractureParams {
     }
 }
 
-pub(super) fn hsl_to_rgb(h: f64, s: f64, l: f64) -> [f32; 3] {
+pub(crate) fn hsl_to_rgb(h: f64, s: f64, l: f64) -> [f32; 3] {
     if s <= 0.0 {
         let v = l as f32;
         return [v, v, v];
@@ -130,15 +130,15 @@ pub fn voronoi_piece_color(seed: i32, piece: i32) -> [f32; 3] {
 }
 
 #[derive(Copy, Clone, Debug)]
-pub(super) struct ClipVert {
-    pub(super) pos: Vec3,
-    pub(super) normal: Vec3,
-    pub(super) uv: [f32; 2],
-    pub(super) material_slot: u32,
+pub(crate) struct ClipVert {
+    pub(crate) pos: Vec3,
+    pub(crate) normal: Vec3,
+    pub(crate) uv: [f32; 2],
+    pub(crate) material_slot: u32,
 }
 
 impl ClipVert {
-    pub(super) fn from_vertex(v: Vertex3D) -> Self {
+    pub(crate) fn from_vertex(v: Vertex3D) -> Self {
         Self {
             pos: Vec3::from_array(v.position),
             normal: Vec3::from_array(v.normal),
@@ -147,7 +147,7 @@ impl ClipVert {
         }
     }
 
-    pub(super) fn lerp(a: Self, b: Self, t: f32) -> Self {
+    pub(crate) fn lerp(a: Self, b: Self, t: f32) -> Self {
         let n = a.normal.lerp(b.normal, t);
         let unit = if n.length_squared() > 1e-12 {
             n.normalize()
@@ -167,7 +167,7 @@ impl ClipVert {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(super) enum ClipOutcome {
+pub(crate) enum ClipOutcome {
     AllIn,
     AllOut,
     Clipped,
@@ -177,7 +177,7 @@ pub(super) enum ClipOutcome {
 /// Populates `out` and appends every boundary edge `(a, b)` of the clipped polygon lying on the
 /// bisector plane (`|dist| <= 4 * eps`), matching Zoidium `effector-fracture.js:657-662` so
 /// vertices or edges lying directly on the plane never drop cap segments.
-pub(super) fn clip_polygon_halfspace(
+pub(crate) fn clip_polygon_halfspace(
     poly: &[ClipVert],
     plane_origin: Vec3,
     inward_normal: Vec3,
@@ -286,13 +286,13 @@ pub(super) fn clip_polygon_halfspace(
     }
 }
 
-pub(super) struct PolyPool {
-    pub(super) verts: Vec<ClipVert>,
-    pub(super) spans: Vec<(usize, usize)>,
+pub(crate) struct PolyPool {
+    pub(crate) verts: Vec<ClipVert>,
+    pub(crate) spans: Vec<(usize, usize)>,
 }
 
 impl PolyPool {
-    pub(super) fn with_capacity(vert_cap: usize, poly_cap: usize) -> Self {
+    pub(crate) fn with_capacity(vert_cap: usize, poly_cap: usize) -> Self {
         Self {
             verts: Vec::with_capacity(vert_cap),
             spans: Vec::with_capacity(poly_cap),
@@ -300,47 +300,47 @@ impl PolyPool {
     }
 
     #[inline]
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.verts.clear();
         self.spans.clear();
     }
 
     #[inline]
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.spans.is_empty()
     }
 
     #[inline]
-    pub(super) fn push_slice(&mut self, poly: &[ClipVert]) {
+    pub(crate) fn push_slice(&mut self, poly: &[ClipVert]) {
         let start = self.verts.len();
         self.verts.extend_from_slice(poly);
         self.spans.push((start, self.verts.len()));
     }
 
     #[inline]
-    pub(super) fn push_tri(&mut self, tri: [ClipVert; 3]) {
+    pub(crate) fn push_tri(&mut self, tri: [ClipVert; 3]) {
         let start = self.verts.len();
         self.verts.extend_from_slice(&tri);
         self.spans.push((start, start + 3));
     }
 }
 
-pub(super) type CapEdgeRecord = ((usize, usize), usize, (usize, usize));
+pub(crate) type CapEdgeRecord = ((usize, usize), usize, (usize, usize));
 
-pub(super) struct CapScratch {
-    pub(super) tessellator: FillTessellator,
-    pub(super) cap_geo: VertexBuffers<[f32; 2], u32>,
-    pub(super) points: Vec<Vec2>,
-    pub(super) buckets: FxHashMap<(i64, i64), Vec<usize>>,
-    pub(super) edges: Vec<CapEdgeRecord>,
-    pub(super) segments_2d: Vec<(Vec2, Vec2)>,
-    pub(super) endpoint_grid: FxHashMap<(i64, i64), Vec<usize>>,
-    pub(super) used: Vec<bool>,
-    pub(super) loops: Vec<Vec<Vec2>>,
+pub(crate) struct CapScratch {
+    pub(crate) tessellator: FillTessellator,
+    pub(crate) cap_geo: VertexBuffers<[f32; 2], u32>,
+    pub(crate) points: Vec<Vec2>,
+    pub(crate) buckets: FxHashMap<(i64, i64), Vec<usize>>,
+    pub(crate) edges: Vec<CapEdgeRecord>,
+    pub(crate) segments_2d: Vec<(Vec2, Vec2)>,
+    pub(crate) endpoint_grid: FxHashMap<(i64, i64), Vec<usize>>,
+    pub(crate) used: Vec<bool>,
+    pub(crate) loops: Vec<Vec<Vec2>>,
 }
 
 impl CapScratch {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             tessellator: FillTessellator::new(),
             cap_geo: VertexBuffers::new(),
@@ -356,14 +356,14 @@ impl CapScratch {
 }
 
 #[inline]
-pub(super) fn cap_grid_key(p: Vec2, inv_cell: f32) -> (i64, i64) {
+pub(crate) fn cap_grid_key(p: Vec2, inv_cell: f32) -> (i64, i64) {
     (
         (p.x * inv_cell).floor() as i64,
         (p.y * inv_cell).floor() as i64,
     )
 }
 
-pub(super) fn extend_cap_chain(
+pub(crate) fn extend_cap_chain(
     chain: &mut Vec<Vec2>,
     segments_2d: &[(Vec2, Vec2)],
     used: &mut [bool],
@@ -418,7 +418,7 @@ pub(super) fn extend_cap_chain(
 /// using `lyon_tessellation::FillRule::EvenOdd` so hollow/non-convex cuts preserve interior holes,
 /// canceling shared interior edges (`effector-fracture.js:334-343`) and using extent-relative
 /// welding before chaining closed loops.
-pub(super) fn build_planar_cap_polys(
+pub(crate) fn build_planar_cap_polys(
     segments: &[(Vec3, Vec3)],
     plane_origin: Vec3,
     inward_normal: Vec3,
@@ -632,7 +632,7 @@ pub(super) fn build_planar_cap_polys(
     }
 }
 
-pub(super) fn polygon_area_2d(poly: &[Vec2]) -> f32 {
+pub(crate) fn polygon_area_2d(poly: &[Vec2]) -> f32 {
     let n = poly.len();
     let mut sum = 0.0_f32;
     for i in 0..n {

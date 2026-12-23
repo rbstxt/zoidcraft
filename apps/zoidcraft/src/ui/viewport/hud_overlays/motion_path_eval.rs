@@ -1,22 +1,22 @@
 use super::*;
 
 #[inline]
-pub(super) fn is_hold_tween(tween: u16) -> bool {
+pub(crate) fn is_hold_tween(tween: u16) -> bool {
     InterpolationMode::from_cm3_tween_code(tween).0 == InterpolationMode::Discrete
 }
 
 #[inline]
-pub(super) fn is_bezier_tween(tween: u16) -> bool {
+pub(crate) fn is_bezier_tween(tween: u16) -> bool {
     InterpolationMode::from_cm3_tween_code(tween).0 == InterpolationMode::Bezier
 }
 
 #[inline]
-pub(super) fn to_bezier_tween(tween: u16) -> u16 {
+pub(crate) fn to_bezier_tween(tween: u16) -> u16 {
     (1 << 8) | (tween & 0xFF).max(1)
 }
 
 #[inline]
-pub(super) fn clean_json_f64(v: f32) -> f64 {
+pub(crate) fn clean_json_f64(v: f32) -> f64 {
     if v == 0.0 || !v.is_finite() {
         0.0
     } else {
@@ -24,7 +24,7 @@ pub(super) fn clean_json_f64(v: f32) -> f64 {
     }
 }
 
-pub(super) fn eval_motion_path_segment(
+pub(crate) fn eval_motion_path_segment(
     k0: &MotionPathKeyframe,
     k1: &MotionPathKeyframe,
     sample_frame: f64,
@@ -88,7 +88,7 @@ pub(crate) fn eval_motion_path_at(
 }
 
 #[inline]
-pub(super) fn clip_homogeneous_halfspace(d0: f32, d1: f32, t0: &mut f32, t1: &mut f32) -> bool {
+pub(crate) fn clip_homogeneous_halfspace(d0: f32, d1: f32, t0: &mut f32, t1: &mut f32) -> bool {
     let delta = d1 - d0;
     if delta.abs() <= 1e-12 {
         return d0 >= 0.0;
@@ -297,7 +297,7 @@ pub(crate) fn constrain_motion_path_delta(
     }
 }
 
-pub(super) fn format_motion_path_frame_label(timeline_frame: f64) -> String {
+pub(crate) fn format_motion_path_frame_label(timeline_frame: f64) -> String {
     let rounded = timeline_frame.round();
     if (timeline_frame - rounded).abs() < 0.05 {
         format!("F{}", rounded as i64)
@@ -306,7 +306,7 @@ pub(super) fn format_motion_path_frame_label(timeline_frame: f64) -> String {
     }
 }
 
-pub(super) fn paint_motion_path_diamond(
+pub(crate) fn paint_motion_path_diamond(
     painter: &egui::Painter,
     center: Pos2,
     radius: f32,
@@ -334,7 +334,7 @@ pub(super) fn paint_motion_path_diamond(
     painter.add(Shape::convex_polygon(inner, fill, stroke));
 }
 
-pub(super) fn paint_motion_path_tooltip(
+pub(crate) fn paint_motion_path_tooltip(
     painter: &egui::Painter,
     anchor: Pos2,
     text: &str,

@@ -12,26 +12,26 @@ mod tests;
 mod workspace_core;
 mod workspace_layout;
 mod workspace_types;
-use audio_meters::paint_meter_channel;
+pub(crate) use audio_meters::*;
 pub use audio_meters::{AudioMeterState, paint_audio_meter};
-use painting_icons::{
-    paint_bezier_pen_icon, paint_crisp_rect_filled, paint_draw_pencil_icon, paint_motion_path_icon,
-    paint_panel_border, paint_shape_pen_icon, push_crisp_quad, snap_rect,
-};
-use split_panels::{
-    HALF_SPLITTER, SplitDragAnchor, finish_split_panel, handle_split_drag_response,
-    paint_splitter_bar, pre_layout_split_panel, update_split_ratio_from_anchor,
-};
+pub(crate) use file_sidebar::*;
+pub(crate) use painting_icons::*;
+pub(crate) use playback_chrome::*;
+pub(crate) use playback_toolbar::*;
+pub(crate) use split_panels::*;
 pub use split_panels::{
     SPLITTER_HITBOX_SIZE, SPLITTER_SIZE, SplitOrientation, SplitPanelState, begin_split_panel,
     compute_splitter_hitbox, show_split_pane, show_split_panel,
 };
+pub(crate) use tests::*;
 pub use workspace_core::compute_viewport_canvas_rect;
+pub(crate) use workspace_core::*;
+pub(crate) use workspace_layout::*;
+pub(crate) use workspace_types::*;
 pub use workspace_types::{
     Cm3Workspace, PanelFocus, PlaybackToolbarMetrics, PlayerPlusState, PreviewQuality,
     SidebarState, UiAction,
 };
-use workspace_types::{LayoutLeaf, LayoutPlan, LayoutSplit, map_panel_action};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;

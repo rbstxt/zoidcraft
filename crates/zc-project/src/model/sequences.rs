@@ -135,11 +135,11 @@ pub struct MarkerGroup {
     pub hidden: bool,
 }
 
-pub(super) fn is_false(value: &bool) -> bool {
+pub(crate) fn is_false(value: &bool) -> bool {
     !*value
 }
 
-pub(super) fn valid_marker_group_color(color: &str) -> bool {
+pub(crate) fn valid_marker_group_color(color: &str) -> bool {
     let hex = color.strip_prefix('#').unwrap_or(color);
     hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }

@@ -376,7 +376,7 @@ pub(crate) fn show_bezier_context_menu(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn begin_bezier_drag(
+pub(crate) fn begin_bezier_drag(
     session: &mut Session,
     state: &mut ViewportState,
     clip_tf: &ActiveVideoClipTransform,

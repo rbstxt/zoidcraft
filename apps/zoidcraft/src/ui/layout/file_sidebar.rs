@@ -1,7 +1,7 @@
 use super::*;
 
 impl Cm3Workspace {
-    pub(super) fn show_file_history_toolbar(
+    pub(crate) fn show_file_history_toolbar(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
@@ -299,7 +299,7 @@ save (ctrl-s)"
     /// One sidebar: the 60px Elevator rail (left edge for the left sidebar, right edge for the
     /// right sidebar; the expanded drawer overlays the inspector) and the active tab's panel.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn show_sidebar_pane(
+    pub(crate) fn show_sidebar_pane(
         &mut self,
         ui: &mut Ui,
         side: SidebarSide,

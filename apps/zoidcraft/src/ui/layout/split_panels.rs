@@ -6,7 +6,7 @@ pub const SPLITTER_SIZE: f32 = 3.0;
 /// Invisible pointer hover/drag hitbox thickness for split panel dividers (`8 px`).
 pub const SPLITTER_HITBOX_SIZE: f32 = 8.0;
 
-pub(super) const HALF_SPLITTER: f32 = SPLITTER_SIZE * 0.5;
+pub(crate) const HALF_SPLITTER: f32 = SPLITTER_SIZE * 0.5;
 
 /// Computes the `8 px` invisible pointer hover/drag hitbox centered on `split_rect`
 /// and clamped strictly inside `container`.
@@ -147,12 +147,12 @@ impl SplitPanelState {
 /// Per-drag anchor stored in egui temp memory so dragging a splitter tracks exact pointer
 /// displacement from `press_origin` with zero Frame-1 `drag_delta()` snap and zero drift.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct SplitDragAnchor {
-    pub(super) origin_axis: f32,
-    pub(super) start_p0_extent: f32,
+pub(crate) struct SplitDragAnchor {
+    pub(crate) origin_axis: f32,
+    pub(crate) start_p0_extent: f32,
 }
 
-pub(super) fn update_split_ratio_from_anchor(
+pub(crate) fn update_split_ratio_from_anchor(
     rect: Rect,
     horiz: bool,
     state: &mut SplitPanelState,
@@ -176,7 +176,7 @@ pub(super) fn update_split_ratio_from_anchor(
     }
 }
 
-pub(super) fn handle_split_drag_response(
+pub(crate) fn handle_split_drag_response(
     ui: &Ui,
     anchor_id: Id,
     rect: Rect,
@@ -250,7 +250,7 @@ pub(super) fn handle_split_drag_response(
     }
 }
 
-pub(super) fn paint_splitter_bar(
+pub(crate) fn paint_splitter_bar(
     ui: &Ui,
     split_rect: Rect,
     horiz: bool,
@@ -293,7 +293,7 @@ pub(super) fn paint_splitter_bar(
 /// returning `(pane_0_rect, pane_1_rect)`. Must be paired with [`finish_split_panel`]
 /// after both panes are drawn so the `8 px` splitter hitbox sits above child panes on the
 /// same layer and never loses hover/drag to adjacent scrollbars or canvas regions.
-pub(super) fn pre_layout_split_panel(
+pub(crate) fn pre_layout_split_panel(
     ui: &Ui,
     id: Id,
     rect: Rect,
@@ -315,7 +315,7 @@ pub(super) fn pre_layout_split_panel(
 
 /// Registers the `8 px` splitter hover/drag hitbox AFTER child panes have been drawn
 /// and paints the `3 px` divider + crisp `1 px` hover/active line.
-pub(super) fn finish_split_panel(ui: &mut Ui, id: Id, rect: Rect, state: &mut SplitPanelState) {
+pub(crate) fn finish_split_panel(ui: &mut Ui, id: Id, rect: Rect, state: &mut SplitPanelState) {
     let splitter_id = id.with("splitter");
     let anchor_id = splitter_id.with("drag_anchor");
     let horiz = state.resolved_horizontal(rect);

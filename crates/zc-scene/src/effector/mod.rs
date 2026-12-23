@@ -9,40 +9,42 @@ mod twist_warp;
 mod voronoi_api;
 mod voronoi_geometry;
 mod voronoi_stage;
+pub(crate) use deformation::*;
 pub use deformation::{
     DeformerFrame, compute_deformer_frame, compute_shared_deformer_bounds, connected_pieces,
 };
-use deformation::{is_approx_identity, recompute_deformed_normals};
+pub(crate) use delay::*;
 pub use delay::{DelayMode, DelayParams, apply_delay, delay_weight};
-use fields::prepare_field_from_vertices;
+pub(crate) use fields::*;
 pub use fields::{
     EffectorField, EffectorFieldType, FieldFalloffCurve, PreparedEffectorField, evaluate_field,
     prepare_field_for_bounds, prepare_field_from_positions,
 };
+pub(crate) use math::*;
 pub use math::{
     DeformAxis, MAX_REPEATS, SPRING_CYCLES, SPRING_DAMPING, SPRING_MIN_TOTAL, WarpAxis,
     effector_hash_unit_vector, effector_hash01, rotate_xyz_deg,
 };
-use math::{
-    SERIES_LIMIT, TINY, TWIST_PLANES, clamp_unit, finite_or, mul_mat3_vec3, rotate_xyz_mat3,
-};
+pub(crate) use parity_tests::*;
+pub(crate) use repeaters::*;
 pub use repeaters::{
     RepeaterMode, RepeaterParams, RepeaterTransform, apply_repeater, apply_repeater_with_params,
     repeater_echo_frames, repeater_instance_transform,
 };
+pub(crate) use shear_plain::*;
 pub use shear_plain::{PlainParams, ShearParams, apply_plain, apply_shear_with_params};
+pub(crate) use twist_warp::*;
 pub use twist_warp::{
     TwistParams, WarpParams, apply_twist, apply_twist_with_params, apply_warp,
     apply_warp_with_params,
 };
+pub(crate) use voronoi_api::*;
 pub use voronoi_api::{
     apply_voronoi_fracture, apply_voronoi_fracture_with_params, parse_character_ranges,
 };
-use voronoi_geometry::{
-    CapScratch, ClipOutcome, ClipVert, MAX_VORONOI_OUTPUT_TRIS, PolyPool, build_planar_cap_polys,
-    clip_polygon_halfspace,
-};
+pub(crate) use voronoi_geometry::*;
 pub use voronoi_geometry::{FractureDistribution, VoronoiFractureParams, voronoi_piece_color};
+pub(crate) use voronoi_stage::*;
 pub use voronoi_stage::{
     VoronoiFractureStage, apply_voronoi_fragment_motion, build_voronoi_fracture_stage,
     generate_voronoi_sites,

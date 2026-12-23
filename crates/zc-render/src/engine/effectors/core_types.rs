@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SceneEffectorKind {
+pub(crate) enum SceneEffectorKind {
     Repeater(RepeaterMode),
     RadialRepeater,
     GridRepeater,
@@ -13,7 +13,7 @@ pub(super) enum SceneEffectorKind {
     VoronoiFracture,
 }
 
-pub(super) fn detect_scene_effector_kind(obj: &Object3D) -> Option<SceneEffectorKind> {
+pub(crate) fn detect_scene_effector_kind(obj: &Object3D) -> Option<SceneEffectorKind> {
     let raw = obj
         .preserved
         .get("zoidiumPluginObjectType")
@@ -75,7 +75,7 @@ pub(super) fn detect_scene_effector_kind(obj: &Object3D) -> Option<SceneEffector
     }
 }
 
-pub(super) fn collect_node_effector_chain(
+pub(crate) fn collect_node_effector_chain(
     eval_graph: &EvaluatedSceneGraph3D<'_>,
     node_idx: usize,
     effector_kinds: &[Option<SceneEffectorKind>],
@@ -128,24 +128,24 @@ pub(super) fn collect_node_effector_chain(
     chain
 }
 
-pub(super) struct DeformedInstance {
-    pub(super) mesh: Arc<MeshData>,
-    pub(super) world: Mat4,
+pub(crate) struct DeformedInstance {
+    pub(crate) mesh: Arc<MeshData>,
+    pub(crate) world: Mat4,
 }
 
 /// Precomputed shared AABB in an effector's local space across all affected descendant meshes.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct SharedEffectorBounds {
-    pub(super) bounds: Aabb3,
+pub(crate) struct SharedEffectorBounds {
+    pub(crate) bounds: Aabb3,
     /// Number of distinct scene object nodes (`Object3D`) sharing this effector.
-    pub(super) distinct_nodes: usize,
+    pub(crate) distinct_nodes: usize,
     /// Total number of mesh entries (including split `Text3D` characters) sharing this effector.
-    pub(super) mesh_count: usize,
+    pub(crate) mesh_count: usize,
 }
 
 /// Character-level Voronoi fracture behavior when a `Text3D` object is inside a Voronoi Fracture effector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum VoronoiCharacterMode {
+pub(crate) enum VoronoiCharacterMode {
     /// Whole-volume fracture (or Zoidium `characters` / `invertCharacters` range filtering).
     Volume,
     /// Each character glyph moves as one intact piece with character-aligned piece index,
@@ -158,20 +158,20 @@ pub(super) enum VoronoiCharacterMode {
 
 /// Resolved per-effector character configuration for a `VoronoiFracture` node.
 #[derive(Debug, Clone)]
-pub(super) struct VoronoiCharacterConfig {
-    pub(super) effector_idx: usize,
-    pub(super) characters_spec: String,
-    pub(super) invert_characters: bool,
+pub(crate) struct VoronoiCharacterConfig {
+    pub(crate) effector_idx: usize,
+    pub(crate) characters_spec: String,
+    pub(crate) invert_characters: bool,
 }
 
 /// Character identity metadata attached when evaluating a split `Text3D` glyph mesh.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct CharacterFractureContext {
+pub(crate) struct CharacterFractureContext {
     /// 0-based local character index (`ch.index`: spaces count, newlines do not).
-    pub(super) char_index: usize,
+    pub(crate) char_index: usize,
 }
 
-pub(super) fn parse_voronoi_character_mode(
+pub(crate) fn parse_voronoi_character_mode(
     obj: &Object3D,
     env: &EvalEnv<'_>,
 ) -> VoronoiCharacterMode {
@@ -230,7 +230,7 @@ pub(super) fn parse_voronoi_character_mode(
     VoronoiCharacterMode::Volume
 }
 
-pub(super) fn parse_voronoi_character_config(
+pub(crate) fn parse_voronoi_character_config(
     obj: &Object3D,
     effector_idx: usize,
     env: &EvalEnv<'_>,
@@ -257,7 +257,7 @@ pub(super) fn parse_voronoi_character_config(
     }
 }
 
-pub(super) fn union_aabb(a: Option<Aabb3>, b: Option<Aabb3>) -> Option<Aabb3> {
+pub(crate) fn union_aabb(a: Option<Aabb3>, b: Option<Aabb3>) -> Option<Aabb3> {
     match (a, b) {
         (Some(x), Some(y)) => Some(Aabb3 {
             min: x.min.min(y.min),
@@ -269,7 +269,7 @@ pub(super) fn union_aabb(a: Option<Aabb3>, b: Option<Aabb3>) -> Option<Aabb3> {
     }
 }
 
-pub(super) fn accumulate_effector_bounds(
+pub(crate) fn accumulate_effector_bounds(
     eval_graph: &EvaluatedSceneGraph3D<'_>,
     node_idx: usize,
     mesh: &MeshData,
@@ -333,7 +333,7 @@ pub(super) fn accumulate_effector_bounds(
     }
 }
 
-pub(super) fn transform_mesh_by_mat4(mesh: &MeshData, pos_mat: Mat4, normal_mat: Mat4) -> MeshData {
+pub(crate) fn transform_mesh_by_mat4(mesh: &MeshData, pos_mat: Mat4, normal_mat: Mat4) -> MeshData {
     let mut vertices = Vec::with_capacity(mesh.vertices.len());
     for v in &mesh.vertices {
         let pos = pos_mat
@@ -354,7 +354,7 @@ pub(super) fn transform_mesh_by_mat4(mesh: &MeshData, pos_mat: Mat4, normal_mat:
 /// Builds a single-piece [`VoronoiFractureStage`] representing one intact character glyph
 /// indexed by `char_index`, anchored around `shared_center` so `apply_voronoi_fragment_motion`
 /// displaces, scatters, spins, scales, and colors each character with full Zoidium math.
-pub(super) fn build_whole_character_voronoi_stage(
+pub(crate) fn build_whole_character_voronoi_stage(
     mesh: &MeshData,
     char_index: usize,
     shared_center: Vec3,
@@ -394,7 +394,7 @@ pub(super) fn build_whole_character_voronoi_stage(
     }
 }
 
-pub(super) fn get_or_build_voronoi_stage(
+pub(crate) fn get_or_build_voronoi_stage(
     mesh: &MeshData,
     params: &VoronoiFractureParams,
     voronoi_cache: &mut HashMap<u64, CachedVoronoiStage>,
@@ -424,7 +424,7 @@ pub(super) fn get_or_build_voronoi_stage(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn apply_voronoi_to_instance(
+pub(crate) fn apply_voronoi_to_instance(
     mesh: &MeshData,
     params: &VoronoiFractureParams,
     char_mode: VoronoiCharacterMode,
@@ -500,7 +500,7 @@ pub(super) fn apply_voronoi_to_instance(
     apply_voronoi_fragment_motion(&stage, params, field_shared_bounds, df)
 }
 
-pub(super) fn env_at_frame<'a>(env: &EvalEnv<'a>, target_frame: f64) -> EvalEnv<'a> {
+pub(crate) fn env_at_frame<'a>(env: &EvalEnv<'a>, target_frame: f64) -> EvalEnv<'a> {
     // History reaches back into the frames a split or trim removed from the clip start.
     let clamped = target_frame.max(env.history_min_frame());
     let delta = clamped - env.frame;
@@ -512,7 +512,7 @@ pub(super) fn env_at_frame<'a>(env: &EvalEnv<'a>, target_frame: f64) -> EvalEnv<
     }
 }
 
-pub(super) fn hash_voronoi_topology_key(mesh: &MeshData, params: &VoronoiFractureParams) -> u64 {
+pub(crate) fn hash_voronoi_topology_key(mesh: &MeshData, params: &VoronoiFractureParams) -> u64 {
     let mut h = fnv1a_hash64(b"voronoi_stage_v2");
     h = hash_u64(h, mesh.vertices.len() as u64);
     h = hash_u64(h, mesh.indices.len() as u64);

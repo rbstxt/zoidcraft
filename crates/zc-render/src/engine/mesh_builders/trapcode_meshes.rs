@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
-pub(super) enum TrapcodeKind {
+pub(crate) enum TrapcodeKind {
     Particular,
     Form,
     Plexus,
@@ -11,7 +11,7 @@ pub(super) enum TrapcodeKind {
 /// Extended Trapcode Suite classification including `3D Stroke`/`Ribbon` and `Lux` volumetric beams.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TrapcodeExtendedKind {
+pub(crate) enum TrapcodeExtendedKind {
     Particular,
     Form,
     Plexus,
@@ -19,7 +19,7 @@ pub(super) enum TrapcodeExtendedKind {
     Lux,
 }
 
-pub(super) fn detect_trapcode_extended_kind(obj: &Object3D) -> Option<TrapcodeExtendedKind> {
+pub(crate) fn detect_trapcode_extended_kind(obj: &Object3D) -> Option<TrapcodeExtendedKind> {
     let raw = obj
         .preserved
         .get("zoidiumPluginObjectType")
@@ -83,7 +83,7 @@ pub(super) fn detect_trapcode_extended_kind(obj: &Object3D) -> Option<TrapcodeEx
 }
 
 #[allow(dead_code)]
-pub(super) fn detect_trapcode_kind(obj: &Object3D) -> Option<TrapcodeKind> {
+pub(crate) fn detect_trapcode_kind(obj: &Object3D) -> Option<TrapcodeKind> {
     match detect_trapcode_extended_kind(obj)? {
         TrapcodeExtendedKind::Particular | TrapcodeExtendedKind::Lux => {
             Some(TrapcodeKind::Particular)
@@ -94,13 +94,13 @@ pub(super) fn detect_trapcode_kind(obj: &Object3D) -> Option<TrapcodeKind> {
 }
 
 /// Deterministic 3D lattice hash matching Zoidium `form-grid.js` (`formHash3`).
-pub(super) fn form_hash3(ix: i32, iy: i32, iz: i32, seed: f32) -> f32 {
+pub(crate) fn form_hash3(ix: i32, iy: i32, iz: i32, seed: f32) -> f32 {
     let n = ix as f32 * 127.1 + iy as f32 * 311.7 + iz as f32 * 74.7 + seed * 19.19;
     (n.sin() * 43_758.547).fract().abs()
 }
 
 /// Quintic-smooth 3D value noise in `[-1.0, 1.0]` matching Zoidium `form-grid.js:smoothNoise`.
-pub(super) fn form_smooth_noise(x: f32, y: f32, z: f32, seed: f32) -> f32 {
+pub(crate) fn form_smooth_noise(x: f32, y: f32, z: f32, seed: f32) -> f32 {
     let xi = x.floor() as i32;
     let yi = y.floor() as i32;
     let zi = z.floor() as i32;
@@ -129,7 +129,7 @@ pub(super) fn form_smooth_noise(x: f32, y: f32, z: f32, seed: f32) -> f32 {
 }
 
 /// Multi-octave 3D fBm matching Zoidium `form-grid.js:74-108`.
-pub(super) fn form_fbm(x: f32, y: f32, z: f32, octaves: u32, evolution: f32, seed: f32) -> f32 {
+pub(crate) fn form_fbm(x: f32, y: f32, z: f32, octaves: u32, evolution: f32, seed: f32) -> f32 {
     let mut amp = 1.0_f32;
     let mut freq = 1.0_f32;
     let mut sum = 0.0_f32;
@@ -151,7 +151,7 @@ pub(super) fn form_fbm(x: f32, y: f32, z: f32, octaves: u32, evolution: f32, see
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn push_crossed_beam(
+pub(crate) fn push_crossed_beam(
     vertices: &mut Vec<Vertex3D>,
     colors: &mut Vec<[f32; 4]>,
     indices: &mut Vec<u32>,
@@ -195,7 +195,7 @@ pub(super) fn push_crossed_beam(
 /// with parallel-transport Bishop framing and per-vertex luminous gradient colors.
 #[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_trapcode_stroke_mesh(
+pub(crate) fn build_trapcode_stroke_mesh(
     segments: u32,
     radial_segments: u32,
     radius: f32,
@@ -296,7 +296,7 @@ pub(super) fn build_trapcode_stroke_mesh(
 /// Builds a volumetric Lux / Studio Light beam cone + luminous core mesh with smooth
 /// axial intensity falloff encoded in per-vertex RGBA colors.
 #[allow(dead_code)]
-pub(super) fn build_trapcode_lux_mesh(
+pub(crate) fn build_trapcode_lux_mesh(
     length: f32,
     cone_angle_deg: f32,
     radial_segments: u32,

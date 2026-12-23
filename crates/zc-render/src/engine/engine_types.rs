@@ -72,10 +72,10 @@ pub struct RenderTimeReport {
 }
 
 #[derive(Debug)]
-pub(super) struct RenderTimestampSpan {
-    pub(super) clip_id: String,
-    pub(super) track_id: String,
-    pub(super) start_query: u32,
+pub(crate) struct RenderTimestampSpan {
+    pub(crate) clip_id: String,
+    pub(crate) track_id: String,
+    pub(crate) start_query: u32,
 }
 
 /// Frame-level rendering options (transparent alpha export + optional viewport overrides).
@@ -88,8 +88,8 @@ pub struct RenderFrameOptions {
     pub overrides: Option<RenderOverrides>,
 }
 
-pub(super) struct Scene3DOverride<'a> {
-    pub(super) editing_camera: CameraParams,
-    pub(super) selected_object_ids: &'a [Uuid],
-    pub(super) show_editor_overlays: bool,
+pub(crate) struct Scene3DOverride<'a> {
+    pub(crate) editing_camera: CameraParams,
+    pub(crate) selected_object_ids: &'a [Uuid],
+    pub(crate) show_editor_overlays: bool,
 }

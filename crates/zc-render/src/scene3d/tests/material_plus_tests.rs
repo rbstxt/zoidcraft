@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-pub(super) fn material_plus_cel_fresnel_ramp_bump_uv_proj_ao_and_env_reflection() {
+pub(crate) fn material_plus_cel_fresnel_ramp_bump_uv_proj_ao_and_env_reflection() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };

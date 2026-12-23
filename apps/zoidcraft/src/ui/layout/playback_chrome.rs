@@ -104,7 +104,7 @@ impl Cm3Workspace {
         }
     }
 
-    pub(super) fn show_elevator_rail(
+    pub(crate) fn show_elevator_rail(
         &mut self,
         ui: &mut Ui,
         side: SidebarSide,
@@ -406,7 +406,7 @@ impl Cm3Workspace {
         }
     }
 
-    pub(super) fn show_viewport_frame(
+    pub(crate) fn show_viewport_frame(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
@@ -443,7 +443,7 @@ impl Cm3Workspace {
         paint_panel_border(ui.painter(), rect, border);
     }
 
-    pub(super) fn show_timeline_frame(
+    pub(crate) fn show_timeline_frame(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
@@ -479,7 +479,7 @@ impl Cm3Workspace {
         paint_panel_border(ui.painter(), rect, border);
     }
 
-    pub(super) fn handle_global_shortcuts(
+    pub(crate) fn handle_global_shortcuts(
         &mut self,
         ctx: &egui::Context,
         session: &mut Session,

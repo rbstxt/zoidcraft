@@ -4,7 +4,7 @@ use super::*;
 
 use crate::scene3d::IES_ATLAS_WIDTH;
 
-fn asymmetric_test_ies() -> ParsedIes {
+pub(crate) fn asymmetric_test_ies() -> ParsedIes {
     parse_ies_lm63(
         "IESNA:LM-63-2002\n[TEST]\nTILT=NONE\n\
          1 1000 1 2 2 1 1 1 1 1 1 1 1\n\
@@ -14,7 +14,7 @@ fn asymmetric_test_ies() -> ParsedIes {
 }
 
 #[test]
-fn lm63_type_c_keeps_horizontal_c_planes_independent() {
+pub(crate) fn lm63_type_c_keeps_horizontal_c_planes_independent() {
     let profile = asymmetric_test_ies();
     assert!((sample_ies_lm63(&profile, 0.0, 0.0) - 1.0).abs() < 1e-5);
     assert!((sample_ies_lm63(&profile, 0.0, 90.0) - 0.2).abs() < 1e-5);
@@ -25,7 +25,7 @@ fn lm63_type_c_keeps_horizontal_c_planes_independent() {
 }
 
 #[test]
-fn photometric_atlas_rows_encode_horizontal_variation() {
+pub(crate) fn photometric_atlas_rows_encode_horizontal_variation() {
     let parsed = asymmetric_test_ies();
     let atlas = ies_profile_from_parsed(&parsed).atlas_rgba8;
     let row0 = atlas[0];
@@ -39,7 +39,7 @@ fn photometric_atlas_rows_encode_horizontal_variation() {
 }
 
 #[test]
-fn target_light_direction_uses_default_origin_like_zoidium() {
+pub(crate) fn target_light_direction_uses_default_origin_like_zoidium() {
     let direction = target_light_direction(Vec3::new(0.0, 10.0, 0.0), Vec3::ZERO, Vec3::Z);
     assert!((direction - Vec3::NEG_Y).length() < 1e-5);
     assert_eq!(
@@ -53,7 +53,7 @@ fn target_light_direction_uses_default_origin_like_zoidium() {
 }
 
 #[test]
-fn rectangular_light_width_axis_matches_three_look_at_frame() {
+pub(crate) fn rectangular_light_width_axis_matches_three_look_at_frame() {
     let horizontal = rectangular_light_width_axis(Vec3::NEG_Z);
     assert!((horizontal - Vec3::NEG_X).length() < 1e-5);
     let diagonal = rectangular_light_width_axis(Vec3::new(1.0, -1.0, -1.0).normalize());
@@ -64,7 +64,7 @@ fn rectangular_light_width_axis_matches_three_look_at_frame() {
 }
 
 #[test]
-fn non_type_c_or_tilted_ies_is_rejected() {
+pub(crate) fn non_type_c_or_tilted_ies_is_rejected() {
     assert!(
         parse_ies_lm63("TILT=INCLUDE\n1 2 0 1\n1 1 1 2 1 1 1 1 1 1 1 1 1\n0 90\n0\n1 0\n")
             .is_none()

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn build_shape_mesh_cpu(shape: &Shape3DKind, env: &EvalEnv<'_>) -> MeshData {
+pub(crate) fn build_shape_mesh_cpu(shape: &Shape3DKind, env: &EvalEnv<'_>) -> MeshData {
     match shape {
         Shape3DKind::Box { size } => build_box(size[0] as f32, size[1] as f32, size[2] as f32),
         Shape3DKind::Cylinder {
@@ -291,7 +291,7 @@ pub(super) fn build_shape_mesh_cpu(shape: &Shape3DKind, env: &EvalEnv<'_>) -> Me
     }
 }
 
-pub(super) fn parse_css_stop_luma(color: &str) -> f32 {
+pub(crate) fn parse_css_stop_luma(color: &str) -> f32 {
     let s = color.trim();
     if let Ok(v) = s.parse::<f32>() {
         return v.max(0.0);
@@ -326,7 +326,7 @@ pub(super) fn parse_css_stop_luma(color: &str) -> f32 {
     1.0
 }
 
-pub(super) fn parse_preserved_bool_flag(val: Option<&serde_json::Value>, default: bool) -> bool {
+pub(crate) fn parse_preserved_bool_flag(val: Option<&serde_json::Value>, default: bool) -> bool {
     match val {
         Some(serde_json::Value::Bool(b)) => *b,
         Some(serde_json::Value::Number(n)) => n.as_f64().is_some_and(|v| v.abs() > 1e-6),

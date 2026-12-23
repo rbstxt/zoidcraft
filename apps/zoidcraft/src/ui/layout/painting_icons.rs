@@ -2,7 +2,7 @@ use super::*;
 
 /// Rounds a rectangle's edges to exact integer logical pixels while preserving non-inversion.
 #[inline]
-pub(super) fn snap_rect(rect: Rect) -> Rect {
+pub(crate) fn snap_rect(rect: Rect) -> Rect {
     let min_x = rect.min.x.round();
     let min_y = rect.min.y.round();
     let max_x = rect.max.x.round().max(min_x);
@@ -12,7 +12,7 @@ pub(super) fn snap_rect(rect: Rect) -> Rect {
 
 /// Appends an unfeathered integer-snapped solid quad into `mesh`.
 #[inline]
-pub(super) fn push_crisp_quad(mesh: &mut Mesh, rect: Rect, color: Color32) {
+pub(crate) fn push_crisp_quad(mesh: &mut Mesh, rect: Rect, color: Color32) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
@@ -27,7 +27,7 @@ pub(super) fn push_crisp_quad(mesh: &mut Mesh, rect: Rect, color: Color32) {
 
 /// Paints an exact unfeathered filled rectangle via raw triangle mesh (zero epaint feathering).
 #[inline]
-pub(super) fn paint_crisp_rect_filled(painter: &Painter, rect: Rect, color: Color32) {
+pub(crate) fn paint_crisp_rect_filled(painter: &Painter, rect: Rect, color: Color32) {
     let r = snap_rect(rect);
     if r.width() <= 0.0 || r.height() <= 0.0 {
         return;
@@ -39,7 +39,7 @@ pub(super) fn paint_crisp_rect_filled(painter: &Painter, rect: Rect, color: Colo
 
 /// Paints a razor-sharp 1px border using 4 integer-snapped unfeathered edge quads inside `rect`.
 #[inline]
-pub(super) fn paint_panel_border(painter: &Painter, rect: Rect, color: Color32) {
+pub(crate) fn paint_panel_border(painter: &Painter, rect: Rect, color: Color32) {
     let r = snap_rect(rect);
     if r.width() < 1.0 || r.height() < 1.0 {
         return;
@@ -90,7 +90,7 @@ pub(super) fn paint_panel_border(painter: &Painter, rect: Rect, color: Color32) 
 }
 
 /// Paints a solid fountain-pen nib icon pointing bottom-left (Zoidium L5 Shape/Pen tool).
-pub(super) fn paint_shape_pen_icon(painter: &Painter, rect: Rect, color: Color32) {
+pub(crate) fn paint_shape_pen_icon(painter: &Painter, rect: Rect, color: Color32) {
     let side = rect.width().min(rect.height()).max(1.0);
     let r = Rect::from_center_size(rect.center(), Vec2::splat(side));
     let pt = |nx: f32, ny: f32| Pos2::new(r.left() + r.width() * nx, r.top() + r.height() * ny);
@@ -105,7 +105,7 @@ pub(super) fn paint_shape_pen_icon(painter: &Painter, rect: Rect, color: Color32
 }
 
 /// Paints an outlined fountain-pen nib with solid center dot and tip slit (Zoidium L6 Bezier Pen tool).
-pub(super) fn paint_bezier_pen_icon(painter: &Painter, rect: Rect, color: Color32) {
+pub(crate) fn paint_bezier_pen_icon(painter: &Painter, rect: Rect, color: Color32) {
     let side = rect.width().min(rect.height()).max(1.0);
     let r = Rect::from_center_size(rect.center(), Vec2::splat(side));
     let pt = |nx: f32, ny: f32| Pos2::new(r.left() + r.width() * nx, r.top() + r.height() * ny);
@@ -124,7 +124,7 @@ pub(super) fn paint_bezier_pen_icon(painter: &Painter, rect: Rect, color: Color3
 }
 
 /// Paints a compact solid diagonal pencil icon pointing bottom-left (Zoidium L7 Freehand Draw tool).
-pub(super) fn paint_draw_pencil_icon(painter: &Painter, rect: Rect, color: Color32) {
+pub(crate) fn paint_draw_pencil_icon(painter: &Painter, rect: Rect, color: Color32) {
     let side = rect.width().min(rect.height()).max(1.0);
     let r = Rect::from_center_size(rect.center(), Vec2::splat(side));
     let pt = |nx: f32, ny: f32| Pos2::new(r.left() + r.width() * nx, r.top() + r.height() * ny);
@@ -137,7 +137,7 @@ pub(super) fn paint_draw_pencil_icon(painter: &Painter, rect: Rect, color: Color
 }
 
 /// Paints a crisp procedural motion-path trajectory icon (spline + 4x4 square endpoints + hollow center node).
-pub(super) fn paint_motion_path_icon(painter: &Painter, rect: Rect, color: Color32) {
+pub(crate) fn paint_motion_path_icon(painter: &Painter, rect: Rect, color: Color32) {
     let side = rect.width().min(rect.height()).max(1.0);
     let r = Rect::from_center_size(rect.center(), Vec2::splat(side));
     let pt = |nx: f32, ny: f32| Pos2::new(r.left() + r.width() * nx, r.top() + r.height() * ny);

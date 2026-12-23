@@ -1,7 +1,7 @@
 use super::*;
 
 impl ProjectRenderEngine {
-    pub(super) fn apply_custom_glsl_shader(
+    pub(crate) fn apply_custom_glsl_shader(
         &mut self,
         source: RenderTarget,
         frag_shader: &str,
@@ -22,7 +22,7 @@ impl ProjectRenderEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn apply_custom_glsl_shader_impl(
+    pub(crate) fn apply_custom_glsl_shader_impl(
         &mut self,
         source: RenderTarget,
         frag_shader: &str,

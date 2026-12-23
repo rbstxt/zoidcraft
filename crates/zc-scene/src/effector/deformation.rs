@@ -16,7 +16,7 @@ impl DeformerFrame {
     };
 }
 
-pub(super) fn is_approx_identity(m: Mat4) -> bool {
+pub(crate) fn is_approx_identity(m: Mat4) -> bool {
     let a = m.to_cols_array();
     let id = Mat4::IDENTITY.to_cols_array();
     a.iter().zip(id.iter()).all(|(x, y)| (x - y).abs() <= 1e-6)
@@ -132,7 +132,7 @@ pub fn connected_pieces(mesh: &MeshData) -> (Vec<u32>, usize) {
 
 /// Recomputes smooth normals welded by rest position, source normal, and material slot
 /// (matching `effector-mesh.js:computeSmoothVertexNormals`), preserving hard edges.
-pub(super) fn recompute_deformed_normals(mesh: &mut MeshData, rest_vertices: &[Vertex3D]) {
+pub(crate) fn recompute_deformed_normals(mesh: &mut MeshData, rest_vertices: &[Vertex3D]) {
     let count = mesh.vertices.len();
     if count == 0 || rest_vertices.len() != count {
         mesh.compute_smooth_normals();

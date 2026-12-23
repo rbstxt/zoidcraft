@@ -144,7 +144,7 @@ pub fn build_tube(
 
 /// Extrudes a closed CCW star-shaped 2D contour (around origin) along Z with optional front/back
 /// bevels, outward CCW winding, clean UVs, and optional smooth or flat shading.
-pub(super) fn extrude_star_contour_z(
+pub(crate) fn extrude_star_contour_z(
     contour: &[Vec2],
     depth: f32,
     bevel_size: f32,

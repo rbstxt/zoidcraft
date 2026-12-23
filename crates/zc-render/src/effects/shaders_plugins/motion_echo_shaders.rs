@@ -10,13 +10,13 @@
 /// - `p0 = [blurAmount, sensitivity (0..1), maxDisplacementPx, smoothness (0..1)]`.
 /// - `p1 = [shutterStart (-0.5 default), shutterSpan (1.0 default), 0, 0]`.
 pub const SHADER_SMART_MOTION_BLUR: &str = r#"
-fn smb_rgba_diff(a: vec4<f32>, b: vec4<f32>) -> f32 {
+pub(crate) fn smb_rgba_diff(a: vec4<f32>, b: vec4<f32>) -> f32 {
     let d = abs(a - b);
     let max_rgb = max(d.r, max(d.g, d.b));
     return 0.5 * luma601(d.rgb) + 0.5 * max_rgb + d.a * 0.25;
 }
 
-fn smb_cand_cost(
+pub(crate) fn smb_cand_cost(
     uv: vec2<f32>,
     off_px: vec2<f32>,
     inv_res: vec2<f32>,
@@ -69,7 +69,7 @@ fn smb_cand_cost(
     return acc / max(denom, 1.0);
 }
 
-fn smb_search_level(
+pub(crate) fn smb_search_level(
     uv: vec2<f32>,
     init_px: vec2<f32>,
     step_px: f32,
@@ -122,7 +122,7 @@ fn smb_search_level(
 }
 
 @fragment
-fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let cur = sample_diffuse(in_v.v_uv);
     let has_prev = (u.flags & 1u) != 0u;
     let has_next = (u.flags & 2u) != 0u;
@@ -338,7 +338,7 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
 /// - `p1 = [wsum, finalize_flag, 0, 0]`
 /// - `flags bit 0 = has_aux`, `bit 1 = legacy_mode`, `bit 2 = newest_on_top`.
 pub const SHADER_ECHO: &str = r#"
-fn echo_gate(c: vec3<f32>, thresh: f32) -> f32 {
+pub(crate) fn echo_gate(c: vec3<f32>, thresh: f32) -> f32 {
     if (thresh < 1e-3) {
         return 1.0;
     }
@@ -346,7 +346,7 @@ fn echo_gate(c: vec3<f32>, thresh: f32) -> f32 {
 }
 
 @fragment
-fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let base = sample_diffuse(in_v.v_uv);
     if ((u.flags & 1u) == 0u) {
         return base;

@@ -2,7 +2,7 @@ use super::*;
 
 /// Texture bound to a Shader+ Feedback property for one shader evaluation.
 #[derive(Clone)]
-pub(super) enum ShaderFeedbackBinding {
+pub(crate) enum ShaderFeedbackBinding {
     /// A transparent 1x1 input (the normal fallback texture).
     Empty,
     /// The input entering the effect at the first history frame (`tDiffuse`).
@@ -17,7 +17,7 @@ pub(super) enum ShaderFeedbackBinding {
 /// stores that trim as a linear offset in the clip time curve rather than as a separate `head`
 /// field, so recover the offset only when the curve is linear time with unit slope. Nonlinear
 /// time remaps conservatively start at the visible clip boundary.
-pub(super) fn shader_feedback_first_frame(
+pub(crate) fn shader_feedback_first_frame(
     tctx: &TemporalEffectContext<'_>,
     env: &EvalEnv<'_>,
 ) -> i64 {
@@ -36,7 +36,7 @@ pub(super) fn shader_feedback_first_frame(
 
 /// Hashes the complete serialized project plus the shader/evaluation scope. Any edit restarts
 /// feedback, including edits in layers that expressions or layer inputs can read indirectly.
-pub(super) fn shader_feedback_input_key(
+pub(crate) fn shader_feedback_input_key(
     env: &EvalEnv<'_>,
     frag_shader: &str,
     width: u32,
@@ -62,7 +62,7 @@ pub(super) fn shader_feedback_input_key(
 
 /// Maximum simultaneously retained RGBA8 feedback frames, following Zoidium's 128 MiB budget
 /// and 2..=12 output count rule.
-pub(super) fn shader_feedback_output_capacity(width: u32, height: u32) -> usize {
+pub(crate) fn shader_feedback_output_capacity(width: u32, height: u32) -> usize {
     let bytes_per_frame = u64::from(width)
         .saturating_mul(u64::from(height))
         .saturating_mul(4);
@@ -79,7 +79,7 @@ impl ProjectRenderEngine {
     /// from the first frame of the source clip (or from the last frame where Enabled was off),
     /// and cached outputs make sequential playback and nearest-frame seeks incremental.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn prepare_shader_feedback(
+    pub(crate) fn prepare_shader_feedback(
         &mut self,
         tctx: &mut TemporalEffectContext<'_>,
         env: &EvalEnv<'_>,
@@ -233,7 +233,7 @@ impl ProjectRenderEngine {
     /// Rasterizes a Shader+ `Text` custom property (Layout or Atlas mode, Coverage or SDF)
     /// into a top-down white-RGB RGBA8 texture (`alpha` = coverage or SDF with 0.5 edge),
     /// returning `(target, size_px, grid, count)` matching Zoidium `plugins/shader-plus/text-raster.js`.
-    pub(super) fn rasterize_shader_plus_text(
+    pub(crate) fn rasterize_shader_plus_text(
         &mut self,
         opts: &ShaderPlusTextOptions,
         env: &EvalEnv<'_>,

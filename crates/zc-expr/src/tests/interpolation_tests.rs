@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn deterministic_random_seed_random_and_wiggle() {
+pub(crate) fn deterministic_random_seed_random_and_wiggle() {
     // Exact CM3 random(seed) = fract(10000 * sin(seed))
     let r = eval_vanilla("random(42)").as_f64().unwrap();
     let expected = {
@@ -105,7 +105,7 @@ fn deterministic_random_seed_random_and_wiggle() {
 }
 
 #[test]
-fn linear_ease_catmull_rom_angles_and_look_at() {
+pub(crate) fn linear_ease_catmull_rom_angles_and_look_at() {
     // 3-arg CM3 linear (unclamped)
     assert_near(
         eval_vanilla("linear(10, 20, 0.25)").as_f64().unwrap(),

@@ -10,7 +10,12 @@ mod shadow_tests;
 mod test_helpers;
 mod uniform_camera_tests;
 use super::*;
-use test_helpers::{
-    create_split_quad_mesh_data, headless_ctx_or_skip, ortho_front_camera, readback_rgba8,
-    render_rect_lit_quad_center,
-};
+pub(crate) use custom_material_ies_tests::*;
+pub(crate) use lighting_particle_tests::*;
+pub(crate) use material_plus_tests::*;
+pub(crate) use mesh_rendering_tests::*;
+pub(crate) use optical_flare_tests::*;
+pub(crate) use shader_validation_tests::*;
+pub(crate) use shadow_tests::*;
+pub(crate) use test_helpers::*;
+pub(crate) use uniform_camera_tests::*;

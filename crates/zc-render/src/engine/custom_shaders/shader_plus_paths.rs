@@ -1,25 +1,25 @@
 use super::*;
 
 /// Baked Shader+ `Path` inputs matching Zoidium's public shader contract.
-pub(super) struct ShaderPlusPathBake {
-    pub(super) points_rgba16f: Vec<u16>,
-    pub(super) coverage_rgba8: Vec<u8>,
-    pub(super) coverage_width: u32,
-    pub(super) coverage_height: u32,
+pub(crate) struct ShaderPlusPathBake {
+    pub(crate) points_rgba16f: Vec<u16>,
+    pub(crate) coverage_rgba8: Vec<u8>,
+    pub(crate) coverage_width: u32,
+    pub(crate) coverage_height: u32,
     /// Path length normalized by the source width (`u` units).
-    pub(super) length_widths: f32,
+    pub(crate) length_widths: f32,
     /// 256 for a resolved path, 0 for a missing or invalid reference.
-    pub(super) count: usize,
+    pub(crate) count: usize,
 }
 
 #[derive(Clone)]
-pub(super) struct ShaderPathGeometry {
-    pub(super) vertices: Vec<BezierVertex2D>,
-    pub(super) closed: bool,
-    pub(super) feather: f32,
-    pub(super) expansion: f32,
-    pub(super) opacity: f32,
-    pub(super) invert: bool,
+pub(crate) struct ShaderPathGeometry {
+    pub(crate) vertices: Vec<BezierVertex2D>,
+    pub(crate) closed: bool,
+    pub(crate) feather: f32,
+    pub(crate) expansion: f32,
+    pub(crate) opacity: f32,
+    pub(crate) invert: bool,
 }
 
 impl Default for ShaderPathGeometry {
@@ -35,7 +35,7 @@ impl Default for ShaderPathGeometry {
     }
 }
 
-pub(super) fn empty_shader_path_bake() -> ShaderPlusPathBake {
+pub(crate) fn empty_shader_path_bake() -> ShaderPlusPathBake {
     ShaderPlusPathBake {
         points_rgba16f: vec![0; 256 * 4],
         coverage_rgba8: vec![0, 0, 0, 0],
@@ -46,7 +46,7 @@ pub(super) fn empty_shader_path_bake() -> ShaderPlusPathBake {
     }
 }
 
-pub(super) fn shader_path_clip<'a>(
+pub(crate) fn shader_path_clip<'a>(
     env: &'a EvalEnv<'_>,
     json: &serde_json::Value,
 ) -> Option<&'a zc_project::VideoClip> {
@@ -80,7 +80,7 @@ pub(super) fn shader_path_clip<'a>(
     })
 }
 
-pub(super) fn typed_mask_geometry(
+pub(crate) fn typed_mask_geometry(
     mask: &zc_project::LayerMask,
     env: &EvalEnv<'_>,
 ) -> ShaderPathGeometry {
@@ -113,7 +113,7 @@ pub(super) fn typed_mask_geometry(
     }
 }
 
-pub(super) fn find_reference_mask_geometry(
+pub(crate) fn find_reference_mask_geometry(
     json: &serde_json::Value,
     env: &EvalEnv<'_>,
 ) -> Option<ShaderPathGeometry> {
@@ -179,7 +179,7 @@ pub(super) fn find_reference_mask_geometry(
     None
 }
 
-pub(super) fn inline_path_geometry(
+pub(crate) fn inline_path_geometry(
     json: &serde_json::Value,
     env: &EvalEnv<'_>,
 ) -> Option<ShaderPathGeometry> {
@@ -223,7 +223,7 @@ pub(super) fn inline_path_geometry(
     })
 }
 
-pub(super) fn sample_shader_path_points(geometry: &ShaderPathGeometry) -> (Vec<[f32; 2]>, f32) {
+pub(crate) fn sample_shader_path_points(geometry: &ShaderPathGeometry) -> (Vec<[f32; 2]>, f32) {
     if geometry.vertices.len() == 1 {
         let point = geometry.vertices[0].point;
         return (vec![point; 256], 0.0);
@@ -289,7 +289,7 @@ pub(super) fn sample_shader_path_points(geometry: &ShaderPathGeometry) -> (Vec<[
 /// Bakes a Shader+ `Path` property to the public Zoidium contract:
 /// 256 equally spaced xy points in shader UV space, alpha coverage in mask space,
 /// length normalized by source width, and count 0 when the reference is missing.
-pub(super) fn bake_shader_plus_path_rgba16f(
+pub(crate) fn bake_shader_plus_path_rgba16f(
     val: &PropertyValue,
     env: &EvalEnv<'_>,
 ) -> ShaderPlusPathBake {

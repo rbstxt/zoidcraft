@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn glyph_outline_2d_extraction_and_fallback() {
+pub(crate) fn glyph_outline_2d_extraction_and_fallback() {
     let ttf = make_minimal_test_ttf();
 
     // Primary font contains 'A' with advance 600 / 1000 * 100 = 60.0 and an arched quadratic curve.
@@ -50,7 +50,7 @@ fn glyph_outline_2d_extraction_and_fallback() {
 }
 
 #[test]
-fn split_text_uvs_use_whole_word_frame_and_legacy_layout_offsets() {
+pub(crate) fn split_text_uvs_use_whole_word_frame_and_legacy_layout_offsets() {
     let ttf = make_minimal_test_ttf();
     let params = Text3DParams {
         text: String::from("AA"),
@@ -140,7 +140,7 @@ fn split_text_uvs_use_whole_word_frame_and_legacy_layout_offsets() {
 }
 
 #[test]
-fn cached_text3d_and_2d_glyph_outlines_are_deterministic_and_scale_exact() {
+pub(crate) fn cached_text3d_and_2d_glyph_outlines_are_deterministic_and_scale_exact() {
     let ttf = make_minimal_test_ttf();
 
     // Repeated calls with duplicate glyphs hit both unit-scale glyph & cap caches and per-call mesh cache.

@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug)]
-pub(super) struct NonFiniteFloatError(String);
+pub(crate) struct NonFiniteFloatError(String);
 
 impl std::fmt::Display for NonFiniteFloatError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -20,7 +20,7 @@ impl ser::Error for NonFiniteFloatError {
 /// Zero-allocation `serde::Serializer` that walks every serialized field of `Project`
 /// and rejects non-finite (`NaN` / `±inf`) floating-point values before writing JSON.
 #[derive(Clone, Copy)]
-pub(super) struct FiniteFloatValidator;
+pub(crate) struct FiniteFloatValidator;
 
 impl ser::Serializer for FiniteFloatValidator {
     type Ok = ();

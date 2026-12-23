@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-pub(super) fn custom_3d_material_shader_compiles_renders_and_rejects_invalid_wgsl() {
+pub(crate) fn custom_3d_material_shader_compiles_renders_and_rejects_invalid_wgsl() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };
@@ -82,7 +82,7 @@ pub(super) fn custom_3d_material_shader_compiles_renders_and_rejects_invalid_wgs
 }
 
 #[test]
-pub(super) fn batched_scenes_keep_independent_ies_atlases() {
+pub(crate) fn batched_scenes_keep_independent_ies_atlases() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };
@@ -207,7 +207,7 @@ pub(super) fn batched_scenes_keep_independent_ies_atlases() {
 }
 
 #[test]
-pub(super) fn ies_light_uniform_carries_atlas_slot_not_vertical_lut() {
+pub(crate) fn ies_light_uniform_carries_atlas_slot_not_vertical_lut() {
     let cam = CameraParams::perspective_look_at(
         [0.0, 0.0, 5.0],
         [0.0, 0.0, 0.0],

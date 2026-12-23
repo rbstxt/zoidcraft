@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-pub(super) fn render_with_extra_lines_rejects_mismatched_color_depth_dimensions() {
+pub(crate) fn render_with_extra_lines_rejects_mismatched_color_depth_dimensions() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };
@@ -55,7 +55,7 @@ pub(super) fn render_with_extra_lines_rejects_mismatched_color_depth_dimensions(
 }
 
 #[test]
-pub(super) fn area_and_portal_lights_integrate_rectangles_with_ltc() {
+pub(crate) fn area_and_portal_lights_integrate_rectangles_with_ltc() {
     let base = SceneLight {
         kind: LightKind::Point,
         color: [1.0, 1.0, 1.0],
@@ -106,7 +106,7 @@ pub(super) fn area_and_portal_lights_integrate_rectangles_with_ltc() {
 }
 
 #[test]
-pub(super) fn scene_msaa_resolves_partial_coverage_on_an_angled_mesh_edge() {
+pub(crate) fn scene_msaa_resolves_partial_coverage_on_an_angled_mesh_edge() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };
@@ -184,7 +184,7 @@ pub(super) fn scene_msaa_resolves_partial_coverage_on_an_angled_mesh_edge() {
 }
 
 #[test]
-pub(super) fn vertex_colors_render_distinct_red_and_green_halves() {
+pub(crate) fn vertex_colors_render_distinct_red_and_green_halves() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };
@@ -283,7 +283,7 @@ pub(super) fn vertex_colors_render_distinct_red_and_green_halves() {
 }
 
 #[test]
-pub(super) fn multi_slot_materials_and_polygon_offset_cap_render_distinct_slots() {
+pub(crate) fn multi_slot_materials_and_polygon_offset_cap_render_distinct_slots() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };

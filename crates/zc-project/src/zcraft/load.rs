@@ -32,7 +32,7 @@ pub fn load_zcraft(path: &Path) -> Result<Project, ProjectError> {
 }
 
 #[cfg(test)]
-pub(super) fn load_zcraft_with_limits(
+pub(crate) fn load_zcraft_with_limits(
     bytes: &[u8],
     max_uncompressed: u64,
     max_json_bytes: u64,
@@ -47,7 +47,7 @@ pub(super) fn load_zcraft_with_limits(
     )
 }
 
-pub(super) fn load_zcraft_from_reader_with_limits<R: Read>(
+pub(crate) fn load_zcraft_from_reader_with_limits<R: Read>(
     reader: R,
     max_uncompressed: u64,
     max_json_bytes: u64,

@@ -1,11 +1,11 @@
 use super::*;
 
-pub(super) const SCENE_MSAA_SAMPLE_COUNT: u32 = 4;
+pub(crate) const SCENE_MSAA_SAMPLE_COUNT: u32 = 4;
 
-pub(super) struct SceneMsaaAttachments {
-    pub(super) size: wgpu::Extent3d,
-    pub(super) color: wgpu::TextureView,
-    pub(super) depth: wgpu::TextureView,
+pub(crate) struct SceneMsaaAttachments {
+    pub(crate) size: wgpu::Extent3d,
+    pub(crate) color: wgpu::TextureView,
+    pub(crate) depth: wgpu::TextureView,
 }
 
 impl Scene3DRenderer {
@@ -80,7 +80,7 @@ impl Scene3DRenderer {
         drop(encoder);
     }
 
-    pub(super) fn ensure_msaa_attachments(&mut self, ctx: &GpuContext, width: u32, height: u32) {
+    pub(crate) fn ensure_msaa_attachments(&mut self, ctx: &GpuContext, width: u32, height: u32) {
         let size = wgpu::Extent3d {
             width,
             height,

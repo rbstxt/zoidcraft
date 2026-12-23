@@ -1,17 +1,17 @@
 use super::*;
 
 /// Collects glyph outline curves from `ttf-parser` into sampled 2D polygon contours.
-pub(super) struct GlyphContourCollector {
-    pub(super) contours: Vec<Vec<Vec2>>,
-    pub(super) current: Vec<Vec2>,
-    pub(super) cursor: Vec2,
-    pub(super) scale: f32,
-    pub(super) offset: Vec2,
-    pub(super) curve_segments: u32,
+pub(crate) struct GlyphContourCollector {
+    pub(crate) contours: Vec<Vec<Vec2>>,
+    pub(crate) current: Vec<Vec2>,
+    pub(crate) cursor: Vec2,
+    pub(crate) scale: f32,
+    pub(crate) offset: Vec2,
+    pub(crate) curve_segments: u32,
 }
 
 impl GlyphContourCollector {
-    pub(super) fn new(scale: f32, offset: Vec2, curve_segments: u32) -> Self {
+    pub(crate) fn new(scale: f32, offset: Vec2, curve_segments: u32) -> Self {
         Self {
             contours: Vec::new(),
             current: Vec::new(),
@@ -22,14 +22,14 @@ impl GlyphContourCollector {
         }
     }
 
-    pub(super) fn transform(&self, x: f32, y: f32) -> Vec2 {
+    pub(crate) fn transform(&self, x: f32, y: f32) -> Vec2 {
         Vec2::new(
             x * self.scale + self.offset.x,
             y * self.scale + self.offset.y,
         )
     }
 
-    pub(super) fn finish_current(&mut self) {
+    pub(crate) fn finish_current(&mut self) {
         if self.current.len() >= 3 {
             self.contours.push(std::mem::take(&mut self.current));
         } else {
@@ -97,7 +97,7 @@ impl OutlineBuilder for GlyphContourCollector {
 
 /// Computes Three.js r91 / Zoidium font line height:
 /// `(boundingBox.yMax - boundingBox.yMin + underlineThickness) * scale`.
-pub(super) fn compute_font_line_step(
+pub(crate) fn compute_font_line_step(
     face: &Face<'_>,
     params: &Text3DParams,
     options: &Text3DExtendedOptions,
@@ -133,7 +133,7 @@ pub fn font_has_missing_glyphs(font_bytes: &[u8], text: &str) -> bool {
 }
 
 #[inline]
-pub(super) fn line_horizontal_offset(
+pub(crate) fn line_horizontal_offset(
     align: TextAlignMode,
     line_width: f32,
     max_line_width: f32,
@@ -377,7 +377,7 @@ pub fn build_text3d_mesh_with_fallback(
 /// Glyphs are extruded at the local origin, while CM3 extrudes the whole word in layout space.
 /// Top/bottom caps shift in X/Y. A side wall shifts only along the horizontal contour axis
 /// selected by the wall's first edge, matching Three.js `WorldUVGenerator`.
-pub(super) fn apply_legacy_text_uv_offset(mesh: &mut MeshData, offset: Vec2) {
+pub(crate) fn apply_legacy_text_uv_offset(mesh: &mut MeshData, offset: Vec2) {
     if offset.length_squared() <= 1e-12 {
         return;
     }

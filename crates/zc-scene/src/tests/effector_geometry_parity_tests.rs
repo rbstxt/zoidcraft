@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn effector_plus_and_repeater_exact_zoidium_math() {
+pub(crate) fn effector_plus_and_repeater_exact_zoidium_math() {
     // 1. effectorHash01 exact match against JS integer xorshift-mul
     let h_0_0_0 = effector_hash01(0, 0, 0);
     assert!((0.0..1.0).contains(&h_0_0_0));
@@ -179,7 +179,7 @@ fn effector_plus_and_repeater_exact_zoidium_math() {
 }
 
 #[test]
-fn particles_plus_all_54_sprites_distinct_and_valid() {
+pub(crate) fn particles_plus_all_54_sprites_distinct_and_valid() {
     let names = all_particle_sprite_names();
     assert_eq!(names.len(), 54);
 
@@ -242,7 +242,7 @@ fn particles_plus_all_54_sprites_distinct_and_valid() {
 }
 
 #[test]
-fn geometry_plus_tube_gear_helix_spline_and_rounded_box_ext() {
+pub(crate) fn geometry_plus_tube_gear_helix_spline_and_rounded_box_ext() {
     let tube_capped_smooth = build_tube(12.0, 8.0, 24.0, 24, true, true);
     let tube_open_flat = build_tube(12.0, 8.0, 24.0, 16, false, false);
     assert_valid_mesh(&tube_capped_smooth, "tube_capped_smooth");
@@ -347,7 +347,7 @@ fn geometry_plus_tube_gear_helix_spline_and_rounded_box_ext() {
 }
 
 #[test]
-fn normalized_uv_layout_extruded_and_general_meshes() {
+pub(crate) fn normalized_uv_layout_extruded_and_general_meshes() {
     // Extruded mesh (reconstructable XY contour walls + Z caps)
     let mut rbox = build_rounded_box_ext(20.0, 10.0, 4.0, 2.0, 4, 0.0, 0, true);
     apply_normalized_uv_layout(&mut rbox);
@@ -380,7 +380,7 @@ fn normalized_uv_layout_extruded_and_general_meshes() {
 }
 
 #[test]
-fn cm3_preset_models_rifle_and_articulated_mystery_box() {
+pub(crate) fn cm3_preset_models_rifle_and_articulated_mystery_box() {
     let rifle = build_preset_model(1, 0.0);
     assert_valid_mesh(&rifle, "preset_rifle");
     assert!(

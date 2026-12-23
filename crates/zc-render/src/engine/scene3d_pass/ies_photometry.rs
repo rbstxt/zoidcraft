@@ -2,16 +2,16 @@ use super::*;
 
 /// Parsed LM-63 Type C photometry. Candela rows are horizontal C-planes, each
 /// containing every vertical angle (`candela[h * vertical.len() + v]`).
-pub(super) struct ParsedIes {
-    pub(super) vertical: Vec<f32>,
-    pub(super) horizontal: Vec<f32>,
-    pub(super) candela: Vec<f32>,
-    pub(super) peak: f32,
+pub(crate) struct ParsedIes {
+    pub(crate) vertical: Vec<f32>,
+    pub(crate) horizontal: Vec<f32>,
+    pub(crate) candela: Vec<f32>,
+    pub(crate) peak: f32,
 }
 
 /// Parses an ANSI/IESNA LM-63 Type C file with `TILT=NONE`, matching Zoidium
 /// `plugins/trapcode-suite/lights-c4d.js:parseIES`.
-pub(super) fn parse_ies_lm63(text: &str) -> Option<ParsedIes> {
+pub(crate) fn parse_ies_lm63(text: &str) -> Option<ParsedIes> {
     if text.len() > 2_000_000 {
         return None;
     }
@@ -89,7 +89,7 @@ pub(super) fn parse_ies_lm63(text: &str) -> Option<ParsedIes> {
 
 /// Bilinear normalized candela sample, including LM-63 horizontal symmetry folding,
 /// matching Zoidium `sampleIES`.
-pub(super) fn sample_ies_lm63(profile: &ParsedIes, vertical: f32, horizontal: f32) -> f32 {
+pub(crate) fn sample_ies_lm63(profile: &ParsedIes, vertical: f32, horizontal: f32) -> f32 {
     let v = &profile.vertical;
     let h = &profile.horizontal;
     if vertical < v[0] || vertical > v[v.len() - 1] {
@@ -135,11 +135,11 @@ pub(super) fn sample_ies_lm63(profile: &ParsedIes, vertical: f32, horizontal: f3
     ((a * (1.0 - hf) + b * hf) / profile.peak).clamp(0.0, 1.0)
 }
 
-pub(super) fn ies_profile_from_parsed(parsed: &ParsedIes) -> crate::scene3d::IesProfile {
+pub(crate) fn ies_profile_from_parsed(parsed: &ParsedIes) -> crate::scene3d::IesProfile {
     crate::scene3d::IesProfile::from_sample_fn(|v, h| sample_ies_lm63(parsed, v, h))
 }
 
-pub(super) fn ies_preset_profile(name: &str) -> crate::scene3d::IesProfile {
+pub(crate) fn ies_preset_profile(name: &str) -> crate::scene3d::IesProfile {
     let lower = name.trim().to_ascii_lowercase();
     if lower == "uniform" {
         return crate::scene3d::IesProfile::from_sample_fn(|_, _| 1.0);
@@ -204,7 +204,7 @@ pub(super) fn ies_preset_profile(name: &str) -> crate::scene3d::IesProfile {
     })
 }
 
-pub(super) fn ies_reference_source_bytes<'a>(
+pub(crate) fn ies_reference_source_bytes<'a>(
     env: &EvalEnv<'a>,
     reference: &str,
 ) -> Option<std::borrow::Cow<'a, [u8]>> {
@@ -246,7 +246,7 @@ pub(super) fn ies_reference_source_bytes<'a>(
     None
 }
 
-pub(super) fn ies_cache_key(kind: &str, source: &[u8]) -> [u8; 32] {
+pub(crate) fn ies_cache_key(kind: &str, source: &[u8]) -> [u8; 32] {
     let mut bytes = Vec::with_capacity(kind.len() + 1 + source.len());
     bytes.extend_from_slice(kind.as_bytes());
     bytes.push(0);
@@ -254,7 +254,7 @@ pub(super) fn ies_cache_key(kind: &str, source: &[u8]) -> [u8; 32] {
     zc_project::sha256_bytes(&bytes)
 }
 
-pub(super) fn cached_ies_profile(
+pub(crate) fn cached_ies_profile(
     cache: &mut HashMap<[u8; 32], Arc<crate::scene3d::IesProfile>>,
     key: [u8; 32],
     build: impl FnOnce() -> crate::scene3d::IesProfile,
@@ -278,7 +278,7 @@ pub(super) fn cached_ies_profile(
 /// a preset or names the loaded file. Parsing and resampling are cached by the
 /// exact source bytes (or by preset name), since one light otherwise rebuilt
 /// the whole angular atlas on every frame.
-pub(super) fn resolve_ies_profile(
+pub(crate) fn resolve_ies_profile(
     cache: &mut HashMap<[u8; 32], Arc<crate::scene3d::IesProfile>>,
     obj: &Object3D,
     env: &EvalEnv<'_>,

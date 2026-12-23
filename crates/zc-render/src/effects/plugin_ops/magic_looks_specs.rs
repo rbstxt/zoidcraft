@@ -762,7 +762,7 @@ pub(crate) fn build_magic_looks_tool_spec(
     spec
 }
 
-pub(super) fn magic_looks_flat_enable_keys(mode: u32) -> &'static [&'static str] {
+pub(crate) fn magic_looks_flat_enable_keys(mode: u32) -> &'static [&'static str] {
     match mode {
         0 => &["ccEnable"],
         1 => &["hslEnable"],

@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn test_static_prop(v: Value) -> SessionProperty {
+pub(crate) fn test_static_prop(v: Value) -> SessionProperty {
     SessionProperty {
         animated: false,
         expression: None,
@@ -12,7 +12,7 @@ fn test_static_prop(v: Value) -> SessionProperty {
 }
 
 #[test]
-fn frustum_segment_clipping_handles_front_crossing_behind_and_non_finite() {
+pub(crate) fn frustum_segment_clipping_handles_front_crossing_behind_and_non_finite() {
     let cam_state = EditorCameraState::new();
     let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 540.0));
     let cam = ResolvedCamera3D::from_editor_camera(&cam_state, canvas.width() / canvas.height());
@@ -51,7 +51,7 @@ fn frustum_segment_clipping_handles_front_crossing_behind_and_non_finite() {
 }
 
 #[test]
-fn camera_plane_unprojection_drag_delta_tracks_screen_delta_and_parent_transform() {
+pub(crate) fn camera_plane_unprojection_drag_delta_tracks_screen_delta_and_parent_transform() {
     let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 540.0));
     let editor_cam = ResolvedCamera3D::from_editor_camera(
         &EditorCameraState::new(),
@@ -186,7 +186,7 @@ fn camera_plane_unprojection_drag_delta_tracks_screen_delta_and_parent_transform
 }
 
 #[test]
-fn motion_path_sample_density_and_velocity_tick_spacing() {
+pub(crate) fn motion_path_sample_density_and_velocity_tick_spacing() {
     // Exact per-frame tick dots for normal spans (strictly interior to `(0, 30)`).
     let ticks_30 = motion_path_tick_frames(0.0, 30.0, 30.0);
     assert_eq!(ticks_30.len(), 29);
@@ -232,7 +232,7 @@ fn motion_path_sample_density_and_velocity_tick_spacing() {
 }
 
 #[test]
-fn collect_motion_path_handles_clip_start_offset_and_all_3d_object_kinds() {
+pub(crate) fn collect_motion_path_handles_clip_start_offset_and_all_3d_object_kinds() {
     let mut session = Session::new();
     let clip_id = session.document().video_tracks[0].clips[0].id.clone();
     let _ = session.execute(Command::MoveClip {
@@ -300,7 +300,7 @@ fn collect_motion_path_handles_clip_start_offset_and_all_3d_object_kinds() {
 }
 
 #[test]
-fn headless_motion_path_3d_click_to_seek_and_undoable_keyframe_drag() {
+pub(crate) fn headless_motion_path_3d_click_to_seek_and_undoable_keyframe_drag() {
     let ctx = egui::Context::default();
     let palette = ThemePalette::default();
     let mut session = Session::new();

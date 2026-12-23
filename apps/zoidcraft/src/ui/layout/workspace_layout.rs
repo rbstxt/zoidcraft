@@ -135,7 +135,7 @@ impl Cm3Workspace {
 
     /// Splits `root_rect` for the current [`EditorLayout`], applying live splitter drags.
     /// Returns the leaf panes and the splits to finish (outermost first).
-    pub(super) fn plan_layout(&mut self, ui: &Ui, root_rect: Rect) -> LayoutPlan {
+    pub(crate) fn plan_layout(&mut self, ui: &Ui, root_rect: Rect) -> LayoutPlan {
         let mut leaves = Vec::with_capacity(4);
         let mut splits = Vec::with_capacity(3);
         let mut split = |ws: &mut Self, which: LayoutSplit, rect: Rect| {
@@ -198,7 +198,7 @@ impl Cm3Workspace {
         (leaves, splits)
     }
 
-    pub(super) fn split_state_mut(&mut self, split: LayoutSplit) -> &mut SplitPanelState {
+    pub(crate) fn split_state_mut(&mut self, split: LayoutSplit) -> &mut SplitPanelState {
         match split {
             LayoutSplit::Root => &mut self.root_split,
             LayoutSplit::Right => &mut self.right_split,
@@ -207,7 +207,7 @@ impl Cm3Workspace {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn show_layout_leaf(
+    pub(crate) fn show_layout_leaf(
         &mut self,
         ui: &mut Ui,
         leaf: LayoutLeaf,
@@ -268,7 +268,7 @@ impl Cm3Workspace {
     }
 
     /// 40px Playback Toolbar above the Timeline and the fixed 44px Audio Level Meter strip.
-    pub(super) fn show_bottom_stack(
+    pub(crate) fn show_bottom_stack(
         &mut self,
         ui: &mut Ui,
         bottom_rect: Rect,

@@ -27,7 +27,7 @@ pub fn save_zcraft_to_writer<W: Write>(project: &Project, writer: W) -> Result<(
     )
 }
 
-pub(super) fn save_zcraft_to_bytes_with_limits(
+pub(crate) fn save_zcraft_to_bytes_with_limits(
     project: &Project,
     max_uncompressed: u64,
     max_json_bytes: u64,
@@ -46,7 +46,7 @@ pub(super) fn save_zcraft_to_bytes_with_limits(
     Ok(out)
 }
 
-pub(super) fn save_zcraft_to_writer_with_limits<W: Write>(
+pub(crate) fn save_zcraft_to_writer_with_limits<W: Write>(
     project: &Project,
     writer: W,
     max_uncompressed: u64,

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn zoidium_p7_methods_handles_velocity_and_meta_identity_parity() {
+pub(crate) fn zoidium_p7_methods_handles_velocity_and_meta_identity_parity() {
     // P1-4: `methods` global in both Vanilla CM3 and Expressions+.
     let ctx_f = BasicContext {
         frame: 12.0,
@@ -222,7 +222,7 @@ fn zoidium_p7_methods_handles_velocity_and_meta_identity_parity() {
 }
 
 #[test]
-fn expr_cache_fallback_value_skip_binary_search_and_static_builtins() {
+pub(crate) fn expr_cache_fallback_value_skip_binary_search_and_static_builtins() {
     use std::cell::Cell;
 
     // 1. Thread-local EXPR_CACHE separates modes and enforces capacity cap.
@@ -344,7 +344,7 @@ fn expr_cache_fallback_value_skip_binary_search_and_static_builtins() {
 }
 
 #[test]
-fn js_namespace_builtins_complete_and_edge_cases() {
+pub(crate) fn js_namespace_builtins_complete_and_edge_cases() {
     // Number.isSafeInteger
     assert_eq!(eval_plus("Number.isSafeInteger(42)"), Value::Bool(true));
     assert_eq!(
@@ -477,7 +477,7 @@ fn js_namespace_builtins_complete_and_edge_cases() {
 }
 
 #[test]
-fn array_prototype_splice_sort_and_copy_within() {
+pub(crate) fn array_prototype_splice_sort_and_copy_within() {
     // splice: in-place mutation + returns removed elements
     assert_eq!(
         eval_plus(

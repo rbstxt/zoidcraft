@@ -190,14 +190,14 @@ pub fn is_expressions_plus_global(name: &str) -> bool {
         )
 }
 
-pub(super) fn is_known_global(name: &str, mode: ExprMode) -> bool {
+pub(crate) fn is_known_global(name: &str, mode: ExprMode) -> bool {
     match mode {
         ExprMode::VanillaCm3 => is_vanilla_global(name),
         ExprMode::ExpressionsPlus => is_expressions_plus_global(name),
     }
 }
 
-pub(super) const MAX_VALIDATION_DEPTH: usize = 256;
+pub(crate) const MAX_VALIDATION_DEPTH: usize = 256;
 
 /// Validates security invariants and mode-specific static rules on a parsed AST.
 pub fn validate_program(program: &Program, mode: ExprMode) -> Result<(), ExprError> {
@@ -209,7 +209,7 @@ pub fn validate_program(program: &Program, mode: ExprMode) -> Result<(), ExprErr
     Ok(())
 }
 
-pub(super) fn check_validation_depth(depth: usize) -> Result<usize, ExprError> {
+pub(crate) fn check_validation_depth(depth: usize) -> Result<usize, ExprError> {
     let next = depth + 1;
     if next > MAX_VALIDATION_DEPTH {
         return Err(ExprError::RecursionLimitExceeded {
@@ -219,7 +219,7 @@ pub(super) fn check_validation_depth(depth: usize) -> Result<usize, ExprError> {
     Ok(next)
 }
 
-pub(super) fn collect_hoisted_decls(
+pub(crate) fn collect_hoisted_decls(
     stmts: &[Stmt],
     out: &mut BTreeSet<String>,
     depth: usize,
@@ -294,7 +294,7 @@ pub(super) fn collect_hoisted_decls(
     Ok(())
 }
 
-pub(super) fn collect_pattern_names(
+pub(crate) fn collect_pattern_names(
     pattern: &Pattern,
     out: &mut BTreeSet<String>,
     depth: usize,
@@ -333,7 +333,7 @@ pub(super) fn collect_pattern_names(
     Ok(())
 }
 
-pub(super) fn validate_pattern(
+pub(crate) fn validate_pattern(
     pattern: &Pattern,
     mode: ExprMode,
     locals: &BTreeSet<String>,
@@ -389,7 +389,7 @@ pub(super) fn validate_pattern(
     }
 }
 
-pub(super) fn validate_stmt(
+pub(crate) fn validate_stmt(
     stmt: &Stmt,
     mode: ExprMode,
     locals: &BTreeSet<String>,
@@ -565,7 +565,7 @@ pub(super) fn validate_stmt(
     }
 }
 
-pub(super) fn validate_target(
+pub(crate) fn validate_target(
     target: &AssignTarget,
     mode: ExprMode,
     locals: &BTreeSet<String>,
@@ -600,7 +600,7 @@ pub(super) fn validate_target(
     }
 }
 
-pub(super) fn validate_expr(
+pub(crate) fn validate_expr(
     expr: &Expr,
     mode: ExprMode,
     locals: &BTreeSet<String>,

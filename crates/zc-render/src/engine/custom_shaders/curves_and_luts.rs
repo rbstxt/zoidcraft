@@ -1,7 +1,7 @@
 use super::*;
 
 /// Evaluates Fritsch-Butland monotone cubic Hermite spline (matching Zoidium `graph-curves.js:102-148`).
-pub(super) fn eval_monotone_cubic_curve(points: &[(f32, f32)], t: f32) -> f32 {
+pub(crate) fn eval_monotone_cubic_curve(points: &[(f32, f32)], t: f32) -> f32 {
     if points.is_empty() {
         return t.clamp(0.0, 1.0);
     }
@@ -57,7 +57,7 @@ pub(super) fn eval_monotone_cubic_curve(points: &[(f32, f32)], t: f32) -> f32 {
         .clamp(0.0, 1.0)
 }
 
-pub(super) fn parse_curve_points(val: Option<&serde_json::Value>) -> Option<Vec<(f32, f32)>> {
+pub(crate) fn parse_curve_points(val: Option<&serde_json::Value>) -> Option<Vec<(f32, f32)>> {
     let arr = val?.as_array()?;
     let mut parsed: Vec<(f32, f32)> = arr
         .iter()
@@ -94,7 +94,7 @@ pub(super) fn parse_curve_points(val: Option<&serde_json::Value>) -> Option<Vec<
 
 /// Bakes a Shader+ Curve LUT to 1024×1 `Rgba16Float` (`Vec<u16>` of 1024*4 half-float bits)
 /// strictly in `[0, 1]` and returns `(f16_bits, range)` (P8 P1-4, P2-2).
-pub(super) fn bake_shader_plus_curve_rgba16f(
+pub(crate) fn bake_shader_plus_curve_rgba16f(
     curve_json: &serde_json::Value,
 ) -> (Vec<u16>, [f32; 2]) {
     let parsed_owned;
@@ -165,7 +165,7 @@ pub(super) fn bake_shader_plus_curve_rgba16f(
     (out, range)
 }
 
-pub(super) fn bake_color_curves_lut_rgba8(curve_json: &serde_json::Value) -> Vec<[u8; 4]> {
+pub(crate) fn bake_color_curves_lut_rgba8(curve_json: &serde_json::Value) -> Vec<[u8; 4]> {
     // P4 P0-23: Parse stringified JSON curves from Zoidium `.pz` files, support both
     // `composite`/`red`/`green`/`blue` and `rgb`/`r`/`g`/`b`/`a`, and use Fritsch-Butland
     // monotone cubic Hermite interpolation instead of piecewise linear.
@@ -212,7 +212,7 @@ pub(super) fn bake_color_curves_lut_rgba8(curve_json: &serde_json::Value) -> Vec
     lut
 }
 
-pub(super) fn parse_cube_lut_bytes(
+pub(crate) fn parse_cube_lut_bytes(
     bytes: &[u8],
     max_texture_dim: u32,
 ) -> Option<(RegParamValue, [f32; 3], [f32; 3])> {

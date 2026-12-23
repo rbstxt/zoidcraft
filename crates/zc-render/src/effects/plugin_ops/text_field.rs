@@ -1,7 +1,7 @@
 use super::*;
 
 /// Converts a Gregorian `(year, month, day)` date to days since 1970-01-01.
-pub(super) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = year - i64::from(month <= 2);
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400);
@@ -14,7 +14,7 @@ pub(super) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 
 /// Converts days since 1970-01-01 to exact Gregorian `(year, month 1..=12, day 1..=31)`,
 /// handling exact month lengths and leap years (divisible by 4, except 100 unless 400).
-pub(super) fn civil_from_days(z: i64) -> (i64, u32, u32) {
+pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -28,7 +28,7 @@ pub(super) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
-pub(super) fn gregorian_date_from_offset_days(days_offset: u32) -> (i64, u32, u32) {
+pub(crate) fn gregorian_date_from_offset_days(days_offset: u32) -> (i64, u32, u32) {
     let epoch_2026 = days_from_civil(2026, 1, 1);
     civil_from_days(epoch_2026 + i64::from(days_offset))
 }

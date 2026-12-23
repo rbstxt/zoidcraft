@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn json_to_property_track(
+pub(crate) fn json_to_property_track(
     val: &serde_json::Value,
     default: PropertyValue,
 ) -> PropertyTrack {
@@ -224,7 +224,7 @@ pub(super) fn json_to_property_track(
     }
 }
 
-pub(super) fn json_to_property_value(
+pub(crate) fn json_to_property_value(
     val: &serde_json::Value,
     default: &PropertyValue,
 ) -> PropertyValue {
@@ -245,7 +245,7 @@ pub(super) fn json_to_property_value(
     }
 }
 
-pub(super) fn lookup_obj_prop_value(obj: &Object3D, keys: &[&str]) -> Option<PropertyTrack> {
+pub(crate) fn lookup_obj_prop_value(obj: &Object3D, keys: &[&str]) -> Option<PropertyTrack> {
     if let Object3DKind::Group {
         custom_properties, ..
     } = &obj.kind
@@ -297,31 +297,31 @@ pub(super) fn lookup_obj_prop_value(obj: &Object3D, keys: &[&str]) -> Option<Pro
     None
 }
 
-pub(super) fn eval_obj_f32(obj: &Object3D, keys: &[&str], default: f32, env: &EvalEnv<'_>) -> f32 {
+pub(crate) fn eval_obj_f32(obj: &Object3D, keys: &[&str], default: f32, env: &EvalEnv<'_>) -> f32 {
     lookup_obj_prop_value(obj, keys)
         .and_then(|t| eval_property_track(&t, env).as_f64())
         .map_or(default, |v| v as f32)
 }
 
-pub(super) fn eval_obj_f64(obj: &Object3D, keys: &[&str], default: f64, env: &EvalEnv<'_>) -> f64 {
+pub(crate) fn eval_obj_f64(obj: &Object3D, keys: &[&str], default: f64, env: &EvalEnv<'_>) -> f64 {
     lookup_obj_prop_value(obj, keys)
         .and_then(|t| eval_property_track(&t, env).as_f64())
         .unwrap_or(default)
 }
 
-pub(super) fn eval_obj_u32(obj: &Object3D, keys: &[&str], default: u32, env: &EvalEnv<'_>) -> u32 {
+pub(crate) fn eval_obj_u32(obj: &Object3D, keys: &[&str], default: u32, env: &EvalEnv<'_>) -> u32 {
     lookup_obj_prop_value(obj, keys)
         .and_then(|t| eval_property_track(&t, env).as_f64())
         .map_or(default, |v| v.round().max(0.0) as u32)
 }
 
-pub(super) fn eval_obj_i32(obj: &Object3D, keys: &[&str], default: i32, env: &EvalEnv<'_>) -> i32 {
+pub(crate) fn eval_obj_i32(obj: &Object3D, keys: &[&str], default: i32, env: &EvalEnv<'_>) -> i32 {
     lookup_obj_prop_value(obj, keys)
         .and_then(|t| eval_property_track(&t, env).as_f64())
         .map_or(default, |v| v.round() as i32)
 }
 
-pub(super) fn eval_obj_bool(
+pub(crate) fn eval_obj_bool(
     obj: &Object3D,
     keys: &[&str],
     default: bool,
@@ -342,7 +342,7 @@ pub(super) fn eval_obj_bool(
     })
 }
 
-pub(super) fn eval_obj_vec3(
+pub(crate) fn eval_obj_vec3(
     obj: &Object3D,
     keys: &[&str],
     default: Vec3,
@@ -355,14 +355,14 @@ pub(super) fn eval_obj_vec3(
         })
 }
 
-pub(super) fn eval_obj_str(obj: &Object3D, keys: &[&str], env: &EvalEnv<'_>) -> Option<String> {
+pub(crate) fn eval_obj_str(obj: &Object3D, keys: &[&str], env: &EvalEnv<'_>) -> Option<String> {
     lookup_obj_prop_value(obj, keys).and_then(|t| match eval_property_track(&t, env) {
         PropertyValue::Text(s) | PropertyValue::List(s) => Some(s),
         _ => None,
     })
 }
 
-pub(super) fn parse_deform_axis_from_obj(
+pub(crate) fn parse_deform_axis_from_obj(
     obj: &Object3D,
     keys: &[&str],
     default: DeformAxis,
@@ -389,7 +389,7 @@ pub(super) fn parse_deform_axis_from_obj(
     default
 }
 
-pub(super) fn parse_warp_axis_from_obj(
+pub(crate) fn parse_warp_axis_from_obj(
     obj: &Object3D,
     keys: &[&str],
     env: &EvalEnv<'_>,
@@ -403,7 +403,7 @@ pub(super) fn parse_warp_axis_from_obj(
     WarpAxis::from_u32(eval_obj_u32(obj, keys, 0, env))
 }
 
-pub(super) fn parse_subdivision_from_obj(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
+pub(crate) fn parse_subdivision_from_obj(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
     if obj
         .preserved
         .get("zoidiumSubdivisionMode")
@@ -444,7 +444,7 @@ pub(super) fn parse_subdivision_from_obj(obj: &Object3D, env: &EvalEnv<'_>) -> u
     1
 }
 
-pub(super) fn parse_effector_field_from_obj(
+pub(crate) fn parse_effector_field_from_obj(
     obj: &Object3D,
     env: &EvalEnv<'_>,
 ) -> Option<EffectorField> {

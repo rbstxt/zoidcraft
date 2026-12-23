@@ -56,8 +56,8 @@ pub struct Scene3DRenderer {
     pub(crate) shadow_initialized: bool,
     pub(crate) shadow_2d_dirty: [bool; MAX_SHADOW_MAPS_2D],
     pub(crate) point_shadow_dirty: [bool; MAX_POINT_SHADOW_LIGHTS],
-    pub(super) shadow_2d_fingerprints: [Option<u64>; MAX_SHADOW_MAPS_2D],
-    pub(super) point_shadow_fingerprints: [Option<u64>; MAX_POINT_SHADOW_LIGHTS],
+    pub(crate) shadow_2d_fingerprints: [Option<u64>; MAX_SHADOW_MAPS_2D],
+    pub(crate) point_shadow_fingerprints: [Option<u64>; MAX_POINT_SHADOW_LIGHTS],
     pub(crate) shadow_sampler: wgpu::Sampler,
     pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) ltc_sampler: wgpu::Sampler,
@@ -70,7 +70,7 @@ pub struct Scene3DRenderer {
     pub(crate) dof_color_target: Option<RenderTarget>,
     pub(crate) dof_tile_target: Option<RenderTarget>,
     pub(crate) dof_dilate_target: Option<RenderTarget>,
-    pub(super) msaa_attachments: Option<SceneMsaaAttachments>,
+    pub(crate) msaa_attachments: Option<SceneMsaaAttachments>,
     pub(crate) grid_vertex_buffer: wgpu::Buffer,
     pub(crate) grid_vertex_count: u32,
 }
@@ -301,8 +301,8 @@ impl Scene3DRenderer {
         // RGBA32F to little-endian RGBA16F. The source tables are MIT licensed
         // (assets/ltc/LICENSE.txt) and are identical to Zoidium's bundled copy.
         const LTC_TABLE_SIZE: u32 = 64;
-        static LTC1_RGBA16F: &[u8] = include_bytes!("../../assets/ltc/ltc1.f16le");
-        static LTC2_RGBA16F: &[u8] = include_bytes!("../../assets/ltc/ltc2.f16le");
+        static LTC1_RGBA16F: &[u8] = include_bytes!("../../../assets/ltc/ltc1.f16le");
+        static LTC2_RGBA16F: &[u8] = include_bytes!("../../../assets/ltc/ltc2.f16le");
         let create_ltc_texture = |label: &str, bytes: &[u8]| {
             let tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),

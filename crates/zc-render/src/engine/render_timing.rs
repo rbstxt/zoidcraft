@@ -32,7 +32,7 @@ impl ProjectRenderEngine {
         Some(cpu_report)
     }
 
-    pub(super) fn prepare_render_time_measurement(&mut self, project: &Project) {
+    pub(crate) fn prepare_render_time_measurement(&mut self, project: &Project) {
         self.timestamp_spans.clear();
         self.timestamp_next = 0;
         self.gpu_render_time_active = false;
@@ -92,14 +92,14 @@ impl ProjectRenderEngine {
         self.gpu_render_time_active = true;
     }
 
-    pub(super) fn write_render_timestamp(&mut self, query_index: u32) {
+    pub(crate) fn write_render_timestamp(&mut self, query_index: u32) {
         if let Some(query_set) = self.timestamp_query_set.as_ref().cloned() {
             let mut encoder = self.ctx.encoder();
             encoder.write_timestamp(&query_set, query_index);
         }
     }
 
-    pub(super) fn start_gpu_render_span(
+    pub(crate) fn start_gpu_render_span(
         &mut self,
         clip_id: String,
         track_id: String,
@@ -122,11 +122,11 @@ impl ProjectRenderEngine {
         Some(start_query)
     }
 
-    pub(super) fn end_gpu_render_span(&mut self, start_query: u32) {
+    pub(crate) fn end_gpu_render_span(&mut self, start_query: u32) {
         self.write_render_timestamp(start_query + 1);
     }
 
-    pub(super) fn encode_gpu_timestamp_readback(&mut self) {
+    pub(crate) fn encode_gpu_timestamp_readback(&mut self) {
         if !self.gpu_render_time_active || self.gpu_render_time_failed || self.timestamp_next == 0 {
             return;
         }

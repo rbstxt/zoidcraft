@@ -22,7 +22,7 @@ pub fn extrude_contours_with_options(
     extrude_oriented_contours_with_options(&cleaned, params, options, true, &mut tessellator)
 }
 
-pub(super) fn build_loft_rings(
+pub(crate) fn build_loft_rings(
     params: &Text3DParams,
     options: &Text3DExtendedOptions,
 ) -> (f32, f32, Vec<(f32, f32)>) {
@@ -117,7 +117,7 @@ pub(super) fn build_loft_rings(
     (z_back, z_front, rings)
 }
 
-pub(super) fn extrude_cached_glyph_runs(
+pub(crate) fn extrude_cached_glyph_runs(
     runs: &[(Arc<CachedGlyph3D>, Vec2)],
     scale: f32,
     params: &Text3DParams,
@@ -240,7 +240,7 @@ pub(super) fn extrude_cached_glyph_runs(
     mesh
 }
 
-pub(super) fn extrude_oriented_contours_with_options(
+pub(crate) fn extrude_oriented_contours_with_options(
     cleaned: &[Vec<Vec2>],
     params: &Text3DParams,
     options: &Text3DExtendedOptions,
@@ -346,7 +346,7 @@ pub(super) fn extrude_oriented_contours_with_options(
     Ok(mesh)
 }
 
-pub(super) fn emit_contour_walls(
+pub(crate) fn emit_contour_walls(
     contour: &[Vec2],
     rings: &[(f32, f32)],
     z_min: f32,
@@ -527,7 +527,7 @@ pub(super) fn emit_contour_walls(
     }
 }
 
-pub(super) fn clean_contour_points_tol(
+pub(crate) fn clean_contour_points_tol(
     raw: &[Vec2],
     dist_sq_eps: f32,
     area_eps: f32,
@@ -552,11 +552,11 @@ pub(super) fn clean_contour_points_tol(
 }
 
 /// Removes degenerate vertices/loops and normalizes winding: outer contours CCW, holes CW.
-pub(super) fn clean_and_orient_contours(raw_contours: &[Vec<Vec2>]) -> Vec<Vec<Vec2>> {
+pub(crate) fn clean_and_orient_contours(raw_contours: &[Vec<Vec2>]) -> Vec<Vec<Vec2>> {
     clean_and_orient_contours_tol(raw_contours, 1e-10, 1e-8)
 }
 
-pub(super) fn clean_and_orient_contours_tol(
+pub(crate) fn clean_and_orient_contours_tol(
     raw_contours: &[Vec<Vec2>],
     dist_sq_eps: f32,
     area_eps: f32,
@@ -632,11 +632,11 @@ pub(super) fn clean_and_orient_contours_tol(
     cleaned
 }
 
-pub(super) fn cross_2d(a: Vec2, b: Vec2, c: Vec2) -> f32 {
+pub(crate) fn cross_2d(a: Vec2, b: Vec2, c: Vec2) -> f32 {
     (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
 
-pub(super) fn point_in_oriented_tri_2d(p: Vec2, a: Vec2, b: Vec2, c: Vec2, sign: f32) -> bool {
+pub(crate) fn point_in_oriented_tri_2d(p: Vec2, a: Vec2, b: Vec2, c: Vec2, sign: f32) -> bool {
     let c1 = cross_2d(a, b, p) * sign;
     let c2 = cross_2d(b, c, p) * sign;
     let c3 = cross_2d(c, a, p) * sign;
@@ -646,7 +646,7 @@ pub(super) fn point_in_oriented_tri_2d(p: Vec2, a: Vec2, b: Vec2, c: Vec2, sign:
 /// Computes a point guaranteed to lie strictly inside a simple 2D polygon by finding
 /// a valid convex ear triangle and returning its centroid (with a best-ear and
 /// convex-bisector fallback for thin/degenerate contours).
-pub(super) fn strictly_interior_point_2d(poly: &[Vec2]) -> Vec2 {
+pub(crate) fn strictly_interior_point_2d(poly: &[Vec2]) -> Vec2 {
     let n = poly.len();
     if n < 3 {
         return poly.first().copied().unwrap_or(Vec2::ZERO);
@@ -755,7 +755,7 @@ pub(super) fn strictly_interior_point_2d(poly: &[Vec2]) -> Vec2 {
     sum / n as f32
 }
 
-pub(super) fn signed_area_2d(pts: &[Vec2]) -> f32 {
+pub(crate) fn signed_area_2d(pts: &[Vec2]) -> f32 {
     let n = pts.len();
     let mut sum = 0.0_f32;
     for i in 0..n {

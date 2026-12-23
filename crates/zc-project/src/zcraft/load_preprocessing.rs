@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn preserved_map_mut(
+pub(crate) fn preserved_map_mut(
     obj: &mut serde_json::Map<String, serde_json::Value>,
 ) -> &mut serde_json::Map<String, serde_json::Value> {
     let needs_replacement = obj.get("preserved").is_some_and(|value| !value.is_object());
@@ -24,7 +24,7 @@ pub(super) fn preserved_map_mut(
         .expect("preserved object was just inserted")
 }
 
-pub(super) fn preserve_unknown_keys(
+pub(crate) fn preserve_unknown_keys(
     obj: &mut serde_json::Map<String, serde_json::Value>,
     known_keys: &[&str],
 ) {
@@ -49,11 +49,11 @@ pub(super) fn preserve_unknown_keys(
     }
 }
 
-pub(super) fn parse_uuid_value(value: Option<&serde_json::Value>) -> Option<uuid::Uuid> {
+pub(crate) fn parse_uuid_value(value: Option<&serde_json::Value>) -> Option<uuid::Uuid> {
     value.and_then(|v| serde_json::from_value::<uuid::Uuid>(v.clone()).ok())
 }
 
-pub(super) fn unavailable_item_name(original: &serde_json::Value, fallback: &str) -> String {
+pub(crate) fn unavailable_item_name(original: &serde_json::Value, fallback: &str) -> String {
     let base = original
         .get("name")
         .and_then(serde_json::Value::as_str)
@@ -67,7 +67,7 @@ pub(super) fn unavailable_item_name(original: &serde_json::Value, fallback: &str
     }
 }
 
-pub(super) fn preserved_original_map(
+pub(crate) fn preserved_original_map(
     original: &serde_json::Value,
 ) -> BTreeMap<String, serde_json::Value> {
     let mut preserved = BTreeMap::new();
@@ -75,11 +75,11 @@ pub(super) fn preserved_original_map(
     preserved
 }
 
-pub(super) fn serialized<T: Serialize>(value: &T) -> serde_json::Value {
+pub(crate) fn serialized<T: Serialize>(value: &T) -> serde_json::Value {
     serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
 }
 
-pub(super) fn damaged_layer_value(original: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn damaged_layer_value(original: &serde_json::Value) -> serde_json::Value {
     let plugin_type = original
         .get("kind")
         .and_then(|kind| kind.get("type"))
@@ -102,7 +102,7 @@ pub(super) fn damaged_layer_value(original: &serde_json::Value) -> serde_json::V
     serialized(&layer)
 }
 
-pub(super) fn damaged_effect_value(original: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn damaged_effect_value(original: &serde_json::Value) -> serde_json::Value {
     let effect_id = original
         .get("kind")
         .and_then(|kind| kind.get("type"))
@@ -124,7 +124,7 @@ pub(super) fn damaged_effect_value(original: &serde_json::Value) -> serde_json::
     serialized(&effect)
 }
 
-pub(super) fn damaged_object_value(original: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn damaged_object_value(original: &serde_json::Value) -> serde_json::Value {
     let original_type = original
         .get("kind")
         .and_then(|kind| kind.get("type"))
@@ -149,7 +149,7 @@ pub(super) fn damaged_object_value(original: &serde_json::Value) -> serde_json::
     serialized(&object)
 }
 
-pub(super) fn damaged_material_value(original: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn damaged_material_value(original: &serde_json::Value) -> serde_json::Value {
     let material_type = original
         .get("kind")
         .and_then(serde_json::Value::as_str)
@@ -162,7 +162,7 @@ pub(super) fn damaged_material_value(original: &serde_json::Value) -> serde_json
     })
 }
 
-pub(super) fn damaged_video_clip_value(original: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn damaged_video_clip_value(original: &serde_json::Value) -> serde_json::Value {
     let length = original
         .get("length")
         .and_then(serde_json::Value::as_f64)
@@ -185,7 +185,7 @@ pub(super) fn damaged_video_clip_value(original: &serde_json::Value) -> serde_js
     })
 }
 
-pub(super) fn damaged_audio_clip_value(original: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn damaged_audio_clip_value(original: &serde_json::Value) -> serde_json::Value {
     let length = original
         .get("length")
         .and_then(serde_json::Value::as_f64)
@@ -209,7 +209,7 @@ pub(super) fn damaged_audio_clip_value(original: &serde_json::Value) -> serde_js
     })
 }
 
-pub(super) fn damaged_track_value(original: &serde_json::Value, video: bool) -> serde_json::Value {
+pub(crate) fn damaged_track_value(original: &serde_json::Value, video: bool) -> serde_json::Value {
     if video {
         let track = VideoTrack {
             id: parse_uuid_value(original.get("id")).unwrap_or_else(uuid::Uuid::new_v4),
@@ -237,7 +237,7 @@ pub(super) fn damaged_track_value(original: &serde_json::Value, video: bool) -> 
     }
 }
 
-pub(super) fn json_array_mut_or_replaced<'a>(
+pub(crate) fn json_array_mut_or_replaced<'a>(
     obj: &'a mut serde_json::Map<String, serde_json::Value>,
     key: &str,
 ) -> Option<&'a mut Vec<serde_json::Value>> {
@@ -250,7 +250,7 @@ pub(super) fn json_array_mut_or_replaced<'a>(
     obj.get_mut(key).and_then(serde_json::Value::as_array_mut)
 }
 
-pub(super) fn preprocess_sequence_value(sequence: &mut serde_json::Value) {
+pub(crate) fn preprocess_sequence_value(sequence: &mut serde_json::Value) {
     let Some(obj) = sequence.as_object_mut() else {
         return;
     };
@@ -310,7 +310,7 @@ pub(super) fn preprocess_sequence_value(sequence: &mut serde_json::Value) {
     }
 }
 
-pub(super) fn preprocess_track_value(track: &mut serde_json::Value, video: bool) {
+pub(crate) fn preprocess_track_value(track: &mut serde_json::Value, video: bool) {
     let Some(obj) = track.as_object_mut() else {
         return;
     };
@@ -362,7 +362,7 @@ pub(super) fn preprocess_track_value(track: &mut serde_json::Value, video: bool)
     }
 }
 
-pub(super) fn preprocess_clip_value(clip: &mut serde_json::Value, video: bool) {
+pub(crate) fn preprocess_clip_value(clip: &mut serde_json::Value, video: bool) {
     let Some(obj) = clip.as_object_mut() else {
         return;
     };
@@ -397,7 +397,7 @@ pub(super) fn preprocess_clip_value(clip: &mut serde_json::Value, video: bool) {
     }
 }
 
-pub(super) fn preprocess_layer_value(layer: &mut serde_json::Value) {
+pub(crate) fn preprocess_layer_value(layer: &mut serde_json::Value) {
     let Some(obj) = layer.as_object_mut() else {
         return;
     };
@@ -503,7 +503,7 @@ pub(super) fn preprocess_layer_value(layer: &mut serde_json::Value) {
     }
 }
 
-pub(super) fn preprocess_effect_value(effect: &mut serde_json::Value) {
+pub(crate) fn preprocess_effect_value(effect: &mut serde_json::Value) {
     let Some(obj) = effect.as_object_mut() else {
         return;
     };
@@ -548,7 +548,7 @@ pub(super) fn preprocess_effect_value(effect: &mut serde_json::Value) {
     }
 }
 
-pub(super) fn preprocess_object_value(object: &mut serde_json::Value) {
+pub(crate) fn preprocess_object_value(object: &mut serde_json::Value) {
     let Some(obj) = object.as_object_mut() else {
         return;
     };
@@ -633,7 +633,7 @@ pub(super) fn preprocess_object_value(object: &mut serde_json::Value) {
     }
 }
 
-pub(super) fn preprocess_material_value(material: &mut serde_json::Value) {
+pub(crate) fn preprocess_material_value(material: &mut serde_json::Value) {
     if !material.is_object() {
         *material = damaged_material_value(material);
         return;
@@ -680,28 +680,28 @@ pub(super) fn preprocess_material_value(material: &mut serde_json::Value) {
     }
 }
 
-pub(super) fn preprocess_layer_or_placeholder(layer: &mut serde_json::Value) {
+pub(crate) fn preprocess_layer_or_placeholder(layer: &mut serde_json::Value) {
     preprocess_layer_value(layer);
     if serde_json::from_value::<Layer>(layer.clone()).is_err() {
         *layer = damaged_layer_value(layer);
     }
 }
 
-pub(super) fn preprocess_effect_or_placeholder(effect: &mut serde_json::Value) {
+pub(crate) fn preprocess_effect_or_placeholder(effect: &mut serde_json::Value) {
     preprocess_effect_value(effect);
     if serde_json::from_value::<EffectInstance>(effect.clone()).is_err() {
         *effect = damaged_effect_value(effect);
     }
 }
 
-pub(super) fn preprocess_object_or_placeholder(object: &mut serde_json::Value) {
+pub(crate) fn preprocess_object_or_placeholder(object: &mut serde_json::Value) {
     preprocess_object_value(object);
     if serde_json::from_value::<Object3D>(object.clone()).is_err() {
         *object = damaged_object_value(object);
     }
 }
 
-pub(super) fn preprocess_nested_value_objects(value: &mut serde_json::Value) {
+pub(crate) fn preprocess_nested_value_objects(value: &mut serde_json::Value) {
     let is_object3d = value.as_object().is_some_and(|obj| {
         obj.contains_key("kind") && obj.contains_key("position") && obj.contains_key("scale")
     });
@@ -724,7 +724,7 @@ pub(super) fn preprocess_nested_value_objects(value: &mut serde_json::Value) {
     }
 }
 
-pub(super) fn prepare_project_document_for_load(
+pub(crate) fn prepare_project_document_for_load(
     bytes: &[u8],
 ) -> Result<serde_json::Value, ProjectError> {
     let mut document: serde_json::Value = serde_json::from_slice(bytes)?;
@@ -797,7 +797,7 @@ pub(super) fn prepare_project_document_for_load(
     Ok(document)
 }
 
-pub(super) fn sanitize_layer(layer: &mut Layer) {
+pub(crate) fn sanitize_layer(layer: &mut Layer) {
     layer.resolution[0] = layer.resolution[0].max(1);
     layer.resolution[1] = layer.resolution[1].max(1);
     if let LayerKind::Composite { layers } = &mut layer.kind {
@@ -807,7 +807,7 @@ pub(super) fn sanitize_layer(layer: &mut Layer) {
     }
 }
 
-pub(super) fn sanitize_sequence(seq: &mut Sequence) {
+pub(crate) fn sanitize_sequence(seq: &mut Sequence) {
     seq.fps = seq.fps.clamp(1, 240);
     seq.resolution[0] = seq.resolution[0].max(1);
     seq.resolution[1] = seq.resolution[1].max(1);
@@ -821,7 +821,7 @@ pub(super) fn sanitize_sequence(seq: &mut Sequence) {
     }
 }
 
-pub(super) fn map_limit_err(
+pub(crate) fn map_limit_err(
     err: ProjectError,
     exceeded: &AtomicBool,
     raw_exceeded: &AtomicBool,

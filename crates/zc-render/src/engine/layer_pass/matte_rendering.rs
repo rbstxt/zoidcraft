@@ -1,16 +1,16 @@
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TrackMatteMode {
+pub(crate) enum TrackMatteMode {
     Alpha = 1,
     AlphaInverted = 2,
     Luma = 3,
     LumaInverted = 4,
 }
 
-pub(super) const TRACK_MATTE_FRAGMENT_WGSL: &str = r#"
+pub(crate) const TRACK_MATTE_FRAGMENT_WGSL: &str = r#"
 @fragment
-fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let fill = sample_diffuse(in_v.v_uv);
     let matte = sample_aux(in_v.v_uv);
     var factor: f32 = 1.0;
@@ -35,7 +35,7 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-pub(super) fn parse_track_matte_mode_value(val: &serde_json::Value) -> Option<TrackMatteMode> {
+pub(crate) fn parse_track_matte_mode_value(val: &serde_json::Value) -> Option<TrackMatteMode> {
     if let Some(n) = val.as_u64() {
         return match n {
             1 => Some(TrackMatteMode::Alpha),
@@ -88,7 +88,7 @@ pub(super) fn parse_track_matte_mode_value(val: &serde_json::Value) -> Option<Tr
     None
 }
 
-pub(super) fn lookup_track_matte_mode(
+pub(crate) fn lookup_track_matte_mode(
     map: &BTreeMap<String, serde_json::Value>,
 ) -> Option<Option<TrackMatteMode>> {
     for key in ["trackMatte", "matteType", "track_matte", "matte_type"] {
@@ -99,7 +99,7 @@ pub(super) fn lookup_track_matte_mode(
     None
 }
 
-pub(super) fn parse_matte_track_index_value(
+pub(crate) fn parse_matte_track_index_value(
     sequence: &Sequence,
     val: &serde_json::Value,
 ) -> Option<usize> {
@@ -133,7 +133,7 @@ pub(super) fn parse_matte_track_index_value(
     None
 }
 
-pub(super) fn lookup_matte_track_index(
+pub(crate) fn lookup_matte_track_index(
     sequence: &Sequence,
     map: &BTreeMap<String, serde_json::Value>,
 ) -> Option<usize> {
@@ -147,7 +147,7 @@ pub(super) fn lookup_matte_track_index(
     None
 }
 
-pub(super) fn resolve_track_matte_spec(
+pub(crate) fn resolve_track_matte_spec(
     sequence: &Sequence,
     track: &zc_project::VideoTrack,
     clip: &VideoClip,
@@ -177,7 +177,7 @@ pub(crate) fn uses_track_matte(
     resolve_track_matte_spec(sequence, track, clip, track_idx).is_some()
 }
 
-pub(super) fn collect_consumed_matte_tracks(
+pub(crate) fn collect_consumed_matte_tracks(
     sequence: &Sequence,
     track_limit: usize,
     base_frame: f64,
@@ -209,7 +209,7 @@ impl ProjectRenderEngine {
     /// Renders a track's active clips into an offscreen transparent composition-space target
     /// to serve as a Track Matte (`Alpha` / `AlphaInverted` / `Luma` / `LumaInverted`).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_track_as_matte(
+    pub(crate) fn render_track_as_matte(
         &mut self,
         project: &Project,
         sequence: &Sequence,
@@ -328,7 +328,7 @@ impl ProjectRenderEngine {
 
     /// Modulates a premultiplied composition-space fill target by a matte target using a
     /// dedicated GPU shader pass (`Alpha`, `AlphaInverted`, `Luma`, `LumaInverted`).
-    pub(super) fn apply_track_matte_gpu(
+    pub(crate) fn apply_track_matte_gpu(
         &mut self,
         fill: &RenderTarget,
         matte: &RenderTarget,

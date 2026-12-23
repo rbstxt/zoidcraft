@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-pub(super) fn mat4_look_at_rh_collinear_up_is_orthonormal() {
+pub(crate) fn mat4_look_at_rh_collinear_up_is_orthonormal() {
     let view = mat4_look_at_rh([0.0, 10.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
     let row0 = [view[0][0], view[1][0], view[2][0]];
     let row1 = [view[0][1], view[1][1], view[2][1]];
@@ -21,7 +21,7 @@ pub(super) fn mat4_look_at_rh_collinear_up_is_orthonormal() {
 }
 
 #[test]
-pub(super) fn build_scene_uniforms_propagates_light_falloff_penumbra_and_no_double_bias() {
+pub(crate) fn build_scene_uniforms_propagates_light_falloff_penumbra_and_no_double_bias() {
     let cam = CameraParams::perspective_look_at(
         [0.0, 0.0, 5.0],
         [0.0, 0.0, 0.0],
@@ -78,7 +78,7 @@ pub(super) fn build_scene_uniforms_propagates_light_falloff_penumbra_and_no_doub
 }
 
 #[test]
-pub(super) fn point_light_cube_face_matrices_match_shader_projection() {
+pub(crate) fn point_light_cube_face_matrices_match_shader_projection() {
     let light_pos = [3.0_f32, -2.0, 5.0];
     let near = SHADOW_CAMERA_NEAR;
     let far = SHADOW_CAMERA_FAR;
@@ -131,7 +131,7 @@ pub(super) fn point_light_cube_face_matrices_match_shader_projection() {
 }
 
 #[test]
-pub(super) fn camera_plus_film_gate_and_film_offset_match_zoidium() {
+pub(crate) fn camera_plus_film_gate_and_film_offset_match_zoidium() {
     let aspect = 16.0_f32 / 9.0;
     let proj = mat4_perspective_film_gate(35.0, 36.0, aspect, 1.0, 0.0, 0.0, 0.1, 5000.0);
     // film_height = 36 / (16/9) = 20.25mm -> half_tan = 20.25 / 70 -> f = 70 / 20.25
@@ -159,7 +159,7 @@ pub(super) fn camera_plus_film_gate_and_film_offset_match_zoidium() {
 }
 
 #[test]
-pub(super) fn dof_blur_amount_and_max_radius_match_zoidium() {
+pub(crate) fn dof_blur_amount_and_max_radius_match_zoidium() {
     let dof = DofPassParams {
         enabled: true,
         orthographic: false,

@@ -32,7 +32,7 @@ pub struct ManifestPluginRequirement {
     pub features: Vec<String>,
 }
 
-pub(super) fn deserialize_required_plugins<'de, D>(
+pub(crate) fn deserialize_required_plugins<'de, D>(
     deserializer: D,
 ) -> Result<Vec<ManifestPluginRequirement>, D::Error>
 where
@@ -61,7 +61,7 @@ where
 
 /// Formats `SystemTime::now()` as an RFC-3339 / ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`)
 /// without external date/time dependencies.
-pub(super) fn current_utc_iso8601() -> String {
+pub(crate) fn current_utc_iso8601() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -116,9 +116,9 @@ impl ZcraftMeta {
 
 /// Reader wrapper that enforces a hard byte limit across an uncompressed archive stream.
 pub(crate) struct LimitedReader<R> {
-    pub(super) inner: R,
-    pub(super) remaining: u64,
-    pub(super) exceeded: Arc<AtomicBool>,
+    pub(crate) inner: R,
+    pub(crate) remaining: u64,
+    pub(crate) exceeded: Arc<AtomicBool>,
 }
 
 impl<R> LimitedReader<R> {
@@ -258,7 +258,7 @@ pub(crate) fn read_bounded_json_entry<R: Read>(
     Ok(buf)
 }
 
-pub(super) fn append_tar_file<W: Write>(
+pub(crate) fn append_tar_file<W: Write>(
     builder: &mut tar::Builder<W>,
     path: &str,
     data: &[u8],
@@ -272,9 +272,9 @@ pub(super) fn append_tar_file<W: Write>(
     Ok(())
 }
 
-pub(super) const ADAPTIVE_NO_COMPRESS_MIN_BYTES: u64 = 1024 * 1024;
+pub(crate) const ADAPTIVE_NO_COMPRESS_MIN_BYTES: u64 = 1024 * 1024;
 
-pub(super) fn has_already_compressed_extension(name: &str) -> Option<bool> {
+pub(crate) fn has_already_compressed_extension(name: &str) -> Option<bool> {
     let file_name = name.rsplit('/').next().unwrap_or(name);
     let (_, ext) = file_name.rsplit_once('.')?;
     if ext.is_empty() {
@@ -303,7 +303,7 @@ pub(super) fn has_already_compressed_extension(name: &str) -> Option<bool> {
     ))
 }
 
-pub(super) fn has_already_compressed_magic(data: &[u8]) -> bool {
+pub(crate) fn has_already_compressed_magic(data: &[u8]) -> bool {
     if data.len() >= 8 && &data[..8] == b"\x89PNG\r\n\x1a\n" {
         return true;
     }
@@ -360,6 +360,6 @@ pub(crate) fn choose_archive_gzip_compression(embedded_assets: &[(String, &[u8])
     }
 }
 
-pub(super) fn is_valid_sha256_hex(s: &str) -> bool {
+pub(crate) fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }

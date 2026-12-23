@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn parse_twist_params(obj: &Object3D, env: &EvalEnv<'_>) -> TwistParams {
+pub(crate) fn parse_twist_params(obj: &Object3D, env: &EvalEnv<'_>) -> TwistParams {
     // Support explicit radian property (`angleRad`/`angle_rad`); otherwise ZoidCraft UI stores
     // Twist `angle` in degrees (default 0.0).
     let strength = eval_obj_f32(obj, &["strength", "twistStrength"], 1.0, env);
@@ -19,7 +19,7 @@ pub(super) fn parse_twist_params(obj: &Object3D, env: &EvalEnv<'_>) -> TwistPara
     }
 }
 
-pub(super) fn parse_warp_params(obj: &Object3D, env: &EvalEnv<'_>) -> WarpParams {
+pub(crate) fn parse_warp_params(obj: &Object3D, env: &EvalEnv<'_>) -> WarpParams {
     let strength = eval_obj_f32(
         obj,
         &["amount", "strength", "bend", "angle", "warpStrength"],
@@ -44,7 +44,7 @@ pub(super) fn parse_warp_params(obj: &Object3D, env: &EvalEnv<'_>) -> WarpParams
     }
 }
 
-pub(super) fn parse_shear_params(obj: &Object3D, env: &EvalEnv<'_>) -> ShearParams {
+pub(crate) fn parse_shear_params(obj: &Object3D, env: &EvalEnv<'_>) -> ShearParams {
     ShearParams {
         amount: eval_obj_f32(obj, &["amount", "strength", "shearAmount"], 0.0, env),
         axis: parse_deform_axis_from_obj(obj, &["axis", "shearAxis"], DeformAxis::Y, env),
@@ -60,7 +60,7 @@ pub(super) fn parse_shear_params(obj: &Object3D, env: &EvalEnv<'_>) -> ShearPara
     }
 }
 
-pub(super) fn parse_plain_params(obj: &Object3D, env: &EvalEnv<'_>) -> PlainParams {
+pub(crate) fn parse_plain_params(obj: &Object3D, env: &EvalEnv<'_>) -> PlainParams {
     PlainParams {
         position_offset: eval_obj_vec3(
             obj,
@@ -97,7 +97,7 @@ pub(super) fn parse_plain_params(obj: &Object3D, env: &EvalEnv<'_>) -> PlainPara
     }
 }
 
-pub(super) fn parse_delay_params(obj: &Object3D, env: &EvalEnv<'_>) -> DelayParams {
+pub(crate) fn parse_delay_params(obj: &Object3D, env: &EvalEnv<'_>) -> DelayParams {
     let mode = if let Some(s) = eval_obj_str(obj, &["mode", "delayMode"], env) {
         match s.trim().to_ascii_lowercase().as_str() {
             "average" | "1" => DelayMode::Average,
@@ -132,7 +132,7 @@ pub(super) fn parse_delay_params(obj: &Object3D, env: &EvalEnv<'_>) -> DelayPara
     }
 }
 
-pub(super) fn parse_voronoi_params(obj: &Object3D, env: &EvalEnv<'_>) -> VoronoiFractureParams {
+pub(crate) fn parse_voronoi_params(obj: &Object3D, env: &EvalEnv<'_>) -> VoronoiFractureParams {
     let distribution =
         if let Some(s) = eval_obj_str(obj, &["distribution", "siteDistribution"], env) {
             match s.trim().to_ascii_lowercase().as_str() {
@@ -189,7 +189,7 @@ pub(super) fn parse_voronoi_params(obj: &Object3D, env: &EvalEnv<'_>) -> Voronoi
     }
 }
 
-pub(super) fn parse_repeater_params(
+pub(crate) fn parse_repeater_params(
     obj: &Object3D,
     default_mode: RepeaterMode,
     env: &EvalEnv<'_>,
@@ -272,7 +272,7 @@ pub(super) fn parse_repeater_params(
     }
 }
 
-pub(super) fn parse_geom_euler_order(raw: &str) -> GeomEulerOrder {
+pub(crate) fn parse_geom_euler_order(raw: &str) -> GeomEulerOrder {
     match raw.trim().to_ascii_uppercase().as_str() {
         "XZY" | "1" => GeomEulerOrder::XZY,
         "YXZ" | "2" => GeomEulerOrder::YXZ,

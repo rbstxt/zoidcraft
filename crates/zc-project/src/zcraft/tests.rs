@@ -5,10 +5,10 @@ use super::*;
 use crate::model::{AssetKind, AssetRecord, AssetSource, EffectKind};
 use std::fs;
 
-struct TestDir(std::path::PathBuf);
+pub(crate) struct TestDir(std::path::PathBuf);
 
 impl TestDir {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let path = std::env::temp_dir().join(format!("zc-zcraft-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&path).expect("create test dir");
         Self(path)
@@ -21,7 +21,7 @@ impl Drop for TestDir {
     }
 }
 
-fn build_raw_tgz(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
+pub(crate) fn build_raw_tgz(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
     let encoder = GzEncoder::new(Vec::new(), Compression::default());
     let mut builder = tar::Builder::new(encoder);
     for (path, kind, data) in entries {
@@ -51,7 +51,7 @@ fn build_raw_tgz(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
 }
 
 #[test]
-fn zcraft_disk_roundtrip_with_binary_assets_and_atomic_replace() {
+pub(crate) fn zcraft_disk_roundtrip_with_binary_assets_and_atomic_replace() {
     let dir = TestDir::new();
     let archive_path = dir.0.join("demo.zcraft");
 
@@ -77,7 +77,7 @@ fn zcraft_disk_roundtrip_with_binary_assets_and_atomic_replace() {
 }
 
 #[test]
-fn missing_asset_in_archive_is_tolerated_and_flagged() {
+pub(crate) fn missing_asset_in_archive_is_tolerated_and_flagged() {
     let mut project = Project::new_cm3_default();
     project.assets.insert(
         "deadbeef".to_owned(),
@@ -105,7 +105,7 @@ fn missing_asset_in_archive_is_tolerated_and_flagged() {
 }
 
 #[test]
-fn attached_asset_without_readable_bytes_stops_save_and_names_asset() {
+pub(crate) fn attached_asset_without_readable_bytes_stops_save_and_names_asset() {
     let mut project = Project::new_cm3_default();
     project.assets.insert(
         "unreadable".to_owned(),
@@ -137,7 +137,7 @@ fn attached_asset_without_readable_bytes_stops_save_and_names_asset() {
 }
 
 #[test]
-fn cancelled_save_never_replaces_existing_file() {
+pub(crate) fn cancelled_save_never_replaces_existing_file() {
     let dir = TestDir::new();
     let target = dir.0.join("cancelled.zcraft");
     fs::write(&target, b"original bytes").expect("seed original");
@@ -149,7 +149,7 @@ fn cancelled_save_never_replaces_existing_file() {
 }
 
 #[test]
-fn damaged_parts_become_placeholders_and_survive_load_save_load() {
+pub(crate) fn damaged_parts_become_placeholders_and_survive_load_save_load() {
     let project = Project::new_cm3_default();
     let mut document = serde_json::to_value(&project).expect("serialize valid project");
 
@@ -247,14 +247,14 @@ fn damaged_parts_become_placeholders_and_survive_load_save_load() {
     );
 }
 
-fn deterministic_next(state: &mut u64) -> u64 {
+pub(crate) fn deterministic_next(state: &mut u64) -> u64 {
     *state ^= *state << 13;
     *state ^= *state >> 7;
     *state ^= *state << 17;
     *state
 }
 
-fn mutate_json_at_pointer(document: &mut serde_json::Value, case: u64) {
+pub(crate) fn mutate_json_at_pointer(document: &mut serde_json::Value, case: u64) {
     const LAYER: &str = "/sequence/video_tracks/0/clips/0/layer";
     match case % 12 {
         0 => {
@@ -321,7 +321,7 @@ fn mutate_json_at_pointer(document: &mut serde_json::Value, case: u64) {
 }
 
 #[test]
-fn deterministic_project_mutation_fuzz_never_panics_and_resaves_stably() {
+pub(crate) fn deterministic_project_mutation_fuzz_never_panics_and_resaves_stably() {
     let valid = Project::new_cm3_default();
     let valid_document = serde_json::to_value(&valid).expect("serialize seed project");
     let mut rng = 0x5a49_c3d2_e1f0_1122_u64;
@@ -360,7 +360,7 @@ fn deterministic_project_mutation_fuzz_never_panics_and_resaves_stably() {
 }
 
 #[test]
-fn rejects_path_traversal_and_symlinks() {
+pub(crate) fn rejects_path_traversal_and_symlinks() {
     assert!(matches!(
         validate_archive_path("../evil.json", false),
         Err(ProjectError::InvalidArchivePath(_))
@@ -386,7 +386,7 @@ fn rejects_path_traversal_and_symlinks() {
 }
 
 #[test]
-fn rejects_integrity_mismatch_and_deep_json_and_size_limits() {
+pub(crate) fn rejects_integrity_mismatch_and_deep_json_and_size_limits() {
     let project = Project::new_cm3_default();
     let project_json = serde_json::to_vec(&project).expect("json");
     let mut integrity = BTreeMap::new();
@@ -433,7 +433,7 @@ fn rejects_integrity_mismatch_and_deep_json_and_size_limits() {
 }
 
 #[test]
-fn writer_emits_spec03_manifest_and_validates_before_clobbering_existing_file() {
+pub(crate) fn writer_emits_spec03_manifest_and_validates_before_clobbering_existing_file() {
     let dir = TestDir::new();
     let archive_path = dir.0.join("guarded.zcraft");
 
@@ -627,7 +627,7 @@ fn writer_emits_spec03_manifest_and_validates_before_clobbering_existing_file() 
 }
 
 #[test]
-fn zcraft_roundtrips_standard_and_namespaced_plugin_effects() {
+pub(crate) fn zcraft_roundtrips_standard_and_namespaced_plugin_effects() {
     let dir = TestDir::new();
     let archive_path = dir.0.join("effects.zcraft");
 
@@ -658,7 +658,7 @@ fn zcraft_roundtrips_standard_and_namespaced_plugin_effects() {
 }
 
 #[test]
-fn save_rejects_non_finite_floats_without_clobbering_existing_file() {
+pub(crate) fn save_rejects_non_finite_floats_without_clobbering_existing_file() {
     let dir = TestDir::new();
     let archive_path = dir.0.join("finite.zcraft");
 
@@ -675,7 +675,7 @@ fn save_rejects_non_finite_floats_without_clobbering_existing_file() {
 }
 
 #[test]
-fn loader_sanitizes_compositions_and_enforces_integrity_versions_and_duplicates() {
+pub(crate) fn loader_sanitizes_compositions_and_enforces_integrity_versions_and_duplicates() {
     // 1. Sanitizes compositions and nested layer resolutions.
     let mut proj = Project::new_cm3_default();
     let comp_id = uuid::Uuid::new_v4();
@@ -843,7 +843,7 @@ fn loader_sanitizes_compositions_and_enforces_integrity_versions_and_duplicates(
 }
 
 #[test]
-fn raw_compressed_limit_maps_to_archive_too_large_during_entry_read() {
+pub(crate) fn raw_compressed_limit_maps_to_archive_too_large_during_entry_read() {
     let mut proj = Project::new_cm3_default();
     // Incompressible pseudo-random bytes so compressed stream is larger than raw limit.
     let mut blob = Vec::with_capacity(8192);
@@ -869,7 +869,7 @@ fn raw_compressed_limit_maps_to_archive_too_large_during_entry_read() {
 }
 
 #[test]
-fn rejects_truncated_gzip_trailer_on_load() {
+pub(crate) fn rejects_truncated_gzip_trailer_on_load() {
     let proj = Project::new_cm3_default();
     let bytes = save_zcraft_to_bytes(&proj).expect("save valid .zcraft");
     // Strip the last 4 bytes (inside the 8-byte gzip CRC32/ISIZE trailer) so the TAR
@@ -893,7 +893,7 @@ fn rejects_truncated_gzip_trailer_on_load() {
 }
 
 #[test]
-fn adaptive_gzip_compression_selects_stored_for_large_media_and_fast_otherwise() {
+pub(crate) fn adaptive_gzip_compression_selects_stored_for_large_media_and_fast_otherwise() {
     let two_mib = vec![0x42u8; 2 * 1024 * 1024];
     let half_mib = vec![0x11u8; 512 * 1024];
     let one_mib = vec![0x22u8; 1024 * 1024];

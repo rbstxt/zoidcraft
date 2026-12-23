@@ -17,7 +17,7 @@
 /// - `p4 = [jitterFrames, randSeed, scaleLights, offsetDarks]`
 /// - `p5 = [saturation, lowW, lowH, effTime]`
 pub const SHADER_JPEG_DAMAGE: &str = r#"
-fn jd_vnoise(p: vec2<f32>) -> f32 {
+pub(crate) fn jd_vnoise(p: vec2<f32>) -> f32 {
     let i = floor(p);
     var f = fract(p);
     f = f * f * (vec2<f32>(3.0) - 2.0 * f);
@@ -28,7 +28,7 @@ fn jd_vnoise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-fn jd_rgb2ycbcr(c: vec3<f32>) -> vec3<f32> {
+pub(crate) fn jd_rgb2ycbcr(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(
         dot(c, vec3<f32>(0.299, 0.587, 0.114)),
         dot(c, vec3<f32>(-0.168736, -0.331264, 0.5)) + 0.5,
@@ -36,7 +36,7 @@ fn jd_rgb2ycbcr(c: vec3<f32>) -> vec3<f32> {
     );
 }
 
-fn jd_ycbcr2rgb(c: vec3<f32>) -> vec3<f32> {
+pub(crate) fn jd_ycbcr2rgb(c: vec3<f32>) -> vec3<f32> {
     let ycc = c - vec3<f32>(0.0, 0.5, 0.5);
     return vec3<f32>(
         ycc.x + 1.402 * ycc.z,
@@ -45,7 +45,7 @@ fn jd_ycbcr2rgb(c: vec3<f32>) -> vec3<f32> {
     );
 }
 
-fn jd_quant_luma(idx: u32) -> f32 {
+pub(crate) fn jd_quant_luma(idx: u32) -> f32 {
     let qt = array<f32, 64>(
         16.0, 11.0, 10.0, 16.0, 24.0, 40.0, 51.0, 61.0,
         12.0, 12.0, 14.0, 19.0, 26.0, 58.0, 60.0, 55.0,
@@ -59,7 +59,7 @@ fn jd_quant_luma(idx: u32) -> f32 {
     return qt[min(idx, 63u)];
 }
 
-fn jd_quant_chroma(idx: u32) -> f32 {
+pub(crate) fn jd_quant_chroma(idx: u32) -> f32 {
     if (idx >= 32u) {
         return 99.0;
     }
@@ -72,12 +72,12 @@ fn jd_quant_chroma(idx: u32) -> f32 {
     return qt[idx];
 }
 
-fn jd_round(x: f32) -> f32 {
+pub(crate) fn jd_round(x: f32) -> f32 {
     return select(ceil(x - 0.5), floor(x + 0.5), x >= 0.0);
 }
 
 @fragment
-fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let low_res = max(u.p5.yz, vec2<f32>(1.0));
     let dct_dims = vec2<f32>(textureDimensions(t_diffuse, 0));
 

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn is_layer_input_token_prefix(s: &str) -> bool {
+pub(crate) fn is_layer_input_token_prefix(s: &str) -> bool {
     let t = s.trim();
     t.starts_with("track:id:")
         || t.starts_with("track:[")
@@ -10,7 +10,7 @@ pub(super) fn is_layer_input_token_prefix(s: &str) -> bool {
         || t.starts_with("clip:")
 }
 
-pub(super) fn is_layer_input_kind_str(kind: &str) -> bool {
+pub(crate) fn is_layer_input_kind_str(kind: &str) -> bool {
     matches!(
         kind.trim().to_ascii_lowercase().as_str(),
         "layer-input"
@@ -29,7 +29,7 @@ pub(super) fn is_layer_input_kind_str(kind: &str) -> bool {
     )
 }
 
-pub(super) fn is_custom_shader_layer_input_prop(
+pub(crate) fn is_custom_shader_layer_input_prop(
     cp: &CustomProperty,
     cleaned_shader: Option<&str>,
     norm_name: &str,
@@ -122,7 +122,7 @@ pub(super) fn is_custom_shader_layer_input_prop(
     false
 }
 
-pub(super) fn extract_layer_input_ref<'a>(
+pub(crate) fn extract_layer_input_ref<'a>(
     cp: &'a CustomProperty,
     val: &'a PropertyValue,
 ) -> Option<&'a str> {
@@ -188,7 +188,7 @@ pub(super) fn extract_layer_input_ref<'a>(
     })
 }
 
-pub(super) fn extract_layer_input_stage<'a>(
+pub(crate) fn extract_layer_input_stage<'a>(
     cp: &'a CustomProperty,
     val: Option<&'a PropertyValue>,
 ) -> &'a str {
@@ -243,7 +243,7 @@ pub(super) fn extract_layer_input_stage<'a>(
 }
 
 /// Returns `true` if `ident` appears as a whole GLSL identifier in comment-stripped source.
-pub(super) fn shader_references_ident(cleaned_shader: &str, ident: &str) -> bool {
+pub(crate) fn shader_references_ident(cleaned_shader: &str, ident: &str) -> bool {
     if ident.is_empty() {
         return false;
     }
@@ -270,7 +270,7 @@ pub(super) fn shader_references_ident(cleaned_shader: &str, ident: &str) -> bool
 
 /// Sanitizes a Dropdown / StaticDropdown item label to a valid GLSL identifier suffix
 /// matching Zoidium `plugins/shader-plus/kinds.js:90-93`.
-pub(super) fn sanitize_dropdown_item_ident(label: &str) -> String {
+pub(crate) fn sanitize_dropdown_item_ident(label: &str) -> String {
     let mut out = String::new();
     let mut prev_underscore = false;
     for ch in label.trim().chars() {
@@ -291,7 +291,7 @@ pub(super) fn sanitize_dropdown_item_ident(label: &str) -> String {
     }
 }
 
-pub(super) fn json_as_bool(v: &serde_json::Value) -> Option<bool> {
+pub(crate) fn json_as_bool(v: &serde_json::Value) -> Option<bool> {
     v.as_bool()
         .or_else(|| v.as_i64().map(|n| n != 0))
         .or_else(|| v.as_f64().filter(|n| n.is_finite()).map(|n| n != 0.0))

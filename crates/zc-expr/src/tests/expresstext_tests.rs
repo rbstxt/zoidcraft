@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn expresstext_config_parses_and_animates_full_keyframe_tracks() {
+pub(crate) fn expresstext_config_parses_and_animates_full_keyframe_tracks() {
     use crate::expresstext::{
         EtPropReader, EtValue, EvalAux, LetterList, evaluate_stack, parse_express_text_config_str,
     };

@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn make_shape_plus_rect_session(closed: bool) -> (Session, String, PathContourSource) {
+pub(crate) fn make_shape_plus_rect_session(closed: bool) -> (Session, String, PathContourSource) {
     let mut session = Session::new();
     let track_id = session.document().video_tracks[0].id.clone();
     let res = session
@@ -58,7 +58,7 @@ fn make_shape_plus_rect_session(closed: bool) -> (Session, String, PathContourSo
     )
 }
 
-fn run_step(
+pub(crate) fn run_step(
     ctx: &egui::Context,
     session: &mut Session,
     state: &mut ViewportState,
@@ -88,7 +88,7 @@ fn run_step(
     action
 }
 
-fn click(pos: Pos2, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+pub(crate) fn click(pos: Pos2, modifiers: egui::Modifiers) -> Vec<egui::Event> {
     vec![
         egui::Event::PointerMoved(pos),
         egui::Event::PointerButton {
@@ -106,7 +106,7 @@ fn click(pos: Pos2, modifiers: egui::Modifiers) -> Vec<egui::Event> {
     ]
 }
 
-fn add_rect_mask(
+pub(crate) fn add_rect_mask(
     session: &mut Session,
     clip_uuid: Uuid,
     id: &str,
@@ -139,7 +139,7 @@ fn add_rect_mask(
 }
 
 #[test]
-fn multi_vertex_shift_click_marquee_and_simultaneous_drag() {
+pub(crate) fn multi_vertex_shift_click_marquee_and_simultaneous_drag() {
     let ctx = egui::Context::default();
     let (mut session, clip_id, source) = make_shape_plus_rect_session(true);
     let mut state = ViewportState::new();
@@ -268,7 +268,7 @@ fn multi_vertex_shift_click_marquee_and_simultaneous_drag() {
 }
 
 #[test]
-fn shift_select_and_drag_across_two_masks_is_one_undo_step() {
+pub(crate) fn shift_select_and_drag_across_two_masks_is_one_undo_step() {
     let ctx = egui::Context::default();
     let mut session = Session::new();
     let clip_id = session.document().video_tracks[0].clips[0].id.clone();
@@ -365,7 +365,7 @@ fn shift_select_and_drag_across_two_masks_is_one_undo_step() {
 }
 
 #[test]
-fn pen_adds_point_on_animated_mask_and_deletes_vertex_on_hover() {
+pub(crate) fn pen_adds_point_on_animated_mask_and_deletes_vertex_on_hover() {
     let ctx = egui::Context::default();
     let mut session = Session::new();
     let clip_id = session.document().video_tracks[0].clips[0].id.clone();
@@ -446,7 +446,7 @@ fn pen_adds_point_on_animated_mask_and_deletes_vertex_on_hover() {
 }
 
 #[test]
-fn snapping_hits_frame_center_and_cmd_disables_it() {
+pub(crate) fn snapping_hits_frame_center_and_cmd_disables_it() {
     let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 360.0));
     let targets = collect_snap_targets(canvas, None, &[], 1920.0, 1080.0, &|_, _| false);
     let near_center = pos2(323.0, 177.0);
@@ -461,7 +461,7 @@ fn snapping_hits_frame_center_and_cmd_disables_it() {
 }
 
 #[test]
-fn vertex_tangent_modes_smooth_symmetric_and_alt_break() {
+pub(crate) fn vertex_tangent_modes_smooth_symmetric_and_alt_break() {
     let mut v = BezierVertex2D {
         point: [0.0, 0.0],
         in_h: [-20.0, 0.0],
@@ -541,7 +541,7 @@ fn vertex_tangent_modes_smooth_symmetric_and_alt_break() {
 }
 
 #[test]
-fn delete_key_removes_selected_vertices_respects_min_count_and_consumes_key() {
+pub(crate) fn delete_key_removes_selected_vertices_respects_min_count_and_consumes_key() {
     let ctx = egui::Context::default();
     let (mut session, clip_id, source) = make_shape_plus_rect_session(true);
     let mut state = ViewportState::new();
@@ -609,7 +609,7 @@ fn delete_key_removes_selected_vertices_respects_min_count_and_consumes_key() {
 }
 
 #[test]
-fn multi_vertex_free_transform_box_scales_and_rotates_selected_vertices_and_handles() {
+pub(crate) fn multi_vertex_free_transform_box_scales_and_rotates_selected_vertices_and_handles() {
     let ctx = egui::Context::default();
     let (mut session, clip_id, source) = make_shape_plus_rect_session(true);
     let mut state = ViewportState::new();

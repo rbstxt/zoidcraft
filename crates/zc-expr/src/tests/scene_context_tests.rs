@@ -1,8 +1,8 @@
 use super::*;
 
-struct MockSceneContext {
-    pub(super) frame: f64,
-    pub(super) fps: f64,
+pub(crate) struct MockSceneContext {
+    pub(crate) frame: f64,
+    pub(crate) fps: f64,
 }
 
 impl ExprContext for MockSceneContext {
@@ -123,7 +123,7 @@ impl ExprContext for MockSceneContext {
 }
 
 #[test]
-fn host_context_handles_prop_control_and_3d_space() {
+pub(crate) fn host_context_handles_prop_control_and_3d_space() {
     let ctx = MockSceneContext {
         frame: 30.0,
         fps: 30.0,
@@ -249,7 +249,7 @@ fn host_context_handles_prop_control_and_3d_space() {
 }
 
 #[test]
-fn security_rejections_and_mode_enforcement() {
+pub(crate) fn security_rejections_and_mode_enforcement() {
     let forbidden_samples = [
         "class Evil {}",
         "import x from 'y'",
@@ -308,7 +308,7 @@ fn security_rejections_and_mode_enforcement() {
 }
 
 #[test]
-fn static_cacheability_analysis() {
+pub(crate) fn static_cacheability_analysis() {
     let cacheable_samples = [
         "sin(time) * 10 + value",
         "seedRandom(7, false); random(0, 100)",
@@ -345,7 +345,7 @@ fn static_cacheability_analysis() {
 }
 
 #[test]
-fn hostile_deep_nesting_and_cyclic_arrays_do_not_overflow_host_stack() {
+pub(crate) fn hostile_deep_nesting_and_cyclic_arrays_do_not_overflow_host_stack() {
     // Deep unary recursion (`!!!!...1`) must hit RecursionLimitExceeded cleanly.
     let deep_unary = format!("{}1", "!".repeat(400));
     assert!(matches!(

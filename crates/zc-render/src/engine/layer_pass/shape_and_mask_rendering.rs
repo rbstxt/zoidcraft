@@ -1,7 +1,7 @@
 use super::*;
 
 impl ProjectRenderEngine {
-    pub(super) fn render_preset_shape_2d(
+    pub(crate) fn render_preset_shape_2d(
         &mut self,
         layer_id: Uuid,
         preset: PresetShapeKind,
@@ -46,7 +46,7 @@ impl ProjectRenderEngine {
         Ok(dst)
     }
 
-    pub(super) fn render_shape_2d(
+    pub(crate) fn render_shape_2d(
         &mut self,
         layer_id: Uuid,
         shapes: &[Shape2DNode],
@@ -83,7 +83,7 @@ impl ProjectRenderEngine {
         Ok(dst)
     }
 
-    pub(super) fn render_shape_plus_2d(
+    pub(crate) fn render_shape_plus_2d(
         &mut self,
         layer_id: Uuid,
         payload: &serde_json::Value,
@@ -197,7 +197,7 @@ impl ProjectRenderEngine {
         Ok(dst)
     }
 
-    pub(super) fn apply_typed_layer_masks(
+    pub(crate) fn apply_typed_layer_masks(
         &mut self,
         layer_target: RenderTarget,
         layer_id: Uuid,
@@ -255,7 +255,7 @@ impl ProjectRenderEngine {
         self.apply_evaluated_masks(layer_target, layer_id, &masks, env)
     }
 
-    pub(super) fn apply_zoidium_layer_masks(
+    pub(crate) fn apply_zoidium_layer_masks(
         &mut self,
         layer_target: RenderTarget,
         layer_id: Uuid,
@@ -272,7 +272,7 @@ impl ProjectRenderEngine {
         self.apply_evaluated_masks(layer_target, layer_id, &masks, env)
     }
 
-    pub(super) fn apply_evaluated_masks(
+    pub(crate) fn apply_evaluated_masks(
         &mut self,
         layer_target: RenderTarget,
         layer_id: Uuid,

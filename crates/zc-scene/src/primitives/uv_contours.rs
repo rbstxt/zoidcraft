@@ -1,23 +1,23 @@
 use super::*;
 
-pub(super) const UV_EPSILON: f32 = 1e-5;
+pub(crate) const UV_EPSILON: f32 = 1e-5;
 
-pub(super) const UV_QUANTIZE: f32 = 1e4;
+pub(crate) const UV_QUANTIZE: f32 = 1e4;
 
-pub(super) fn uv_quantize_key(x: f32, y: f32) -> (i64, i64) {
+pub(crate) fn uv_quantize_key(x: f32, y: f32) -> (i64, i64) {
     (
         (x * UV_QUANTIZE).round() as i64,
         (y * UV_QUANTIZE).round() as i64,
     )
 }
 
-pub(super) struct PreparedContour {
-    pub(super) points: Vec<Vec2>,
-    pub(super) cumulative: Vec<f32>,
-    pub(super) total: f32,
+pub(crate) struct PreparedContour {
+    pub(crate) points: Vec<Vec2>,
+    pub(crate) cumulative: Vec<f32>,
+    pub(crate) total: f32,
 }
 
-pub(super) fn reconstruct_xy_contours(mesh: &MeshData) -> Vec<PreparedContour> {
+pub(crate) fn reconstruct_xy_contours(mesh: &MeshData) -> Vec<PreparedContour> {
     let mut nodes: HashMap<(i64, i64), Vec2> = HashMap::new();
     let mut adjacency: HashMap<(i64, i64), HashSet<(i64, i64)>> = HashMap::new();
     let mut cap_tris = 0_usize;
@@ -124,23 +124,23 @@ pub(super) fn reconstruct_xy_contours(mesh: &MeshData) -> Vec<PreparedContour> {
     prepared
 }
 
-pub(super) const CONTOUR_TIE_EPS: f32 = 1e-8;
+pub(crate) const CONTOUR_TIE_EPS: f32 = 1e-8;
 
-pub(super) struct ContourSegment {
-    pub(super) a: Vec2,
-    pub(super) ab: Vec2,
-    pub(super) len2: f32,
-    pub(super) len: f32,
-    pub(super) arc_start: f32,
-    pub(super) denom: f32,
-    pub(super) min_x: f32,
-    pub(super) min_y: f32,
-    pub(super) max_x: f32,
-    pub(super) max_y: f32,
+pub(crate) struct ContourSegment {
+    pub(crate) a: Vec2,
+    pub(crate) ab: Vec2,
+    pub(crate) len2: f32,
+    pub(crate) len: f32,
+    pub(crate) arc_start: f32,
+    pub(crate) denom: f32,
+    pub(crate) min_x: f32,
+    pub(crate) min_y: f32,
+    pub(crate) max_x: f32,
+    pub(crate) max_y: f32,
 }
 
 #[inline]
-pub(super) fn eval_contour_segment(seg: &ContourSegment, pt: Vec2) -> (f32, f32) {
+pub(crate) fn eval_contour_segment(seg: &ContourSegment, pt: Vec2) -> (f32, f32) {
     let t = if seg.len2 > 0.0 {
         ((pt - seg.a).dot(seg.ab) / seg.len2).clamp(0.0, 1.0)
     } else {
@@ -153,23 +153,23 @@ pub(super) fn eval_contour_segment(seg: &ContourSegment, pt: Vec2) -> (f32, f32)
 }
 
 /// 2D uniform-grid spatial index over contour segments for O(T + S) exact nearest-segment queries.
-pub(super) struct ContourSpatialIndex {
-    pub(super) segments: Vec<ContourSegment>,
-    pub(super) grid_min: Vec2,
-    pub(super) cell_w: f32,
-    pub(super) cell_h: f32,
-    pub(super) safety_margin: f32,
-    pub(super) nx: usize,
-    pub(super) ny: usize,
-    pub(super) cell_offsets: Vec<u32>,
-    pub(super) cell_items: Vec<u32>,
-    pub(super) visited_stamp: Vec<u32>,
-    pub(super) stamp: u32,
-    pub(super) candidates: Vec<(u32, f32, f32)>,
+pub(crate) struct ContourSpatialIndex {
+    pub(crate) segments: Vec<ContourSegment>,
+    pub(crate) grid_min: Vec2,
+    pub(crate) cell_w: f32,
+    pub(crate) cell_h: f32,
+    pub(crate) safety_margin: f32,
+    pub(crate) nx: usize,
+    pub(crate) ny: usize,
+    pub(crate) cell_offsets: Vec<u32>,
+    pub(crate) cell_items: Vec<u32>,
+    pub(crate) visited_stamp: Vec<u32>,
+    pub(crate) stamp: u32,
+    pub(crate) candidates: Vec<(u32, f32, f32)>,
 }
 
 impl ContourSpatialIndex {
-    pub(super) fn build(contours: &[PreparedContour], scale: f32) -> Self {
+    pub(crate) fn build(contours: &[PreparedContour], scale: f32) -> Self {
         let total_segs: usize = contours.iter().map(|c| c.points.len()).sum();
         let mut segments = Vec::with_capacity(total_segs);
         let mut min_pt = Vec2::splat(f32::INFINITY);
@@ -303,7 +303,7 @@ impl ContourSpatialIndex {
         }
     }
 
-    pub(super) fn query_u_candidates(&mut self, pt: Vec2, out: &mut Vec<f32>) {
+    pub(crate) fn query_u_candidates(&mut self, pt: Vec2, out: &mut Vec<f32>) {
         out.clear();
         if self.segments.is_empty() {
             return;

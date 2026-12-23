@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn fallback_glyph_contours(
+pub(crate) fn fallback_glyph_contours(
     ch: char,
     curve_segments: u32,
 ) -> (Vec<(Vec<Vec2>, bool)>, f32) {

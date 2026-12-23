@@ -3,7 +3,7 @@
 /// `EffectRegistry::apply_magic_looks_chain`.
 pub const SHADER_MAGIC_LOOKS: &str = r#"
 @fragment
-fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let ca = u.p2.z * 0.008;
     let center_vec = in_v.v_uv - vec2<f32>(0.5);
     let tex_r = sample_diffuse(clamp(in_v.v_uv + center_vec * ca, vec2<f32>(0.0), vec2<f32>(1.0)));
@@ -100,12 +100,12 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
 ///   `show == 1` unblurred threshold, `combine4`, `lightBackground`, `glowUnderSource`,
 ///   `sourceOpacity`, `affectAlpha`, `opacity` mode, and sub-LSB deband dither.
 pub const SHADER_SGLOW: &str = r#"
-fn sglow_mirror_uv(p: vec2<f32>) -> vec2<f32> {
+pub(crate) fn sglow_mirror_uv(p: vec2<f32>) -> vec2<f32> {
     let x = p - 2.0 * floor(p * 0.5);
     return vec2<f32>(1.0) - abs(x - vec2<f32>(1.0));
 }
 
-fn sglow_bright(
+pub(crate) fn sglow_bright(
     c_in: vec4<f32>,
     threshold: f32,
     threshold_add: vec3<f32>,
@@ -125,7 +125,7 @@ fn sglow_bright(
     return s * gain;
 }
 
-fn sglow_take_rgb(p_in: vec2<f32>, edge_mode: f32) -> vec3<f32> {
+pub(crate) fn sglow_take_rgb(p_in: vec2<f32>, edge_mode: f32) -> vec3<f32> {
     let oob = p_in.x < 0.0 || p_in.y < 0.0 || p_in.x > 1.0 || p_in.y > 1.0;
     if (edge_mode < 0.5 && oob) {
         return vec3<f32>(0.0);
@@ -134,7 +134,7 @@ fn sglow_take_rgb(p_in: vec2<f32>, edge_mode: f32) -> vec3<f32> {
     return sample_diffuse(clamp(p, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
 }
 
-fn sglow_sample_bright(
+pub(crate) fn sglow_sample_bright(
     p_in: vec2<f32>,
     edge_mode: f32,
     threshold: f32,
@@ -151,7 +151,7 @@ fn sglow_sample_bright(
     return sglow_bright(c, threshold, threshold_add, from_alpha, opacity_mode);
 }
 
-fn sglow_discrete_box(x: f32, r: vec3<f32>) -> vec3<f32> {
+pub(crate) fn sglow_discrete_box(x: f32, r: vec3<f32>) -> vec3<f32> {
     let low = floor(max(r, vec3<f32>(0.0)));
     let frac_r = clamp(r - low, vec3<f32>(0.0), vec3<f32>(1.0));
     let ax = vec3<f32>(abs(x));
@@ -160,19 +160,19 @@ fn sglow_discrete_box(x: f32, r: vec3<f32>) -> vec3<f32> {
     return mix(a, b, frac_r);
 }
 
-fn sglow_mod289_v3(x: vec3<f32>) -> vec3<f32> {
+pub(crate) fn sglow_mod289_v3(x: vec3<f32>) -> vec3<f32> {
     return x - floor(x / 289.0) * 289.0;
 }
 
-fn sglow_mod289_v4(x: vec4<f32>) -> vec4<f32> {
+pub(crate) fn sglow_mod289_v4(x: vec4<f32>) -> vec4<f32> {
     return x - floor(x / 289.0) * 289.0;
 }
 
-fn sglow_permute(x: vec4<f32>) -> vec4<f32> {
+pub(crate) fn sglow_permute(x: vec4<f32>) -> vec4<f32> {
     return sglow_mod289_v4((x * 34.0 + vec4<f32>(1.0)) * x);
 }
 
-fn sglow_simplex3(v: vec3<f32>) -> f32 {
+pub(crate) fn sglow_simplex3(v: vec3<f32>) -> f32 {
     let c_vec = vec2<f32>(1.0 / 6.0, 1.0 / 3.0);
     var i = floor(v + vec3<f32>(dot(v, c_vec.yyy)));
     let x0 = v - i + vec3<f32>(dot(i, c_vec.xxx));
@@ -218,7 +218,7 @@ fn sglow_simplex3(v: vec3<f32>) -> f32 {
     return 42.0 * dot(m * m, vec4<f32>(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3)));
 }
 
-fn sglow_atmosphere(uv: vec2<f32>, amp: f32, freq: f32, detail: f32, seed: f32, speed: f32, t_sec: f32, model: f32) -> f32 {
+pub(crate) fn sglow_atmosphere(uv: vec2<f32>, amp: f32, freq: f32, detail: f32, seed: f32, speed: f32, t_sec: f32, model: f32) -> f32 {
     if (abs(amp) < 1e-5) {
         return 1.0;
     }
@@ -260,11 +260,11 @@ fn sglow_atmosphere(uv: vec2<f32>, amp: f32, freq: f32, detail: f32, seed: f32, 
     return 1.0 - amp * noise;
 }
 
-fn sglow_screen1(x: f32, y: f32) -> f32 {
+pub(crate) fn sglow_screen1(x: f32, y: f32) -> f32 {
     return x + y - x * y;
 }
 
-fn sglow_combine4(g: vec4<f32>, b: vec4<f32>, mode: u32) -> vec4<f32> {
+pub(crate) fn sglow_combine4(g: vec4<f32>, b: vec4<f32>, mode: u32) -> vec4<f32> {
     if (mode == 0u) {
         return g * b;
     }
@@ -287,7 +287,7 @@ fn sglow_combine4(g: vec4<f32>, b: vec4<f32>, mode: u32) -> vec4<f32> {
 }
 
 @fragment
-fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     if (u.pass_idx == 0u) {
         let thresh = u.p0.x;
         let from_a = u.p0.y;

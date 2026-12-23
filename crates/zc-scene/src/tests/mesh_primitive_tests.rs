@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn all_cm3_and_geometry_plus_primitives_are_valid() {
+pub(crate) fn all_cm3_and_geometry_plus_primitives_are_valid() {
     let cases: Vec<(&str, MeshData)> = vec![
         ("box", build_box(10.0, 12.0, 8.0)),
         ("cylinder_closed", build_cylinder(5.0, 5.0, 10.0, 12, false)),
@@ -33,7 +33,7 @@ fn all_cm3_and_geometry_plus_primitives_are_valid() {
 }
 
 #[test]
-fn mesh_utilities_center_normals_and_matrix() {
+pub(crate) fn mesh_utilities_center_normals_and_matrix() {
     let mut m = build_box(2.0, 4.0, 6.0);
     m.apply_matrix(Mat4::from_translation(Vec3::new(10.0, -5.0, 3.0)));
     let center_after = (m.bounds.min + m.bounds.max) * 0.5;

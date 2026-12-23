@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn is_optical_flare_object(obj: &Object3D) -> bool {
+pub(crate) fn is_optical_flare_object(obj: &Object3D) -> bool {
     let raw = obj
         .preserved
         .get("zoidiumPluginObjectType")
@@ -32,7 +32,7 @@ pub(super) fn is_optical_flare_object(obj: &Object3D) -> bool {
     numeric_type == Some(13)
 }
 
-pub(super) fn lookup_nested_json<'a>(
+pub(crate) fn lookup_nested_json<'a>(
     obj: &'a Object3D,
     path: &[&str],
 ) -> Option<&'a serde_json::Value> {
@@ -82,19 +82,19 @@ pub(super) fn lookup_nested_json<'a>(
     None
 }
 
-pub(super) fn eval_nested_f32(obj: &Object3D, path: &[&str], env: &EvalEnv<'_>) -> Option<f32> {
+pub(crate) fn eval_nested_f32(obj: &Object3D, path: &[&str], env: &EvalEnv<'_>) -> Option<f32> {
     let val = lookup_nested_json(obj, path)?;
     let track = json_to_property_track(val, PropertyValue::Number(0.0));
     eval_property_track(&track, env).as_f64().map(|v| v as f32)
 }
 
-pub(super) fn eval_nested_bool(obj: &Object3D, path: &[&str], env: &EvalEnv<'_>) -> Option<bool> {
+pub(crate) fn eval_nested_bool(obj: &Object3D, path: &[&str], env: &EvalEnv<'_>) -> Option<bool> {
     let val = lookup_nested_json(obj, path)?;
     let track = json_to_property_track(val, PropertyValue::Option(0));
     Some(eval_bool(&track, env, false))
 }
 
-pub(super) fn eval_nested_color_rgb(
+pub(crate) fn eval_nested_color_rgb(
     obj: &Object3D,
     path: &[&str],
     env: &EvalEnv<'_>,
@@ -108,17 +108,17 @@ pub(super) fn eval_nested_color_rgb(
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct OpticalFlarePresetProfile {
-    pub(super) color: [f32; 3],
-    pub(super) brightness: f32,
-    pub(super) scale: f32,
-    pub(super) anamorphic: f32,
-    pub(super) ghosts: u32,
-    pub(super) starburst_rays: u32,
-    pub(super) ring_intensity: f32,
+pub(crate) struct OpticalFlarePresetProfile {
+    pub(crate) color: [f32; 3],
+    pub(crate) brightness: f32,
+    pub(crate) scale: f32,
+    pub(crate) anamorphic: f32,
+    pub(crate) ghosts: u32,
+    pub(crate) starburst_rays: u32,
+    pub(crate) ring_intensity: f32,
 }
 
-pub(super) fn resolve_optical_flare_preset(
+pub(crate) fn resolve_optical_flare_preset(
     obj: &Object3D,
     env: &EvalEnv<'_>,
 ) -> OpticalFlarePresetProfile {
@@ -205,7 +205,7 @@ pub(super) fn resolve_optical_flare_preset(
     }
 }
 
-pub(super) fn summarize_optical_flare_stack(
+pub(crate) fn summarize_optical_flare_stack(
     obj: &Object3D,
     base: OpticalFlarePresetProfile,
     env: &EvalEnv<'_>,
@@ -315,7 +315,7 @@ pub(super) fn summarize_optical_flare_stack(
     }
 }
 
-pub(super) fn eval_optical_element_color(
+pub(crate) fn eval_optical_element_color(
     el: &serde_json::Value,
     group: &str,
     key: &str,
@@ -343,7 +343,7 @@ pub(super) fn eval_optical_element_color(
     eval_color_rgb(&track, env, default)
 }
 
-pub(super) fn eval_optical_element_vec2(
+pub(crate) fn eval_optical_element_vec2(
     obj: &Object3D,
     path: &[&str],
     default: [f32; 2],
@@ -365,7 +365,7 @@ pub(super) fn eval_optical_element_vec2(
 /// the stack into aggregate streak/ring/ghost scalars. ZoidCraft's simplified stack editor
 /// stores normalized `globalParams.distance`/`position`; native Zoidium projects store
 /// percentage distances in `element.distance`.
-pub(super) fn evaluate_optical_flare_elements(
+pub(crate) fn evaluate_optical_flare_elements(
     obj: &Object3D,
     env: &EvalEnv<'_>,
 ) -> ([OpticalFlareElement; MAX_OPTICAL_FLARE_ELEMENTS], u32) {
@@ -509,7 +509,7 @@ pub(super) fn evaluate_optical_flare_elements(
     (out, shader_count)
 }
 
-pub(super) fn evaluate_optical_flare_center_layout(obj: &Object3D, env: &EvalEnv<'_>) -> [f32; 2] {
+pub(crate) fn evaluate_optical_flare_center_layout(obj: &Object3D, env: &EvalEnv<'_>) -> [f32; 2] {
     let resolution_y = env.sequence_resolution[1].max(1) as f32;
     let offset = eval_optical_element_vec2(obj, &["flareSetup", "centerPosition"], [0.0, 0.0], env)
         .or_else(|| eval_optical_element_vec2(obj, &["centerPosition"], [0.0, 0.0], env))
@@ -518,7 +518,7 @@ pub(super) fn evaluate_optical_flare_center_layout(obj: &Object3D, env: &EvalEnv
     [offset[0] * scale, -offset[1] * scale]
 }
 
-pub(super) fn collect_optical_flare(
+pub(crate) fn collect_optical_flare(
     obj: &Object3D,
     world: Mat4,
     env: &EvalEnv<'_>,

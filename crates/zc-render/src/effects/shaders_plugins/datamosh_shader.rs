@@ -13,7 +13,7 @@
 /// - `p3 = [searchBlockSize, spacing, segment, effTime]`
 /// - `u.mode = motion (0..8)`, `flags bit 0 = has_aux`, `bit 1 = has_motion_field`.
 pub const SHADER_DATAMOSH: &str = r#"
-fn dm_noise(p: vec2<f32>) -> f32 {
+pub(crate) fn dm_noise(p: vec2<f32>) -> f32 {
     let i = floor(p);
     var f = fract(p);
     f = f * f * (vec2<f32>(3.0) - 2.0 * f);
@@ -24,11 +24,11 @@ fn dm_noise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-fn dm_tex_coord(p: vec2<f32>, res: vec2<f32>) -> vec2<f32> {
+pub(crate) fn dm_tex_coord(p: vec2<f32>, res: vec2<f32>) -> vec2<f32> {
     return (clamp(p, vec2<f32>(0.0), res - vec2<f32>(1.0)) + vec2<f32>(0.5)) / res;
 }
 
-fn dm_block_cost(blk: vec2<f32>, off: vec2<f32>, bs: f32, res: vec2<f32>) -> f32 {
+pub(crate) fn dm_block_cost(blk: vec2<f32>, off: vec2<f32>, bs: f32, res: vec2<f32>) -> f32 {
     var sum = 0.0;
     for (var gy: i32 = 0; gy < 3; gy = gy + 1) {
         for (var gx: i32 = 0; gx < 3; gx = gx + 1) {
@@ -42,7 +42,7 @@ fn dm_block_cost(blk: vec2<f32>, off: vec2<f32>, bs: f32, res: vec2<f32>) -> f32
     return sum / 9.0;
 }
 
-fn dm_transform_motion(total: vec2<f32>, blk: vec2<f32>, p: vec2<f32>, res: vec2<f32>) -> vec2<f32> {
+pub(crate) fn dm_transform_motion(total: vec2<f32>, blk: vec2<f32>, p: vec2<f32>, res: vec2<f32>) -> vec2<f32> {
     let intensity = u.p0.y;
     let v = total * intensity;
     let n = p / res - vec2<f32>(0.5);
@@ -82,7 +82,7 @@ fn dm_transform_motion(total: vec2<f32>, blk: vec2<f32>, p: vec2<f32>, res: vec2
 }
 
 @fragment
-fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let res = max(u.resolution, vec2<f32>(1.0));
     let has_aux = (u.flags & 1u) != 0u;
     let has_motion = (u.flags & 2u) != 0u;

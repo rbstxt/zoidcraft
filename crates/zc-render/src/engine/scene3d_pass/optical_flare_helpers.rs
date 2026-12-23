@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn lookup_nested_obj_json<'a>(
+pub(crate) fn lookup_nested_obj_json<'a>(
     obj: &'a Object3D,
     path: &[&str],
 ) -> Option<&'a serde_json::Value> {
@@ -17,7 +17,7 @@ pub(super) fn lookup_nested_obj_json<'a>(
 
 /// Parses Optical Flares `positioning.sourceType`:
 /// `0` / `"2d"` / `"screen"` -> `Screen2D`, `2` / `"light"` -> `TrackLight`, else `World3D`.
-pub(super) fn parse_optical_flare_source_mode(
+pub(crate) fn parse_optical_flare_source_mode(
     obj: &Object3D,
     viewport_dims: [f32; 2],
     env: &EvalEnv<'_>,

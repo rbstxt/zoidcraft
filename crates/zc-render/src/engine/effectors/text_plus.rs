@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TextPlus3DGroupKind {
+pub(crate) enum TextPlus3DGroupKind {
     TextPlus,
     GradientTransform,
     CharacterShake,
@@ -11,7 +11,7 @@ pub(super) enum TextPlus3DGroupKind {
     CharacterMaterial,
 }
 
-pub(super) fn detect_text_plus_3d_group_kind(obj: &Object3D) -> Option<TextPlus3DGroupKind> {
+pub(crate) fn detect_text_plus_3d_group_kind(obj: &Object3D) -> Option<TextPlus3DGroupKind> {
     let raw = obj
         .preserved
         .get("zoidiumPluginObjectType")
@@ -48,7 +48,7 @@ pub(super) fn detect_text_plus_3d_group_kind(obj: &Object3D) -> Option<TextPlus3
     }
 }
 
-pub(super) fn text_plus_delay_rank(
+pub(crate) fn text_plus_delay_rank(
     order: &str,
     char_idx: usize,
     total_chars: usize,
@@ -83,7 +83,7 @@ pub(super) fn text_plus_delay_rank(
     }
 }
 
-pub(super) fn collect_text_plus_3d_groups(
+pub(crate) fn collect_text_plus_3d_groups(
     eval_graph: &EvaluatedSceneGraph3D<'_>,
     node_idx: usize,
 ) -> Vec<(usize, TextPlus3DGroupKind)> {
@@ -106,7 +106,7 @@ pub(super) fn collect_text_plus_3d_groups(
     out
 }
 
-pub(super) fn evaluate_text_plus_3d_for_char(
+pub(crate) fn evaluate_text_plus_3d_for_char(
     eval_graph: &EvaluatedSceneGraph3D<'_>,
     groups: &[(usize, TextPlus3DGroupKind)],
     char_idx: usize,

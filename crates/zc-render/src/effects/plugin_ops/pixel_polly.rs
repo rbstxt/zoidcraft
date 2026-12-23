@@ -80,9 +80,9 @@ pub(crate) fn build_pixel_polly_mesh(
     let cam_dist = maxd * 1.5;
 
     struct Piece {
-        pub(super) index: u32,
-        pub(super) z: f32,
-        pub(super) tris: Vec<PollyVertex>,
+        pub(crate) index: u32,
+        pub(crate) z: f32,
+        pub(crate) tris: Vec<PollyVertex>,
     }
     let total = cols * rows * per;
     let mut pieces: Vec<Piece> = Vec::with_capacity(total);

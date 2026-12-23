@@ -17,7 +17,7 @@
 /// - `flags`: bit 0=randomChars, bit 1=sineEnable, bit 2=sineRadial, bit 3=noiseEnable,
 ///   bit 4=noiseTurbulent, bit 5=scrollEnable, bit 6=glitchEnable.
 pub const SHADER_ASCII: &str = r#"
-fn ascii_vnoise(p: vec2<f32>) -> f32 {
+pub(crate) fn ascii_vnoise(p: vec2<f32>) -> f32 {
     let i = floor(p);
     var f = fract(p);
     f = f * f * (vec2<f32>(3.0) - 2.0 * f);
@@ -28,7 +28,7 @@ fn ascii_vnoise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-fn ascii_fbm(p_in: vec2<f32>, octaves: i32, pers: f32, turb: bool) -> f32 {
+pub(crate) fn ascii_fbm(p_in: vec2<f32>, octaves: i32, pers: f32, turb: bool) -> f32 {
     var total = 0.0;
     var amp = 1.0;
     var norm = 0.0;
@@ -50,7 +50,7 @@ fn ascii_fbm(p_in: vec2<f32>, octaves: i32, pers: f32, turb: bool) -> f32 {
     return total / max(norm, 1e-4);
 }
 
-fn ascii_custom_bit(band: u32, gx: u32, gy: u32) -> f32 {
+pub(crate) fn ascii_custom_bit(band: u32, gx: u32, gy: u32) -> f32 {
     var lo_f = 0.0;
     var hi_f = 0.0;
     switch (band) {
@@ -69,7 +69,7 @@ fn ascii_custom_bit(band: u32, gx: u32, gy: u32) -> f32 {
     return f32((row >> (4u - gx)) & 1u);
 }
 
-fn ascii_raw_bit(charset: u32, band: u32, gx: u32, gy: u32) -> f32 {
+pub(crate) fn ascii_raw_bit(charset: u32, band: u32, gx: u32, gy: u32) -> f32 {
     if (gx >= 5u || gy >= 7u) {
         return 0.0;
     }
@@ -129,7 +129,7 @@ fn ascii_raw_bit(charset: u32, band: u32, gx: u32, gy: u32) -> f32 {
     return f32((bits >> (4u - gx)) & 1u);
 }
 
-fn ascii_glyph_bit(charset: u32, band: u32, gx: u32, gy: u32, font_style: u32) -> f32 {
+pub(crate) fn ascii_glyph_bit(charset: u32, band: u32, gx: u32, gy: u32, font_style: u32) -> f32 {
     if (gx >= 5u || gy >= 7u) {
         return 0.0;
     }
@@ -177,7 +177,7 @@ fn ascii_glyph_bit(charset: u32, band: u32, gx: u32, gy: u32, font_style: u32) -
 }
 
 @fragment
-fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let res = max(u.resolution, vec2<f32>(1.0));
     let cell_sz = max(u.p0.xy, vec2<f32>(2.0));
     var px = in_v.v_uv * res;

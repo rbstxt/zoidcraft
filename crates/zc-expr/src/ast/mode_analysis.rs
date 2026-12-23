@@ -15,7 +15,7 @@ pub fn is_extended(program: &Program) -> bool {
         .any(|stmt| stmt_is_extended(stmt, &root_locals))
 }
 
-pub(super) fn is_cm3_method_name(name: &str) -> bool {
+pub(crate) fn is_cm3_method_name(name: &str) -> bool {
     matches!(
         name,
         "add"
@@ -38,7 +38,7 @@ pub(super) fn is_cm3_method_name(name: &str) -> bool {
     )
 }
 
-pub(super) fn is_cm3_math_name(name: &str) -> bool {
+pub(crate) fn is_cm3_math_name(name: &str) -> bool {
     matches!(
         name,
         "E" | "LN2"
@@ -85,7 +85,7 @@ pub(super) fn is_cm3_math_name(name: &str) -> bool {
     )
 }
 
-pub(super) fn is_extended_ident(name: &str, locals: &BTreeSet<String>) -> bool {
+pub(crate) fn is_extended_ident(name: &str, locals: &BTreeSet<String>) -> bool {
     if locals.contains(name) {
         return false;
     }
@@ -102,7 +102,7 @@ pub(super) fn is_extended_ident(name: &str, locals: &BTreeSet<String>) -> bool {
     true
 }
 
-pub(super) fn pattern_is_extended(pattern: &Pattern, locals: &BTreeSet<String>) -> bool {
+pub(crate) fn pattern_is_extended(pattern: &Pattern, locals: &BTreeSet<String>) -> bool {
     match pattern {
         Pattern::Ident(_) => false,
         Pattern::Array(elems) => {
@@ -120,7 +120,7 @@ pub(super) fn pattern_is_extended(pattern: &Pattern, locals: &BTreeSet<String>) 
     }
 }
 
-pub(super) fn stmt_is_extended(stmt: &Stmt, locals: &BTreeSet<String>) -> bool {
+pub(crate) fn stmt_is_extended(stmt: &Stmt, locals: &BTreeSet<String>) -> bool {
     match stmt {
         Stmt::Empty | Stmt::Break | Stmt::Continue => false,
         Stmt::Return(_) | Stmt::Throw(_) | Stmt::FunctionDecl(_) | Stmt::ForOf(_) => true,
@@ -202,7 +202,7 @@ pub(super) fn stmt_is_extended(stmt: &Stmt, locals: &BTreeSet<String>) -> bool {
     }
 }
 
-pub(super) fn expr_is_extended(expr: &Expr, locals: &BTreeSet<String>) -> bool {
+pub(crate) fn expr_is_extended(expr: &Expr, locals: &BTreeSet<String>) -> bool {
     match expr {
         Expr::Literal(Literal::Undefined) => true,
         Expr::Literal(_) => false,
@@ -261,7 +261,7 @@ pub(super) fn expr_is_extended(expr: &Expr, locals: &BTreeSet<String>) -> bool {
     }
 }
 
-pub(super) fn target_is_extended(target: &AssignTarget, locals: &BTreeSet<String>) -> bool {
+pub(crate) fn target_is_extended(target: &AssignTarget, locals: &BTreeSet<String>) -> bool {
     match target {
         AssignTarget::Ident(name) => is_extended_ident(name, locals),
         AssignTarget::Member { object, prop } => {
@@ -288,7 +288,7 @@ pub fn has_unseeded_zero_arg_random(program: &Program) -> bool {
     has_zero_random && !has_seed_random
 }
 
-pub(super) fn scan_random_calls_stmt(
+pub(crate) fn scan_random_calls_stmt(
     stmt: &Stmt,
     has_zero_random: &mut bool,
     has_seed_random: &mut bool,
@@ -398,7 +398,7 @@ pub(super) fn scan_random_calls_stmt(
     }
 }
 
-pub(super) fn scan_random_calls_expr(
+pub(crate) fn scan_random_calls_expr(
     expr: &Expr,
     has_zero_random: &mut bool,
     has_seed_random: &mut bool,

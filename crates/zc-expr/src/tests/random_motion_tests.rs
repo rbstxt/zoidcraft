@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn seed_random_affects_wiggle_and_gauss_random_and_noise_is_smooth() {
+pub(crate) fn seed_random_affects_wiggle_and_gauss_random_and_noise_is_smooth() {
     let cfg = EvalConfig::expressions_plus();
     let ctx_f10 = BasicContext {
         frame: 10.0,
@@ -53,11 +53,11 @@ fn seed_random_affects_wiggle_and_gauss_random_and_noise_is_smooth() {
     assert_ne!(n3, n3_other);
 }
 
-struct MotionExprTestCtx {
-    pub(super) frame: f64,
-    pub(super) fps: f64,
-    pub(super) camera_pos: [f64; 3],
-    pub(super) target_pos: [f64; 3],
+pub(crate) struct MotionExprTestCtx {
+    pub(crate) frame: f64,
+    pub(crate) fps: f64,
+    pub(crate) camera_pos: [f64; 3],
+    pub(crate) target_pos: [f64; 3],
 }
 
 impl MotionExprTestCtx {
@@ -65,7 +65,7 @@ impl MotionExprTestCtx {
     //   key 1: t = 1.0, v = 10.0
     //   key 2: t = 2.0, v = 30.0
     //   key 3: t = 3.0, v = 40.0
-    pub(super) fn sample_scalar(t: f64) -> f64 {
+    pub(crate) fn sample_scalar(t: f64) -> f64 {
         if t <= 1.0 {
             10.0
         } else if t <= 2.0 {
@@ -158,7 +158,7 @@ impl ExprContext for MotionExprTestCtx {
 }
 
 #[test]
-fn posterize_time_loop_in_out_smooth_wiggle_focus_and_audio() {
+pub(crate) fn posterize_time_loop_in_out_smooth_wiggle_focus_and_audio() {
     let cfg = EvalConfig::expressions_plus();
 
     // 1. posterizeTime(fps): quantizes time, frame, and thisProperty.value

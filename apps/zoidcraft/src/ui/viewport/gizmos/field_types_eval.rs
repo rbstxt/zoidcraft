@@ -1,12 +1,12 @@
 use super::*;
 
-pub(super) const COLOR_FIELD_ACTIVE: Color32 = Color32::from_rgb(0x50, 0xe0, 0xd0);
+pub(crate) const COLOR_FIELD_ACTIVE: Color32 = Color32::from_rgb(0x50, 0xe0, 0xd0);
 
-pub(super) const FIELD_HANDLE_RADIUS_PX: f32 = 5.0;
+pub(crate) const FIELD_HANDLE_RADIUS_PX: f32 = 5.0;
 
-pub(super) const FIELD_HANDLE_HIT_RADIUS_PX: f32 = 10.0;
+pub(crate) const FIELD_HANDLE_HIT_RADIUS_PX: f32 = 10.0;
 
-pub(super) const FIELD_RING_SEGMENTS: usize = 32;
+pub(crate) const FIELD_RING_SEGMENTS: usize = 32;
 
 /// Active geometric Falloff Field shape rendered in the 3D editor viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,24 +66,24 @@ pub(crate) struct FieldWireframeGeometry {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct FieldEditDrag {
-    pub(super) clip_id: String,
-    pub(super) object_id: String,
-    pub(super) handle: FieldEditHandle,
-    pub(super) kind: FieldWireframeKind,
-    pub(super) position_prop: &'static str,
-    pub(super) extent_prop: FieldExtentProperty,
-    pub(super) start_pointer: Pos2,
-    pub(super) init_center_world: Vec3,
-    pub(super) init_plane_hit: Option<Vec3>,
-    pub(super) effector_world: Mat4,
-    pub(super) drag_axis_world: Vec3,
-    pub(super) init_handle_screen: Pos2,
-    pub(super) init_center_screen: Pos2,
-    pub(super) init_local_pos: Vec3,
-    pub(super) init_raw_extent: Vec3,
-    pub(super) init_outer_half: Vec3,
-    pub(super) changed: bool,
+pub(crate) struct FieldEditDrag {
+    pub(crate) clip_id: String,
+    pub(crate) object_id: String,
+    pub(crate) handle: FieldEditHandle,
+    pub(crate) kind: FieldWireframeKind,
+    pub(crate) position_prop: &'static str,
+    pub(crate) extent_prop: FieldExtentProperty,
+    pub(crate) start_pointer: Pos2,
+    pub(crate) init_center_world: Vec3,
+    pub(crate) init_plane_hit: Option<Vec3>,
+    pub(crate) effector_world: Mat4,
+    pub(crate) drag_axis_world: Vec3,
+    pub(crate) init_handle_screen: Pos2,
+    pub(crate) init_center_screen: Pos2,
+    pub(crate) init_local_pos: Vec3,
+    pub(crate) init_raw_extent: Vec3,
+    pub(crate) init_outer_half: Vec3,
+    pub(crate) changed: bool,
 }
 
 impl Default for FieldEditDrag {
@@ -110,11 +110,11 @@ impl Default for FieldEditDrag {
     }
 }
 
-pub(super) fn field_edit_drag_id() -> egui::Id {
+pub(crate) fn field_edit_drag_id() -> egui::Id {
     egui::Id::unique("zc_viewport_field_edit_drag")
 }
 
-pub(super) fn reconcile_stale_field_edit_drag(
+pub(crate) fn reconcile_stale_field_edit_drag(
     ui: &Ui,
     session: &mut Session,
     valid_target: Option<(&str, &str)>,

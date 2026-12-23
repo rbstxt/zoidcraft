@@ -4,7 +4,7 @@ use super::*;
 
 use zc_scene::{evaluate_field, prepare_field_for_bounds};
 
-fn make_unit_eval_env<'a>(
+pub(crate) fn make_unit_eval_env<'a>(
     project: &'a Project,
     plugins: &'a PluginRegistry,
     controls: &'a RefCell<BTreeMap<String, ExprValue>>,
@@ -34,7 +34,7 @@ fn make_unit_eval_env<'a>(
     }
 }
 
-fn make_empty_group(name: &str) -> Object3D {
+pub(crate) fn make_empty_group(name: &str) -> Object3D {
     Object3D::new(
         name,
         Object3DKind::Group {
@@ -45,7 +45,7 @@ fn make_empty_group(name: &str) -> Object3D {
     )
 }
 
-fn mean_world_x(mesh: &MeshData, world: Mat4) -> f32 {
+pub(crate) fn mean_world_x(mesh: &MeshData, world: Mat4) -> f32 {
     assert!(!mesh.vertices.is_empty());
     let sum: f64 = mesh
         .vertices
@@ -56,7 +56,7 @@ fn mean_world_x(mesh: &MeshData, world: Mat4) -> f32 {
 }
 
 #[test]
-fn shared_bounds_voronoi_fracture_aligns_multi_child_seams_and_explosion_center() {
+pub(crate) fn shared_bounds_voronoi_fracture_aligns_multi_child_seams_and_explosion_center() {
     let proj = Project::new_cm3_default();
     let mut plugins = PluginRegistry::new();
     plugins.enable("repeater").expect("enable repeater");
@@ -224,7 +224,7 @@ fn shared_bounds_voronoi_fracture_aligns_multi_child_seams_and_explosion_center(
 }
 
 #[test]
-fn shared_bounds_warp_keeps_touching_sibling_seam_continuous() {
+pub(crate) fn shared_bounds_warp_keeps_touching_sibling_seam_continuous() {
     let proj = Project::new_cm3_default();
     let mut plugins = PluginRegistry::new();
     plugins.enable("repeater").expect("enable repeater");
@@ -372,7 +372,7 @@ fn shared_bounds_warp_keeps_touching_sibling_seam_continuous() {
 }
 
 #[test]
-fn per_character_voronoi_fracture_modes_and_selection_rules() {
+pub(crate) fn per_character_voronoi_fracture_modes_and_selection_rules() {
     let proj = Project::new_cm3_default();
     let plugins = PluginRegistry::new();
     let controls = RefCell::new(BTreeMap::new());
@@ -506,7 +506,7 @@ fn per_character_voronoi_fracture_modes_and_selection_rules() {
 }
 
 #[test]
-fn field_falloff_invert_clamp_remap_and_noise_math() {
+pub(crate) fn field_falloff_invert_clamp_remap_and_noise_math() {
     let proj = Project::new_cm3_default();
     let plugins = PluginRegistry::new();
     let controls = RefCell::new(BTreeMap::new());
@@ -620,7 +620,7 @@ fn field_falloff_invert_clamp_remap_and_noise_math() {
 }
 
 #[test]
-fn echo_repeater_evaluates_historical_frames_anchored_to_current_repeater_pose() {
+pub(crate) fn echo_repeater_evaluates_historical_frames_anchored_to_current_repeater_pose() {
     let proj = Project::new_cm3_default();
     let mut plugins = PluginRegistry::new();
     plugins.enable("repeater").expect("enable repeater");

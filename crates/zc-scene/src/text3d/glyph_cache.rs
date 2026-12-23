@@ -1,11 +1,11 @@
 use super::*;
 
-pub(super) const MAX_FONT_CACHE_ENTRIES: usize = 2_048;
+pub(crate) const MAX_FONT_CACHE_ENTRIES: usize = 2_048;
 
 /// Fast content fingerprint for font byte slices used to key glyph outline and tessellation caches.
 /// Hashes all bytes for fonts <= 64 KiB; for larger fonts (e.g. CJK), hashes the length,
 /// table directory, and 128 strided 32-byte windows (~4 KiB total).
-pub(super) fn font_fingerprint(bytes: &[u8]) -> (u64, usize) {
+pub(crate) fn font_fingerprint(bytes: &[u8]) -> (u64, usize) {
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
     #[inline]
@@ -47,24 +47,24 @@ pub(super) fn font_fingerprint(bytes: &[u8]) -> (u64, usize) {
     (h, len)
 }
 
-pub(super) struct BoundedCache<K, V> {
-    pub(super) map: HashMap<K, V>,
-    pub(super) max_entries: usize,
+pub(crate) struct BoundedCache<K, V> {
+    pub(crate) map: HashMap<K, V>,
+    pub(crate) max_entries: usize,
 }
 
 impl<K: Eq + Hash, V: Clone> BoundedCache<K, V> {
-    pub(super) fn new(max_entries: usize) -> Self {
+    pub(crate) fn new(max_entries: usize) -> Self {
         Self {
             map: HashMap::with_capacity(max_entries.min(256)),
             max_entries,
         }
     }
 
-    pub(super) fn get(&self, key: &K) -> Option<V> {
+    pub(crate) fn get(&self, key: &K) -> Option<V> {
         self.map.get(key).cloned()
     }
 
-    pub(super) fn insert(&mut self, key: K, val: V) {
+    pub(crate) fn insert(&mut self, key: K, val: V) {
         if self.map.len() >= self.max_entries {
             self.map.clear();
         }
@@ -73,53 +73,53 @@ impl<K: Eq + Hash, V: Clone> BoundedCache<K, V> {
 }
 
 /// Cached unit-height (`1.0 / upem`) 3D glyph contours and pre-tessellated CCW cap triangles.
-pub(super) struct CachedGlyph3D {
-    pub(super) contours: Vec<Vec<Vec2>>,
-    pub(super) cap_vertices: Vec<[f32; 2]>,
-    pub(super) cap_indices: Vec<u32>,
-    pub(super) min_x: f32,
-    pub(super) max_x: f32,
-    pub(super) min_y: f32,
-    pub(super) max_y: f32,
+pub(crate) struct CachedGlyph3D {
+    pub(crate) contours: Vec<Vec<Vec2>>,
+    pub(crate) cap_vertices: Vec<[f32; 2]>,
+    pub(crate) cap_indices: Vec<u32>,
+    pub(crate) min_x: f32,
+    pub(crate) max_x: f32,
+    pub(crate) min_y: f32,
+    pub(crate) max_y: f32,
 }
 
-pub(super) struct CachedFallbackGlyph3D {
-    pub(super) glyph: Arc<CachedGlyph3D>,
-    pub(super) advance_norm: f32,
+pub(crate) struct CachedFallbackGlyph3D {
+    pub(crate) glyph: Arc<CachedGlyph3D>,
+    pub(crate) advance_norm: f32,
 }
 
-pub(super) type Glyph3DCacheKey = (u64, usize, u16, u32);
+pub(crate) type Glyph3DCacheKey = (u64, usize, u16, u32);
 
-pub(super) type FallbackGlyphKey = (char, u32);
+pub(crate) type FallbackGlyphKey = (char, u32);
 
-pub(super) type Outline2DCacheKey = (u64, usize, char, u32);
+pub(crate) type Outline2DCacheKey = (u64, usize, char, u32);
 
-pub(super) type Bezier2DCacheKey = (u64, usize, char);
+pub(crate) type Bezier2DCacheKey = (u64, usize, char);
 
-pub(super) type Kern2DCacheKey = (u64, usize, char, char);
+pub(crate) type Kern2DCacheKey = (u64, usize, char, char);
 
-pub(super) fn glyph_3d_cache() -> &'static Mutex<BoundedCache<Glyph3DCacheKey, Arc<CachedGlyph3D>>>
+pub(crate) fn glyph_3d_cache() -> &'static Mutex<BoundedCache<Glyph3DCacheKey, Arc<CachedGlyph3D>>>
 {
     static CACHE: OnceLock<Mutex<BoundedCache<Glyph3DCacheKey, Arc<CachedGlyph3D>>>> =
         OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(BoundedCache::new(MAX_FONT_CACHE_ENTRIES)))
 }
 
-pub(super) fn fallback_glyph_cache()
+pub(crate) fn fallback_glyph_cache()
 -> &'static Mutex<BoundedCache<FallbackGlyphKey, Arc<CachedFallbackGlyph3D>>> {
     static CACHE: OnceLock<Mutex<BoundedCache<FallbackGlyphKey, Arc<CachedFallbackGlyph3D>>>> =
         OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(BoundedCache::new(512)))
 }
 
-pub(super) fn outline_2d_cache()
+pub(crate) fn outline_2d_cache()
 -> &'static Mutex<BoundedCache<Outline2DCacheKey, Option<Arc<GlyphOutline2D>>>> {
     static CACHE: OnceLock<Mutex<BoundedCache<Outline2DCacheKey, Option<Arc<GlyphOutline2D>>>>> =
         OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(BoundedCache::new(MAX_FONT_CACHE_ENTRIES)))
 }
 
-pub(super) fn bezier_2d_cache()
+pub(crate) fn bezier_2d_cache()
 -> &'static Mutex<BoundedCache<Bezier2DCacheKey, Option<Arc<GlyphBezierOutline2D>>>> {
     static CACHE: OnceLock<
         Mutex<BoundedCache<Bezier2DCacheKey, Option<Arc<GlyphBezierOutline2D>>>>,
@@ -127,12 +127,12 @@ pub(super) fn bezier_2d_cache()
     CACHE.get_or_init(|| Mutex::new(BoundedCache::new(MAX_FONT_CACHE_ENTRIES)))
 }
 
-pub(super) fn kern_2d_cache() -> &'static Mutex<BoundedCache<Kern2DCacheKey, (f64, bool)>> {
+pub(crate) fn kern_2d_cache() -> &'static Mutex<BoundedCache<Kern2DCacheKey, (f64, bool)>> {
     static CACHE: OnceLock<Mutex<BoundedCache<Kern2DCacheKey, (f64, bool)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(BoundedCache::new(MAX_FONT_CACHE_ENTRIES)))
 }
 
-pub(super) fn tessellate_contours_ccw(
+pub(crate) fn tessellate_contours_ccw(
     contours: &[Vec<Vec2>],
     tolerance: f32,
     tessellator: &mut FillTessellator,
@@ -179,7 +179,7 @@ pub(super) fn tessellate_contours_ccw(
     Ok((cap_geo.vertices, cap_geo.indices))
 }
 
-pub(super) fn build_cached_glyph_3d_from_contours(
+pub(crate) fn build_cached_glyph_3d_from_contours(
     contours: Vec<Vec<Vec2>>,
     tessellator: &mut FillTessellator,
 ) -> Result<Arc<CachedGlyph3D>, Text3DError> {
@@ -207,7 +207,7 @@ pub(super) fn build_cached_glyph_3d_from_contours(
     }))
 }
 
-pub(super) fn get_or_build_glyph_3d(
+pub(crate) fn get_or_build_glyph_3d(
     fp: (u64, usize),
     face: &Face<'_>,
     gid: GlyphId,
@@ -236,7 +236,7 @@ pub(super) fn get_or_build_glyph_3d(
     Ok(entry)
 }
 
-pub(super) fn get_or_build_fallback_glyph_3d(
+pub(crate) fn get_or_build_fallback_glyph_3d(
     ch: char,
     curve_segments: u32,
     tessellator: &mut FillTessellator,

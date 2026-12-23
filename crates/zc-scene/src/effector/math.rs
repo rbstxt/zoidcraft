@@ -1,10 +1,10 @@
 use super::*;
 
-pub(super) const TINY: f64 = 1e-9;
+pub(crate) const TINY: f64 = 1e-9;
 
-pub(super) const SERIES_LIMIT: f64 = 1e-4;
+pub(crate) const SERIES_LIMIT: f64 = 1e-4;
 
-pub(super) const TWIST_PLANES: [(usize, usize); 3] = [(1, 2), (2, 0), (0, 1)];
+pub(crate) const TWIST_PLANES: [(usize, usize); 3] = [(1, 2), (2, 0), (0, 1)];
 
 /// Maximum repeater instance count matching Zoidium `scene-values.js:MAX_REPEATS`.
 pub const MAX_REPEATS: u32 = 128;
@@ -74,7 +74,7 @@ pub fn effector_hash_unit_vector(seed: i32, index: i32, channel: i32) -> [f64; 3
 }
 
 #[inline]
-pub(super) fn rotate_xyz_mat3(degrees: [f64; 3], inverse: bool) -> [f64; 9] {
+pub(crate) fn rotate_xyz_mat3(degrees: [f64; 3], inverse: bool) -> [f64; 9] {
     let sign = if inverse { -1.0 } else { 1.0 };
     let angle = |d: f64| (if d.is_finite() { d } else { 0.0 }) * (PI / 180.0) * sign;
     let (sx, cx) = angle(degrees[0]).sin_cos();
@@ -108,7 +108,7 @@ pub(super) fn rotate_xyz_mat3(degrees: [f64; 3], inverse: bool) -> [f64; 9] {
 }
 
 #[inline]
-pub(super) fn mul_mat3_vec3(m: &[f64; 9], v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn mul_mat3_vec3(m: &[f64; 9], v: [f64; 3]) -> [f64; 3] {
     [
         m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
         m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
@@ -138,7 +138,7 @@ pub fn rotate_xyz_deg(point: [f64; 3], degrees: [f64; 3], inverse: bool) -> [f64
     out
 }
 
-pub(super) fn clamp_unit(v: f64) -> f64 {
+pub(crate) fn clamp_unit(v: f64) -> f64 {
     if !v.is_finite() {
         0.0
     } else {
@@ -146,6 +146,6 @@ pub(super) fn clamp_unit(v: f64) -> f64 {
     }
 }
 
-pub(super) fn finite_or(v: f64, fallback: f64) -> f64 {
+pub(crate) fn finite_or(v: f64, fallback: f64) -> f64 {
     if v.is_finite() { v } else { fallback }
 }

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn effector_precomputed_field_repeater_plain_and_voronoi_sphere_stay_exact() {
+pub(crate) fn effector_precomputed_field_repeater_plain_and_voronoi_sphere_stay_exact() {
     // 1. Precomputed rotated EffectorField matches direct rotate_xyz_deg inverse transform.
     let field = EffectorField {
         field_type: EffectorFieldType::Box,

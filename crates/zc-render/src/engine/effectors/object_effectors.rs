@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn parse_inline_field(item: &serde_json::Value) -> Option<EffectorField> {
+pub(crate) fn parse_inline_field(item: &serde_json::Value) -> Option<EffectorField> {
     let field_val = item.get("field").or_else(|| item.get("fieldType"));
     let field_type = match field_val {
         Some(serde_json::Value::Number(n)) => {
@@ -78,7 +78,7 @@ pub(super) fn parse_inline_field(item: &serde_json::Value) -> Option<EffectorFie
     })
 }
 
-pub(super) fn apply_object_effectors(
+pub(crate) fn apply_object_effectors(
     mut mesh: MeshData,
     obj: &Object3D,
     env: &EvalEnv<'_>,

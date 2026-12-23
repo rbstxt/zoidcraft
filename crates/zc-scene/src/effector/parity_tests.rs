@@ -5,7 +5,7 @@ use super::*;
 use crate::mesh::build_box;
 
 #[test]
-fn voronoi_stage_cache_matches_direct_and_caps_interior_cuts() {
+pub(crate) fn voronoi_stage_cache_matches_direct_and_caps_interior_cuts() {
     let cube = build_box(2.0, 2.0, 2.0);
     let params = VoronoiFractureParams {
         cells: 6,

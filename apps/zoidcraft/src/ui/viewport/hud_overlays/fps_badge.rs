@@ -34,7 +34,7 @@ pub(crate) fn average_frame_ms_and_fps(samples: &VecDeque<f32>) -> (f32, f32) {
 
 /// Label and status color for the canonical viewport FPS badge. Paused playback reports the
 /// last render cost as neutral information instead of warning about a meaningless low FPS.
-pub(super) fn fps_badge_display(
+pub(crate) fn fps_badge_display(
     avg_ms: f32,
     fps: f32,
     target_fps: f32,

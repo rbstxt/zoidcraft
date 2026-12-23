@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn build_text_fill_draws<'a>(
+pub(crate) fn build_text_fill_draws<'a>(
     items: &'a [(Arc<GpuMesh>, Mat4, f32)],
     fill: [f32; 4],
     side: CullSide,
@@ -38,7 +38,7 @@ pub(super) fn build_text_fill_draws<'a>(
         .collect()
 }
 
-pub(super) fn hash_paint_ops(mut h: u64, paint_ops: &[EvalPaintOp]) -> u64 {
+pub(crate) fn hash_paint_ops(mut h: u64, paint_ops: &[EvalPaintOp]) -> u64 {
     h = hash_u64(h, paint_ops.len() as u64);
     for op in paint_ops {
         match op {
@@ -62,7 +62,7 @@ pub(super) fn hash_paint_ops(mut h: u64, paint_ops: &[EvalPaintOp]) -> u64 {
 
 /// Rasterizes a flat 2D text `MeshData` on CPU with 2x2 subpixel supersampling into a tight
 /// padded bounding box `(bx0, by0, bw, bh, silhouette_rgba)` matching the ortho camera transform.
-pub(super) fn rasterize_mesh_silhouette_2x2_boxed(
+pub(crate) fn rasterize_mesh_silhouette_2x2_boxed(
     mesh: &MeshData,
     model: Mat4,
     canvas_w: u32,
@@ -206,14 +206,14 @@ pub(super) fn rasterize_mesh_silhouette_2x2_boxed(
 }
 
 #[derive(Default)]
-pub(super) struct ShapePlusTextFontInfo {
-    pub(super) has_text: bool,
-    pub(super) font: Option<String>,
-    pub(super) fallback_font: Option<String>,
-    pub(super) combined_text: String,
+pub(crate) struct ShapePlusTextFontInfo {
+    pub(crate) has_text: bool,
+    pub(crate) font: Option<String>,
+    pub(crate) fallback_font: Option<String>,
+    pub(crate) combined_text: String,
 }
 
-pub(super) fn extract_shape_plus_prop_string(val: &serde_json::Value) -> Option<String> {
+pub(crate) fn extract_shape_plus_prop_string(val: &serde_json::Value) -> Option<String> {
     if let Some(s) = val.as_str() {
         let trimmed = s.trim();
         return (!trimmed.is_empty()).then(|| trimmed.to_owned());
@@ -239,7 +239,7 @@ pub(super) fn extract_shape_plus_prop_string(val: &serde_json::Value) -> Option<
     None
 }
 
-pub(super) fn collect_shape_plus_text_font_info(
+pub(crate) fn collect_shape_plus_text_font_info(
     node: &serde_json::Value,
     out: &mut ShapePlusTextFontInfo,
     depth: usize,
@@ -300,7 +300,7 @@ pub(super) fn collect_shape_plus_text_font_info(
     }
 }
 
-pub(super) fn find_font_asset_hash(project: &Project, font_key: &str) -> Option<u64> {
+pub(crate) fn find_font_asset_hash(project: &Project, font_key: &str) -> Option<u64> {
     let key = font_key.trim();
     if key.is_empty() {
         return None;

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-pub(super) fn default_cm3_light_distance_zero_and_pbr_irradiance_match_three_r91() {
+pub(crate) fn default_cm3_light_distance_zero_and_pbr_irradiance_match_three_r91() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };
@@ -204,7 +204,7 @@ pub(super) fn default_cm3_light_distance_zero_and_pbr_irradiance_match_three_r91
 }
 
 #[test]
-pub(super) fn particle_screen_space_size_matches_cm3_gl_point_size() {
+pub(crate) fn particle_screen_space_size_matches_cm3_gl_point_size() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };
@@ -274,7 +274,7 @@ pub(super) fn particle_screen_space_size_matches_cm3_gl_point_size() {
 }
 
 #[test]
-pub(super) fn multi_light_point_shadows_pbr_maps_and_dof_render_cleanly() {
+pub(crate) fn multi_light_point_shadows_pbr_maps_and_dof_render_cleanly() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };

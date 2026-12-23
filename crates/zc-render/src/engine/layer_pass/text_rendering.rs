@@ -2,7 +2,7 @@ use super::*;
 
 impl ProjectRenderEngine {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_text_2d(
+    pub(crate) fn render_text_2d(
         &mut self,
         layer_id: Uuid,
         text: &str,
@@ -500,7 +500,7 @@ impl ProjectRenderEngine {
     }
 
     /// Renders one or more ordered `Fill` paint passes for 2D text meshes on GPU with 2x SSAA.
-    pub(super) fn render_text_meshes_gpu_fills(
+    pub(crate) fn render_text_meshes_gpu_fills(
         &mut self,
         color: RenderTarget,
         items: &[(Arc<GpuMesh>, Mat4, f32)],

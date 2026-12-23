@@ -1,26 +1,26 @@
 use super::*;
 
-pub(super) const MOTION_PATH_MAX_SAMPLES: usize = 1500;
+pub(crate) const MOTION_PATH_MAX_SAMPLES: usize = 1500;
 
-pub(super) const MOTION_PATH_MAX_TICKS: usize = 900;
+pub(crate) const MOTION_PATH_MAX_TICKS: usize = 900;
 
-pub(super) const MOTION_PATH_DRAG_THRESHOLD_PX: f32 = 3.0;
+pub(crate) const MOTION_PATH_DRAG_THRESHOLD_PX: f32 = 3.0;
 
-pub(super) const MOTION_PATH_CLIP_NEAR_W_EPS: f32 = 1e-4;
+pub(crate) const MOTION_PATH_CLIP_NEAR_W_EPS: f32 = 1e-4;
 
-pub(super) const MOTION_PATH_CLIP_XY_GUARD: f32 = 8.0;
+pub(crate) const MOTION_PATH_CLIP_XY_GUARD: f32 = 8.0;
 
-pub(super) const COLOR_MOTION_PATH_LINE: Color32 = Color32::from_rgb(0x9f, 0xd8, 0xff);
+pub(crate) const COLOR_MOTION_PATH_LINE: Color32 = Color32::from_rgb(0x9f, 0xd8, 0xff);
 
-pub(super) const COLOR_MOTION_PATH_OUTLINE: Color32 =
+pub(crate) const COLOR_MOTION_PATH_OUTLINE: Color32 =
     Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 184);
 
-pub(super) const COLOR_MOTION_KEY_FILL: Color32 =
+pub(crate) const COLOR_MOTION_KEY_FILL: Color32 =
     Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 155);
 
-pub(super) const COLOR_MOTION_TANGENT: Color32 = Color32::from_rgb(0xff, 0xd3, 0x6b);
+pub(crate) const COLOR_MOTION_TANGENT: Color32 = Color32::from_rgb(0xff, 0xd3, 0x6b);
 
-pub(super) const COLOR_MOTION_PLAYHEAD: Color32 = Color32::WHITE;
+pub(crate) const COLOR_MOTION_PLAYHEAD: Color32 = Color32::WHITE;
 
 pub(crate) struct MotionPathKeyframe {
     pub(crate) frame: f64,
@@ -43,12 +43,12 @@ pub(crate) struct MotionPathTarget {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct SceneLayer2DTransform {
-    pub(super) is_identity: bool,
-    pub(super) position: GeomVec2,
-    pub(super) scale: GeomVec2,
-    pub(super) anchor: GeomVec2,
-    pub(super) rotation: f32,
+pub(crate) struct SceneLayer2DTransform {
+    pub(crate) is_identity: bool,
+    pub(crate) position: GeomVec2,
+    pub(crate) scale: GeomVec2,
+    pub(crate) anchor: GeomVec2,
+    pub(crate) rotation: f32,
 }
 
 impl SceneLayer2DTransform {
@@ -60,7 +60,7 @@ impl SceneLayer2DTransform {
         rotation: 0.0,
     };
 
-    pub(super) fn from_clip(clip: &SessionClip, local_frame: f64) -> Self {
+    pub(crate) fn from_clip(clip: &SessionClip, local_frame: f64) -> Self {
         let position = clip.properties.get("position").map_or(GeomVec2::ZERO, |p| {
             eval_prop_vec2(p, local_frame, GeomVec2::ZERO)
         });
@@ -90,7 +90,7 @@ impl SceneLayer2DTransform {
         }
     }
 
-    pub(super) fn apply_to_canvas_point(&self, pt: Pos2, canvas_rect: Rect, ratio: f32) -> Pos2 {
+    pub(crate) fn apply_to_canvas_point(&self, pt: Pos2, canvas_rect: Rect, ratio: f32) -> Pos2 {
         if self.is_identity {
             return pt;
         }
@@ -106,7 +106,7 @@ impl SceneLayer2DTransform {
         layer_2d_to_screen(GeomVec2::new(seq_x, seq_y), canvas_rect, safe_ratio)
     }
 
-    pub(super) fn unapply_from_canvas_point(
+    pub(crate) fn unapply_from_canvas_point(
         &self,
         pt: Pos2,
         canvas_rect: Rect,
@@ -135,33 +135,33 @@ impl SceneLayer2DTransform {
     }
 }
 
-pub(super) struct MotionPathTangentVisual {
-    pub(super) is_out: bool,
-    pub(super) screen: Pos2,
-    pub(super) is_bezier: bool,
-    pub(super) neighbor_screen: Pos2,
-    pub(super) neighbor_frame: f64,
-    pub(super) neighbor_tween: u16,
-    pub(super) neighbor_cp: [[f64; 2]; 2],
-    pub(super) neighbor_continuous: bool,
-    pub(super) span: f64,
+pub(crate) struct MotionPathTangentVisual {
+    pub(crate) is_out: bool,
+    pub(crate) screen: Pos2,
+    pub(crate) is_bezier: bool,
+    pub(crate) neighbor_screen: Pos2,
+    pub(crate) neighbor_frame: f64,
+    pub(crate) neighbor_tween: u16,
+    pub(crate) neighbor_cp: [[f64; 2]; 2],
+    pub(crate) neighbor_continuous: bool,
+    pub(crate) span: f64,
 }
 
-pub(super) struct MotionPathKeyVisual {
-    pub(super) kidx: usize,
-    pub(super) frame: f64,
-    pub(super) value: Vec3,
-    pub(super) tween: u16,
-    pub(super) control_points: [[f64; 2]; 2],
-    pub(super) continuous_tangent: bool,
-    pub(super) parent_world: Mat4,
-    pub(super) screen: Option<Pos2>,
-    pub(super) in_handle: Option<MotionPathTangentVisual>,
-    pub(super) out_handle: Option<MotionPathTangentVisual>,
+pub(crate) struct MotionPathKeyVisual {
+    pub(crate) kidx: usize,
+    pub(crate) frame: f64,
+    pub(crate) value: Vec3,
+    pub(crate) tween: u16,
+    pub(crate) control_points: [[f64; 2]; 2],
+    pub(crate) continuous_tangent: bool,
+    pub(crate) parent_world: Mat4,
+    pub(crate) screen: Option<Pos2>,
+    pub(crate) in_handle: Option<MotionPathTangentVisual>,
+    pub(crate) out_handle: Option<MotionPathTangentVisual>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MotionPathHover {
+pub(crate) enum MotionPathHover {
     Keyframe(usize),
     Tangent(usize, bool),
 }

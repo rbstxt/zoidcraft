@@ -160,7 +160,7 @@ pub struct EffectUniforms {
     pub m1: [f32; 4],
 }
 
-pub(super) const _: () = assert!(size_of::<EffectUniforms>() == 256);
+const _: () = assert!(size_of::<EffectUniforms>() == 256);
 
 impl EffectUniforms {
     /// Initializes a zeroed uniform block populated with `resolution`, `time`, and `frame`.

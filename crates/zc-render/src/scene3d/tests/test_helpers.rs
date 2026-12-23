@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn headless_ctx_or_skip() -> Option<GpuContext> {
+pub(crate) fn headless_ctx_or_skip() -> Option<GpuContext> {
     match GpuContext::new_headless() {
         Ok(ctx) => Some(ctx),
         Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => None,
@@ -8,7 +8,7 @@ pub(super) fn headless_ctx_or_skip() -> Option<GpuContext> {
     }
 }
 
-pub(super) fn readback_rgba8(ctx: &GpuContext, target: &RenderTarget) -> Vec<u8> {
+pub(crate) fn readback_rgba8(ctx: &GpuContext, target: &RenderTarget) -> Vec<u8> {
     let (padded_bpr, staging_size, packed_len) = ctx
         .validate_rgba8_readback_dimensions(target.width, target.height)
         .expect("valid readback dims");
@@ -68,7 +68,7 @@ pub(super) fn readback_rgba8(ctx: &GpuContext, target: &RenderTarget) -> Vec<u8>
     out
 }
 
-pub(super) fn create_split_quad_mesh_data() -> zc_scene::MeshData {
+pub(crate) fn create_split_quad_mesh_data() -> zc_scene::MeshData {
     use zc_scene::{MeshData, Vertex3D};
     // Full-view quad on Z=0: left half [-1..0] is material_slot=0 (red),
     // right half [0..1] is material_slot=1 (green).
@@ -98,7 +98,7 @@ pub(super) fn create_split_quad_mesh_data() -> zc_scene::MeshData {
     MeshData::with_colors(vertices, indices, colors)
 }
 
-pub(super) fn ortho_front_camera() -> CameraParams {
+pub(crate) fn ortho_front_camera() -> CameraParams {
     let view = mat4_look_at_rh([0.0, 0.0, 5.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
     let proj = mat4_orthographic_rh(-1.0, 1.0, -1.0, 1.0, 0.1, 20.0);
     CameraParams {
@@ -109,7 +109,7 @@ pub(super) fn ortho_front_camera() -> CameraParams {
     }
 }
 
-pub(super) fn render_rect_lit_quad_center(light: &SceneLight) -> Option<[u8; 4]> {
+pub(crate) fn render_rect_lit_quad_center(light: &SceneLight) -> Option<[u8; 4]> {
     let ctx = headless_ctx_or_skip()?;
     let mut renderer = Scene3DRenderer::new(&ctx).expect("scene3d renderer");
     let color = RenderTarget::new(&ctx, 16, 16, wgpu::TextureFormat::Rgba8Unorm, Some("color"))

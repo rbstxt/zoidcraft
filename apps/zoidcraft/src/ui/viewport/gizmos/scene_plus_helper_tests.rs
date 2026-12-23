@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn static_prop(val: Value) -> SessionProperty {
+pub(crate) fn static_prop(val: Value) -> SessionProperty {
     SessionProperty {
         animated: false,
         expression: None,
@@ -11,7 +11,7 @@ fn static_prop(val: Value) -> SessionProperty {
     }
 }
 
-fn make_obj(kind: &str, props: &[(&str, Value)]) -> SessionObject3D {
+pub(crate) fn make_obj(kind: &str, props: &[(&str, Value)]) -> SessionObject3D {
     let mut properties = BTreeMap::new();
     for (k, v) in props {
         properties.insert((*k).to_owned(), static_prop(v.clone()));
@@ -27,7 +27,7 @@ fn make_obj(kind: &str, props: &[(&str, Value)]) -> SessionObject3D {
 }
 
 #[test]
-fn repeater_linear_and_step_points_match_expected_origins_and_world_transform() {
+pub(crate) fn repeater_linear_and_step_points_match_expected_origins_and_world_transform() {
     let lin = make_obj(
         "zoidium:repeater/linear-repeater",
         &[
@@ -61,7 +61,7 @@ fn repeater_linear_and_step_points_match_expected_origins_and_world_transform() 
 }
 
 #[test]
-fn repeater_radial_points_cover_xy_xz_yz_planes_and_partial_sweeps() {
+pub(crate) fn repeater_radial_points_cover_xy_xz_yz_planes_and_partial_sweeps() {
     // XY plane (plane = 0), 4 copies around full circle -> (R,0,0), (0,R,0), (-R,0,0), (0,-R,0).
     let xy = make_obj(
         "zoidium:repeater/radial-repeater",
@@ -115,7 +115,7 @@ fn repeater_radial_points_cover_xy_xz_yz_planes_and_partial_sweeps() {
 }
 
 #[test]
-fn repeater_grid_points_centered_uncentered_and_capped() {
+pub(crate) fn repeater_grid_points_centered_uncentered_and_capped() {
     let centered = make_obj(
         "zoidium:repeater/grid-repeater",
         &[
@@ -167,7 +167,7 @@ fn repeater_grid_points_centered_uncentered_and_capped() {
 }
 
 #[test]
-fn repeater_random_and_echo_points_match_runtime() {
+pub(crate) fn repeater_random_and_echo_points_match_runtime() {
     let rand_obj = make_obj(
         "zoidium:repeater/random-repeater",
         &[
@@ -192,7 +192,7 @@ fn repeater_random_and_echo_points_match_runtime() {
 }
 
 #[test]
-fn field_wireframe_sphere_box_and_linear_geometry_and_handles() {
+pub(crate) fn field_wireframe_sphere_box_and_linear_geometry_and_handles() {
     // 1. Sphere field with partial falloff produces 3 inner rings + 3 outer falloff rings.
     let sphere_obj = make_obj(
         "zoidium:repeater/warp",
@@ -274,7 +274,7 @@ fn field_wireframe_sphere_box_and_linear_geometry_and_handles() {
 }
 
 #[test]
-fn field_center_and_extent_drag_math_respects_world_inverse_and_schema() {
+pub(crate) fn field_center_and_extent_drag_math_respects_world_inverse_and_schema() {
     let cam = ResolvedCamera3D::from_editor_camera(&EditorCameraState::new(), 16.0 / 9.0);
     let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 540.0));
     let center_s = cam

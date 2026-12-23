@@ -160,7 +160,7 @@ pub(crate) fn compute_light_view_proj_with_aabbs(
     mat4_mul(proj, view)
 }
 
-pub(super) fn fit_spot_shadow_depth_range(
+pub(crate) fn fit_spot_shadow_depth_range(
     light: &SceneLight,
     light_view: [[f32; 4]; 4],
     meshes: &[MeshDrawCall<'_>],

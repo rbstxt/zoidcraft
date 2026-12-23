@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-pub(super) fn all_wgsl_shaders_validate_and_compile_cleanly() {
+pub(crate) fn all_wgsl_shaders_validate_and_compile_cleanly() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };
@@ -51,7 +51,7 @@ pub(super) fn all_wgsl_shaders_validate_and_compile_cleanly() {
 /// Implicit-derivative samples inside a loop make the DX12 shader compiler unroll the
 /// loop, which exhausts its stack on the large 3D shader.
 #[test]
-pub(super) fn scene3d_shaders_never_sample_with_implicit_derivatives_inside_loops() {
+pub(crate) fn scene3d_shaders_never_sample_with_implicit_derivatives_inside_loops() {
     for (name, src) in [
         ("SCENE3D_WGSL", SCENE3D_WGSL),
         ("PARTICLE_WGSL", PARTICLE_WGSL),
@@ -96,7 +96,7 @@ pub(super) fn scene3d_shaders_never_sample_with_implicit_derivatives_inside_loop
 }
 
 #[test]
-pub(super) fn all_scene3d_wgsl_shaders_compile_and_never_texture_load_depth_textures() {
+pub(crate) fn all_scene3d_wgsl_shaders_compile_and_never_texture_load_depth_textures() {
     let shaders = [
         ("SHADOW_WGSL", SHADOW_WGSL),
         ("SCENE3D_WGSL", SCENE3D_WGSL),

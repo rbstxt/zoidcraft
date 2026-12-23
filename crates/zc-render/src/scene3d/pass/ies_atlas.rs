@@ -1,15 +1,15 @@
 use super::*;
 
-pub(super) const IES_ATLAS_CACHE_MAX: usize = 8;
+pub(crate) const IES_ATLAS_CACHE_MAX: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct IesAtlasCacheKey {
-    pub(super) present_bits: u16,
-    pub(super) profile_hashes: [[u8; 32]; MAX_SCENE_LIGHTS],
+    pub(crate) present_bits: u16,
+    pub(crate) profile_hashes: [[u8; 32]; MAX_SCENE_LIGHTS],
 }
 
 impl IesAtlasCacheKey {
-    pub(super) fn from_lights(lights: &[SceneLight]) -> Option<Self> {
+    pub(crate) fn from_lights(lights: &[SceneLight]) -> Option<Self> {
         let mut key = Self {
             present_bits: 0,
             profile_hashes: [[0; 32]; MAX_SCENE_LIGHTS],
@@ -27,12 +27,12 @@ impl IesAtlasCacheKey {
 }
 
 pub(crate) struct CachedIesAtlas {
-    pub(super) _texture: wgpu::Texture,
-    pub(super) view: wgpu::TextureView,
-    pub(super) last_used: u64,
+    pub(crate) _texture: wgpu::Texture,
+    pub(crate) view: wgpu::TextureView,
+    pub(crate) last_used: u64,
 }
 
-pub(super) fn create_ies_atlas_texture(ctx: &GpuContext, label: &str) -> wgpu::Texture {
+pub(crate) fn create_ies_atlas_texture(ctx: &GpuContext, label: &str) -> wgpu::Texture {
     ctx.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -49,7 +49,7 @@ pub(super) fn create_ies_atlas_texture(ctx: &GpuContext, label: &str) -> wgpu::T
     })
 }
 
-pub(super) fn write_ies_atlas_texture(ctx: &GpuContext, texture: &wgpu::Texture, bytes: &[u8]) {
+pub(crate) fn write_ies_atlas_texture(ctx: &GpuContext, texture: &wgpu::Texture, bytes: &[u8]) {
     ctx.queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,

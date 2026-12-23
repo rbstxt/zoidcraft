@@ -48,7 +48,7 @@ impl AudioMeterState {
     }
 }
 
-pub(super) fn paint_meter_channel(ui: &mut Ui, bar: Rect, rms: f32, peak_hold: f32) {
+pub(crate) fn paint_meter_channel(ui: &mut Ui, bar: Rect, rms: f32, peak_hold: f32) {
     let bar = snap_rect(bar);
     if bar.width() <= 1.0 || bar.height() <= 2.0 {
         return;

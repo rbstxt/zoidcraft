@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn qa6_twist_warp_rounded_box_and_wire_bounds_regressions() {
+pub(crate) fn qa6_twist_warp_rounded_box_and_wire_bounds_regressions() {
     // 1. Twist at 90 deg (FRAC_PI_2) across subdivision = 1..=8 stays watertight & bounded.
     let tall_box = build_box(10.0, 26.0, 10.0);
     for sub in 1..=8_u32 {
@@ -111,7 +111,7 @@ fn qa6_twist_warp_rounded_box_and_wire_bounds_regressions() {
 }
 
 #[test]
-fn mesh_merge_o1_bounds_exactness_including_empty_and_off_origin() {
+pub(crate) fn mesh_merge_o1_bounds_exactness_including_empty_and_off_origin() {
     // 1. Empty + empty stays zero bounds.
     let mut acc = MeshData::empty();
     acc.merge(&MeshData::empty());
@@ -145,7 +145,7 @@ fn mesh_merge_o1_bounds_exactness_including_empty_and_off_origin() {
 }
 
 #[test]
-fn voronoi_optimized_high_cell_anisotropic_and_hollow_parity() {
+pub(crate) fn voronoi_optimized_high_cell_anisotropic_and_hollow_parity() {
     // High cell count (48 cells) + anisotropic cell_scale on a watertight cube:
     // verifies sorted-neighbor early-out, AABB rejection, scratch buffers, and O(M) cap stitching.
     let cube = build_box(6.0, 6.0, 6.0);
@@ -213,7 +213,7 @@ fn voronoi_optimized_high_cell_anisotropic_and_hollow_parity() {
 }
 
 #[test]
-fn normalized_uv_and_particle_unsorted_gradient_parity() {
+pub(crate) fn normalized_uv_and_particle_unsorted_gradient_parity() {
     // 1. High-segment extruded beveled text exercises ContourSpatialIndex uniform grid in apply_normalized_uv_layout.
     let mut text_mesh = build_fallback_text_mesh(&Text3DParams {
         text: String::from("ZOID80"),
@@ -302,7 +302,7 @@ fn normalized_uv_and_particle_unsorted_gradient_parity() {
 }
 
 #[test]
-fn shear_deformer_matches_zoidium_formula_and_field_weight() {
+pub(crate) fn shear_deformer_matches_zoidium_formula_and_field_weight() {
     let box_mesh = build_box(2.0, 4.0, 2.0);
 
     // Zero amount is an identity clone.
@@ -347,7 +347,7 @@ fn shear_deformer_matches_zoidium_formula_and_field_weight() {
 }
 
 #[test]
-fn voronoi_fracture_supports_distributions_caps_colors_and_motion() {
+pub(crate) fn voronoi_fracture_supports_distributions_caps_colors_and_motion() {
     let box_mesh = build_box(2.0, 2.0, 2.0);
     for dist in [
         FractureDistribution::Uniform,

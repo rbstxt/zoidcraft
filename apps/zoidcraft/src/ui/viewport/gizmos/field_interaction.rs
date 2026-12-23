@@ -1,7 +1,7 @@
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn handle_and_paint_falloff_field(
+pub(crate) fn handle_and_paint_falloff_field(
     ui: &mut Ui,
     session: &mut Session,
     state: &ViewportState,

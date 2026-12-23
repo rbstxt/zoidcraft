@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn rotate_field_local_vec(v: Vec3, rotation_deg: Vec3) -> Vec3 {
+pub(crate) fn rotate_field_local_vec(v: Vec3, rotation_deg: Vec3) -> Vec3 {
     let out = zc_scene::rotate_xyz_deg(
         [f64::from(v.x), f64::from(v.y), f64::from(v.z)],
         [
@@ -13,7 +13,7 @@ pub(super) fn rotate_field_local_vec(v: Vec3, rotation_deg: Vec3) -> Vec3 {
     Vec3::new(out[0] as f32, out[1] as f32, out[2] as f32)
 }
 
-pub(super) fn field_local_basis(field: &EvaluatedFalloffField) -> (Vec3, Vec3, Vec3) {
+pub(crate) fn field_local_basis(field: &EvaluatedFalloffField) -> (Vec3, Vec3, Vec3) {
     if field.kind == FieldWireframeKind::Linear
         && let Some(dir) = field.local_direction
     {

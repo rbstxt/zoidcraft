@@ -1,13 +1,13 @@
 use super::*;
 
-pub(super) fn parse_particular_emitter_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
+pub(crate) fn parse_particular_emitter_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
     if let Some(s) = eval_obj_str(obj, &["emitterType", "emitterShape", "shape"], env) {
         return zc_plugin::trapcode::parse_particular_emitter_type(&s, 0);
     }
     eval_obj_u32(obj, &["emitterType", "emitterShape", "shape"], 0, env).min(2)
 }
 
-pub(super) fn parse_particular_blend_mode(obj: &Object3D, env: &EvalEnv<'_>) -> ParticleBlend {
+pub(crate) fn parse_particular_blend_mode(obj: &Object3D, env: &EvalEnv<'_>) -> ParticleBlend {
     if let Some(s) = eval_obj_str(obj, &["blending", "blendMode", "transferMode"], env) {
         return match s.trim().to_ascii_lowercase().as_str() {
             "0" | "normal" | "alpha" => ParticleBlend::Normal,
@@ -24,7 +24,7 @@ pub(super) fn parse_particular_blend_mode(obj: &Object3D, env: &EvalEnv<'_>) -> 
     }
 }
 
-pub(super) fn parse_particular_color_over_life(
+pub(crate) fn parse_particular_color_over_life(
     obj: &Object3D,
     base_color: [f32; 3],
     opacity: f32,
@@ -133,7 +133,7 @@ pub(super) fn parse_particular_color_over_life(
     ]
 }
 
-pub(super) fn eval_particular_color_over_life(stops: &[(f32, [f32; 4])], t: f32) -> [f32; 4] {
+pub(crate) fn eval_particular_color_over_life(stops: &[(f32, [f32; 4])], t: f32) -> [f32; 4] {
     if stops.is_empty() {
         return [1.0, 1.0, 1.0, 1.0];
     }
@@ -156,7 +156,7 @@ pub(super) fn eval_particular_color_over_life(stops: &[(f32, [f32; 4])], t: f32)
     stops[stops.len() - 1].1
 }
 
-pub(super) fn parse_particular_size_over_life(
+pub(crate) fn parse_particular_size_over_life(
     obj: &Object3D,
     env: &EvalEnv<'_>,
 ) -> Vec<(f32, f32)> {
@@ -237,7 +237,7 @@ pub(super) fn parse_particular_size_over_life(
     vec![(0.0, 0.55), (0.15, 1.0), (1.0, 0.25)]
 }
 
-pub(super) fn eval_particular_size_over_life(pts: &[(f32, f32)], t: f32) -> f32 {
+pub(crate) fn eval_particular_size_over_life(pts: &[(f32, f32)], t: f32) -> f32 {
     if pts.is_empty() {
         return 1.0;
     }
@@ -255,14 +255,14 @@ pub(super) fn eval_particular_size_over_life(pts: &[(f32, f32)], t: f32) -> f32 
     pts[pts.len() - 1].1
 }
 
-pub(super) fn scalar_track_value(value: &PropertyValue) -> Option<f64> {
+pub(crate) fn scalar_track_value(value: &PropertyValue) -> Option<f64> {
     value.as_f64().or_else(|| match value {
         PropertyValue::Json(json) => json.as_f64(),
         _ => None,
     })
 }
 
-pub(super) fn track_has_percent_magnitude(track: &PropertyTrack) -> bool {
+pub(crate) fn track_has_percent_magnitude(track: &PropertyTrack) -> bool {
     scalar_track_value(&track.value).is_some_and(|v| v > 1.0)
         || track
             .keyframes
@@ -275,7 +275,7 @@ pub(super) fn track_has_percent_magnitude(track: &PropertyTrack) -> bool {
 /// whole track. A 100 -> 0 fade therefore remains percent-scaled when the
 /// current interpolated value crosses 1.0; tracks whose values all stay at or
 /// below 1.0 keep the fraction interpretation used by older ZoidCraft projects.
-pub(super) fn eval_obj_percent_or_fraction(
+pub(crate) fn eval_obj_percent_or_fraction(
     obj: &Object3D,
     keys: &[&str],
     default_fraction: f32,
@@ -295,7 +295,7 @@ pub(super) fn eval_obj_percent_or_fraction(
     }
 }
 
-pub(super) fn parse_form_base_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
+pub(crate) fn parse_form_base_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
     let keys = ["baseFormType", "baseForm", "baseShape", "formType"];
     if let Some(s) = eval_obj_str(obj, &keys, env) {
         return zc_plugin::trapcode::parse_form_base_type(&s, 0);
@@ -303,7 +303,7 @@ pub(super) fn parse_form_base_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
     eval_obj_u32(obj, &keys, 0, env).min(7)
 }
 
-pub(super) fn parse_plexus_geometry_type(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
+pub(crate) fn parse_plexus_geometry_type(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
     let keys = ["geometryType", "plexusGeometryType", "geometry"];
     if let Some(s) = eval_obj_str(obj, &keys, env) {
         return zc_plugin::trapcode::parse_plexus_geometry_type(&s, 3);
@@ -311,14 +311,14 @@ pub(super) fn parse_plexus_geometry_type(obj: &Object3D, env: &EvalEnv<'_>) -> u
     eval_obj_u32(obj, &keys, 3, env).min(5)
 }
 
-pub(super) fn parse_plexus_primitive_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
+pub(crate) fn parse_plexus_primitive_shape(obj: &Object3D, env: &EvalEnv<'_>) -> u32 {
     if let Some(s) = eval_obj_str(obj, &["primitiveShape", "primitive", "shape"], env) {
         return zc_plugin::trapcode::parse_plexus_primitive_shape(&s, 0);
     }
     eval_obj_u32(obj, &["primitiveShape", "primitive", "shape"], 0, env).min(4)
 }
 
-pub(super) fn default_scene_camera(width: u32, height: u32) -> CameraParams {
+pub(crate) fn default_scene_camera(width: u32, height: u32) -> CameraParams {
     let aspect = (width.max(1) as f32) / (height.max(1) as f32);
     CameraParams::perspective_look_at(
         [0.0, 0.0, 80.0],

@@ -1,7 +1,7 @@
 use super::*;
 
 impl ProjectRenderEngine {
-    pub(super) fn collect_scene_objects(
+    pub(crate) fn collect_scene_objects(
         &mut self,
         objects: &[Object3D],
         parent_world: Mat4,

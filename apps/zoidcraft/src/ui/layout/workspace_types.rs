@@ -202,11 +202,11 @@ pub struct SidebarState {
     /// Whether the Elevator drawer is expanded (`300 px`) vs collapsed (`60 px`).
     pub rail_expanded: bool,
     /// Current animated width of the Elevator rail (`60.0..=300.0`).
-    pub(super) rail_width_px: f32,
+    pub(crate) rail_width_px: f32,
     /// Roving keyboard-focused tab index inside the Elevator rail.
-    pub(super) rail_focus_index: usize,
+    pub(crate) rail_focus_index: usize,
     /// Drag-hover auto-switch dwell timer `(tab, hover_start_time_sec)`.
-    pub(super) rail_drag_dwell: Option<(SideTab, f64)>,
+    pub(crate) rail_drag_dwell: Option<(SideTab, f64)>,
 }
 
 impl SidebarState {
@@ -224,7 +224,7 @@ impl SidebarState {
 
 /// Split nodes of the workspace layout tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LayoutSplit {
+pub(crate) enum LayoutSplit {
     /// Left column | rest.
     Root,
     /// Viewport (top) / playback + timeline (bottom).
@@ -234,7 +234,7 @@ pub(super) enum LayoutSplit {
 }
 
 impl LayoutSplit {
-    pub(super) fn id(self) -> Id {
+    pub(crate) fn id(self) -> Id {
         Id::unique(match self {
             Self::Root => "cm3_root_split",
             Self::Right => "cm3_right_split",
@@ -244,11 +244,11 @@ impl LayoutSplit {
 }
 
 /// Leaf panes and the splits to finish (outermost first).
-pub(super) type LayoutPlan = (Vec<(LayoutLeaf, Rect)>, Vec<(LayoutSplit, Rect)>);
+pub(crate) type LayoutPlan = (Vec<(LayoutLeaf, Rect)>, Vec<(LayoutSplit, Rect)>);
 
 /// Leaf panes of the workspace layout tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LayoutLeaf {
+pub(crate) enum LayoutLeaf {
     LeftColumn,
     Viewport,
     Bottom,
@@ -256,7 +256,7 @@ pub(super) enum LayoutLeaf {
 }
 
 impl LayoutLeaf {
-    pub(super) fn id(self) -> Id {
+    pub(crate) fn id(self) -> Id {
         Id::unique(match self {
             Self::LeftColumn => "cm3_root_split_p0",
             Self::Viewport => "cm3_right_split_p0",
@@ -267,7 +267,7 @@ impl LayoutLeaf {
 }
 
 /// Maps a side-panel action to the host-level [`UiAction`].
-pub(super) fn map_panel_action(act: PanelAction) -> UiAction {
+pub(crate) fn map_panel_action(act: PanelAction) -> UiAction {
     match act {
         PanelAction::NewProject => UiAction::NewProject,
         PanelAction::DisablePlugins(ids) => UiAction::DisablePlugins(ids),
@@ -373,14 +373,14 @@ pub struct Cm3Workspace {
     /// If `Some`, that leaf panel is maximized across the entire workspace (`` ` `` shortcut).
     pub maximized_panel: Option<PanelFocus>,
     /// Inline editable project name buffer for the top-left Zoidium toolbar.
-    pub(super) project_name_buf: String,
+    pub(crate) project_name_buf: String,
     /// Whether the top-left project name field currently has an active edit session.
-    pub(super) project_name_editing: bool,
+    pub(crate) project_name_editing: bool,
     /// Whether the current project has a disk-backed project file. A clean but never-saved
     /// project still shows the muted save reminder dot.
     pub project_has_disk_backing: bool,
     /// Timestamp (seconds) when the project first became dirty, for the 10-minute save reminder accent dot.
-    pub(super) dirty_since_sec: Option<f64>,
+    pub(crate) dirty_since_sec: Option<f64>,
     /// Audio level meter state (RMS + peak hold).
     pub audio_meter: AudioMeterState,
     /// Player+ toolbar state.
@@ -392,11 +392,11 @@ pub struct Cm3Workspace {
     /// Active viewport shape/vector drawing tool (`0` = shape pen, `1` = bezier pen, `2` = pencil).
     pub viewport_draw_tool: Option<u8>,
     /// Tracks whether the bottom inspector sub-pane (vs top list sub-pane) is focused on split tabs.
-    pub(super) split_inspector_focus_bottom: bool,
+    pub(crate) split_inspector_focus_bottom: bool,
     /// Whether the Graph Editor floating window is currently open (drives Graph toolbar button border).
     pub graph_open: bool,
     /// Whether the Player+ playback speed / render-pause popup menu is open.
-    pub(super) speed_menu_open: bool,
+    pub(crate) speed_menu_open: bool,
     /// All side-panel inspector states.
     pub panels: PanelsState,
     /// When `true` (e.g. a modal confirmation dialog is open), suppresses workspace shortcuts.
@@ -406,7 +406,7 @@ pub struct Cm3Workspace {
     pub external_shortcuts_dispatched: bool,
     /// Cached `"Paused"` label widths keyed by `(font_scale_bits, editor_font, ppp_bits)`
     /// so the playback toolbar avoids re-shaping `"Paused"` twice on every 60Hz frame.
-    pub(super) cached_paused_label_widths: Option<((u32, EditorFontChoice, u32), f32, f32)>,
+    pub(crate) cached_paused_label_widths: Option<((u32, EditorFontChoice, u32), f32, f32)>,
 }
 
 impl Default for Cm3Workspace {

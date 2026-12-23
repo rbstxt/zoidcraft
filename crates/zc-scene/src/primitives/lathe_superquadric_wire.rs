@@ -135,7 +135,7 @@ pub fn build_lathe_mesh(
 }
 
 #[inline]
-pub(super) fn superquadric_sgn_pow(v: f32, e: f32) -> f32 {
+pub(crate) fn superquadric_sgn_pow(v: f32, e: f32) -> f32 {
     if v.abs() <= 1e-12 {
         0.0
     } else {

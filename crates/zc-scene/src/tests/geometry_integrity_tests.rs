@@ -1,6 +1,6 @@
 use super::*;
 
-fn mesh_signed_volume(mesh: &MeshData) -> f32 {
+pub(crate) fn mesh_signed_volume(mesh: &MeshData) -> f32 {
     let mut vol6 = 0.0_f32;
     for tri in mesh.indices.as_chunks::<3>().0 {
         let p0 = Vec3::from_array(mesh.vertices[tri[0] as usize].position);
@@ -12,7 +12,7 @@ fn mesh_signed_volume(mesh: &MeshData) -> f32 {
 }
 
 #[test]
-fn voronoi_fracture_is_watertight_and_preserves_hollow_holes() {
+pub(crate) fn voronoi_fracture_is_watertight_and_preserves_hollow_holes() {
     // Closed box: sum of Voronoi cell volumes at explode=0 must equal box volume (64.0).
     let box_mesh = build_box(4.0, 4.0, 4.0);
     let frac = apply_voronoi_fracture(&box_mesh, 12, 42, 0.0);
@@ -60,7 +60,7 @@ fn voronoi_fracture_is_watertight_and_preserves_hollow_holes() {
 }
 
 #[test]
-fn text3d_boundary_touching_hole_stays_hollow() {
+pub(crate) fn text3d_boundary_touching_hole_stays_hollow() {
     // Diamond hole whose 4 vertices graze the midpoints of all 4 outer square edges.
     let contours = vec![
         vec![
@@ -96,7 +96,7 @@ fn text3d_boundary_touching_hole_stays_hollow() {
 }
 
 #[test]
-fn warp_centers_around_off_center_mesh_bounds() {
+pub(crate) fn warp_centers_around_off_center_mesh_bounds() {
     let centered = build_box(2.0, 10.0, 2.0);
     let offset = Vec3::new(50.0, 0.0, -30.0);
     let mut shifted = centered.clone();
@@ -125,7 +125,7 @@ fn warp_centers_around_off_center_mesh_bounds() {
 }
 
 #[test]
-fn obj_loader_handles_bom_continuations_usemtl_slots_and_concave_ngons() {
+pub(crate) fn obj_loader_handles_bom_continuations_usemtl_slots_and_concave_ngons() {
     let obj = "\u{FEFF}v 0 0 0\n\
         v 2 0 0\n\
         v 2 1 0\n\
@@ -169,7 +169,7 @@ fn obj_loader_handles_bom_continuations_usemtl_slots_and_concave_ngons() {
 }
 
 #[test]
-fn polyhedra_have_no_minus_z_uv_wrap_seam() {
+pub(crate) fn polyhedra_have_no_minus_z_uv_wrap_seam() {
     let meshes = [
         ("tetra_0", build_tetrahedron(5.0, 0)),
         ("tetra_2", build_tetrahedron(5.0, 2)),

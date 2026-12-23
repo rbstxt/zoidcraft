@@ -1,12 +1,12 @@
 use super::*;
 
-pub(super) fn set_slot(mesh: &mut MeshData, slot: u32) {
+pub(crate) fn set_slot(mesh: &mut MeshData, slot: u32) {
     for v in &mut mesh.vertices {
         v.material_slot = slot;
     }
 }
 
-pub(super) fn add_box_part(
+pub(crate) fn add_box_part(
     dst: &mut MeshData,
     size: Vec3,
     translation: Vec3,
@@ -23,7 +23,7 @@ pub(super) fn add_box_part(
     dst.merge(&part);
 }
 
-pub(super) fn add_cyl_part(
+pub(crate) fn add_cyl_part(
     dst: &mut MeshData,
     radii: (f32, f32),
     height: f32,
@@ -43,7 +43,7 @@ pub(super) fn add_cyl_part(
 }
 
 /// Builds a detailed stylized procedural rifle silhouette (CM3 preset model 1).
-pub(super) fn build_rifle_preset() -> MeshData {
+pub(crate) fn build_rifle_preset() -> MeshData {
     let mut mesh = MeshData::empty();
 
     // 1. Main receiver body & upper Picatinny rail
@@ -227,7 +227,7 @@ pub(super) fn build_rifle_preset() -> MeshData {
 
 /// Builds a detailed Mystery Box chest (CM3 preset model 2) with base trim bands and an
 /// articulated lid rotated by `lid_rotation_rad` around the back top hinge edge.
-pub(super) fn build_mystery_box_preset(lid_rotation_rad: f32) -> MeshData {
+pub(crate) fn build_mystery_box_preset(lid_rotation_rad: f32) -> MeshData {
     let mut mesh = MeshData::empty();
 
     let w = 24.0_f32;

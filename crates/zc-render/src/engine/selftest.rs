@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn generate_synthetic_test_frame(width: u32, height: u32) -> Vec<u8> {
+pub(crate) fn generate_synthetic_test_frame(width: u32, height: u32) -> Vec<u8> {
     let w = width as usize;
     let h = height as usize;
     let mut out = vec![0u8; w * h * 4];
@@ -34,7 +34,7 @@ pub(super) fn generate_synthetic_test_frame(width: u32, height: u32) -> Vec<u8> 
     out
 }
 
-pub(super) fn generate_synthetic_aux_pattern(width: u32, height: u32) -> Vec<u8> {
+pub(crate) fn generate_synthetic_aux_pattern(width: u32, height: u32) -> Vec<u8> {
     let w = width as usize;
     let h = height as usize;
     let mut out = vec![0u8; w * h * 4];
@@ -54,7 +54,7 @@ pub(super) fn generate_synthetic_aux_pattern(width: u32, height: u32) -> Vec<u8>
     out
 }
 
-pub(super) fn build_selftest_effect_params(
+pub(crate) fn build_selftest_effect_params(
     effect_id: &str,
     width: u32,
     height: u32,
@@ -93,7 +93,7 @@ pub(super) fn build_selftest_effect_params(
     p
 }
 
-pub(super) fn count_non_zero_pixels(rgba: &[u8]) -> usize {
+pub(crate) fn count_non_zero_pixels(rgba: &[u8]) -> usize {
     rgba.as_chunks::<4>()
         .0
         .iter()
@@ -101,7 +101,7 @@ pub(super) fn count_non_zero_pixels(rgba: &[u8]) -> usize {
         .count()
 }
 
-pub(super) fn count_non_black_rgb_pixels(rgba: &[u8]) -> usize {
+pub(crate) fn count_non_black_rgb_pixels(rgba: &[u8]) -> usize {
     rgba.as_chunks::<4>()
         .0
         .iter()

@@ -79,7 +79,7 @@ pub(crate) fn ascii_char_bitmap_5x7(ch: char) -> [u8; 7] {
     }
 }
 
-pub(super) fn pack_ascii_glyph_slots(chars: [char; 8]) -> ([f32; 4], [f32; 4], [f32; 4], [f32; 4]) {
+pub(crate) fn pack_ascii_glyph_slots(chars: [char; 8]) -> ([f32; 4], [f32; 4], [f32; 4], [f32; 4]) {
     let mut packed = [(0.0_f32, 0.0_f32); 8];
     for (band, slot) in packed.iter_mut().enumerate() {
         let rows = ascii_char_bitmap_5x7(chars[band]);
@@ -100,7 +100,7 @@ pub(super) fn pack_ascii_glyph_slots(chars: [char; 8]) -> ([f32; 4], [f32; 4], [
     )
 }
 
-pub(super) fn ascii_fill_char(params: &EffectParams, key: &str, default: char) -> char {
+pub(crate) fn ascii_fill_char(params: &EffectParams, key: &str, default: char) -> char {
     params
         .string(key)
         .and_then(|text| text.chars().next())

@@ -162,7 +162,7 @@ impl Cm3Workspace {
     }
 
     /// Applies layout changes requested from the Settings tab.
-    pub(super) fn apply_workspace_requests(&mut self) {
+    pub(crate) fn apply_workspace_requests(&mut self) {
         for request in std::mem::take(&mut self.panels.workspace_requests) {
             match request {
                 WorkspaceRequest::Layout(layout) => self.set_editor_layout(layout),
@@ -185,7 +185,7 @@ impl Cm3Workspace {
         self.ensure_active_tabs(true);
     }
 
-    pub(super) fn clicked_in_pane(ui: &Ui, rect: Rect) -> bool {
+    pub(crate) fn clicked_in_pane(ui: &Ui, rect: Rect) -> bool {
         let layer_id = ui.layer_id();
         let press_pos = ui.ctx().input(|i| {
             if i.pointer.primary_pressed() {

@@ -1,14 +1,14 @@
 use super::*;
 
 /// Normalizes whitespace in custom property names to underscores matching CM3 `fixPropertyName`.
-pub(super) fn fix_property_name(name: &str) -> String {
+pub(crate) fn fix_property_name(name: &str) -> String {
     name.chars()
         .map(|c| if c.is_whitespace() { '_' } else { c })
         .collect()
 }
 
 /// Sanitizes a Sequence Control name for Expressions+ GLSL `ctl_<Name>` uniforms (`[^A-Za-z0-9_]` -> `_`).
-pub(super) fn sanitize_ctl_name(name: &str) -> String {
+pub(crate) fn sanitize_ctl_name(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' {
@@ -20,7 +20,7 @@ pub(super) fn sanitize_ctl_name(name: &str) -> String {
         .collect()
 }
 
-pub(super) fn expr_value_to_uniform(
+pub(crate) fn expr_value_to_uniform(
     val: &ExprValue,
     declared_ty: Option<UniformType>,
 ) -> Option<UniformValue> {
@@ -52,7 +52,7 @@ pub(super) fn expr_value_to_uniform(
 
 /// Strips `/* ... */` and `// ...` comments while preserving line breaks and token boundaries
 /// so identifier and `uniform` declaration scans never match commented-out code.
-pub(super) fn strip_glsl_comments_for_scan(source: &str) -> String {
+pub(crate) fn strip_glsl_comments_for_scan(source: &str) -> String {
     let bytes = source.as_bytes();
     let len = bytes.len();
     let mut out = String::with_capacity(len);
@@ -92,7 +92,7 @@ pub(super) fn strip_glsl_comments_for_scan(source: &str) -> String {
 }
 
 /// Returns `true` if the comment-stripped GLSL source declares `uniform ... <ident>`.
-pub(super) fn shader_declares_uniform(cleaned_shader: &str, ident: &str) -> bool {
+pub(crate) fn shader_declares_uniform(cleaned_shader: &str, ident: &str) -> bool {
     if ident.is_empty() {
         return false;
     }
@@ -134,7 +134,7 @@ pub(super) fn shader_declares_uniform(cleaned_shader: &str, ident: &str) -> bool
 }
 
 /// Returns `true` if the comment-stripped GLSL source declares `uniform [prec] sampler2D <ident>`.
-pub(super) fn shader_declares_sampler2d(cleaned_shader: &str, ident: &str) -> bool {
+pub(crate) fn shader_declares_sampler2d(cleaned_shader: &str, ident: &str) -> bool {
     if ident.is_empty() {
         return false;
     }

@@ -2,7 +2,7 @@ use super::*;
 
 impl ProjectRenderEngine {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_layer_content(
+    pub(crate) fn render_layer_content(
         &mut self,
         backdrop: &RenderTarget,
         layer: &Layer,

@@ -2,7 +2,7 @@ use super::*;
 
 impl ProjectRenderEngine {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_and_composite_layer(
+    pub(crate) fn render_and_composite_layer(
         &mut self,
         backdrop: RenderTarget,
         layer: &Layer,
@@ -258,7 +258,7 @@ impl ProjectRenderEngine {
     /// Projects a 2D layer target through a 3D perspective camera using Camera+ `layer_3d_props`
     /// (`depth`, `rotation_x`, `rotation_y`) and optional shared `CameraLayer` camera.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_3d_projected_2d_layer(
+    pub(crate) fn render_3d_projected_2d_layer(
         &mut self,
         src: &RenderTarget,
         width: u32,
@@ -377,7 +377,7 @@ impl ProjectRenderEngine {
     /// Captures a single video track's active clip for `LayerInput` (`"source"`, `"masks"`,
     /// or `"effects-masks"` stages), supporting hidden tracks and guarding against recursion.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_track_source(
+    pub(crate) fn render_track_source(
         &mut self,
         track_ref: &str,
         stage: &str,

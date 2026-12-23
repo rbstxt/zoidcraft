@@ -62,21 +62,21 @@ pub fn delay_weight(mode: DelayMode, age: f64, damping: f64, cycles: f64) -> f64
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct FittedPieceTransform {
-    pub(super) center: [f64; 3],
-    pub(super) scale: [f64; 3],
-    pub(super) rotation: [f64; 4], // [x, y, z, w]
+pub(crate) struct FittedPieceTransform {
+    pub(crate) center: [f64; 3],
+    pub(crate) scale: [f64; 3],
+    pub(crate) rotation: [f64; 4], // [x, y, z, w]
 }
 
-pub(super) struct PieceTransformBasis {
-    pub(super) count: usize,
-    pub(super) piece_ids: Vec<u32>,
-    pub(super) centers: Vec<[f64; 3]>,
-    pub(super) sizes: Vec<u32>,
-    pub(super) inverses: Vec<Option<[f64; 9]>>,
+pub(crate) struct PieceTransformBasis {
+    pub(crate) count: usize,
+    pub(crate) piece_ids: Vec<u32>,
+    pub(crate) centers: Vec<[f64; 3]>,
+    pub(crate) sizes: Vec<u32>,
+    pub(crate) inverses: Vec<Option<[f64; 9]>>,
 }
 
-pub(super) fn invert_3x3(g: [f64; 9]) -> Option<[f64; 9]> {
+pub(crate) fn invert_3x3(g: [f64; 9]) -> Option<[f64; 9]> {
     let largest = g.iter().fold(TINY, |acc, &v| acc.max(v.abs()));
     let a = g[0] / largest;
     let b = g[1] / largest;
@@ -116,7 +116,7 @@ pub(super) fn invert_3x3(g: [f64; 9]) -> Option<[f64; 9]> {
     ])
 }
 
-pub(super) fn quaternion_of_mat3(m: [f64; 9]) -> [f64; 4] {
+pub(crate) fn quaternion_of_mat3(m: [f64; 9]) -> [f64; 4] {
     let trace = m[0] + m[4] + m[8];
     if trace > 0.0 {
         let s = (trace + 1.0).sqrt() * 2.0;
@@ -149,7 +149,7 @@ pub(super) fn quaternion_of_mat3(m: [f64; 9]) -> [f64; 4] {
     q
 }
 
-pub(super) fn build_piece_transform_basis(rest: &MeshData) -> PieceTransformBasis {
+pub(crate) fn build_piece_transform_basis(rest: &MeshData) -> PieceTransformBasis {
     let (piece_ids, piece_count) = connected_pieces(rest);
     let count = piece_count.max(1);
     let mut centers = vec![[0.0_f64; 3]; count];
@@ -193,7 +193,7 @@ pub(super) fn build_piece_transform_basis(rest: &MeshData) -> PieceTransformBasi
     }
 }
 
-pub(super) fn fit_piece_transforms_into(
+pub(crate) fn fit_piece_transforms_into(
     rest: &MeshData,
     deformed: &MeshData,
     basis: &PieceTransformBasis,

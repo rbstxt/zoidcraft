@@ -1,12 +1,12 @@
 use super::*;
 
-pub(super) const MAX_REPEATER_HELPER_POINTS: usize = zc_scene::MAX_REPEATS as usize;
+pub(crate) const MAX_REPEATER_HELPER_POINTS: usize = zc_scene::MAX_REPEATS as usize;
 
-pub(super) const COLOR_REPEATER_POINT_FILL: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
+pub(crate) const COLOR_REPEATER_POINT_FILL: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
 
-pub(super) const COLOR_REPEATER_POINT_OUTLINE: Color32 = Color32::from_rgb(0xe0, 0xf2, 0xfe);
+pub(crate) const COLOR_REPEATER_POINT_OUTLINE: Color32 = Color32::from_rgb(0xe0, 0xf2, 0xfe);
 
-pub(super) const REPEATER_POINT_RADIUS_PX: f32 = 3.5;
+pub(crate) const REPEATER_POINT_RADIUS_PX: f32 = 3.5;
 
 /// Repeater variant supported by the editor-only copy-origin helper overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +51,7 @@ pub(crate) fn detect_repeater_helper_kind(kind: &str) -> Option<RepeaterHelperKi
     }
 }
 
-pub(super) fn eval_prop_str_from_keys(
+pub(crate) fn eval_prop_str_from_keys(
     props: &BTreeMap<String, SessionProperty>,
     keys: &[&str],
     local_frame: f64,
@@ -80,7 +80,7 @@ pub(super) fn eval_prop_str_from_keys(
     None
 }
 
-pub(super) fn eval_prop_bool_from_keys(
+pub(crate) fn eval_prop_bool_from_keys(
     props: &BTreeMap<String, SessionProperty>,
     keys: &[&str],
     local_frame: f64,
@@ -98,7 +98,7 @@ pub(super) fn eval_prop_bool_from_keys(
     if found { v >= 0.5 } else { default }
 }
 
-pub(super) fn eval_prop_u32_from_keys(
+pub(crate) fn eval_prop_u32_from_keys(
     props: &BTreeMap<String, SessionProperty>,
     keys: &[&str],
     local_frame: f64,
@@ -112,7 +112,7 @@ pub(super) fn eval_prop_u32_from_keys(
     }
 }
 
-pub(super) fn eval_prop_i32_from_keys(
+pub(crate) fn eval_prop_i32_from_keys(
     props: &BTreeMap<String, SessionProperty>,
     keys: &[&str],
     local_frame: f64,
@@ -126,7 +126,7 @@ pub(super) fn eval_prop_i32_from_keys(
     }
 }
 
-pub(super) fn eval_prop_vec3_or_scalar(
+pub(crate) fn eval_prop_vec3_or_scalar(
     props: &BTreeMap<String, SessionProperty>,
     keys: &[&str],
     local_frame: f64,

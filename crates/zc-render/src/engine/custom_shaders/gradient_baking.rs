@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn parse_css_rgba(color: &str) -> [f32; 4] {
+pub(crate) fn parse_css_rgba(color: &str) -> [f32; 4] {
     let trimmed = color.trim();
     if let Some(hex) = trimmed.strip_prefix('#') {
         if hex.len() == 6
@@ -72,7 +72,7 @@ pub(super) fn parse_css_rgba(color: &str) -> [f32; 4] {
     [1.0, 1.0, 1.0, 1.0]
 }
 
-pub(super) fn convert_gradient_stops(stops: &[ProjectGradientStop]) -> Vec<ParticleGradientStop> {
+pub(crate) fn convert_gradient_stops(stops: &[ProjectGradientStop]) -> Vec<ParticleGradientStop> {
     let mut out: Vec<ParticleGradientStop> = stops
         .iter()
         .map(|s| ParticleGradientStop {
@@ -84,7 +84,7 @@ pub(super) fn convert_gradient_stops(stops: &[ProjectGradientStop]) -> Vec<Parti
     out
 }
 
-pub(super) fn parse_particle_size_stop(value: &str) -> [f32; 4] {
+pub(crate) fn parse_particle_size_stop(value: &str) -> [f32; 4] {
     let trimmed = value.trim();
     if let Ok(sz) = trimmed.parse::<f32>()
         && sz.is_finite()
@@ -124,7 +124,7 @@ pub(super) fn parse_particle_size_stop(value: &str) -> [f32; 4] {
     parse_css_rgba(trimmed)
 }
 
-pub(super) fn convert_size_gradient_stops(
+pub(crate) fn convert_size_gradient_stops(
     stops: &[ProjectGradientStop],
 ) -> Vec<ParticleGradientStop> {
     let mut out: Vec<ParticleGradientStop> = stops
@@ -138,7 +138,7 @@ pub(super) fn convert_size_gradient_stops(
     out
 }
 
-pub(super) fn parse_gradient_interpolation(
+pub(crate) fn parse_gradient_interpolation(
     val: Option<&serde_json::Value>,
 ) -> GradientInterpolation {
     match val
@@ -154,7 +154,7 @@ pub(super) fn parse_gradient_interpolation(
     }
 }
 
-pub(super) fn parse_gradient_color_space(val: Option<&serde_json::Value>) -> GradientColorSpace {
+pub(crate) fn parse_gradient_color_space(val: Option<&serde_json::Value>) -> GradientColorSpace {
     match val
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
@@ -167,7 +167,7 @@ pub(super) fn parse_gradient_color_space(val: Option<&serde_json::Value>) -> Gra
     }
 }
 
-pub(super) fn bake_project_gradient_spec_rgba8(
+pub(crate) fn bake_project_gradient_spec_rgba8(
     stops: &[ProjectGradientStop],
     cp: &CustomProperty,
 ) -> (Vec<u8>, bool, f32) {

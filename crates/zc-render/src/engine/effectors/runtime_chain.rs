@@ -1,7 +1,7 @@
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn apply_scene_effector_chain(
+pub(crate) fn apply_scene_effector_chain(
     objects: &[Object3D],
     parent_world: Mat4,
     eval_graph: &EvaluatedSceneGraph3D<'_>,
@@ -585,7 +585,7 @@ pub(super) fn apply_scene_effector_chain(
     instances
 }
 
-pub(super) fn compute_instances_shared_bounds(
+pub(crate) fn compute_instances_shared_bounds(
     instances: &[DeformedInstance],
     deformer_world: Mat4,
 ) -> Option<Aabb3> {

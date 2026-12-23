@@ -3,7 +3,7 @@
 /// `p0.x = lutSize`, `p0.y = mixAmount`, `flags bit 0 = affectAlpha`, `bit 1 = hasLut`.
 pub const SHADER_COLOR_CURVES: &str = r#"
 @fragment
-fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     let texel = sample_diffuse(in_v.v_uv);
     if ((u.flags & 2u) == 0u) {
         return texel;
@@ -33,12 +33,12 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
 /// exponential `decay`, exact `CONSTANT_BRIGHTNESS` vs `overbright` (`0.25` base + vignette + `smoothstep`).
 /// `p0 = [center.x, center.y, density, dither]`, `p1 = [decay, weight, 0, 0]`, `flags bit 0 = overbright`.
 pub const SHADER_RADIAL_BLUR_SPIN: &str = r#"
-fn rbs_hash(p: vec2<f32>) -> f32 {
+pub(crate) fn rbs_hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(41.0, 289.0))) * 45758.5453);
 }
 
 @fragment
-fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     const SAMPLES: i32 = 24;
     let center_offset = u.p0.xy;
     let density = u.p0.z;
@@ -102,7 +102,7 @@ fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
 /// - `pass_idx == 2u`: Composite blurred shadow (`t_aux`) behind source (`t_diffuse`), or shadow-only (`flags bit 0`).
 pub const SHADER_DROP_SHADOW: &str = r#"
 @fragment
-fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
+pub(crate) fn fs_main(in_v: VsOut) -> @location(0) vec4<f32> {
     if (u.pass_idx == 0u) {
         let off_uv = u.p0.xy / max(u.resolution, vec2<f32>(1.0));
         let src = sample_diffuse_clamped_zero(in_v.v_uv - off_uv);

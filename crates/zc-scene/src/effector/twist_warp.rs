@@ -136,7 +136,7 @@ pub fn apply_twist(mesh: &MeshData, angle: f32, axis: DeformAxis, bounds: Aabb3)
     apply_twist_with_params(mesh, &params, Some(bounds), None)
 }
 
-pub(super) fn sinc_series(theta: f64) -> f64 {
+pub(crate) fn sinc_series(theta: f64) -> f64 {
     if theta.abs() < SERIES_LIMIT {
         1.0 - (theta * theta) / 6.0
     } else {
@@ -144,7 +144,7 @@ pub(super) fn sinc_series(theta: f64) -> f64 {
     }
 }
 
-pub(super) fn one_minus_cos_over_series(theta: f64) -> f64 {
+pub(crate) fn one_minus_cos_over_series(theta: f64) -> f64 {
     if theta.abs() < SERIES_LIMIT {
         theta * 0.5
     } else {

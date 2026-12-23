@@ -1,18 +1,18 @@
 use super::*;
 
 #[derive(Debug, Clone)]
-pub(super) struct ShaderPlusTextOptions {
-    pub(super) text: String,
-    pub(super) font: Option<String>,
-    pub(super) size: f32,
-    pub(super) align: TextAlignMode,
-    pub(super) line_height: f32,
-    pub(super) letter_spacing: f32,
-    pub(super) atlas: bool,
-    pub(super) sdf: bool,
+pub(crate) struct ShaderPlusTextOptions {
+    pub(crate) text: String,
+    pub(crate) font: Option<String>,
+    pub(crate) size: f32,
+    pub(crate) align: TextAlignMode,
+    pub(crate) line_height: f32,
+    pub(crate) letter_spacing: f32,
+    pub(crate) atlas: bool,
+    pub(crate) sdf: bool,
 }
 
-pub(super) fn parse_shader_plus_text_options(val: &PropertyValue) -> ShaderPlusTextOptions {
+pub(crate) fn parse_shader_plus_text_options(val: &PropertyValue) -> ShaderPlusTextOptions {
     let parsed_owned;
     let obj_opt = match val {
         PropertyValue::Json(v) => v.as_object(),
@@ -83,7 +83,7 @@ pub(super) fn parse_shader_plus_text_options(val: &PropertyValue) -> ShaderPlusT
     }
 }
 
-pub(super) fn bake_shader_plus_gradient_json(
+pub(crate) fn bake_shader_plus_gradient_json(
     val: &serde_json::Value,
     cp: &CustomProperty,
 ) -> (Vec<u8>, bool, f32) {

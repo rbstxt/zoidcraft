@@ -2,7 +2,7 @@ use super::*;
 
 /// Zoidium `camera-plus/shared-camera.js:3-15`: shutter sample offset for shared-camera
 /// motion blur (`direction`: `0 = auto/centered`, `1 = previous`, `2 = next`).
-pub(super) fn shared_shutter_offset(sample: u32, count: u32, shutter: f64, direction: i32) -> f64 {
+pub(crate) fn shared_shutter_offset(sample: u32, count: u32, shutter: f64, direction: i32) -> f64 {
     if count <= 1 || !shutter.is_finite() {
         return 0.0;
     }
@@ -16,7 +16,7 @@ pub(super) fn shared_shutter_offset(sample: u32, count: u32, shutter: f64, direc
 
 impl ProjectRenderEngine {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_sequence(
+    pub(crate) fn render_sequence(
         &mut self,
         project: &Project,
         sequence: &Sequence,
@@ -171,7 +171,7 @@ impl ProjectRenderEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_sequence_single(
+    pub(crate) fn render_sequence_single(
         &mut self,
         project: &Project,
         sequence: &Sequence,
@@ -544,7 +544,7 @@ impl ProjectRenderEngine {
     /// target so temporal effects on an Adjustment layer sample real animated lower tracks at
     /// neighbor frames instead of reusing the frozen current-frame backdrop.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_sequence_prefix_tracks(
+    pub(crate) fn render_sequence_prefix_tracks(
         &mut self,
         project: &Project,
         sequence: &Sequence,

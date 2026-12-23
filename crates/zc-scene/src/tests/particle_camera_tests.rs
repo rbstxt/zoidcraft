@@ -2,7 +2,7 @@ use super::*;
 
 /// Constructs a minimal valid in-memory TrueType font containing glyph `'A'` with a quadratic
 /// Bezier curve so `build_text3d_mesh` exercises `ttf-parser` + `lyon_tessellation` end-to-end.
-fn make_minimal_test_ttf() -> Vec<u8> {
+pub(crate) fn make_minimal_test_ttf() -> Vec<u8> {
     let mut head = vec![0_u8; 54];
     head[0..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
     head[4..8].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
@@ -119,7 +119,7 @@ fn make_minimal_test_ttf() -> Vec<u8> {
 }
 
 #[test]
-fn text3d_ttf_and_fallback_extrusion_bevel_alignment_and_uvs() {
+pub(crate) fn text3d_ttf_and_fallback_extrusion_bevel_alignment_and_uvs() {
     // 1. Real TTF parse + outline extraction + quadratic Bezier sampling + lyon tessellation
     let ttf = make_minimal_test_ttf();
     let ttf_params = Text3DParams {
@@ -240,7 +240,7 @@ fn text3d_ttf_and_fallback_extrusion_bevel_alignment_and_uvs() {
 }
 
 #[test]
-fn particles_determinism_kinematics_and_sprites() {
+pub(crate) fn particles_determinism_kinematics_and_sprites() {
     let params = ParticleSystemParams {
         count: 64,
         rate: 20.0,
@@ -378,7 +378,7 @@ fn particles_determinism_kinematics_and_sprites() {
 }
 
 #[test]
-fn camera_shake_and_camera_plus_math() {
+pub(crate) fn camera_shake_and_camera_plus_math() {
     let params = CameraShakeParams::default();
     assert_eq!(
         evaluate_camera_shake(12.0, 0.0, 30.0, &params),
@@ -468,7 +468,7 @@ fn camera_shake_and_camera_plus_math() {
 }
 
 #[test]
-fn obj_loader_parses_quads_ngons_negative_indices_and_auto_normals() {
+pub(crate) fn obj_loader_parses_quads_ngons_negative_indices_and_auto_normals() {
     let obj = r#"
         # Simple quad + triangle with negative indices and no vn
         v 0 0 0
@@ -501,7 +501,7 @@ fn obj_loader_parses_quads_ngons_negative_indices_and_auto_normals() {
 }
 
 #[test]
-fn effector_repeater_twist_warp_and_voronoi() {
+pub(crate) fn effector_repeater_twist_warp_and_voronoi() {
     let base = build_box(4.0, 8.0, 4.0);
 
     // Repeater multiplies triangles by count and offsets bounds

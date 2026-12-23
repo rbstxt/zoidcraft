@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn build_text3d_params_and_options(
+pub(crate) fn build_text3d_params_and_options(
     data: &zc_project::Text3DData,
     obj: &Object3D,
 ) -> (Text3DParams, Text3DExtendedOptions) {
@@ -41,7 +41,7 @@ pub(super) fn build_text3d_params_and_options(
     (params, options)
 }
 
-pub(super) fn build_text3d_mesh_cpu(
+pub(crate) fn build_text3d_mesh_cpu(
     obj: &Object3D,
     data: &zc_project::Text3DData,
     env: &EvalEnv<'_>,
@@ -75,7 +75,7 @@ pub(super) fn build_text3d_mesh_cpu(
 
 /// Gives a glyph's bevel faces the front material, as Character Material's "Bevel: Front" does.
 /// The walls span `0..=depth`; bevel faces leave that range or lie flat.
-pub(super) fn paint_bevel_as_front(mesh: &mut MeshData, depth: f32) {
+pub(crate) fn paint_bevel_as_front(mesh: &mut MeshData, depth: f32) {
     const EPSILON: f32 = 1.0e-5;
     for t in 0..mesh.indices.len() / 3 {
         let corners = [0, 1, 2].map(|c| mesh.vertices[mesh.indices[t * 3 + c] as usize]);
@@ -130,7 +130,7 @@ pub fn text3d_letter_positions(project: &Project, obj: &Object3D) -> Vec<(char, 
         .collect()
 }
 
-pub(super) fn build_text3d_character_meshes_with_fallback(
+pub(crate) fn build_text3d_character_meshes_with_fallback(
     project: &Project,
     font: Option<&str>,
     params: &Text3DParams,

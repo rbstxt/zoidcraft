@@ -107,7 +107,7 @@ impl ProjectRenderEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_frame_to_texture_internal(
+    pub(crate) fn render_frame_to_texture_internal(
         &mut self,
         project: &Project,
         plugins: &PluginRegistry,

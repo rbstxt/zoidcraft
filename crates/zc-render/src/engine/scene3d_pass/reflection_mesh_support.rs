@@ -4,7 +4,7 @@ impl ProjectRenderEngine {
     /// Captures all `reflection only` (`1`) and `both` (`2`) scene objects into a 6-face
     /// cubemap around the scene origin and converts it to an equirectangular `Rgba8Unorm`
     /// environment map matching `SCENE3D_WGSL` reflection sampling.
-    pub(super) fn render_reflection_env_map(
+    pub(crate) fn render_reflection_env_map(
         &mut self,
         collected: &CollectedScene3D,
         refl_mesh_indices: &[usize],
@@ -281,7 +281,7 @@ impl ProjectRenderEngine {
         }
     }
 
-    pub(super) fn ensure_particle_sprite_preset_texture(
+    pub(crate) fn ensure_particle_sprite_preset_texture(
         &mut self,
         name: &str,
     ) -> Option<Arc<RenderTarget>> {
@@ -305,7 +305,7 @@ impl ProjectRenderEngine {
         Some(self.insert_cached_texture(key, tex))
     }
 
-    pub(super) fn evaluate_object_slot_materials(
+    pub(crate) fn evaluate_object_slot_materials(
         &mut self,
         obj: &Object3D,
         env: &EvalEnv<'_>,
@@ -324,7 +324,7 @@ impl ProjectRenderEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn emit_effected_mesh(
+    pub(crate) fn emit_effected_mesh(
         &mut self,
         objects: &[Object3D],
         parent_world: Mat4,

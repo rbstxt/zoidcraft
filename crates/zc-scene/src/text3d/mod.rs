@@ -5,30 +5,24 @@ mod glyph_cache;
 mod glyph_meshing;
 mod outline2d;
 mod types;
-use extrusion::{
-    clean_and_orient_contours_tol, clean_contour_points_tol, extrude_cached_glyph_runs,
-    extrude_oriented_contours_with_options, signed_area_2d,
-};
+pub(crate) use extrusion::*;
 pub use extrusion::{extrude_contours, extrude_contours_with_options};
-use fallback_font::fallback_glyph_contours;
-use fallback_strokes::{
-    arc_points, closed_ring_glyph, dot_contour, ellipse_points, push_stroke, push_strokes,
-};
-use glyph_cache::{
-    CachedGlyph3D, bezier_2d_cache, font_fingerprint, get_or_build_fallback_glyph_3d,
-    get_or_build_glyph_3d, kern_2d_cache, outline_2d_cache, tessellate_contours_ccw,
-};
-use glyph_meshing::GlyphContourCollector;
+pub(crate) use fallback_font::*;
+pub(crate) use fallback_strokes::*;
+pub(crate) use glyph_cache::*;
+pub(crate) use glyph_meshing::*;
 pub use glyph_meshing::{
     build_fallback_text_mesh, build_fallback_text_mesh_with_options, build_text3d_character_meshes,
     build_text3d_character_meshes_with_fallback, build_text3d_mesh,
     build_text3d_mesh_with_fallback, build_text3d_mesh_with_options, font_has_missing_glyphs,
 };
+pub(crate) use outline2d::*;
 pub use outline2d::{
     GlyphBezierOutline2D, GlyphOutline2D, extract_glyph_bezier_outline_2d,
     extract_glyph_bezier_outline_2d_with_fallback, extract_glyph_outline_2d,
     extract_glyph_outline_2d_with_fallback, font_kerning_2d, font_kerning_2d_with_fallback,
 };
+pub(crate) use types::*;
 pub use types::{
     BevelProfile, BevelSide, Text3DCharacterMesh, Text3DError, Text3DExtendedOptions, Text3DParams,
     TextAlignMode, TextScaleMode, UvMode,

@@ -11,37 +11,25 @@ mod eval_env;
 mod frame_rendering;
 mod render_timing;
 mod selftest;
-pub(super) use cache_types::CachedVoronoiStage;
-pub(crate) use cache_types::parse_gif_loop_count;
-use cache_types::{
-    CachedApngComposition, CachedApngTiming, CachedCubeLut, CachedCustomPipeline,
-    CachedGifAnimation, CachedGifFrame, CachedGpuMesh, CachedGpuTexture, CachedNodeEffect,
-    CachedNodeMaterial, CachedTextCharMeshes, MeshCacheKey, ParsedCubeLut, TextCharMeshCacheKey,
-    TextureCacheKey,
-};
-use engine_constants::{
-    CUSTOM_SHADER_VS_WGSL, DEFAULT_TTF_FONT_BYTES, GEIST_MONO_TTF_FONT_BYTES,
-    MAX_CACHED_APNG_COMPOSITION_BYTES, MAX_CACHED_APNG_TIMINGS, MAX_CACHED_CUBE_LUTS,
-    MAX_CACHED_GIFS, MAX_CACHED_NODE_EFFECTS, MAX_CACHED_NODE_MATERIALS,
-    MAX_CACHED_TEXT_CHAR_MESHES, MAX_COMPOSITION_DEPTH, MAX_CUBE_LUT_1D_SIZE, MAX_CUBE_LUT_3D_SIZE,
-    MAX_EFFECT_GROUP_DEPTH, MAX_FORM_WORKSPACES, MAX_TEMPORAL_DEPTH,
-    NODE_MATERIAL_CACHE_BYTE_BUDGET, SOURCE_CODE_PRO_TTF_FONT_BYTES,
-};
+pub(crate) use cache_types::*;
+#[cfg(target_arch = "wasm32")]
+pub use engine_constants::web_video_asset_hash;
+pub(crate) use engine_constants::*;
 pub use engine_constants::{
     MAX_CACHED_MESHES, MAX_CACHED_TEXTURE_BYTES, MAX_CACHED_TEXTURES, RenderContext,
-    web_video_asset_hash,
 };
+pub(crate) use engine_init::*;
 pub use engine_state::ProjectRenderEngine;
+pub(crate) use engine_state::*;
+pub(crate) use engine_types::*;
 pub use engine_types::{
     EffectSelfTestEntry, EffectSelfTestReport, RenderFrameOptions, RenderOverrides,
     RenderTimeMeasurement, RenderTimeReport,
 };
-use engine_types::{RenderTimestampSpan, Scene3DOverride};
-use eval_env::{EvalEnv, ShaderFeedbackHistory, TemporalEffectContext};
-use selftest::{
-    build_selftest_effect_params, count_non_black_rgb_pixels, count_non_zero_pixels,
-    generate_synthetic_aux_pattern, generate_synthetic_test_frame,
-};
+pub(crate) use eval_env::*;
+pub(crate) use frame_rendering::*;
+pub(crate) use render_timing::*;
+pub(crate) use selftest::*;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -161,16 +149,16 @@ mod tests;
 
 pub(crate) use assets_cache::hash_asset_record;
 use assets_cache::*;
-use custom_shaders::*;
-use effectors::*;
+pub(crate) use custom_shaders::*;
+pub(crate) use effectors::*;
 use eval::*;
 use expresstext::*;
 pub(crate) use layer_pass::uses_track_matte;
 pub use mesh_builders::text3d_letter_positions;
-use mesh_builders::*;
+pub(crate) use mesh_builders::*;
 use raster_2d::*;
 use scene3d_graph::*;
-use scene3d_pass::*;
+pub(crate) use scene3d_pass::*;
 use trapcode_assets::*;
 use trapcode_form::*;
 use trapcode_particular::*;

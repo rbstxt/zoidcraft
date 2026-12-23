@@ -2,7 +2,11 @@
 
 use super::*;
 
-fn brute_force_u_candidates(contours: &[PreparedContour], pt: Vec2, scale: f32) -> Vec<f32> {
+pub(crate) fn brute_force_u_candidates(
+    contours: &[PreparedContour],
+    pt: Vec2,
+    scale: f32,
+) -> Vec<f32> {
     let mut best_d2 = f32::INFINITY;
     let mut out = Vec::new();
     for contour in contours {
@@ -38,7 +42,7 @@ fn brute_force_u_candidates(contours: &[PreparedContour], pt: Vec2, scale: f32) 
 }
 
 #[test]
-fn contour_spatial_index_matches_brute_force_exactly() {
+pub(crate) fn contour_spatial_index_matches_brute_force_exactly() {
     // Build two multi-segment circular contours (96 + 48 = 144 segments > 16 threshold)
     // so the 2D uniform-grid expanding-ring search is exercised thoroughly.
     let make_ring = |cx: f32, cy: f32, r: f32, n: usize| -> PreparedContour {
@@ -93,7 +97,7 @@ fn contour_spatial_index_matches_brute_force_exactly() {
     }
 }
 
-fn assert_valid_primitive_mesh(mesh: &MeshData, label: &str) {
+pub(crate) fn assert_valid_primitive_mesh(mesh: &MeshData, label: &str) {
     assert!(!mesh.vertices.is_empty(), "{label}: empty vertices");
     assert!(!mesh.indices.is_empty(), "{label}: empty indices");
     assert!(
@@ -150,7 +154,7 @@ fn assert_valid_primitive_mesh(mesh: &MeshData, label: &str) {
 }
 
 #[test]
-fn lathe_superquadric_and_closed_wire_meshes_are_valid() {
+pub(crate) fn lathe_superquadric_and_closed_wire_meshes_are_valid() {
     // 1. Lathe vase (with pole point r=0 at bottom) and partial arc
     let vase = build_lathe_mesh(
         &[[0.0, -5.0], [3.0, -4.0], [2.0, 0.0], [4.0, 4.0], [3.0, 6.0]],
@@ -233,7 +237,7 @@ fn lathe_superquadric_and_closed_wire_meshes_are_valid() {
     }
 }
 #[test]
-fn spline_caps_can_be_independent() {
+pub(crate) fn spline_caps_can_be_independent() {
     let pts = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
     let has_point = |mesh: &MeshData, point: [f32; 3]| {
         mesh.vertices
@@ -269,7 +273,7 @@ fn spline_caps_can_be_independent() {
 }
 
 #[test]
-fn trimmed_gradient_space_remaps_spline_radii() {
+pub(crate) fn trimmed_gradient_space_remaps_spline_radii() {
     let pts = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
     let stops = [(0.0, 0.5), (1.0, 1.5)];
     let radius_at_first_ring = |mesh: &MeshData| {

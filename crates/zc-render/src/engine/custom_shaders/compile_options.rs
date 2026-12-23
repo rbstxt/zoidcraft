@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn format_glsl_define_float(v: f64) -> String {
+pub(crate) fn format_glsl_define_float(v: f64) -> String {
     let clean = if v == 0.0 { 0.0 } else { v };
     let s = format!("{clean}");
     if s.contains(['.', 'e', 'E']) {
@@ -10,7 +10,7 @@ pub(super) fn format_glsl_define_float(v: f64) -> String {
     }
 }
 
-pub(super) fn property_value_to_define(val: &PropertyValue) -> Option<String> {
+pub(crate) fn property_value_to_define(val: &PropertyValue) -> Option<String> {
     match val {
         PropertyValue::Number(v) if v.is_finite() => {
             let clean = if *v == 0.0 { 0.0 } else { *v };
@@ -52,7 +52,7 @@ pub(super) fn property_value_to_define(val: &PropertyValue) -> Option<String> {
     }
 }
 
-pub(super) fn insert_json_define_map(
+pub(crate) fn insert_json_define_map(
     val: &serde_json::Value,
     cleaned_shader: &str,
     defines: &mut BTreeMap<String, String>,
@@ -93,7 +93,7 @@ pub(super) fn insert_json_define_map(
     }
 }
 
-pub(super) fn build_custom_shader_compile_options(
+pub(crate) fn build_custom_shader_compile_options(
     frag_shader: &str,
     custom_properties: &[CustomProperty],
     env: &EvalEnv<'_>,
@@ -296,7 +296,7 @@ pub(super) fn build_custom_shader_compile_options(
     opts
 }
 
-pub(super) fn parse_palette_colors_json(val: &serde_json::Value) -> Vec<[f32; 4]> {
+pub(crate) fn parse_palette_colors_json(val: &serde_json::Value) -> Vec<[f32; 4]> {
     let arr_opt = val
         .as_array()
         .or_else(|| val.get("colors").and_then(serde_json::Value::as_array));

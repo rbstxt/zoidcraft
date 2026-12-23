@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Copy)]
-pub(super) enum ShadowLightKey {
+pub(crate) enum ShadowLightKey {
     Matrix([[f32; 4]; 4]),
     Point {
         position: [f32; 3],
@@ -10,7 +10,7 @@ pub(super) enum ShadowLightKey {
     },
 }
 
-pub(super) fn hash_mat4(
+pub(crate) fn hash_mat4(
     hasher: &mut std::collections::hash_map::DefaultHasher,
     matrix: &[[f32; 4]; 4],
 ) {
@@ -23,7 +23,7 @@ pub(super) fn hash_mat4(
 
 /// Exact identity of everything a shadow depth pass rasterizes. Camera motion, light colors,
 /// materials and receiver settings are deliberately absent: they do not alter the depth map.
-pub(super) fn shadow_pass_fingerprint(
+pub(crate) fn shadow_pass_fingerprint(
     meshes: &[MeshDrawCall<'_>],
     compat_mode: CompatMode,
     light: ShadowLightKey,

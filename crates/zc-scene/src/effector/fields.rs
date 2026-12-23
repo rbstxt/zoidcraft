@@ -99,19 +99,19 @@ pub struct PreparedEffectorField {
     pub world_scale: [f64; 3],
     pub low: f64,
     pub high: f64,
-    pub(super) pos: [f64; 3],
-    pub(super) inv_rot: [f64; 9],
-    pub(super) has_rotation: bool,
-    pub(super) is_legacy_fast: bool,
-    pub(super) inv_half_scale: [f64; 3],
-    pub(super) falloff: f64,
-    pub(super) inv_falloff: f64,
-    pub(super) linear_sweep: f64,
-    pub(super) linear_width: f64,
-    pub(super) linear_plane: f64,
-    pub(super) noise_inv_scale: [f64; 3],
-    pub(super) noise_evo: [f64; 3],
-    pub(super) noise_seed: i32,
+    pub(crate) pos: [f64; 3],
+    pub(crate) inv_rot: [f64; 9],
+    pub(crate) has_rotation: bool,
+    pub(crate) is_legacy_fast: bool,
+    pub(crate) inv_half_scale: [f64; 3],
+    pub(crate) falloff: f64,
+    pub(crate) inv_falloff: f64,
+    pub(crate) linear_sweep: f64,
+    pub(crate) linear_width: f64,
+    pub(crate) linear_plane: f64,
+    pub(crate) noise_inv_scale: [f64; 3],
+    pub(crate) noise_evo: [f64; 3],
+    pub(crate) noise_seed: i32,
 }
 
 impl PartialEq for PreparedEffectorField {
@@ -124,7 +124,7 @@ impl PartialEq for PreparedEffectorField {
 }
 
 impl PreparedEffectorField {
-    pub(super) fn from_parts(
+    pub(crate) fn from_parts(
         field: EffectorField,
         world_scale: [f64; 3],
         low: f64,
@@ -191,7 +191,7 @@ impl PreparedEffectorField {
     }
 }
 
-pub(super) fn value_noise_3d(x: f64, y: f64, z: f64, seed: i32) -> f64 {
+pub(crate) fn value_noise_3d(x: f64, y: f64, z: f64, seed: i32) -> f64 {
     let fx = x.floor();
     let fy = y.floor();
     let fz = z.floor();
@@ -219,7 +219,7 @@ pub(super) fn value_noise_3d(x: f64, y: f64, z: f64, seed: i32) -> f64 {
     value
 }
 
-pub(super) fn prepare_field_from_iter(
+pub(crate) fn prepare_field_from_iter(
     field: &EffectorField,
     positions: impl Iterator<Item = [f32; 3]>,
     matrix: Option<Mat4>,
@@ -297,7 +297,7 @@ pub fn prepare_field_from_positions(
     prepare_field_from_iter(field, positions.iter().copied(), matrix)
 }
 
-pub(super) fn prepare_field_from_vertices(
+pub(crate) fn prepare_field_from_vertices(
     field: &EffectorField,
     vertices: &[Vertex3D],
     matrix: Option<Mat4>,
@@ -325,7 +325,7 @@ pub fn prepare_field_for_bounds(field: &EffectorField, bounds: Aabb3) -> Prepare
     prepare_field_from_positions(field, &corners, None)
 }
 
-pub(super) fn legacy_field_weight(x: f64, y: f64, z: f64, field: &EffectorField) -> f64 {
+pub(crate) fn legacy_field_weight(x: f64, y: f64, z: f64, field: &EffectorField) -> f64 {
     let sx = f64::from(field.scale.x).abs().max(TINY);
     let sy = f64::from(field.scale.y).abs().max(TINY);
     let sz = f64::from(field.scale.z).abs().max(TINY);

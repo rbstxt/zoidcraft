@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-pub(super) fn dynamic_shadow_map_2048_and_shadow_modes_render_cleanly() {
+pub(crate) fn dynamic_shadow_map_2048_and_shadow_modes_render_cleanly() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };
@@ -251,7 +251,7 @@ pub(super) fn dynamic_shadow_map_2048_and_shadow_modes_render_cleanly() {
 }
 
 #[test]
-pub(super) fn gpu_sphere_shadow_bias_prevents_self_shadowing_acne_at_zero_light_bias() {
+pub(crate) fn gpu_sphere_shadow_bias_prevents_self_shadowing_acne_at_zero_light_bias() {
     let ctx = match GpuContext::new_headless() {
         Ok(ctx) => ctx,
         Err(RenderError::NoAdapter(_)) if !crate::require_gpu_in_tests() => return,
@@ -377,7 +377,7 @@ pub(super) fn gpu_sphere_shadow_bias_prevents_self_shadowing_acne_at_zero_light_
 }
 
 #[test]
-pub(super) fn singular_perspective_camera_frustum_clamps_to_finite_projection() {
+pub(crate) fn singular_perspective_camera_frustum_clamps_to_finite_projection() {
     for (fov_deg, aspect, near, far) in [
         (0.0_f32, 16.0 / 9.0, 0.1_f32, 1000.0_f32),
         (-45.0, 16.0 / 9.0, 0.1, 1000.0),
@@ -413,7 +413,7 @@ pub(super) fn singular_perspective_camera_frustum_clamps_to_finite_projection() 
 }
 
 #[test]
-pub(super) fn rectangular_lights_do_not_allocate_shadow_maps() {
+pub(crate) fn rectangular_lights_do_not_allocate_shadow_maps() {
     let rectangular = SceneLight {
         kind: LightKind::Point,
         penumbra: -1010.0,
@@ -432,7 +432,7 @@ pub(super) fn rectangular_lights_do_not_allocate_shadow_maps() {
 }
 
 #[test]
-pub(super) fn material_texture_budget_includes_scene_group0() {
+pub(crate) fn material_texture_budget_includes_scene_group0() {
     assert_eq!(SCENE3D_GROUP0_SAMPLED_TEXTURES, 5);
     assert_eq!(SCENE3D_MESH_OBJECT_SAMPLED_TEXTURES, 9);
     validate_material_sampled_texture_budget(SCENE3D_MESH_OBJECT_SAMPLED_TEXTURES, 16)

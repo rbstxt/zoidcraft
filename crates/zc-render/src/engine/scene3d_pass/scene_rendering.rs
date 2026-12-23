@@ -2,7 +2,7 @@ use super::*;
 
 impl ProjectRenderEngine {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_scene_3d(
+    pub(crate) fn render_scene_3d(
         &mut self,
         objects: &[Object3D],
         shadow_mode: ProjectCompatMode,
@@ -154,7 +154,7 @@ impl ProjectRenderEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_scene_3d_single(
+    pub(crate) fn render_scene_3d_single(
         &mut self,
         objects: &[Object3D],
         shadow_mode: ProjectCompatMode,

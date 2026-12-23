@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-pub(super) fn optical_flares_render_bright_unoccluded_and_dimmed_when_depth_occluded() {
+pub(crate) fn optical_flares_render_bright_unoccluded_and_dimmed_when_depth_occluded() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };
@@ -128,7 +128,7 @@ pub(super) fn optical_flares_render_bright_unoccluded_and_dimmed_when_depth_occl
 }
 
 #[test]
-pub(super) fn optical_flare_stack_elements_keep_independent_axis_positions_and_colors() {
+pub(crate) fn optical_flare_stack_elements_keep_independent_axis_positions_and_colors() {
     let Some(ctx) = headless_ctx_or_skip() else {
         return;
     };

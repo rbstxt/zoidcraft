@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn text3d_position_mode_matches_cm3_with_sidebearing_descenders_and_bevel() {
+pub(crate) fn text3d_position_mode_matches_cm3_with_sidebearing_descenders_and_bevel() {
     // Bounds with non-zero left sidebearing (min.x = 1.0), descender (min.y = -3.0),
     // and front/back bevel (min.z = -0.5, max.z = 4.5).
     let b_min = Vec3::new(1.0, -3.0, -0.5);
@@ -44,7 +44,7 @@ fn text3d_position_mode_matches_cm3_with_sidebearing_descenders_and_bevel() {
 }
 
 #[test]
-fn text3d_bevel_side_profile_tension_line_height_and_scale_mode() {
+pub(crate) fn text3d_bevel_side_profile_tension_line_height_and_scale_mode() {
     let rect = vec![vec![
         Vec2::new(0.0, 0.0),
         Vec2::new(10.0, 0.0),
@@ -168,7 +168,7 @@ fn text3d_bevel_side_profile_tension_line_height_and_scale_mode() {
 }
 
 #[test]
-fn particles_pid_zero_rotation_sign_alpha_and_cm3_lut_parity() {
+pub(crate) fn particles_pid_zero_rotation_sign_alpha_and_cm3_lut_parity() {
     // pid = 0 MUST evaluate rand(vec2(0, 0)) = 0.0 (NOT pid + 1 = 1!)
     let params = ParticleSystemParams {
         count: 2,
@@ -245,7 +245,7 @@ fn particles_pid_zero_rotation_sign_alpha_and_cm3_lut_parity() {
 }
 
 #[test]
-fn wire_point_count_preset_centering_and_subdivision_parity() {
+pub(crate) fn wire_point_count_preset_centering_and_subdivision_parity() {
     // CM3 Wire uses `loops * outer` points (NOT +1): for loops=1, outer=4, size=(0,0,10),
     // points are z = 0, 2.5, 5.0, 7.5 -> total Z span = 7.5 + 2*radius (not 10.0 + 2*radius!).
     let wire = build_wire(Vec3::new(0.0, 0.0, 10.0), 0.1, 1, 6, 4);
@@ -287,7 +287,7 @@ fn wire_point_count_preset_centering_and_subdivision_parity() {
 }
 
 #[test]
-fn camera_plus_vibrate_film_gate_and_ortho_resolution_parity() {
+pub(crate) fn camera_plus_vibrate_film_gate_and_ortho_resolution_parity() {
     // Exact Zoidium `vibrateHashNoise(0, 0)` = fract(sin(12.9898) * 43758.5453) * 2 - 1
     let raw = (12.9898_f64).sin() * 43758.5453_f64;
     let expected_h0 = (raw - raw.floor()) * 2.0 - 1.0;

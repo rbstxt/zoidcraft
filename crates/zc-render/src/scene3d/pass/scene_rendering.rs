@@ -313,26 +313,26 @@ impl Scene3DRenderer {
         });
 
         struct PreparedMeshDraw<'a> {
-            pub(super) key: MeshPipelineKey,
-            pub(super) mesh: &'a GpuMesh,
-            pub(super) obj_bg: wgpu::BindGroup,
-            pub(super) obj_offset: u32,
-            pub(super) view_z: f32,
+            pub(crate) key: MeshPipelineKey,
+            pub(crate) mesh: &'a GpuMesh,
+            pub(crate) obj_bg: wgpu::BindGroup,
+            pub(crate) obj_offset: u32,
+            pub(crate) view_z: f32,
         }
 
         #[derive(PartialEq, Eq, Hash)]
         struct MeshObjectBindGroupKey {
-            pub(super) uniform_buffer: wgpu::Buffer,
-            pub(super) albedo: wgpu::TextureView,
-            pub(super) normal: wgpu::TextureView,
-            pub(super) matcap: wgpu::TextureView,
-            pub(super) mat_sampler: wgpu::Sampler,
-            pub(super) emissive: wgpu::TextureView,
-            pub(super) roughness: wgpu::TextureView,
-            pub(super) metalness: wgpu::TextureView,
-            pub(super) alpha_map: wgpu::TextureView,
-            pub(super) env_map: wgpu::TextureView,
-            pub(super) ao_map: wgpu::TextureView,
+            pub(crate) uniform_buffer: wgpu::Buffer,
+            pub(crate) albedo: wgpu::TextureView,
+            pub(crate) normal: wgpu::TextureView,
+            pub(crate) matcap: wgpu::TextureView,
+            pub(crate) mat_sampler: wgpu::Sampler,
+            pub(crate) emissive: wgpu::TextureView,
+            pub(crate) roughness: wgpu::TextureView,
+            pub(crate) metalness: wgpu::TextureView,
+            pub(crate) alpha_map: wgpu::TextureView,
+            pub(crate) env_map: wgpu::TextureView,
+            pub(crate) ao_map: wgpu::TextureView,
         }
 
         let mut prepared_meshes = Vec::with_capacity(input.meshes.len());
@@ -559,11 +559,11 @@ impl Scene3DRenderer {
 
         // Prepare instanced particle draws.
         struct PreparedParticles {
-            pub(super) key: ParticlePipelineKey,
-            pub(super) bg: wgpu::BindGroup,
-            pub(super) instance_buf: wgpu::Buffer,
-            pub(super) instance_count: u32,
-            pub(super) view_z: f32,
+            pub(crate) key: ParticlePipelineKey,
+            pub(crate) bg: wgpu::BindGroup,
+            pub(crate) instance_buf: wgpu::Buffer,
+            pub(crate) instance_count: u32,
+            pub(crate) view_z: f32,
         }
 
         let mut prepared_particles = Vec::new();

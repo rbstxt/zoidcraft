@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn arithmetic_precedence_bitwise_and_logical() {
+pub(crate) fn arithmetic_precedence_bitwise_and_logical() {
     assert_eq!(eval_plus("2 + 3 * 4"), Value::Number(14.0));
     assert_eq!(eval_plus("(2 + 3) * 4"), Value::Number(20.0));
     assert_eq!(eval_plus("2 ** 3 ** 2"), Value::Number(512.0));
@@ -36,7 +36,7 @@ fn arithmetic_precedence_bitwise_and_logical() {
 }
 
 #[test]
-fn vector_arithmetic_and_builtins() {
+pub(crate) fn vector_arithmetic_and_builtins() {
     assert_eq!(
         eval_plus("[1, 2, 3] + [4, 5, 6]"),
         Value::vec3(5.0, 7.0, 9.0)
@@ -95,7 +95,7 @@ fn vector_arithmetic_and_builtins() {
 }
 
 #[test]
-fn control_flow_loops_switch_templates_and_optional_chaining() {
+pub(crate) fn control_flow_loops_switch_templates_and_optional_chaining() {
     let sum_for = eval_plus(
         "let s = 0; for (let i = 1; i <= 10; i++) { if (i === 5) continue; if (i === 9) break; s += i; } s",
     );
@@ -131,7 +131,7 @@ fn control_flow_loops_switch_templates_and_optional_chaining() {
 }
 
 #[test]
-fn arrow_functions_closures_hoisting_and_array_methods() {
+pub(crate) fn arrow_functions_closures_hoisting_and_array_methods() {
     assert_eq!(
         eval_plus("const double = x => x * 2; double(21)"),
         Value::Number(42.0)
@@ -167,7 +167,7 @@ fn arrow_functions_closures_hoisting_and_array_methods() {
 }
 
 #[test]
-fn resource_limits_and_error_fallback() {
+pub(crate) fn resource_limits_and_error_fallback() {
     let ctx = BasicContext {
         value: Value::vec3(1.0, 2.0, 3.0),
         ..Default::default()

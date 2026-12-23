@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-fn elevator_rail_fits_all_tabs_at_900x600_and_hides_assets_in_core_mode() {
+pub(crate) fn elevator_rail_fits_all_tabs_at_900x600_and_hides_assets_in_core_mode() {
     // Full mode: 11 tabs + 1 menu button = 12 slots; at 900x600 lower rail height is 557px.
     let full_tabs = Cm3Workspace::visible_side_tabs(true);
     assert_eq!(full_tabs.len(), 11);
@@ -27,7 +27,7 @@ fn elevator_rail_fits_all_tabs_at_900x600_and_hides_assets_in_core_mode() {
 }
 
 #[test]
-fn responsive_900x600_workspace_keeps_sidebar_and_toolbars_visible() {
+pub(crate) fn responsive_900x600_workspace_keeps_sidebar_and_toolbars_visible() {
     let ctx = egui::Context::default();
     let mut ws = Cm3Workspace::new();
     let mut session = Session::new();
@@ -88,7 +88,7 @@ fn responsive_900x600_workspace_keeps_sidebar_and_toolbars_visible() {
 }
 
 #[test]
-fn every_editor_layout_renders_with_theme_editor_open() {
+pub(crate) fn every_editor_layout_renders_with_theme_editor_open() {
     let ctx = egui::Context::default();
     let mut session = Session::new();
     let mut theme = Cm3Theme::default();
@@ -150,7 +150,7 @@ fn every_editor_layout_renders_with_theme_editor_open() {
 }
 
 #[test]
-fn settings_requests_switch_layout_and_reset() {
+pub(crate) fn settings_requests_switch_layout_and_reset() {
     let mut ws = Cm3Workspace::new();
     ws.panels
         .workspace_requests
@@ -179,7 +179,7 @@ fn settings_requests_switch_layout_and_reset() {
 }
 
 #[test]
-fn speed_pause_pill_fits_paused_label_without_clipping_at_900x600() {
+pub(crate) fn speed_pause_pill_fits_paused_label_without_clipping_at_900x600() {
     let ctx = egui::Context::default();
     super::super::theme::install_cm3_fonts(&ctx);
     let theme = Cm3Theme::default();
@@ -214,7 +214,7 @@ fn speed_pause_pill_fits_paused_label_without_clipping_at_900x600() {
 }
 
 #[test]
-fn splitter_hitbox_is_8px_and_clamped_to_container() {
+pub(crate) fn splitter_hitbox_is_8px_and_clamped_to_container() {
     let container = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 540.0));
     let h_split = SplitPanelState::new(0.35, SplitOrientation::Horizontal, 270.0, 420.0);
     let (_p0, split_rect, _p1) = h_split.compute_rects(container);
@@ -239,7 +239,7 @@ fn splitter_hitbox_is_8px_and_clamped_to_container() {
 }
 
 #[test]
-fn playback_toolbar_fits_all_controls_at_800x540_and_min_pane_width() {
+pub(crate) fn playback_toolbar_fits_all_controls_at_800x540_and_min_pane_width() {
     let ctx = egui::Context::default();
     super::super::theme::install_cm3_fonts(&ctx);
     let theme = Cm3Theme::default();
@@ -282,7 +282,7 @@ fn playback_toolbar_fits_all_controls_at_800x540_and_min_pane_width() {
 }
 
 #[test]
-fn vertical_sidebar_splitter_1px_drag_tracks_smoothly_without_snap() {
+pub(crate) fn vertical_sidebar_splitter_1px_drag_tracks_smoothly_without_snap() {
     let ctx = egui::Context::default();
     let mut ws = Cm3Workspace::new();
     let mut session = Session::new();
@@ -401,7 +401,7 @@ fn vertical_sidebar_splitter_1px_drag_tracks_smoothly_without_snap() {
 }
 
 #[test]
-fn horizontal_viewport_timeline_splitter_drags_down_and_up_without_ruler_conflict() {
+pub(crate) fn horizontal_viewport_timeline_splitter_drags_down_and_up_without_ruler_conflict() {
     let ctx = egui::Context::default();
     let mut ws = Cm3Workspace::new();
     let mut session = Session::new();
@@ -539,7 +539,7 @@ fn horizontal_viewport_timeline_splitter_drags_down_and_up_without_ruler_conflic
 }
 
 #[test]
-fn player_plus_defaults_to_caching_every_frame_without_dropping() {
+pub(crate) fn player_plus_defaults_to_caching_every_frame_without_dropping() {
     let state = PlayerPlusState::default();
     assert!(
         !state.drop_frames,

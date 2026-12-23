@@ -35,7 +35,7 @@ pub(crate) fn create_optical_flare_bind_group_layout(ctx: &GpuContext) -> wgpu::
         })
 }
 
-pub(super) fn optical_flare_legacy_elements(
+pub(crate) fn optical_flare_legacy_elements(
     flare: &OpticalFlareDrawCall,
 ) -> ([OpticalFlareElement; MAX_OPTICAL_FLARE_ELEMENTS], u32) {
     // Compatibility path for ZoidCraft's flat flare controls and external callers that do
@@ -107,7 +107,7 @@ pub(super) fn optical_flare_legacy_elements(
     (elements, count as u32)
 }
 
-pub(super) fn optical_flare_finite(value: f32, fallback: f32) -> f32 {
+pub(crate) fn optical_flare_finite(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
 }
 
