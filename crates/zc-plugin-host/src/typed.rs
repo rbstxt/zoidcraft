@@ -197,7 +197,7 @@ pub fn encode_audio_input(input: AudioInput<'_>) -> Result<Vec<u8>, HostError> {
     )
 }
 
-fn output_header(output: &Output, kind: &str) -> Result<&Map<String, Value>, HostError> {
+fn output_header<'a>(output: &'a Output, kind: &str) -> Result<&'a Map<String, Value>, HostError> {
     if let Some(error) = plugin_error(&output.header) {
         return Err(validation(format!(
             "{kind} plugin reported an error: {error}"

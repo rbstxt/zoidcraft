@@ -814,6 +814,7 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 | `spin` | `0.9.9` | `MIT` | https://github.com/mvdnes/spin-rs |
 | `spirv` | `0.4.0+sdk-1.4.341.0` | `Apache-2.0` | https://github.com/gfx-rs/rspirv |
 | `static_assertions` | `1.1.0` | `MIT OR Apache-2.0` | https://github.com/nvzqz/static-assertions-rs |
+| `string-interner` | `0.19.0` | `MIT/Apache-2.0` | https://github.com/robbepop/string-interner |
 | `strsim` | `0.11.1` | `MIT` | https://github.com/rapidfuzz/strsim-rs |
 | `symphonia` | `0.6.1` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia |
 | `symphonia-bundle-flac` | `0.6.1` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia |
