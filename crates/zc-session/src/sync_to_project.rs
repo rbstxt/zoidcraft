@@ -490,6 +490,7 @@ impl Session {
                 members.retain(|id| live_clip_ids.contains(id));
                 !members.is_empty()
             });
+            prune_sequence_side_tables(target_seq);
         }
 
         for (cid, comp) in new_compositions_to_insert {
@@ -656,6 +657,57 @@ fn alloc_sync_uuid(next_id: &mut u64, used_ids: &mut BTreeSet<String>) -> zc_pro
             return parse_uuid_or_new(&candidate);
         }
     }
+}
+
+fn prune_sequence_side_tables(seq: &mut zc_project::Sequence) {
+    seq.track_layer_input_ids
+        .retain(|id, _| seq.video_tracks.iter().any(|track| track.id == *id));
+    if seq.layer_masks.is_empty()
+        && seq.precomp_offsets.is_empty()
+        && seq.scene_backdrops.is_empty()
+        && seq.layer_3d_props.is_empty()
+        && seq.camera_layer_objects.is_empty()
+        && seq.bypassed_effects.is_empty()
+    {
+        return;
+    }
+    fn collect_effects(
+        effect: &zc_project::EffectInstance,
+        effects: &mut BTreeSet<zc_project::Uuid>,
+    ) {
+        effects.insert(effect.id);
+        if let zc_project::EffectKind::EffectGroup { children, .. } = &effect.kind {
+            for child in children {
+                collect_effects(child, effects);
+            }
+        }
+    }
+    fn collect_layer(
+        layer: &zc_project::Layer,
+        layers: &mut BTreeSet<zc_project::Uuid>,
+        effects: &mut BTreeSet<zc_project::Uuid>,
+    ) {
+        layers.insert(layer.id);
+        for effect in &layer.effects {
+            collect_effects(effect, effects);
+        }
+        if let zc_project::LayerKind::Composite { layers: children } = &layer.kind {
+            for child in children {
+                collect_layer(child, layers, effects);
+            }
+        }
+    }
+    let mut layers = BTreeSet::new();
+    let mut effects = BTreeSet::new();
+    for clip in seq.video_tracks.iter().flat_map(|track| &track.clips) {
+        collect_layer(&clip.layer, &mut layers, &mut effects);
+    }
+    seq.layer_masks.retain(|id, _| layers.contains(id));
+    seq.precomp_offsets.retain(|id, _| layers.contains(id));
+    seq.scene_backdrops.retain(|id, _| layers.contains(id));
+    seq.layer_3d_props.retain(|id, _| layers.contains(id));
+    seq.camera_layer_objects.retain(|id, _| layers.contains(id));
+    seq.bypassed_effects.retain(|id| effects.contains(id));
 }
 
 fn apply_side_updates(seq: &mut zc_project::Sequence, updates: ClipSideTableUpdates) {
