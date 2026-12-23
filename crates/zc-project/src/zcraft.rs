@@ -657,8 +657,12 @@ impl ser::SerializeStructVariant for FiniteFloatValidator {
     }
 }
 
-fn validate_project_finite_floats(project: &Project) -> Result<(), ProjectError> {
-    project
+/// Rejects non-finite floating-point values before JSON would encode them as null.
+///
+/// # Errors
+/// Returns an error if the value serializes a non-finite number.
+pub fn validate_finite_floats(value: &impl Serialize) -> Result<(), ProjectError> {
+    value
         .serialize(FiniteFloatValidator)
         .map_err(|err| ProjectError::UnsupportedFormat(err.0))
 }
@@ -719,7 +723,7 @@ fn save_zcraft_to_writer_with_limits<W: Write>(
 ) -> Result<(), ProjectError> {
     // Reject non-finite floats (which `serde_json` would silently write as `null`)
     // via a zero-allocation pass before writing JSON or touching disk.
-    validate_project_finite_floats(project)?;
+    validate_finite_floats(project)?;
 
     let project_json = serde_json::to_vec_pretty(project)?;
     if (project_json.len() as u64) > max_json_bytes {

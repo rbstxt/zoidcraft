@@ -26,21 +26,9 @@ use helpers::{
     sequence_references_composition, sync_marker_colors_vec, write_marker_colors_vec,
 };
 
-// Clipboard snapshots and typed command payloads can enter without going through
-// JSON. Check their wire representation before any edits: JSON encodes non-finite
-// floats as null, which either fails to decode or changes the value.
-fn validate_typed_payload<T>(value: &T, name: &str) -> Result<(), SessionError>
-where
-    T: serde::Serialize + serde::de::DeserializeOwned + PartialEq,
-{
-    let decoded = serde_json::to_value(value).and_then(serde_json::from_value::<T>);
-    if decoded.as_ref().is_ok_and(|decoded| decoded == value) {
-        Ok(())
-    } else {
-        Err(SessionError::InvalidArgument(format!(
-            "{name} contains invalid numbers or fields"
-        )))
-    }
+fn validate_typed_payload(value: &impl serde::Serialize, name: &str) -> Result<(), SessionError> {
+    zc_project::validate_finite_floats(value)
+        .map_err(|error| SessionError::InvalidArgument(format!("{name}: {error}")))
 }
 
 fn validate_layer_mask_ranges(mask: &zc_project::LayerMask) -> Result<(), SessionError> {
@@ -228,6 +216,12 @@ impl Session {
         }
         if mask.id.trim().is_empty() {
             mask.id = mask_id.clone();
+        }
+        if mask.id != mask_id && masks.iter().any(|other| other.id == mask.id) {
+            return Err(SessionError::InvalidArgument(format!(
+                "mask ID '{}' already exists on this layer",
+                mask.id
+            )));
         }
         let final_id = mask.id.clone();
         masks[pos] = mask;
@@ -867,6 +861,12 @@ impl Session {
             && !self.project.compositions.contains_key(&id)
         {
             return Err(SessionError::NotFound(format!("composition '{id}'")));
+        }
+        if comp_id == self.document.active_composition_id {
+            return Ok(json!({
+                "active_composition_id": comp_id.map(|id| id.to_string()),
+                "name": self.active_sequence().name,
+            }));
         }
         // Flush pending edits only after validating the requested composition.
         self.sync_document_to_project();

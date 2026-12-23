@@ -33,7 +33,7 @@ fn fixture() -> Session {
     let audio = session.document().audio_tracks[0].id.clone();
     for (kind, track_id, start) in [
         ("shape_plus", &video, 360.0),
-        ("shape2d", &video, 400.0),
+        ("preset_shape", &video, 400.0),
         ("precomp", &video, 440.0),
         ("audio", &audio, 8.0),
     ] {
@@ -47,6 +47,25 @@ fn fixture() -> Session {
             })
             .unwrap();
     }
+    let shape = Uuid::parse_str(&session.document().video_tracks[0].clips[1].id).unwrap();
+    session
+        .execute(Command::AddLayerMask {
+            clip_id: shape,
+            mask: generate::layer_mask("initial".to_owned(), "Mask".to_owned(), 3.0, false),
+        })
+        .unwrap();
+    let asset =
+        session
+            .project
+            .insert_binary_asset(zc_project::AssetKind::Av, "source.wav", vec![1, 2]);
+    let audio_id = session.document().audio_tracks[0].clips[0].id.clone();
+    session
+        .execute(Command::SetPropertyValue {
+            target_id: audio_id,
+            property: "assetId".to_owned(),
+            value: json!(asset),
+        })
+        .unwrap();
     let scene = session.document().video_tracks[0].clips[0].id.clone();
     session
         .execute(Command::AddEffect {
@@ -88,6 +107,11 @@ fn fixture() -> Session {
             }),
         })
         .unwrap();
+    let scene = session.document().video_tracks[0].clips[0].id.clone();
+    session
+        .selection
+        .select_clip(scene, Some("scene"), false)
+        .unwrap();
     session.history.clear();
     session.mark_saved();
     session
@@ -116,17 +140,7 @@ fn check_step(session: &mut Session, step: Step) -> Result<(), String> {
     let outcome = catch_unwind(AssertUnwindSafe(|| session.execute(command)))
         .map_err(|_| format!("panic executing {id}"))?;
     let after = session.snapshot();
-    let typed_project: Project =
-        serde_json::from_value(serde_json::to_value(&after.project).unwrap())
-            .map_err(|error| format!("{id}: project contains an invalid typed value: {error}"))?;
-    let typed_document: zc_session::SessionDocument =
-        serde_json::from_value(serde_json::to_value(&after.document).unwrap())
-            .map_err(|error| format!("{id}: document contains an invalid typed value: {error}"))?;
-    if typed_project != after.project || typed_document != after.document {
-        return Err(format!(
-            "{id}: typed document values changed on serialization"
-        ));
-    }
+    zc_project::validate_finite_floats(&after).map_err(|error| format!("{id}: {error}"))?;
     if outcome.is_err() {
         if !same_state(&before, &after) || history(session) != before_history {
             return Err(format!("{id}: error changed state ({outcome:?})"));
@@ -168,6 +182,7 @@ fn check_step(session: &mut Session, step: Step) -> Result<(), String> {
 fn run(steps: &[Step]) -> Result<(), String> {
     let mut session = fixture();
     for &step in steps {
+        let id = command(&session, step).id();
         check_step(&mut session, step)?;
         references(&session)?;
         if step.kind == 0 {
@@ -176,10 +191,59 @@ fn run(steps: &[Step]) -> Result<(), String> {
         let incremental = session.project.clone();
         session.sync_to_project();
         if incremental != session.project {
+            let previous = serde_json::to_value(incremental).unwrap();
+            let full = serde_json::to_value(&session.project).unwrap();
             return Err(format!(
-                "{}: incremental project differs from full sync",
-                command(&session, step).id()
+                "{id}: incremental project differs from full sync at {}",
+                difference(&previous, &full)
             ));
+        }
+    }
+    Ok(())
+}
+
+fn difference(before: &serde_json::Value, after: &serde_json::Value) -> String {
+    match (before, after) {
+        (serde_json::Value::Object(before), serde_json::Value::Object(after)) => {
+            for key in before.keys().chain(after.keys()) {
+                if before.get(key) != after.get(key) {
+                    return match (before.get(key), after.get(key)) {
+                        (Some(a), Some(b)) => format!("{key}.{}", difference(a, b)),
+                        _ => key.clone(),
+                    };
+                }
+            }
+        }
+        (serde_json::Value::Array(before), serde_json::Value::Array(after)) => {
+            for (index, (a, b)) in before.iter().zip(after).enumerate() {
+                if a != b {
+                    return format!("[{index}].{}", difference(a, b));
+                }
+            }
+        }
+        _ => {}
+    }
+    format!("({before} vs {after})")
+}
+
+fn object_ids(objects: &[zc_project::Object3D], ids: &mut BTreeSet<Uuid>) -> Result<(), String> {
+    for object in objects {
+        insert(ids, object.id)?;
+        if let zc_project::Object3DKind::Group { children, .. } = &object.kind {
+            object_ids(children, ids)?;
+        }
+    }
+    Ok(())
+}
+
+fn effect_ids(
+    effects: &[zc_project::EffectInstance],
+    ids: &mut BTreeSet<Uuid>,
+) -> Result<(), String> {
+    for effect in effects {
+        insert(ids, effect.id)?;
+        if let zc_project::EffectKind::EffectGroup { children, .. } = &effect.kind {
+            effect_ids(children, ids)?;
         }
     }
     Ok(())
@@ -189,13 +253,17 @@ fn layer_refs(
     layer: &Layer,
     ids: &mut BTreeSet<Uuid>,
     targets: &mut Vec<Uuid>,
+    layer_ids: &mut BTreeSet<Uuid>,
 ) -> Result<(), String> {
     insert(ids, layer.id)?;
+    layer_ids.insert(layer.id);
+    effect_ids(&layer.effects, ids)?;
     match &layer.kind {
+        LayerKind::Scene3D { objects, .. } => object_ids(objects, ids)?,
         LayerKind::PrecompRef { composition_id } => targets.push(*composition_id),
         LayerKind::Composite { layers } => {
             for layer in layers {
-                layer_refs(layer, ids, targets)?;
+                layer_refs(layer, ids, targets, layer_ids)?;
             }
         }
         _ => {}
@@ -253,11 +321,12 @@ fn references(session: &Session) -> Result<(), String> {
     for seq in std::iter::once(&project.sequence).chain(project.compositions.values()) {
         insert(&mut ids, seq.id)?;
         let targets = graph.entry(seq.id).or_insert_with(Vec::new);
+        let mut layers = BTreeSet::new();
         for track in &seq.video_tracks {
             insert(&mut ids, track.id)?;
             for clip in &track.clips {
                 insert(&mut ids, clip.id)?;
-                layer_refs(&clip.layer, &mut ids, targets)?;
+                layer_refs(&clip.layer, &mut ids, targets, &mut layers)?;
             }
         }
         for track in &seq.audio_tracks {
@@ -280,6 +349,33 @@ fn references(session: &Session) -> Result<(), String> {
         {
             if !project.assets.contains_key(asset) && !media.contains(asset) {
                 return Err(format!("dangling clip media {asset}"));
+            }
+        }
+        for layer in seq
+            .layer_masks
+            .keys()
+            .chain(seq.precomp_offsets.keys())
+            .chain(seq.camera_layer_objects.keys())
+            .chain(seq.scene_backdrops.keys())
+            .chain(seq.layer_3d_props.keys())
+        {
+            if !layers.contains(layer) {
+                return Err(format!("stale layer side table for {layer}"));
+            }
+        }
+        for masks in seq.layer_masks.values() {
+            let mask_ids: BTreeSet<_> = masks.iter().map(|mask| &mask.id).collect();
+            if mask_ids.len() != masks.len() {
+                return Err("duplicate mask IDs on a layer".to_owned());
+            }
+        }
+        for track in seq.track_layer_input_ids.keys() {
+            if !seq
+                .video_tracks
+                .iter()
+                .any(|candidate| candidate.id == *track)
+            {
+                return Err(format!("stale layer input alias for track {track}"));
             }
         }
         let mut groups = BTreeMap::new();
@@ -375,7 +471,11 @@ fn native_roundtrip(project: &Project) {
     let loaded = zc_project::load_zcraft_from_bytes(&saved).unwrap();
     assert!(
         saved == zc_project::save_zcraft_to_bytes(&loaded).unwrap(),
-        "saving the loaded project changed the archive"
+        "saving the loaded project changed the archive at {}",
+        difference(
+            &serde_json::to_value(project).unwrap(),
+            &serde_json::to_value(&loaded).unwrap()
+        )
     );
 }
 

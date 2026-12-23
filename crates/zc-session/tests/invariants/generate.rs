@@ -49,7 +49,11 @@ pub fn command(session: &Session, step: Step) -> Command {
         5 => -0.5,
         _ => f64::from(((input >> 8) % 40) as u32) + 0.25,
     };
-    let frame = if valid { index as f64 + 1.0 } else { number };
+    let frame = if valid && input & 0x10000 != 0 {
+        index as f64 + 1.0
+    } else {
+        number
+    };
     let doc = session.document();
     let pick = |len: usize| index % len.max(1);
     let video = doc.video_tracks.get(pick(doc.video_tracks.len()));
@@ -66,7 +70,7 @@ pub fn command(session: &Session, step: Step) -> Command {
     };
     let scene = find_clip("scene");
     let shape = find_clip("zoidium:shape-plus/shape-layer");
-    let preset = find_clip("shape2d");
+    let preset = find_clip("preset_shape");
     let precomp = find_clip("zoidium:precomp-plus/precomp");
     let clip = if flag {
         scene.or(shape)
@@ -151,23 +155,7 @@ pub fn command(session: &Session, step: Step) -> Command {
             json!(frame / 40.0)
         }
     };
-    let mask = || LayerMask {
-        id: format!("generated-{index}"),
-        name: name(),
-        enabled: true,
-        mode: Default::default(),
-        invert: flag,
-        feather: frame,
-        expansion: 0.0,
-        opacity: 1.0,
-        closed: true,
-        locked: false,
-        outline_color: String::new(),
-        vertex_ids: Vec::new(),
-        vertex_modes: Default::default(),
-        path: PropertyTrack::list("[]"),
-        preserved: Default::default(),
-    };
+    let mask = || layer_mask(format!("generated-{index}"), name(), frame, flag);
     recipes!(step;
         NewProject => NewProject,
         SetProjectName { .. } => SetProjectName { name: name() },
@@ -273,3 +261,23 @@ pub fn command(session: &Session, step: Step) -> Command {
 }
 
 pub(super) const COMMAND_COUNT: usize = 83;
+
+pub fn layer_mask(id: String, name: String, feather: f64, invert: bool) -> LayerMask {
+    LayerMask {
+        id,
+        name,
+        enabled: true,
+        mode: Default::default(),
+        invert,
+        feather,
+        expansion: 0.0,
+        opacity: 1.0,
+        closed: true,
+        locked: false,
+        outline_color: String::new(),
+        vertex_ids: Vec::new(),
+        vertex_modes: Default::default(),
+        path: PropertyTrack::constant(PropertyValue::Json(json!({"commands": []}))),
+        preserved: Default::default(),
+    }
+}
