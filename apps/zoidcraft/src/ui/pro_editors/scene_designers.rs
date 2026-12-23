@@ -10,13 +10,14 @@
 use std::collections::BTreeSet;
 
 use crate::ui::controls::{
-    ButtonVariant, FloatingWindowManager, FloatingWindowSpec, ScrubConfig, cm3_floating_window,
-    cm3_hsva_color_picker, cm3_prop_button, cm3_scrub_number, request_eyedropper_sampler,
+    ButtonVariant, FloatingWindowManager, FloatingWindowSpec, ListRow, ListRowAction,
+    ListRowMenuItem, ScrubConfig, cm3_floating_window, cm3_hsva_color_picker, cm3_prop_button,
+    cm3_scrub_number, request_eyedropper_sampler, visibility_list_action,
 };
 use crate::ui::theme::{
     BG_BUTTON, BG_HOVER, BG_INPUT, BG_PANEL, BG_SUNKEN, BG_TITLE, BORDER_CONTROL, BORDER_PANEL,
-    Cm3Theme, FONT_BODY, FONT_COMPACT, FONT_SMALL, FONT_TITLE, TEXT_BRIGHT, TEXT_FAINT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_STRONG, color32_with_alpha,
+    Cm3Icon, Cm3Theme, FONT_BODY, FONT_COMPACT, FONT_SMALL, FONT_TITLE, TEXT_BRIGHT, TEXT_FAINT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_STRONG, color32_with_alpha,
 };
 use egui::{Color32, CornerRadius, Id, Key, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
 use serde_json::{Map, Value, json};
@@ -1247,112 +1248,154 @@ pub fn show_lens_flare_options_window(
                                                 .corner_radius(CornerRadius::same(3))
                                                 .inner_margin(egui::Margin::symmetric(5, 4))
                                                 .show(ui, |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                                        let (thumb_r, _) = ui.allocate_exact_size(
-                                                            Vec2::new(26.0, 18.0),
-                                                            Sense::hover(),
-                                                        );
-                                                        paint_lens_flare_thumb(
-                                                            ui.painter(),
-                                                            thumb_r,
-                                                            def.thumb_kind,
-                                                            stack[idx].color,
-                                                        );
-                                                        if ui
-                                                            .checkbox(&mut stack[idx].enabled, "")
-                                                            .on_hover_text("Enable / Disable")
-                                                            .changed()
-                                                        {
-                                                            stack_dirty_label = Some(format!(
-                                                                "Toggle Lens Flare element: {}",
-                                                                stack[idx].name
-                                                            ));
-                                                        }
-                                                        let solo_btn = egui::Button::new(
-                                                            egui::RichText::new("S")
-                                                                .font(theme.font(FONT_COMPACT))
-                                                                .color(if solo_now {
-                                                                    TEXT_BRIGHT
-                                                                } else {
-                                                                    TEXT_MUTED
-                                                                }),
-                                                        )
-                                                        .fill(if solo_now {
-                                                            theme.accent()
-                                                        } else {
-                                                            BG_BUTTON
-                                                        });
-                                                        if ui
-                                                            .add(solo_btn)
-                                                            .on_hover_text("Solo element")
-                                                            .clicked()
-                                                        {
-                                                            stack[idx].solo = !stack[idx].solo;
-                                                            stack_dirty_label = Some(format!(
-                                                                "Solo Lens Flare element: {}",
-                                                                stack[idx].name
-                                                            ));
-                                                        }
-                                                        if ui
-                                                            .selectable_label(
-                                                                is_sel,
-                                                                egui::RichText::new(format!(
-                                                                    "{} ({})",
-                                                                    stack[idx].name, def.name
-                                                                ))
-                                                                .font(theme.font(FONT_SMALL))
-                                                                .color(if enabled_now {
-                                                                    TEXT_PRIMARY
-                                                                } else {
-                                                                    TEXT_FAINT
-                                                                }),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            state.selected_element = Some(idx);
-                                                        }
-                                                        ui.with_layout(
-                                                            egui::Layout::right_to_left(
-                                                                egui::Align::Center,
-                                                            ),
-                                                            |ui| {
-                                                                if ui
-                                                                    .small_button("×")
-                                                                    .on_hover_text("Delete element")
-                                                                    .clicked()
-                                                                {
-                                                                    row_action = Some((idx, "del"));
-                                                                }
-                                                                if ui
-                                                                    .small_button("D")
-                                                                    .on_hover_text(
-                                                                        "Duplicate element",
-                                                                    )
-                                                                    .clicked()
-                                                                {
-                                                                    row_action = Some((idx, "dup"));
-                                                                }
-                                                                if idx + 1 < stack_len
-                                                                    && ui
-                                                                        .small_button("↓")
-                                                                        .on_hover_text("Move down")
-                                                                        .clicked()
-                                                                {
-                                                                    row_action =
-                                                                        Some((idx, "down"));
-                                                                }
-                                                                if idx > 0
-                                                                    && ui
-                                                                        .small_button("↑")
-                                                                        .on_hover_text("Move up")
-                                                                        .clicked()
-                                                                {
-                                                                    row_action = Some((idx, "up"));
-                                                                }
+                                                    let row_name =
+                                                        format!("{} ({})", stack[idx].name, def.name);
+                                                    let row_item_id = format!("{idx}:{}", stack[idx].id);
+                                                    let row_actions = [
+                                                        visibility_list_action(enabled_now),
+                                                        ListRowAction::new(
+                                                            "solo",
+                                                            Cm3Icon::Solo,
+                                                            if solo_now {
+                                                                "Unsolo element"
+                                                            } else {
+                                                                "Solo element"
                                                             },
-                                                        );
-                                                    });
+                                                        )
+                                                        .dimmed(!solo_now),
+                                                        ListRowAction::new(
+                                                            "duplicate",
+                                                            Cm3Icon::Duplicate,
+                                                            "Duplicate element",
+                                                        ),
+                                                        ListRowAction::new(
+                                                            "delete",
+                                                            Cm3Icon::Remove,
+                                                            "Delete element",
+                                                        ),
+                                                    ];
+                                                    let menu_items = [
+                                                        ListRowMenuItem::new("duplicate", "Duplicate")
+                                                            .shortcut("Cmd/Ctrl+D"),
+                                                        ListRowMenuItem::new(
+                                                            "toggle_enabled",
+                                                            if enabled_now { "Disable" } else { "Enable" },
+                                                        ),
+                                                        ListRowMenuItem::new(
+                                                            "solo",
+                                                            if solo_now { "Unsolo" } else { "Solo" },
+                                                        ),
+                                                        ListRowMenuItem::new("move_up", "Move Up")
+                                                            .shortcut("Alt+↑")
+                                                            .enabled(idx > 0)
+                                                            .separator_before(),
+                                                        ListRowMenuItem::new("move_down", "Move Down")
+                                                            .shortcut("Alt+↓")
+                                                            .enabled(idx + 1 < stack_len),
+                                                        ListRowMenuItem::new("delete", "Delete")
+                                                            .shortcut("Delete")
+                                                            .separator_before(),
+                                                    ];
+                                                    let kind_icon = match def.thumb_kind {
+                                                        0 => Cm3Icon::Camera,
+                                                        1 => Cm3Icon::ShapeEllipse,
+                                                        2 => Cm3Icon::ShapePolystar,
+                                                        _ => Cm3Icon::ShapeGradientStroke,
+                                                    };
+                                                    let tint = Color32::from_rgb(
+                                                        (stack[idx].color[0].clamp(0.0, 1.0) * 255.0)
+                                                            as u8,
+                                                        (stack[idx].color[1].clamp(0.0, 1.0) * 255.0)
+                                                            as u8,
+                                                        (stack[idx].color[2].clamp(0.0, 1.0) * 255.0)
+                                                            as u8,
+                                                    );
+                                                    let outcome = ListRow::new(
+                                                        Id::unique(("lens_flare_element_row", &obj.id, idx)),
+                                                        Id::unique(("lens_flare_element_list", &obj.id)),
+                                                        &row_item_id,
+                                                        &row_name,
+                                                    )
+                                                    .selected(is_sel)
+                                                    .enabled(enabled_now)
+                                                    .kind_icon(Some(kind_icon))
+                                                    .swatch(Some(tint))
+                                                    .actions(&row_actions)
+                                                    .menu_items(&menu_items)
+                                                    .drop_inside(false)
+                                                    .show(ui, theme);
+                                                    if outcome.selection_click.is_some() {
+                                                        state.selected_element = Some(idx);
+                                                    }
+                                                    if let Some(action_id) = outcome.action {
+                                                        match action_id.as_str() {
+                                                            "visibility" => {
+                                                                stack[idx].enabled = !stack[idx].enabled;
+                                                                stack_dirty_label = Some(format!(
+                                                                    "Toggle Lens Flare element: {}",
+                                                                    stack[idx].name
+                                                                ));
+                                                            }
+                                                            "solo" => {
+                                                                stack[idx].solo = !stack[idx].solo;
+                                                                stack_dirty_label = Some(format!(
+                                                                    "Solo Lens Flare element: {}",
+                                                                    stack[idx].name
+                                                                ));
+                                                            }
+                                                            "duplicate" => row_action = Some((idx, "dup")),
+                                                            "delete" => row_action = Some((idx, "del")),
+                                                            _ => {}
+                                                        }
+                                                    }
+                                                    if let Some(menu_action) = outcome.menu_action {
+                                                        match menu_action.as_str() {
+                                                            "duplicate" => row_action = Some((idx, "dup")),
+                                                            "toggle_enabled" => {
+                                                                stack[idx].enabled = !stack[idx].enabled;
+                                                                stack_dirty_label = Some(format!(
+                                                                    "Toggle Lens Flare element: {}",
+                                                                    stack[idx].name
+                                                                ));
+                                                            }
+                                                            "solo" => {
+                                                                stack[idx].solo = !stack[idx].solo;
+                                                                stack_dirty_label = Some(format!(
+                                                                    "Solo Lens Flare element: {}",
+                                                                    stack[idx].name
+                                                                ));
+                                                            }
+                                                            "move_up" => row_action = Some((idx, "up")),
+                                                            "move_down" => row_action = Some((idx, "down")),
+                                                            "delete" => row_action = Some((idx, "del")),
+                                                            _ => {}
+                                                        }
+                                                    }
+                                                    if let Some(drop) = outcome.drop
+                                                        && let Some(source_idx) = drop
+                                                            .source_id
+                                                            .split(':')
+                                                            .next()
+                                                            .and_then(|idx| idx.parse::<usize>().ok())
+                                                            .filter(|&source_idx| source_idx < stack.len())
+                                                    {
+                                                        let mut insert_idx = match drop.mode {
+                                                            crate::ui::controls::ListDropMode::Before => idx,
+                                                            crate::ui::controls::ListDropMode::After
+                                                            | crate::ui::controls::ListDropMode::Inside => idx + 1,
+                                                        };
+                                                        if source_idx < insert_idx {
+                                                            insert_idx -= 1;
+                                                        }
+                                                        if source_idx != insert_idx {
+                                                            let element = stack.remove(source_idx);
+                                                            let insert_idx = insert_idx.min(stack.len());
+                                                            stack.insert(insert_idx, element);
+                                                            state.selected_element = Some(insert_idx);
+                                                            stack_dirty_label =
+                                                                Some("Reorder Lens Flare element".into());
+                                                        }
+                                                    }
 
                                                     // Per-element controls (Brightness, Scale, Position, Tint)
                                                     if is_sel {
@@ -3269,105 +3312,134 @@ pub fn show_particle_designer_window(
                                                     .corner_radius(CornerRadius::same(3))
                                                     .inner_margin(egui::Margin::symmetric(6, 5))
                                                     .show(ui, |ui| {
-                                                        ui.horizontal(|ui| {
-                                                            ui.spacing_mut().item_spacing.x = 5.0;
-                                                            if ui
-                                                                .checkbox(
-                                                                    &mut blocks[idx].enabled,
-                                                                    "",
-                                                                )
-                                                                .on_hover_text("Enable / Disable block")
-                                                                .changed()
-                                                            {
-                                                                blocks_dirty_label = Some(format!(
-                                                                    "Toggle Designer block: {bname}"
-                                                                ));
+                                                        let row_item_id =
+                                                            format!("{idx}:{}", blocks[idx].id);
+                                                        let row_actions = [
+                                                            visibility_list_action(enabled),
+                                                            ListRowAction::new(
+                                                                "duplicate",
+                                                                Cm3Icon::Duplicate,
+                                                                "Duplicate block",
+                                                            ),
+                                                            ListRowAction::new(
+                                                                "delete",
+                                                                Cm3Icon::Remove,
+                                                                "Delete block",
+                                                            ),
+                                                        ];
+                                                        let menu_items = [
+                                                            ListRowMenuItem::new("duplicate", "Duplicate")
+                                                                .shortcut("Cmd/Ctrl+D"),
+                                                            ListRowMenuItem::new(
+                                                                "toggle_enabled",
+                                                                if enabled { "Disable" } else { "Enable" },
+                                                            ),
+                                                            ListRowMenuItem::new("move_up", "Move Up")
+                                                                .shortcut("Alt+↑")
+                                                                .enabled(idx > 0)
+                                                                .separator_before(),
+                                                            ListRowMenuItem::new("move_down", "Move Down")
+                                                                .shortcut("Alt+↓")
+                                                                .enabled(idx + 1 < block_count),
+                                                            ListRowMenuItem::new("delete", "Delete")
+                                                                .shortcut("Delete")
+                                                                .separator_before(),
+                                                        ];
+                                                        let kind_icon = match bkey.as_str() {
+                                                            "emitter" => Cm3Icon::ShapePolystar,
+                                                            "particle" => Cm3Icon::ShapeEllipse,
+                                                            "physics" => Cm3Icon::ShapeWiggleTransform,
+                                                            "turbulence" => Cm3Icon::ShapeWigglePaths,
+                                                            "render" | "appearance" => Cm3Icon::ShapeFill,
+                                                            "grid" => Cm3Icon::ShapeGroup,
+                                                            "displace" => Cm3Icon::ShapeOffsetPaths,
+                                                            "points" | "lines" => Cm3Icon::ShapePath,
+                                                            "camera" => Cm3Icon::Camera,
+                                                            _ => Cm3Icon::Fx,
+                                                        };
+                                                        let outcome = ListRow::new(
+                                                            Id::unique(("designer_block_row", &obj.id, idx)),
+                                                            Id::unique(("designer_block_list", &obj.id)),
+                                                            &row_item_id,
+                                                            &bname,
+                                                        )
+                                                        .selected(selected)
+                                                        .enabled(enabled)
+                                                        .kind_icon(Some(kind_icon))
+                                                        .actions(&row_actions)
+                                                        .menu_items(&menu_items)
+                                                        .drop_inside(false)
+                                                        .show(ui, theme);
+                                                        if outcome.selection_click.is_some() {
+                                                            state.selected_block = idx;
+                                                        }
+                                                        if let Some(action_id) = outcome.action {
+                                                            match action_id.as_str() {
+                                                                "visibility" => {
+                                                                    blocks[idx].enabled =
+                                                                        !blocks[idx].enabled;
+                                                                    blocks_dirty_label = Some(format!(
+                                                                        "Toggle Designer block: {bname}"
+                                                                    ));
+                                                                }
+                                                                "duplicate" => {
+                                                                    block_action = Some((idx, "dup"));
+                                                                }
+                                                                "delete" => {
+                                                                    block_action = Some((idx, "del"));
+                                                                }
+                                                                _ => {}
                                                             }
-                                                            let (g_rect, g_resp) =
-                                                                ui.allocate_exact_size(
-                                                                    Vec2::new(34.0, 24.0),
-                                                                    Sense::click(),
-                                                                );
-                                                            paint_block_tile_graphic(
-                                                                ui.painter(),
-                                                                g_rect,
-                                                                &bkey,
-                                                                if enabled {
-                                                                    theme.accent()
-                                                                } else {
-                                                                    TEXT_FAINT
-                                                                },
-                                                            );
-                                                            if g_resp.clicked() {
-                                                                state.selected_block = idx;
+                                                        }
+                                                        if let Some(menu_action) = outcome.menu_action {
+                                                            match menu_action.as_str() {
+                                                                "duplicate" => {
+                                                                    block_action = Some((idx, "dup"));
+                                                                }
+                                                                "toggle_enabled" => {
+                                                                    blocks[idx].enabled =
+                                                                        !blocks[idx].enabled;
+                                                                    blocks_dirty_label = Some(format!(
+                                                                        "Toggle Designer block: {bname}"
+                                                                    ));
+                                                                }
+                                                                "move_up" => {
+                                                                    block_action = Some((idx, "up"));
+                                                                }
+                                                                "move_down" => {
+                                                                    block_action = Some((idx, "down"));
+                                                                }
+                                                                "delete" => {
+                                                                    block_action = Some((idx, "del"));
+                                                                }
+                                                                _ => {}
                                                             }
-                                                            if ui
-                                                                .selectable_label(
-                                                                    selected,
-                                                                    egui::RichText::new(
-                                                                        bname.as_str(),
-                                                                    )
-                                                                    .font(theme.font(FONT_SMALL))
-                                                                    .color(if !enabled {
-                                                                        TEXT_FAINT
-                                                                    } else if selected {
-                                                                        theme.value()
-                                                                    } else {
-                                                                        TEXT_PRIMARY
-                                                                    }),
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                state.selected_block = idx;
+                                                        }
+                                                        if let Some(drop) = outcome.drop
+                                                            && let Some(source_idx) = drop
+                                                                .source_id
+                                                                .split(':')
+                                                                .next()
+                                                                .and_then(|idx| idx.parse::<usize>().ok())
+                                                                .filter(|&source_idx| source_idx < blocks.len())
+                                                        {
+                                                            let mut insert_idx = match drop.mode {
+                                                                crate::ui::controls::ListDropMode::Before => idx,
+                                                                crate::ui::controls::ListDropMode::After
+                                                                | crate::ui::controls::ListDropMode::Inside => idx + 1,
+                                                            };
+                                                            if source_idx < insert_idx {
+                                                                insert_idx -= 1;
                                                             }
-                                                            ui.with_layout(
-                                                                egui::Layout::right_to_left(
-                                                                    egui::Align::Center,
-                                                                ),
-                                                                |ui| {
-                                                                    if ui
-                                                                        .small_button("×")
-                                                                        .on_hover_text("Delete block")
-                                                                        .clicked()
-                                                                    {
-                                                                        block_action =
-                                                                            Some((idx, "del"));
-                                                                    }
-                                                                    if ui
-                                                                        .small_button("D")
-                                                                        .on_hover_text(
-                                                                            "Duplicate block",
-                                                                        )
-                                                                        .clicked()
-                                                                    {
-                                                                        block_action =
-                                                                            Some((idx, "dup"));
-                                                                    }
-                                                                    if idx + 1 < block_count
-                                                                        && ui
-                                                                            .small_button("↓")
-                                                                            .on_hover_text(
-                                                                                "Move down",
-                                                                            )
-                                                                            .clicked()
-                                                                    {
-                                                                        block_action =
-                                                                            Some((idx, "down"));
-                                                                    }
-                                                                    if idx > 0
-                                                                        && ui
-                                                                            .small_button("↑")
-                                                                            .on_hover_text(
-                                                                                "Move up",
-                                                                            )
-                                                                            .clicked()
-                                                                    {
-                                                                        block_action =
-                                                                            Some((idx, "up"));
-                                                                    }
-                                                                },
-                                                            );
-                                                        });
+                                                            if source_idx != insert_idx {
+                                                                let block = blocks.remove(source_idx);
+                                                                let insert_idx = insert_idx.min(blocks.len());
+                                                                blocks.insert(insert_idx, block);
+                                                                state.selected_block = insert_idx;
+                                                                blocks_dirty_label =
+                                                                    Some("Reorder Designer block".into());
+                                                            }
+                                                        }
                                                     });
                                                 ui.add_space(4.0);
                                             }

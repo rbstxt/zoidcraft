@@ -5,7 +5,7 @@ use super::property_rows::{
 use super::sequence_tab::sanitize_control_identifier;
 use super::state::{
     begin_inspector_tx, clear_inspector_tx_state, close_existing_tx_before_start,
-    header_compact_action_button, owns_inspector_tx, run_atomic_commit_outside_foreign_tx,
+    owns_inspector_tx, run_atomic_commit_outside_foreign_tx,
 };
 use super::*;
 
@@ -1683,45 +1683,29 @@ pub(super) fn property_header_with_actions(
     let rm_icon_rect = Rect::from_min_size(Pos2::new(rm_x, icon_y), Vec2::splat(15.0));
 
     // Auto-sized crisp "Copy" / "Paste" buttons (+10px horizontal padding, 4px gap) matching Material header
-    let copy_lbl = "Copy";
-    let paste_lbl = "Paste";
-    let copy_w = (ui
-        .painter()
-        .layout_no_wrap(copy_lbl.to_owned(), theme.font(FONT_COMPACT), TEXT_PRIMARY)
-        .size()
-        .x
-        .ceil()
-        + 10.0)
-        .max(36.0);
-    let paste_w = (ui
-        .painter()
-        .layout_no_wrap(paste_lbl.to_owned(), theme.font(FONT_COMPACT), TEXT_PRIMARY)
-        .size()
-        .x
-        .ceil()
-        + 10.0)
-        .max(40.0);
+    let copy_w = 20.0;
+    let paste_w = 20.0;
     let btn_y = (hdr_rect.center().y - 9.0).round();
     let paste_x = (reset_x - 5.0 - paste_w).round();
     let copy_x = (paste_x - 4.0 - copy_w).round();
     let copy_rect = Rect::from_min_size(Pos2::new(copy_x, btn_y), Vec2::new(copy_w, 18.0));
     let paste_rect = Rect::from_min_size(Pos2::new(paste_x, btn_y), Vec2::new(paste_w, 18.0));
 
-    let (copy_clicked, copy_hovered) = header_compact_action_button(
+    let (copy_clicked, copy_hovered) = interact_list_icon_button(
         ui,
         id.with("copy_json"),
         copy_rect,
-        copy_lbl,
+        Cm3Icon::Copy,
         "Copy JSON (Cmd+C)",
-        theme,
+        true,
     );
-    let (paste_clicked, paste_hovered) = header_compact_action_button(
+    let (paste_clicked, paste_hovered) = interact_list_icon_button(
         ui,
         id.with("paste_json"),
         paste_rect,
-        paste_lbl,
+        Cm3Icon::Paste,
         "Paste JSON (Cmd+V)",
-        theme,
+        true,
     );
 
     let reset_resp = ui

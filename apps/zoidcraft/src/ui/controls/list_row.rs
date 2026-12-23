@@ -623,11 +623,11 @@ impl<'a> ListRow<'a> {
                     .filter(|payload| {
                         payload.list_id == self.list_id && payload.item_id != self.item_id
                     });
-            if hover_payload.is_some() {
-                if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
-                    let mode = drop_mode_for_position(row_rect, pos, self.drop_inside);
-                    paint_drop_indicator(ui, row_rect, mode, theme);
-                }
+            if hover_payload.is_some()
+                && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+            {
+                let mode = drop_mode_for_position(row_rect, pos, self.drop_inside);
+                paint_drop_indicator(ui, row_rect, mode, theme);
             }
             if let Some(payload) = row_resp.dnd_release_payload::<ListRowDragPayload>()
                 && payload.list_id == self.list_id
@@ -756,7 +756,7 @@ pub fn interact_list_icon_button(
     icon: Cm3Icon,
     tooltip: &str,
     enabled: bool,
-) -> bool {
+) -> (bool, bool) {
     let resp = ui.interact(
         rect,
         id,
@@ -766,7 +766,9 @@ pub fn interact_list_icon_button(
             Sense::hover()
         },
     );
-    list_icon_button_in_rect(ui, id, rect, icon, tooltip, enabled, resp)
+    let hovered = resp.hovered();
+    let clicked = list_icon_button_in_rect(ui, id, rect, icon, tooltip, enabled, resp);
+    (clicked, hovered)
 }
 
 /// Shared visibility action used by tree rows. Returns `true` when clicked.

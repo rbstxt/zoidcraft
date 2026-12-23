@@ -922,9 +922,11 @@ fn show_edit_layer_masks_section(
                     .keyframes
                     .iter()
                     .any(|k| (k.frame - local_frame).abs() < 1e-4);
-                let conversion_targets = clip_uuid
-                    .map(|cid| session.path_conversion_targets(&target_for_menu(&mask.id)))
-                    .unwrap_or_default();
+                let conversion_targets = if clip_uuid.is_some() {
+                    session.path_conversion_targets(&target_for_menu(&mask.id))
+                } else {
+                    Vec::new()
+                };
                 let row_actions = [
                     visibility_list_action(mask.enabled),
                     ListRowAction::new(

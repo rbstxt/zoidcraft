@@ -2,12 +2,13 @@
 
 use crate::ui::controls::{
     ButtonVariant, FloatingWindowManager, FloatingWindowSpec, ListRow, ListRowAction,
-    ListRowMenuItem, cm3_floating_window, cm3_prop_button, visibility_list_action,
+    ListRowMenuItem, cm3_floating_window, cm3_prop_button, list_icon_button,
+    visibility_list_action,
 };
 use crate::ui::theme::{
-    BG_BUTTON, BG_HOVER, BG_INPUT, BG_PANEL, BG_SUNKEN, BG_TITLE, BORDER_CONTROL, BORDER_PANEL,
-    Cm3Icon, Cm3Theme, DANGER_TEXT, FONT_BODY, FONT_COMPACT, FONT_SMALL, FONT_TITLE, TEXT_FAINT,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_STRONG, color32_with_alpha,
+    BG_BUTTON, BG_PANEL, BG_SUNKEN, BG_TITLE, BORDER_CONTROL, BORDER_PANEL, Cm3Icon, Cm3Theme,
+    DANGER_TEXT, FONT_BODY, FONT_COMPACT, FONT_SMALL, FONT_TITLE, TEXT_FAINT, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_STRONG, color32_with_alpha,
 };
 use egui::{
     Color32, CornerRadius, Id, Key, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, StrokeKind,
@@ -1626,7 +1627,15 @@ fn show_looks_tone_curves_widget(
             {
                 curve_changed = true;
             }
-            if pts_len > 2 && ui.small_button("×").clicked() {
+            if pts_len > 2
+                && list_icon_button(
+                    ui,
+                    Id::unique(("looks_remove_curve_point", pi)),
+                    Cm3Icon::Remove,
+                    "Remove curve point",
+                    true,
+                )
+            {
                 remove_idx = Some(pi);
             }
         });

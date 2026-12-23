@@ -2599,11 +2599,13 @@ pub(super) fn show_sp_kf_and_expr_subrows(
                 sp_prop_set_expression(prop_val, current_val.clone(), Some(&expr_buf));
                 dirty = true;
             }
-            if ui
-                .small_button("×")
-                .on_hover_text("Clear expression")
-                .clicked()
-            {
+            if list_icon_button(
+                ui,
+                Id::unique(("sp_clear_expression", sel_id, key)),
+                Cm3Icon::Remove,
+                "Clear expression",
+                true,
+            ) {
                 sp_prop_set_expression(prop_val, current_val.clone(), None);
                 expr_open_set.remove(&expr_key);
                 dirty = true;
@@ -3088,10 +3090,13 @@ fn show_sp_gradient_stops_editor(
                 stops_changed = true;
             }
             if can_remove
-                && ui
-                    .small_button("×")
-                    .on_hover_text("Remove gradient stop")
-                    .clicked()
+                && list_icon_button(
+                    ui,
+                    Id::unique(("sp_remove_gradient_stop", idx)),
+                    Cm3Icon::Remove,
+                    "Remove gradient stop",
+                    true,
+                )
             {
                 remove_idx = Some(idx);
             }
@@ -3314,11 +3319,13 @@ fn show_sp_stroke_dashes_section(
             if ch_d || ch_g {
                 pairs_changed = true;
             }
-            if ui
-                .small_button("×")
-                .on_hover_text("Remove dash/gap pair")
-                .clicked()
-            {
+            if list_icon_button(
+                ui,
+                Id::unique(("sp_remove_dash_pair", idx)),
+                Cm3Icon::Remove,
+                "Remove dash/gap pair",
+                true,
+            ) {
                 remove_idx = Some(idx);
             }
         });
@@ -3408,7 +3415,13 @@ fn show_sp_dashes_array_editor(
             if tx_tracker.observe(&resp) {
                 changed = true;
             }
-            if ui.small_button("×").on_hover_text("Remove entry").clicked() {
+            if list_icon_button(
+                ui,
+                Id::unique(("sp_remove_dash_entry", label, idx)),
+                Cm3Icon::Remove,
+                "Remove entry",
+                true,
+            ) {
                 remove_idx = Some(idx);
             }
         });

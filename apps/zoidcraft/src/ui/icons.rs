@@ -49,6 +49,8 @@ pub enum Cm3Icon {
     NextKf,
     Add,
     Duplicate,
+    Copy,
+    Paste,
     Remove,
     Reset,
     Code,
@@ -70,6 +72,7 @@ pub enum Cm3Icon {
     ArrowUp,
     ArrowDown,
     ConvertToPath,
+    Solo,
     // Shape+ item kinds (Zoidium `plugins/shape-plus/editor-icons.js`, MIT)
     ShapeText,
     ShapeGroup,
@@ -1259,6 +1262,21 @@ pub fn paint_cm3_icon(painter: &Painter, rect: Rect, icon: Cm3Icon, color: Color
             let front = Rect::from_min_max(pt(r, 0.16, 0.34), pt(r, 0.68, 0.86));
             painter.rect_filled(front, CornerRadius::ZERO, color);
         }
+        Cm3Icon::Copy => {
+            let back = Rect::from_min_max(pt(r, 0.34, 0.14), pt(r, 0.84, 0.64));
+            painter.rect_stroke(back, CornerRadius::ZERO, thin, StrokeKind::Inside);
+            let front = Rect::from_min_max(pt(r, 0.16, 0.34), pt(r, 0.66, 0.86));
+            painter.rect_filled(front, CornerRadius::ZERO, color);
+            painter.rect_stroke(front, CornerRadius::ZERO, thin, StrokeKind::Inside);
+        }
+        Cm3Icon::Paste => {
+            let board = Rect::from_min_max(pt(r, 0.20, 0.18), pt(r, 0.80, 0.88));
+            painter.rect_stroke(board, CornerRadius::same(1), thin, StrokeKind::Inside);
+            let clip = Rect::from_min_max(pt(r, 0.36, 0.10), pt(r, 0.64, 0.28));
+            painter.rect_filled(clip, CornerRadius::same(1), color);
+            painter.line_segment([pt(r, 0.32, 0.48), pt(r, 0.68, 0.48)], thin);
+            painter.line_segment([pt(r, 0.32, 0.64), pt(r, 0.68, 0.64)], thin);
+        }
         Cm3Icon::Remove => {
             // Crisp X cross matching Zoidium's delete glyph
             let x_stroke = Stroke::new((side * 0.13).clamp(1.6, 2.2), color);
@@ -1362,6 +1380,11 @@ pub fn paint_cm3_icon(painter: &Painter, rect: Rect, icon: Cm3Icon, color: Color
             for x in [0.28, 0.50, 0.72] {
                 painter.circle_filled(pt(r, x, 0.50), side * 0.055, color);
             }
+        }
+        Cm3Icon::Solo => {
+            painter.circle_stroke(pt(r, 0.24, 0.50), side * 0.10, stroke);
+            painter.circle_filled(pt(r, 0.50, 0.50), side * 0.14, color);
+            painter.circle_stroke(pt(r, 0.76, 0.50), side * 0.10, stroke);
         }
         Cm3Icon::ArrowUp => {
             painter.line_segment([pt(r, 0.50, 0.78), pt(r, 0.50, 0.20)], stroke);

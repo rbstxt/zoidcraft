@@ -14,7 +14,7 @@ use super::shared_widgets::{
 };
 use super::state::{
     EffectBypassDragState, InlineRenameState, TreeDragState, commit_inspector_tx_if_open,
-    copy_pz_json_to_clipboard, header_compact_action_button, paste_pz_json_from_clipboard,
+    copy_pz_json_to_clipboard, paste_pz_json_from_clipboard,
 };
 use super::*;
 
@@ -585,14 +585,7 @@ pub(super) fn show_effects_tab(
                 Vec2::splat(15.0),
             );
             let add_rect = add_icon_rect.expand(3.0);
-            let paste_w = (ui
-                .painter()
-                .layout_no_wrap("Paste".to_owned(), theme.font(FONT_COMPACT), TEXT_PRIMARY)
-                .size()
-                .x
-                .ceil()
-                + 12.0)
-                .max(44.0);
+            let paste_w = 20.0;
             let paste_rect = Rect::from_min_size(
                 Pos2::new(
                     (add_rect.left() - paste_w - 4.0).max(hdr_rect.left() + 68.0),
@@ -600,13 +593,13 @@ pub(super) fn show_effects_tab(
                 ),
                 Vec2::new(paste_w, 18.0),
             );
-            let (paste_clicked, _paste_hovered) = header_compact_action_button(
+            let (paste_clicked, _paste_hovered) = interact_list_icon_button(
                 ui,
                 Id::unique("effects_paste_btn"),
                 paste_rect,
-                "Paste",
+                Cm3Icon::Paste,
                 "Paste Effect / Shader JSON or GLSL (Cmd+V)",
-                theme,
+                true,
             );
             let selected_group_target = selected_effect_group_target(session);
             let add_resp = ui
