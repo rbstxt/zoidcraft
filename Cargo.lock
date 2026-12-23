@@ -4158,6 +4158,7 @@ dependencies = [
  "zc-plugin-host",
  "zc-project",
  "zc-render",
+ "zc-scene",
  "zc-shader",
 ]
 

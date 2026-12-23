@@ -124,7 +124,10 @@ impl ProjectRenderEngine {
         content_hash = hash_u64(content_hash, u64::from(uv_norm));
         {
             let provider = self.plugin_geometry_provider.as_ref()?;
-            content_hash = hash_u64(content_hash, provider.plugin_geometry_code_salt(env.plugins, plugin));
+            content_hash = hash_u64(
+                content_hash,
+                provider.plugin_geometry_code_salt(env.plugins, plugin),
+            );
             if provider.plugin_geometry_uses_time(env.plugins, plugin) {
                 content_hash = hash_f64(content_hash, env.frame);
             }
