@@ -179,6 +179,34 @@ fn show_effect_inspector_inner(
                 actions,
             );
 
+            // API-1 plugin audio effects: module failures and missing plugins are visible here.
+            if fx.kind.contains('/') && !fx.kind.contains(':') {
+                let is_audio_clip = clip.kind == "audio";
+                if let Some((_, _)) =
+                    zc_session::find_plugin_audio_contribution(&session.plugins, &fx.kind)
+                {
+                    if let Some(error) = state.plugin_audio_errors.get(&fx.kind).cloned() {
+                        ui.add_space(2.0);
+                        ui.colored_label(
+                            DANGER_TEXT,
+                            egui::RichText::new(format!("audio effect failed: {error}"))
+                                .font(theme.font(FONT_COMPACT)),
+                        );
+                        ui.add_space(2.0);
+                    }
+                } else if is_audio_clip {
+                    ui.add_space(2.0);
+                    ui.colored_label(
+                        DANGER_TEXT,
+                        egui::RichText::new(
+                            "plugin audio effect is not available: the plugin is not installed or enabled; the effect is silent",
+                        )
+                        .font(theme.font(FONT_COMPACT)),
+                    );
+                    ui.add_space(2.0);
+                }
+            }
+
             // Effect Group dedicated inspector
             if is_effect_group_kind(&fx.kind) {
                 let child_count =

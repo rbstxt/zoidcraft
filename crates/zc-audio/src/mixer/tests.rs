@@ -283,6 +283,7 @@ fn make_audio_clip(
             pan,
             preserved: std::collections::BTreeMap::new(),
         },
+        effects: Vec::new(),
         preserved: std::collections::BTreeMap::new(),
     }
 }
@@ -922,9 +923,10 @@ fn precomp_audio_respects_precomp_enabled_flag() {
     assert!(project_has_active_audio_in_range_with_precomp(
         &project, 0.0, 30.0, true
     ));
-    let mixed_enabled = mix_project_audio_with_precomps_filtered(&project, 0.0, 30.0, sr, true)
-        .expect("precomp-enabled mix must succeed")
-        .expect("precomp-enabled mix must produce audible samples");
+    let mixed_enabled =
+        mix_project_audio_with_precomps_filtered(&project, 0.0, 30.0, sr, true, None)
+            .expect("precomp-enabled mix must succeed")
+            .expect("precomp-enabled mix must produce audible samples");
     let peak_enabled = mixed_enabled
         .iter()
         .fold(0.0_f32, |acc, s| acc.max(s[0].abs()).max(s[1].abs()));
@@ -942,8 +944,9 @@ fn precomp_audio_respects_precomp_enabled_flag() {
     assert!(!project_has_active_audio_in_range_with_precomp(
         &project, 0.0, 30.0, false
     ));
-    let mixed_disabled = mix_project_audio_with_precomps_filtered(&project, 0.0, 30.0, sr, false)
-        .expect("precomp-disabled mix must succeed");
+    let mixed_disabled =
+        mix_project_audio_with_precomps_filtered(&project, 0.0, 30.0, sr, false, None)
+            .expect("precomp-disabled mix must succeed");
     assert!(
         mixed_disabled.is_none(),
         "PrecompRef audio must be silent (None) when precomp_enabled=false"
@@ -1130,7 +1133,7 @@ fn static_clip_fast_path_matches_animated_mixer_across_rates_channels_and_pans()
         );
 
         let fast_mix =
-            mix_flattened_audio_clips(&flattened, 0.0, total_frames, fps, out_sr, &buffers)
+            mix_flattened_audio_clips(&flattened, 0.0, total_frames, fps, out_sr, &buffers, None)
                 .expect("fast mix succeeds");
 
         // Reference: force generic animated path via `mix_offline_stereo_animated`.
@@ -1211,8 +1214,9 @@ fn expression_block_cache_contiguous_reuse_matches_per_sample_eval() {
     assert_eq!(flattened.len(), 1);
     assert!(flattened[0].has_expressions());
 
-    let cached_mix = mix_flattened_audio_clips(&flattened, 0.0, total_frames, fps, sr, &buffers)
-        .expect("cached expression mix succeeds");
+    let cached_mix =
+        mix_flattened_audio_clips(&flattened, 0.0, total_frames, fps, sr, &buffers, None)
+            .expect("cached expression mix succeeds");
     let sched = vec![flattened[0].to_schedule_item(0.0, fps)];
     let exact_mix = mix_offline_stereo_animated(
         total_frames,
@@ -1303,4 +1307,250 @@ fn offline_mixer_44k1_to_48k_uses_band_limited_resampling_for_high_frequency_sin
     frac_delay.process_buffer(&mut imp);
     assert!((imp[480][0] - 0.75).abs() < 1e-5, "t=480: {}", imp[480][0]);
     assert!((imp[481][0] - 0.25).abs() < 1e-5, "t=481: {}", imp[481][0]);
+}
+
+// ---------- API-1 plugin audio effects ----------
+
+/// Mock provider: multiplies every sample by the `gain` property (defaulting to 1.0),
+/// or fails / reports missing depending on the effect id, recording invocation positions.
+#[derive(Default)]
+struct MockAudioProvider {
+    positions: std::sync::Mutex<Vec<(String, f64, usize)>>,
+}
+
+impl crate::plugin_audio::PluginAudioProvider for MockAudioProvider {
+    fn process_plugin_audio(
+        &self,
+        _plugins: &zc_plugin::PluginRegistry,
+        effect_id: &str,
+        properties: &serde_json::Value,
+        _sample_rate: u32,
+        _channels: u32,
+        position: f64,
+        samples: &[f32],
+    ) -> Result<Vec<f32>, crate::plugin_audio::PluginAudioError> {
+        if effect_id.contains("failing") {
+            return Err(crate::plugin_audio::PluginAudioError::Failed(
+                "mock module failure".to_owned(),
+            ));
+        }
+        let gain = properties
+            .get("gain")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(1.0) as f32;
+        self.positions
+            .lock()
+            .unwrap()
+            .push((effect_id.to_owned(), position, samples.len()));
+        Ok(samples.iter().map(|s| s * gain).collect())
+    }
+
+    fn plugin_audio_available(
+        &self,
+        _plugins: &zc_plugin::PluginRegistry,
+        effect_id: &str,
+    ) -> bool {
+        !effect_id.contains("missing")
+    }
+}
+
+fn plugin_test_project(
+    length_frames: f64,
+    effects: Vec<zc_project::EffectInstance>,
+) -> zc_project::Project {
+    let sr = STANDARD_SAMPLE_RATE;
+    let mut project = zc_project::Project::new_cm3_default();
+    project.sequence.fps = 30;
+    project.sequence.length_frames = length_frames;
+    let frames = (sr as usize) * 2;
+    let tone: Vec<[f32; 2]> = (0..frames).map(|_| [0.5, 0.5]).collect();
+    project.assets.insert(
+        "tone.wav".to_owned(),
+        make_asset("tone.wav", crate::decode::encode_wav_f32_stereo(&tone, sr)),
+    );
+    let mut clip = make_audio_clip(
+        0.0,
+        length_frames,
+        Some("tone.wav"),
+        PropertyTrack::linear_time_curve(length_frames, 30),
+        PropertyTrack::number(1.0),
+        PropertyTrack::number(0.0),
+        None,
+    );
+    clip.effects = effects;
+    project.sequence.audio_tracks = vec![make_audio_track("A1", true, false, false, vec![clip])];
+    project
+}
+
+fn plugin_effect(effect_id: &str, gain: f64) -> zc_project::EffectInstance {
+    let (plugin_id, contribution) = effect_id.split_once('/').unwrap();
+    let mut params = std::collections::BTreeMap::new();
+    params.insert("gain".to_owned(), PropertyTrack::number(gain));
+    zc_project::EffectInstance {
+        id: Uuid::new_v4(),
+        name: "Gain".to_owned(),
+        kind: zc_project::EffectKind::Plugin {
+            plugin_id: plugin_id.to_owned(),
+            effect_id: contribution.to_owned(),
+        },
+        enabled: PropertyTrack::option(1),
+        params,
+        preserved: std::collections::BTreeMap::new(),
+    }
+}
+
+fn mock_mix(provider: &MockAudioProvider) -> crate::plugin_audio::PluginAudioMix<'_> {
+    crate::plugin_audio::PluginAudioMix {
+        provider,
+        plugins: Box::leak(Box::new(zc_plugin::PluginRegistry::new())),
+    }
+}
+
+#[test]
+fn plugin_gain_effect_scales_clip_samples() {
+    let project = plugin_test_project(30.0, vec![plugin_effect("test/gain", 0.5)]);
+    let provider = MockAudioProvider::default();
+    let mixed = mix_project_audio_with_precomps_filtered(
+        &project,
+        0.0,
+        30.0,
+        STANDARD_SAMPLE_RATE,
+        true,
+        Some(mock_mix(&provider)),
+    )
+    .expect("mix must succeed")
+    .expect("mix must be non-empty");
+    // 0.5 source * 0.5 gain = 0.25 everywhere inside the clip.
+    assert!((mixed[500][0] - 0.25).abs() < 1e-4, "got {}", mixed[500][0]);
+    assert!((mixed[500][1] - 0.25).abs() < 1e-4);
+    // The provider saw fixed-size blocks (plus a grid-aligned first block).
+    let calls = provider.positions.lock().unwrap();
+    assert!(!calls.is_empty());
+    assert!(calls.iter().all(|(_, _, len)| *len <= 1024 * 2));
+}
+
+#[test]
+fn plugin_missing_or_failing_effect_is_silence() {
+    for effect_id in ["test/missing-gain", "test/failing-gain"] {
+        let project = plugin_test_project(30.0, vec![plugin_effect(effect_id, 0.5)]);
+        let provider = MockAudioProvider::default();
+        let mixed = mix_project_audio_with_precomps_filtered(
+            &project,
+            0.0,
+            30.0,
+            STANDARD_SAMPLE_RATE,
+            true,
+            Some(mock_mix(&provider)),
+        )
+        .expect("mix must succeed")
+        .expect("mix must be non-empty");
+        assert!(
+            mixed.iter().all(|f| f[0] == 0.0 && f[1] == 0.0),
+            "{effect_id} must be silent"
+        );
+    }
+}
+
+#[test]
+fn disabled_plugin_effect_passes_audio_through() {
+    let mut fx = plugin_effect("test/gain", 0.5);
+    fx.enabled = PropertyTrack::option(0);
+    let project = plugin_test_project(30.0, vec![fx]);
+    let provider = MockAudioProvider::default();
+    let mixed = mix_project_audio_with_precomps_filtered(
+        &project,
+        0.0,
+        30.0,
+        STANDARD_SAMPLE_RATE,
+        true,
+        Some(mock_mix(&provider)),
+    )
+    .expect("mix must succeed")
+    .expect("mix must be non-empty");
+    assert!((mixed[500][0] - 0.5).abs() < 1e-4, "got {}", mixed[500][0]);
+    assert!(provider.positions.lock().unwrap().is_empty());
+}
+
+#[test]
+fn plugin_audio_chunked_and_whole_mix_are_identical() {
+    let project = plugin_test_project(90.0, vec![plugin_effect("test/gain", 0.5)]);
+    let provider = MockAudioProvider::default();
+    let whole = mix_project_audio_with_precomps_filtered(
+        &project,
+        0.0,
+        90.0,
+        STANDARD_SAMPLE_RATE,
+        true,
+        Some(mock_mix(&provider)),
+    )
+    .expect("mix must succeed")
+    .expect("mix must be non-empty");
+
+    // Collect through the chunked path with an awkward chunk size that never aligns to blocks.
+    let flattened = collect_flattened_audio_clips(&project, 0.0, 90.0);
+    let mut buffers = HashMap::new();
+    for clip in &flattened {
+        let rec = project.assets.get(&clip.asset_id).unwrap();
+        let decoded = crate::decode::decode_audio_bytes(
+            rec.bytes.as_deref().unwrap(),
+            std::path::Path::new(&rec.filename)
+                .extension()
+                .and_then(|e| e.to_str()),
+        )
+        .expect("decode");
+        buffers.insert(clip.asset_id.clone(), decoded);
+    }
+    let mut chunked: Vec<[f32; 2]> = Vec::new();
+    let emitted = mix_flattened_audio_clips_chunked(
+        &flattened,
+        0.0,
+        90.0,
+        30.0,
+        STANDARD_SAMPLE_RATE,
+        7.0,
+        &buffers,
+        Some(mock_mix(&provider)),
+        |chunk| {
+            chunked.extend_from_slice(chunk);
+            Ok(())
+        },
+    )
+    .expect("chunked mix");
+    assert_eq!(emitted, whole.len());
+    assert_eq!(chunked.len(), whole.len());
+    let max_diff = whole
+        .iter()
+        .zip(chunked.iter())
+        .map(|(a, b)| (a[0] - b[0]).abs().max((a[1] - b[1]).abs()))
+        .fold(0.0_f32, f32::max);
+    assert!(max_diff < 1e-6, "chunked vs whole differ by {max_diff}");
+}
+
+#[test]
+fn keyframed_gain_evaluates_per_block() {
+    let mut fx = plugin_effect("test/gain", 0.0);
+    let mut track = PropertyTrack::number(0.0);
+    track.animated = true;
+    track.keyframes = vec![
+        zc_project::PropertyKeyframe::linear(0.0, PropertyValue::Number(1.0)),
+        zc_project::PropertyKeyframe::linear(30.0, PropertyValue::Number(0.0)),
+    ];
+    fx.params.insert("gain".to_owned(), track);
+    let project = plugin_test_project(30.0, vec![fx]);
+    let provider = MockAudioProvider::default();
+    let mixed = mix_project_audio_with_precomps_filtered(
+        &project,
+        0.0,
+        30.0,
+        STANDARD_SAMPLE_RATE,
+        true,
+        Some(mock_mix(&provider)),
+    )
+    .expect("mix must succeed")
+    .expect("mix must be non-empty");
+    // Early samples are louder than late samples (gain ramps 1 -> 0 across the clip).
+    let early = mixed[100][0].abs();
+    let late = mixed[mixed.len() - 2000][0].abs();
+    assert!(early > late, "early {early} should exceed late {late}");
+    assert!(early > 0.2, "early {early} should be audible");
 }

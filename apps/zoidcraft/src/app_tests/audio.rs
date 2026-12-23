@@ -833,6 +833,7 @@ fn gui_nested_precomp_audio_detected_mixed_and_metered() {
             media: Some(asset_id),
             time_curve: PropertyTrack::linear_time_curve(20.0, comp_seq.fps),
             audio: audio_data,
+            effects: Vec::new(),
             preserved: BTreeMap::new(),
         }],
         preserved: BTreeMap::new(),

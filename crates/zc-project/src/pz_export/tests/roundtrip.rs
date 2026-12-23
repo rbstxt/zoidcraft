@@ -547,6 +547,7 @@ fn round_trips_full_featured_project_with_integrity_and_zero_warnings() {
             pan: PropertyTrack::number(-0.2),
             preserved: BTreeMap::new(),
         },
+        effects: Vec::new(),
         preserved: BTreeMap::new(),
     }];
 
@@ -1472,6 +1473,7 @@ fn clip_clock_fields_round_trip_losslessly() {
         media: None,
         time_curve: PropertyTrack::linear_time_curve(20.0, 30),
         audio: crate::model::AudioClipData::default(),
+        effects: Vec::new(),
         preserved: audio_preserved,
     });
 

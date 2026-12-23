@@ -136,6 +136,25 @@ pub(crate) fn build_effect_picker_items(session: &Session) -> Vec<FuzzyItem> {
         });
     }
 
+    // API-1 plugin audio effects, grouped under their plugin. They apply to audio clips;
+    // adding them elsewhere is rejected by the AddEffect command itself.
+    for installed in session.plugins.installed_plugins() {
+        let zc_plugin::InstalledPluginData::Api1(plugin) = &installed.data else {
+            continue;
+        };
+        if !session.plugins.is_enabled(&installed.descriptor.id) {
+            continue;
+        }
+        for audio in &plugin.manifest.contributes.audio {
+            items.push(FuzzyItem {
+                id: format!("{}/{}", installed.descriptor.id, audio.id),
+                category: format!("Audio Plugin: {}", installed.descriptor.name),
+                name: audio.name.clone(),
+                desc: format!("audio effect from {}", installed.descriptor.name),
+            });
+        }
+    }
+
     // User-imported shader pack group presets (insert as an editable Effect Group stack in 1 undo step)
     for pack_grp in session.plugins.enabled_imported_groups() {
         let pack_label = session

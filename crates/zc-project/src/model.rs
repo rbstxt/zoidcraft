@@ -1305,6 +1305,9 @@ pub struct AudioClip {
     pub media: Option<String>,
     pub time_curve: PropertyTrack,
     pub audio: AudioClipData,
+    /// Plugin audio effect chain, applied in order before mixing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<EffectInstance>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preserved: BTreeMap<String, serde_json::Value>,
 }

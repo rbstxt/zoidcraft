@@ -571,6 +571,7 @@ fn round2_typed_properties_cloned_clip_payloads_asset_versions_and_clip_links() 
             media: Some("song-asset".to_string()),
             time_curve: zc_project::PropertyTrack::linear_time_curve(60.0, 30),
             audio: zc_project::AudioClipData::default(),
+            effects: Vec::new(),
             preserved: BTreeMap::new(),
         }],
         preserved: BTreeMap::new(),

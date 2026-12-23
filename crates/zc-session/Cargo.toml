@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 zc-anim = { workspace = true }
+zc-audio = { workspace = true }
 zc-expr = { workspace = true }
 zc-plugin = { workspace = true }
 zc-plugin-host = { workspace = true }

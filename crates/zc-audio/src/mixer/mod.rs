@@ -297,6 +297,8 @@ pub struct FlattenedAudioClip {
     pub media_offset_sec: f64,
     /// Nesting depth (`0` = root sequence, `1..=MAX_PRECOMP_AUDIO_DEPTH` = nested precomp).
     pub depth: usize,
+    /// API-1 plugin audio effect chain applied to this clip's contribution before mixing.
+    pub plugin_effects: Vec<crate::plugin_audio::FlattenedPluginAudioEffect>,
     parent_chain: Vec<ParentCompMap>,
     props: CompiledAudioClipProps,
 }
@@ -596,6 +598,7 @@ pub fn collect_flattened_audio_clips_with_precomp(
 /// Uses a hoisted static-clip fast path for constant-parameter linear clips and a 32-sample
 /// control-rate block cache (reusing adjacent block endpoints) for expression-driven clips,
 /// while falling back to exact per-sample evaluation across clip/precomp boundaries.
+#[allow(clippy::too_many_arguments)]
 pub fn mix_flattened_audio_clips<B: Borrow<AudioBuffer>>(
     clips: &[FlattenedAudioClip],
     range_start_frame: f64,
@@ -603,6 +606,7 @@ pub fn mix_flattened_audio_clips<B: Borrow<AudioBuffer>>(
     root_fps: f64,
     sample_rate: u32,
     buffers: &HashMap<String, B>,
+    plugin_audio: Option<crate::plugin_audio::PluginAudioMix<'_>>,
 ) -> Result<Vec<[f32; 2]>, AudioError> {
     let total_samples = try_offline_total_samples(total_frames, root_fps, sample_rate)?;
     let mut output = vec![[0.0_f32; 2]; total_samples];
@@ -618,71 +622,101 @@ pub fn mix_flattened_audio_clips<B: Borrow<AudioBuffer>>(
         };
         let raw_buf: &AudioBuffer = raw_entry.borrow();
 
+        // Plugin audio effects process the clip's own contribution in fixed blocks before
+        // it joins the mix, so per-clip rendering is redirected into a private buffer.
+        let with_effects = !clip.plugin_effects.is_empty();
+        let mut clip_buf = if with_effects {
+            vec![[0.0_f32; 2]; total_samples]
+        } else {
+            Vec::new()
+        };
+        let target: &mut Vec<[f32; 2]> = if with_effects {
+            &mut clip_buf
+        } else {
+            &mut output
+        };
+
         if let Some(static_params) = clip.static_linear_params(range_start_frame, root_fps) {
-            mix_static_linear_clip(&mut output, root_fps, sample_rate, static_params, raw_buf);
-            continue;
+            mix_static_linear_clip(target, root_fps, sample_rate, static_params, raw_buf);
+        } else {
+            let scheduled_item = clip.to_schedule_item(range_start_frame, root_fps);
+            let silence_stationary = !clip.has_time_expression();
+            if !clip.has_expressions() {
+                mix_single_clip_animated(
+                    target,
+                    root_fps,
+                    sample_rate,
+                    &scheduled_item,
+                    raw_buf,
+                    |local_frame| clip.evaluate_params(local_frame),
+                    silence_stationary,
+                );
+            } else {
+                let mut cache = ExprSampleCache::new(block_frames);
+                let boundary_eps = (cache.block_step_frames * 1e-4).min(1e-6);
+                mix_single_clip_animated(
+                    target,
+                    root_fps,
+                    sample_rate,
+                    &scheduled_item,
+                    raw_buf,
+                    |local_frame| {
+                        let at_or_past_end = local_frame > cache.block_end_frame
+                            || (cache.block_end_frame < clip.root_length_frames
+                                && local_frame >= cache.block_end_frame - boundary_eps);
+                        if !cache.valid || local_frame < cache.block_origin_frame || at_or_past_end
+                        {
+                            let contiguous = cache.valid
+                                && (local_frame - cache.block_end_frame).abs() <= 1e-6
+                                && cache.p1.media_time_sec >= 0.0;
+                            let b0 = if contiguous {
+                                cache.block_end_frame
+                            } else {
+                                local_frame
+                            };
+                            let b1 = (b0 + cache.block_step_frames).min(clip.root_length_frames);
+                            cache.p0 = if contiguous {
+                                cache.p1
+                            } else {
+                                clip.evaluate_params(b0)
+                            };
+                            cache.block_origin_frame = b0;
+                            cache.block_end_frame = b1;
+                            cache.p1 = clip.evaluate_params(b1);
+                            cache.valid = true;
+                        }
+                        if cache.p0.media_time_sec < 0.0 || cache.p1.media_time_sec < 0.0 {
+                            return clip.evaluate_params(local_frame);
+                        }
+                        let span = (cache.block_end_frame - cache.block_origin_frame).max(1e-9);
+                        let frac =
+                            ((local_frame - cache.block_origin_frame) / span).clamp(0.0, 1.0);
+                        let frac32 = frac as f32;
+                        ClipAudioSampleParams {
+                            media_time_sec: cache.p0.media_time_sec
+                                + (cache.p1.media_time_sec - cache.p0.media_time_sec) * frac,
+                            volume: cache.p0.volume + (cache.p1.volume - cache.p0.volume) * frac32,
+                            pan: cache.p0.pan + (cache.p1.pan - cache.p0.pan) * frac32,
+                        }
+                    },
+                    silence_stationary,
+                );
+            }
         }
 
-        let scheduled_item = clip.to_schedule_item(range_start_frame, root_fps);
-        let silence_stationary = !clip.has_time_expression();
-        if !clip.has_expressions() {
-            mix_single_clip_animated(
-                &mut output,
+        if with_effects {
+            process_plugin_audio_chain(
+                &mut clip_buf,
+                clip,
+                range_start_frame,
                 root_fps,
                 sample_rate,
-                &scheduled_item,
-                raw_buf,
-                |local_frame| clip.evaluate_params(local_frame),
-                silence_stationary,
+                plugin_audio,
             );
-        } else {
-            let mut cache = ExprSampleCache::new(block_frames);
-            let boundary_eps = (cache.block_step_frames * 1e-4).min(1e-6);
-            mix_single_clip_animated(
-                &mut output,
-                root_fps,
-                sample_rate,
-                &scheduled_item,
-                raw_buf,
-                |local_frame| {
-                    let at_or_past_end = local_frame > cache.block_end_frame
-                        || (cache.block_end_frame < clip.root_length_frames
-                            && local_frame >= cache.block_end_frame - boundary_eps);
-                    if !cache.valid || local_frame < cache.block_origin_frame || at_or_past_end {
-                        let contiguous = cache.valid
-                            && (local_frame - cache.block_end_frame).abs() <= 1e-6
-                            && cache.p1.media_time_sec >= 0.0;
-                        let b0 = if contiguous {
-                            cache.block_end_frame
-                        } else {
-                            local_frame
-                        };
-                        let b1 = (b0 + cache.block_step_frames).min(clip.root_length_frames);
-                        cache.p0 = if contiguous {
-                            cache.p1
-                        } else {
-                            clip.evaluate_params(b0)
-                        };
-                        cache.block_origin_frame = b0;
-                        cache.block_end_frame = b1;
-                        cache.p1 = clip.evaluate_params(b1);
-                        cache.valid = true;
-                    }
-                    if cache.p0.media_time_sec < 0.0 || cache.p1.media_time_sec < 0.0 {
-                        return clip.evaluate_params(local_frame);
-                    }
-                    let span = (cache.block_end_frame - cache.block_origin_frame).max(1e-9);
-                    let frac = ((local_frame - cache.block_origin_frame) / span).clamp(0.0, 1.0);
-                    let frac32 = frac as f32;
-                    ClipAudioSampleParams {
-                        media_time_sec: cache.p0.media_time_sec
-                            + (cache.p1.media_time_sec - cache.p0.media_time_sec) * frac,
-                        volume: cache.p0.volume + (cache.p1.volume - cache.p0.volume) * frac32,
-                        pan: cache.p0.pan + (cache.p1.pan - cache.p0.pan) * frac32,
-                    }
-                },
-                silence_stationary,
-            );
+            for (out_frame, clip_frame) in output.iter_mut().zip(clip_buf.iter()) {
+                out_frame[0] += clip_frame[0];
+                out_frame[1] += clip_frame[1];
+            }
         }
     }
 
@@ -692,6 +726,95 @@ pub fn mix_flattened_audio_clips<B: Borrow<AudioBuffer>>(
     }
 
     Ok(output)
+}
+
+/// Runs the plugin audio effect chain of one clip over its rendered contribution, in place,
+/// in blocks of [`crate::plugin_audio::PLUGIN_AUDIO_BLOCK_FRAMES`] frames aligned to the
+/// output start. A failing block becomes silence; a missing plugin silences everything.
+fn process_plugin_audio_chain(
+    buf: &mut [[f32; 2]],
+    clip: &FlattenedAudioClip,
+    range_start_frame: f64,
+    root_fps: f64,
+    sample_rate: u32,
+    plugin_audio: Option<crate::plugin_audio::PluginAudioMix<'_>>,
+) {
+    use crate::plugin_audio::PLUGIN_AUDIO_BLOCK_FRAMES;
+    // Blocks align to the absolute sequence timeline, never to the output start: chunked
+    // and whole-range rendering then sample properties at identical positions, so preview
+    // and export produce identical samples.
+    let grid = PLUGIN_AUDIO_BLOCK_FRAMES as i64;
+    let abs_start_samples = (range_start_frame / root_fps) * f64::from(sample_rate);
+    let rem = (abs_start_samples.round() as i64).rem_euclid(grid) as usize;
+    let first_block = if rem == 0 {
+        PLUGIN_AUDIO_BLOCK_FRAMES
+    } else {
+        PLUGIN_AUDIO_BLOCK_FRAMES - rem
+    };
+    for effect in &clip.plugin_effects {
+        let total = buf.len();
+        let mut block_start = 0_usize;
+        let mut block_len = first_block;
+        while block_start < total {
+            let block_end = (block_start + block_len).min(total);
+            let frames = block_end - block_start;
+            // The clip-local frame at the block start drives keyframed effect properties.
+            let start_sec = block_start as f64 / f64::from(sample_rate);
+            let seq_frame_at_block = range_start_frame + start_sec * root_fps;
+            let clip_local_frame = seq_frame_at_block - clip.root_start_frame;
+            let enabled =
+                effects::evaluate_plugin_effect_enabled(&effect.enabled, clip_local_frame);
+            let silence_block = |buf: &mut [[f32; 2]]| {
+                for frame in &mut buf[block_start..block_end] {
+                    *frame = [0.0, 0.0];
+                }
+            };
+            let mix = if enabled { plugin_audio } else { None };
+            let available = mix.is_some_and(|mix| {
+                mix.provider
+                    .plugin_audio_available(mix.plugins, &effect.effect_id)
+            });
+            match (mix, available) {
+                (Some(mix), true) => {
+                    let properties = effects::evaluate_plugin_effect_properties(
+                        &effect.params,
+                        clip_local_frame,
+                    );
+                    let mut interleaved = Vec::with_capacity(frames * 2);
+                    for frame in &buf[block_start..block_end] {
+                        interleaved.push(frame[0]);
+                        interleaved.push(frame[1]);
+                    }
+                    let position = seq_frame_at_block / root_fps;
+                    match mix.provider.process_plugin_audio(
+                        mix.plugins,
+                        &effect.effect_id,
+                        &properties,
+                        sample_rate,
+                        2,
+                        position,
+                        &interleaved,
+                    ) {
+                        Ok(out) if out.len() == frames * 2 => {
+                            for (i, frame) in buf[block_start..block_end].iter_mut().enumerate() {
+                                *frame = [out[i * 2], out[i * 2 + 1]];
+                            }
+                        }
+                        // A wrong-length or failed block becomes silence; the provider
+                        // records module failures for display itself.
+                        Ok(_) | Err(_) => silence_block(buf),
+                    }
+                }
+                // Disabled effects pass through; without a provider or a missing plugin
+                // the block is silence (the project keeps every value).
+                (None, _) if enabled => silence_block(buf),
+                (Some(_), false) => silence_block(buf),
+                _ => {}
+            }
+            block_start = block_end;
+            block_len = PLUGIN_AUDIO_BLOCK_FRAMES;
+        }
+    }
 }
 
 /// Returns `true` if `project` has at least one decodable active audio clip (including inside
@@ -776,6 +899,7 @@ pub fn mix_project_audio_with_precomps(
         total_seq_frames,
         sample_rate,
         true,
+        None,
     )
 }
 
@@ -791,6 +915,7 @@ pub fn mix_project_audio_with_precomps_filtered(
     total_seq_frames: f64,
     sample_rate: u32,
     precomp_enabled: bool,
+    plugin_audio: Option<crate::plugin_audio::PluginAudioMix<'_>>,
 ) -> Result<Option<Vec<[f32; 2]>>, AudioError> {
     if !start_seq_frame.is_finite() || !total_seq_frames.is_finite() || total_seq_frames <= 0.0 {
         return Ok(None);
@@ -855,6 +980,7 @@ pub fn mix_project_audio_with_precomps_filtered(
         root_fps,
         sample_rate,
         &buffers,
+        plugin_audio,
     )?;
     Ok(Some(mixed))
 }
@@ -875,6 +1001,7 @@ pub fn mix_flattened_audio_clips_chunked<B, F>(
     sample_rate: u32,
     chunk_frames: f64,
     buffers: &HashMap<String, B>,
+    plugin_audio: Option<crate::plugin_audio::PluginAudioMix<'_>>,
     mut on_chunk: F,
 ) -> Result<usize, AudioError>
 where
@@ -912,6 +1039,7 @@ where
             root_fps,
             sample_rate,
             buffers,
+            plugin_audio,
         )?;
         emitted_total = emitted_total.checked_add(chunk.len()).ok_or_else(|| {
             AudioError::InvalidFormat("chunked offline mix sample count overflow".to_owned())
@@ -1001,6 +1129,7 @@ mod cap_tests {
                 pan: zc_project::PropertyTrack::number(-0.25),
                 preserved: std::collections::BTreeMap::new(),
             },
+            effects: Vec::new(),
             preserved: std::collections::BTreeMap::new(),
         };
         project.sequence.audio_tracks = vec![zc_project::AudioTrack {

@@ -9,6 +9,7 @@ pub mod expr;
 pub mod meter;
 pub mod mixer;
 mod mp4_edit;
+pub mod plugin_audio;
 pub mod waveform;
 
 pub use clock::{AudioMixWindow, AudioOutputHandle, MasterPlaybackClock, PlaybackSnapshot};
@@ -33,6 +34,10 @@ pub use mixer::{
     mix_project_audio_with_precomps_filtered, project_has_active_audio_in_range,
     project_has_active_audio_in_range_with_precomp, try_mix_offline_stereo_animated,
     try_offline_total_samples,
+};
+pub use plugin_audio::{
+    FlattenedPluginAudioEffect, PLUGIN_AUDIO_BLOCK_FRAMES, PluginAudioError, PluginAudioMix,
+    PluginAudioProvider,
 };
 pub use waveform::{DEFAULT_POINTS_PER_SEC, WaveformColumn, WaveformPeaks};
 

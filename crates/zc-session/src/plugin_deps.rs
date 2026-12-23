@@ -12,10 +12,11 @@ impl SessionDocument {
         fn inspect_kind(kind: &str, deps: &mut BTreeSet<String>) {
             if let Some(plugin_id) = extract_namespaced_plugin_id(kind) {
                 deps.insert(plugin_id.to_string());
-            } else if crate::plugin_defaults::is_plugin_geometry_object_kind(kind)
-                && let Some((plugin_id, _)) = kind.split_once('/')
+            } else if let Some((plugin_id, _)) = kind.split_once('/')
+                && !plugin_id.is_empty()
             {
-                // API-1 plugin geometry object ids are `plugin-id/contribution-id`.
+                // API-1 plugin contributions are `plugin-id/contribution-id`; built-in kinds
+                // never contain `/`, so every bare namespaced kind references an API-1 plugin.
                 deps.insert(plugin_id.to_string());
             }
         }
@@ -537,6 +538,7 @@ fn collect_plugin_deps_from_sequence(seq: &zc_project::Sequence, deps: &mut BTre
                 deps.insert("expressions-plus".to_string());
             }
             collect_plugin_deps_from_preserved(&ac.preserved, deps);
+            collect_plugin_deps_from_effects(&ac.effects, deps);
         }
     }
     for masks in seq.layer_masks.values() {

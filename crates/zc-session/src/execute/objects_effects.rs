@@ -146,6 +146,8 @@ impl Session {
             && shader_pack_fx.is_none()
             && template.is_none()
             && !is_valid_namespaced_plugin_effect_id(kind_trimmed)
+            && crate::plugin_defaults::find_plugin_audio_contribution(&self.plugins, kind_trimmed)
+                .is_none()
         {
             return Err(SessionError::InvalidOperation(format!(
                 "unknown effect kind '{kind}'"
@@ -252,13 +254,39 @@ impl Session {
                 properties.insert(k.clone(), property_track_to_session(tr));
             }
         }
+        // API-1 audio contributions expose their schema defaults as effect properties.
+        let audio_plugin_id = if shader_pack_fx.is_none() && !is_custom_shader && !is_effect_group {
+            crate::plugin_defaults::find_plugin_audio_contribution(&self.plugins, kind_trimmed).map(
+                |(plugin, audio)| {
+                    for schema in &audio.properties {
+                        if schema.id == "enabled" || properties.contains_key(&schema.id) {
+                            continue;
+                        }
+                        properties.insert(
+                            schema.id.clone(),
+                            SessionProperty::static_value(schema.coerce_value(&schema.default)),
+                        );
+                    }
+                    plugin.manifest.id.clone()
+                },
+            )
+        } else {
+            None
+        };
         let required_plugin: Option<String> = if let Some(pack_fx) = shader_pack_fx {
             Some(pack_fx.plugin_id.to_owned())
+        } else if let Some(plugin_id) = audio_plugin_id {
+            Some(plugin_id)
         } else if let Some(rest) = resolved_kind
             .strip_prefix("zoidium:")
             .or_else(|| resolved_kind.strip_prefix("zoidcraft:"))
         {
             rest.split_once('/')
+                .map(|(p, _)| p.to_owned())
+                .filter(|p| !p.is_empty())
+        } else if resolved_kind.contains('/') {
+            resolved_kind
+                .split_once('/')
                 .map(|(p, _)| p.to_owned())
                 .filter(|p| !p.is_empty())
         } else {
@@ -979,7 +1007,13 @@ impl Session {
                     if track.locked {
                         return Err(track_locked_error(&track.name, &track.id));
                     }
-                    if track.kind != TrackKind::Video {
+                    if track.kind != TrackKind::Video
+                        && crate::plugin_defaults::find_plugin_audio_contribution(
+                            &self.plugins,
+                            &kind,
+                        )
+                        .is_none()
+                    {
                         return Err(SessionError::InvalidOperation(format!(
                             "cannot add effect to audio clip '{clip_id}'"
                         )));
@@ -1041,7 +1075,13 @@ impl Session {
                     if track.locked {
                         return Err(track_locked_error(&track.name, &track.id));
                     }
-                    if track.kind != TrackKind::Video {
+                    if track.kind != TrackKind::Video
+                        && crate::plugin_defaults::find_plugin_audio_contribution(
+                            &self.plugins,
+                            &kind,
+                        )
+                        .is_none()
+                    {
                         return Err(SessionError::InvalidOperation(format!(
                             "cannot add effect to audio clip '{clip_id}'"
                         )));

@@ -4028,12 +4028,14 @@ version = "0.2.7"
 dependencies = [
  "cpal",
  "js-sys",
+ "serde_json",
  "symphonia",
  "thiserror 2.0.21",
  "tracing",
  "wasm-bindgen",
  "web-time",
  "zc-expr",
+ "zc-plugin",
  "zc-project",
 ]
 
@@ -4153,6 +4155,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wat",
  "zc-anim",
+ "zc-audio",
  "zc-expr",
  "zc-plugin",
  "zc-plugin-host",

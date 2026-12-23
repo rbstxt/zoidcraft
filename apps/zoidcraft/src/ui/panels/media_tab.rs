@@ -4264,6 +4264,7 @@ mod tests {
                 media: Some(old_id.to_owned()),
                 time_curve: PropertyTrack::linear_time_curve(60.0, 30),
                 audio: zc_project::AudioClipData::default(),
+                effects: Vec::new(),
                 preserved: BTreeMap::new(),
             });
 
@@ -4534,6 +4535,7 @@ mod tests {
                 media: Some(old_id.to_owned()),
                 time_curve: PropertyTrack::linear_time_curve(30.0, 30),
                 audio: zc_project::AudioClipData::default(),
+                effects: Vec::new(),
                 preserved: BTreeMap::new(),
             }],
             preserved: BTreeMap::new(),

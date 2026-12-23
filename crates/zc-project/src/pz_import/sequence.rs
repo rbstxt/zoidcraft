@@ -1416,6 +1416,7 @@ pub(crate) fn parse_audio_clip(
         media,
         time_curve,
         audio,
+        effects: Vec::new(),
         preserved,
     })
 }

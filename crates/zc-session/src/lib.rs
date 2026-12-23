@@ -6,6 +6,7 @@ mod document;
 mod execute;
 pub mod history;
 pub mod path_model;
+mod plugin_audio_provider;
 mod plugin_defaults;
 mod plugin_deps;
 mod plugin_geometry_provider;
@@ -41,6 +42,8 @@ pub use history::{
     ByteSized, DEFAULT_MAX_BYTES, DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryError, UndoStack,
 };
 pub use path_model::PathTarget;
+pub use plugin_audio_provider::PluginModuleAudioProvider;
+pub use plugin_defaults::find_plugin_audio_contribution;
 pub use plugin_geometry_provider::PluginModuleGeometryProvider;
 pub use plugin_modules::{ModuleRuntime, PreparedModuleCall, coerce_plugin_properties};
 pub use selection::{
@@ -265,6 +268,9 @@ pub struct Session {
     pub(crate) synced_clips: u64,
     /// Compiled WebAssembly plugin modules shared by commands, importers, geometry and audio.
     pub module_runtime: ModuleRuntime,
+    /// Shared plugin audio provider: audio mixing helpers reach it through the session, so
+    /// modules compile once and failures stay visible in the inspector across chunks.
+    plugin_audio_provider: std::sync::Arc<crate::plugin_audio_provider::PluginModuleAudioProvider>,
 }
 
 impl Default for Session {
@@ -319,6 +325,34 @@ impl Session {
             next_id,
             synced_clips: 0,
             module_runtime: ModuleRuntime::new(),
+            plugin_audio_provider: std::sync::Arc::new(
+                crate::plugin_audio_provider::PluginModuleAudioProvider::new(),
+            ),
+        }
+    }
+
+    /// Shared plugin audio provider for every mixing path of this session.
+    #[must_use]
+    pub fn plugin_audio_provider(
+        &self,
+    ) -> &crate::plugin_audio_provider::PluginModuleAudioProvider {
+        &self.plugin_audio_provider
+    }
+
+    /// Shared ownership of the plugin audio provider, for moving into background mix jobs.
+    #[must_use]
+    pub fn plugin_audio_provider_arc(
+        &self,
+    ) -> std::sync::Arc<crate::plugin_audio_provider::PluginModuleAudioProvider> {
+        std::sync::Arc::clone(&self.plugin_audio_provider)
+    }
+
+    /// Provider + registry pair for the zc-audio mixing entry points.
+    #[must_use]
+    pub fn plugin_audio_mix(&self) -> zc_audio::PluginAudioMix<'_> {
+        zc_audio::PluginAudioMix {
+            provider: &*self.plugin_audio_provider,
+            plugins: &self.plugins,
         }
     }
 

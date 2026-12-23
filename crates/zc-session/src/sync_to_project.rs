@@ -477,7 +477,7 @@ impl Session {
                             })
                         });
                         sclip.source_clip_id = None;
-                        let synced = sync_audio_clip_from_session(sclip, base, fps_u32);
+                        let synced = sync_audio_clip_from_session(sclip, base, fps_u32, &sync_ctx);
                         live_clip_ids.insert(synced.id);
                         synced
                     })
@@ -636,6 +636,17 @@ impl Session {
             }
             TrackKind::Audio => {
                 let fps = seq.fps.max(1);
+                let sync_ctx = ClipSyncContext {
+                    resolution: self.document.resolution,
+                    fps,
+                    seq_bg: seq.background_color,
+                    existing_scene_backdrops: &seq.scene_backdrops,
+                    existing_layer_3d_props: &seq.layer_3d_props,
+                    existing_camera_layer_objects: &seq.camera_layer_objects,
+                    effect_group_children: &self.document.effect_group_children,
+                    property_metadata: &self.document.property_metadata,
+                    plugins: &self.plugins,
+                };
                 let Some(at) = seq.audio_tracks.iter_mut().find(|t| t.id == track_id) else {
                     return false;
                 };
@@ -643,8 +654,10 @@ impl Session {
                     return false;
                 };
                 let base = at.clips.remove(pos);
-                at.clips
-                    .insert(pos, sync_audio_clip_from_session(sclip, Some(base), fps));
+                at.clips.insert(
+                    pos,
+                    sync_audio_clip_from_session(sclip, Some(base), fps, &sync_ctx),
+                );
             }
         }
         self.synced_clips += 1;
@@ -1113,11 +1126,14 @@ fn sync_effect_from_session(
             zc_project::create_effect_group(&sfx.name)
         } else {
             zc_project::create_effect_by_id(&sfx.kind).unwrap_or_else(|| {
-                let (plugin_id, effect_id) = sfx
+                let namespaced = sfx
                     .kind
                     .strip_prefix("zoidium:")
                     .or_else(|| sfx.kind.strip_prefix("zoidcraft:"))
-                    .and_then(|rest| rest.split_once('/'))
+                    .unwrap_or(&sfx.kind);
+                let (plugin_id, effect_id) = namespaced
+                    .split_once('/')
+                    .filter(|(p, e)| !p.is_empty() && !e.is_empty())
                     .map_or_else(
                         || ("custom".to_string(), sfx.kind.clone()),
                         |(p, e)| (p.to_string(), e.to_string()),
@@ -1988,9 +2004,10 @@ fn linear_time_curve_from_session(sclip: &SessionClip) -> zc_project::PropertyTr
 }
 
 fn sync_audio_clip_from_session(
-    sclip: &SessionClip,
+    sclip: &mut SessionClip,
     existing: Option<zc_project::AudioClip>,
     fps: u32,
+    ctx: &ClipSyncContext<'_>,
 ) -> zc_project::AudioClip {
     let mut ac = existing.unwrap_or_else(|| zc_project::AudioClip {
         id: parse_uuid_or_new(&sclip.id),
@@ -2001,6 +2018,7 @@ fn sync_audio_clip_from_session(
         media: None,
         time_curve: zc_project::PropertyTrack::linear_time_curve(sclip.length, fps),
         audio: zc_project::AudioClipData::default(),
+        effects: Vec::new(),
         preserved: BTreeMap::new(),
     });
     ac.name = sclip.name.clone();
@@ -2022,6 +2040,26 @@ fn sync_audio_clip_from_session(
     if sclip.properties.contains_key("assetId") {
         ac.media = prop_str_static(&sclip.properties, "assetId").filter(|s| !s.is_empty());
     }
+    let mut existing_fx: BTreeMap<String, zc_project::EffectInstance> = ac
+        .effects
+        .drain(..)
+        .map(|fx| (fx.id.to_string(), fx))
+        .collect();
+    ac.effects = sclip
+        .effects
+        .iter_mut()
+        .map(|sfx| {
+            let base = existing_fx.remove(&sfx.id);
+            sfx.source_id = None;
+            sync_effect_from_session(
+                sfx,
+                base,
+                ctx.effect_group_children,
+                ctx.property_metadata,
+                0,
+            )
+        })
+        .collect();
     ac
 }
 

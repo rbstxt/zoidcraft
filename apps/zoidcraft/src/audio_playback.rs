@@ -288,6 +288,10 @@ pub(crate) fn execute_audio_mix_work(
     win_start: u32,
     win_end: u32,
     fps: f64,
+    plugin_audio: Option<(
+        Arc<dyn zc_audio::PluginAudioProvider>,
+        zc_plugin::PluginRegistry,
+    )>,
 ) -> Result<Option<AudioMixWindow>, String> {
     if clips.is_empty() {
         return Ok(None);
@@ -311,6 +315,12 @@ pub(crate) fn execute_audio_mix_work(
     }
     let range_start = f64::from(win_start);
     let span_frames = f64::from(win_end.saturating_sub(win_start).max(1));
+    let mix = plugin_audio
+        .as_ref()
+        .map(|(provider, plugins)| zc_audio::PluginAudioMix {
+            provider: &**provider,
+            plugins,
+        });
     let samples = mix_flattened_audio_clips(
         &active_clips,
         range_start,
@@ -318,6 +328,7 @@ pub(crate) fn execute_audio_mix_work(
         fps.max(1.0),
         STANDARD_SAMPLE_RATE,
         &buffers,
+        mix,
     )
     .map_err(|err| format!("failed to mix sequence audio: {err}"))?;
     Ok(Some(AudioMixWindow {
@@ -533,6 +544,7 @@ pub(crate) fn mix_sequence_audio_stereo(
         safe_fps,
         sr,
         &buffers,
+        Some(session.plugin_audio_mix()),
     )
     .map(Some)
     .map_err(|err| format!("failed to mix sequence audio: {err}"))
@@ -832,12 +844,25 @@ impl ZoidCraftApp {
         self.audio_mix_generation = self.audio_mix_generation.wrapping_add(1);
         let mix_gen = self.audio_mix_generation;
         self.audio_stream_attempted_hash = mix_hash;
+        // The provider is shared (modules compile once, errors stay visible); the registry is
+        // a snapshot of this generation, so plugin edits never race a running mix.
+        let provider_arc: Arc<dyn zc_audio::PluginAudioProvider> =
+            self.session.plugin_audio_provider_arc();
+        let plugin_audio = Some((provider_arc, self.session.plugins.clone()));
+        let plugin_audio_loop = plugin_audio.clone();
         let (tx, rx) = mpsc::channel();
         let work = move || {
-            let window =
-                execute_audio_mix_work(clips, buffers, raw_assets, win_start, win_end, fps);
+            let window = execute_audio_mix_work(
+                clips,
+                buffers,
+                raw_assets,
+                win_start,
+                win_end,
+                fps,
+                plugin_audio,
+            );
             let loop_head = loop_head_inputs.and_then(|(lc, lb, lr, lend)| {
-                execute_audio_mix_work(lc, lb, lr, work_start, lend, fps)
+                execute_audio_mix_work(lc, lb, lr, work_start, lend, fps, plugin_audio_loop)
                     .ok()
                     .flatten()
                     .map(|w| w.samples)

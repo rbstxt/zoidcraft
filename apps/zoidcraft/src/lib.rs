@@ -373,6 +373,9 @@ impl eframe::App for ZoidCraftApp {
         // Plugin geometry module failures surface on the object inspector.
         self.workspace.panels.plugin_geometry_errors =
             self.plugin_geometry_provider.errors_snapshot();
+        // Plugin audio module failures surface on the effect inspector.
+        self.workspace.panels.plugin_audio_errors =
+            self.session.plugin_audio_provider().errors_snapshot();
 
         // 2. Real-time playback tick, audio peak sync, close guard, drag-drop, and export worker polling.
         #[cfg(not(target_arch = "wasm32"))]

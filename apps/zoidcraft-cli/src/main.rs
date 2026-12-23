@@ -1155,12 +1155,20 @@ fn mix_project_audio(
     sample_rate: u32,
 ) -> Result<Option<Vec<[f32; 2]>>, String> {
     let plugins = build_plugins_for_project(project);
+    // CLI export renders in one shot: a fresh provider is fine (nothing to cache across
+    // runs) and module failures land on stderr through the mix result.
+    let audio_provider = zc_session::PluginModuleAudioProvider::new();
+    let plugin_audio = zc_audio::PluginAudioMix {
+        provider: &audio_provider,
+        plugins: &plugins,
+    };
     mix_project_audio_with_precomps_filtered(
         project,
         f64::from(start_seq_frame),
         total_seq_frames,
         sample_rate,
         plugins.is_enabled("precomp-plus"),
+        Some(plugin_audio),
     )
     .map_err(|e| format!("failed to mix project audio: {e}"))
 }
@@ -2104,6 +2112,7 @@ mod tests {
                 media: Some(asset_id),
                 time_curve: PropertyTrack::number(0.0),
                 audio: zc_project::AudioClipData::default(),
+                effects: Vec::new(),
                 preserved: std::collections::BTreeMap::new(),
             }],
             preserved: std::collections::BTreeMap::new(),
@@ -2229,6 +2238,7 @@ mod tests {
             media: Some(asset_id.clone()),
             time_curve: PropertyTrack::linear_time_curve(10.0, project.sequence.fps),
             audio: zc_project::AudioClipData::default(),
+            effects: Vec::new(),
             preserved: std::collections::BTreeMap::new(),
         };
         // Track 1 is soloed AND muted; Track 2 is normal (not soloed).
@@ -2316,6 +2326,7 @@ mod tests {
                 audio: audio_data,
                 preserved: std::collections::BTreeMap::new(),
             }],
+            effects: Vec::new(),
             preserved: std::collections::BTreeMap::new(),
         });
         project.compositions.insert(comp_id, comp_seq);
@@ -2567,6 +2578,7 @@ mod tests {
                 media: Some(asset_id),
                 time_curve: PropertyTrack::linear_time_curve(10.0, project.sequence.fps),
                 audio: zc_project::AudioClipData::default(),
+                effects: Vec::new(),
                 preserved: std::collections::BTreeMap::new(),
             }],
             preserved: std::collections::BTreeMap::new(),

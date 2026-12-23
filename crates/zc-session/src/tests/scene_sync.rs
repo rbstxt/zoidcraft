@@ -1277,6 +1277,7 @@ fn freeze_frame_time_controls_order_audio_mute_cloned_uuids_and_selection_domain
                 media: Some("beat_asset".to_string()),
                 time_curve: freeze_curve.clone(),
                 audio: zc_project::AudioClipData::default(),
+                effects: Vec::new(),
                 preserved: BTreeMap::new(),
             }],
             preserved: BTreeMap::new(),

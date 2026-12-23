@@ -135,6 +135,33 @@ pub(crate) fn is_plugin_geometry_object_kind(kind: &str) -> bool {
     zc_plugin::is_valid_plugin_id(ns) && zc_plugin::is_valid_contribution_id(sub)
 }
 
+/// Resolves a bare `plugin-id/contribution-id` effect kind to the API-1 audio contribution
+/// of an enabled plugin, if one exists.
+pub fn find_plugin_audio_contribution<'a>(
+    plugins: &'a zc_plugin::PluginRegistry,
+    kind: &str,
+) -> Option<(
+    &'a zc_plugin::LoadedApiPlugin,
+    &'a zc_plugin::AudioContribution,
+)> {
+    let bare = kind
+        .strip_prefix("zoidium:")
+        .or_else(|| kind.strip_prefix("zoidcraft:"))
+        .unwrap_or(kind);
+    let (plugin_id, contribution) = bare.split_once('/')?;
+    if !plugins.is_enabled(plugin_id) {
+        return None;
+    }
+    let plugin = plugins.api_plugin(plugin_id)?;
+    let audio = plugin
+        .manifest
+        .contributes
+        .audio
+        .iter()
+        .find(|a| a.id == contribution)?;
+    Some((plugin, audio))
+}
+
 pub(crate) fn canonicalize_object_3d_kind(raw: &str) -> (String, Option<u32>) {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();

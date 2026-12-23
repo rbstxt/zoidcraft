@@ -10,7 +10,9 @@ workspace = true
 
 [dependencies]
 zc-expr = { workspace = true }
+zc-plugin = { workspace = true }
 zc-project = { workspace = true }
+serde_json = { workspace = true }
 symphonia = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

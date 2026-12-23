@@ -1956,7 +1956,18 @@ pub(crate) fn effect_kind_to_session_id(kind: &zc_project::EffectKind) -> String
         zc_project::EffectKind::Plugin {
             plugin_id,
             effect_id,
-        } => format!("zoidium:{plugin_id}/{effect_id}"),
+        } => {
+            // Built-in toggleable plugins keep the `zoidium:` namespace; API-1 plugin
+            // contributions round-trip in their bare `plugin-id/contribution-id` form.
+            if zc_plugin::builtin_plugins()
+                .iter()
+                .any(|p| p.id == plugin_id)
+            {
+                format!("zoidium:{plugin_id}/{effect_id}")
+            } else {
+                format!("{plugin_id}/{effect_id}")
+            }
+        }
     }
 }
 
@@ -2718,7 +2729,18 @@ impl SessionDocument {
                     cut: ac.cut(),
                     properties,
                     objects_3d: Vec::new(),
-                    effects: Vec::new(),
+                    effects: ac
+                        .effects
+                        .iter()
+                        .map(|fx| {
+                            effect_to_session(
+                                fx,
+                                &mut effect_group_children,
+                                &mut property_metadata,
+                                0,
+                            )
+                        })
+                        .collect(),
                 };
                 clip.sync_time_property();
                 clips.push(clip);
