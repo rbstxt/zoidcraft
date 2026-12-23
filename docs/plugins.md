@@ -92,7 +92,12 @@ The header may be `{ "error": "message" }`, which is shown to the user.
   `"${asset0}"` (or `${asset1}`, ... anywhere in a string) references the id of the asset of that index.
 - Limits per call: a fuel budget, 256 MiB memory, 64 MiB output, 4 million vertices. Reaching one is an error of that contribution, never of the application.
 - Geometry is called again only if its property values change, or on every frame if it sets `"usesTime": true`.
-- An audio function gets blocks of a fixed length and must not depend on the block position, except through `position`.
+- An audio function gets blocks of a fixed length (1024 frames per channel) aligned to the sequence timeline, so preview
+  and export render identical samples. `position` is the timeline position of the block start in seconds (fractional,
+  sample-accurate), `sampleRate`/`channels`/`frames` describe the interleaved `f32` layout of the data exactly. A block
+  that fails or does not validate becomes silence and its error is shown on the effect; a missing plugin silences the
+  whole contribution while every value stays in the project. An audio function must not depend on the block position,
+  except through `position`.
 
 ## Missing plugins
 
